@@ -19,7 +19,8 @@
  */
 import { readFileSync } from 'fs'
 import { isAbsolute, resolve } from 'path'
-import { arr, bool, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { arr, bool, obj, opt, str, unknown } from '@earendil-works/pi-schema'
 import type { ToolCallScope, ToolResult } from '@shuvix/agent-runtime'
 import { BaseTool, callOwnerOf } from '@shuvix/agent-runtime'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
@@ -73,7 +74,7 @@ type WidgetAction = (typeof WIDGET_ACTIONS)[number]
 const PREVIEW_SIZES = ['panel', 'window', 'phone'] as const
 
 export const WidgetParamsSchema = obj({
-  action: oneOf(WIDGET_ACTIONS, {
+  action: StringEnum(WIDGET_ACTIONS, {
     description: 'What to do. See the tool description for what each action does.'
   }),
   widget: opt(str({ description: 'The widget id (every action but "list").' })),
@@ -87,12 +88,12 @@ export const WidgetParamsSchema = obj({
   description: opt(str({ description: 'For "create": one sentence on what the widget is for.' })),
   message: opt(str({ description: 'For "build": what changed (the build is committed with it).' })),
   sizes: opt(
-    arr(oneOf(PREVIEW_SIZES), {
+    arr(StringEnum(PREVIEW_SIZES), {
       description: 'For "preview": which sizes to capture (default all three).'
     })
   ),
   theme: opt(
-    oneOf(['light', 'dark'], {
+    StringEnum(['light', 'dark'] as const, {
       description: 'For "preview": the color scheme (default the app\'s).'
     })
   ),

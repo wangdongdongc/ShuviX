@@ -16,7 +16,8 @@
  *
  * 不重跑（BaseTool 缺省 `replay: 'unsafe'`）：中断之后模型拿到中断结果，要不要再来一次由它看了 `mcp:list` 再定。
  */
-import { compile, map, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { compile, map, obj, opt, str, unknown } from '@earendil-works/pi-schema'
 import { BaseTool, callOwnerOf, type ToolCallScope, type ToolResult } from '@shuvix/agent-runtime'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { SHUVIX_TOOL_NAME } from '@shuvix/chat-protocol/toolSelection'
@@ -43,7 +44,7 @@ export const SHUVIX_TOOL_DESCRIPTION =
   'Secret values (API keys, tokens): pass the placeholder you hold, or leave the value as an empty string and the user types it on the approval card. Never ask the user to type a secret into the chat.'
 
 export const ShuvixParamsSchema = obj({
-  action: oneOf(['describe', 'call']),
+  action: StringEnum(['describe', 'call'] as const),
   scope: opt(str({ description: 'describe: one area (as listed by describe), with full args.' })),
   channel: opt(
     str({ description: 'describe: one channel with full args. call: the channel to run.' })

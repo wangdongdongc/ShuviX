@@ -13,7 +13,8 @@
  *    durable 的中止语义靠这一抛。其余失败（用户取消卡片、没有询问通道……）按裁定 Q12 收成
  *    `isError` 结果，模型看到的文字与旧版相同。
  */
-import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema'
 import { awaitWithContext } from '@earendil-works/chord/context'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import type { AskFormFieldRecord, AskToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
@@ -31,7 +32,7 @@ export const AskFormFieldSchema = obj({
     description: 'Identifier returned in the result, e.g. username, password, token'
   }),
   label: str({ description: 'Human-readable label shown on the card' }),
-  type: oneOf(['text', 'secret'], {
+  type: StringEnum(['text', 'secret'] as const, {
     description:
       "Input type. Use 'secret' for passwords, API keys, tokens, private keys, or any sensitive value so it is masked and stored encrypted in this session's redaction table; use 'text' for non-sensitive values like username or host."
   }),

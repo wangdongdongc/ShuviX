@@ -17,7 +17,8 @@
  * 2026-11-14 从实验的内置 MCP（`plan` server 的 `mcp__plan__update`）转正：参数、结果文本、折叠规则都没变，
  * 换的只是载体与名字（与 Codex、Claude 桌面端的同类工具同名）。`replay: 'safe'`：一次调用只读转写、不改任何东西。
  */
-import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import {
   applyTaskListUpdate,
@@ -48,7 +49,7 @@ export const TaskListParamsSchema = obj({
     arr(
       obj({
         content: str({ description: 'A short imperative step, a few words.' }),
-        status: oneOf(['pending', 'in_progress', 'completed'])
+        status: StringEnum(['pending', 'in_progress', 'completed'] as const)
       }),
       {
         description: 'The whole plan, in order; replaces the current list.',

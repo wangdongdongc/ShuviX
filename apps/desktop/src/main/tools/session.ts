@@ -34,7 +34,8 @@
  *   - stop / set-title 本来就幂等；list / read 只读。
  * 父会话的「继续」因此在同一轮里把它等着的子会话一起带起来（Q-P2-02）。
  */
-import { arr, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { arr, num, obj, opt, str } from '@earendil-works/pi-schema'
 import { v7 as uuidv7 } from 'uuid'
 import type { ToolCallScope, ToolResult } from '@shuvix/agent-runtime'
 import { BaseTool, OUTLINE_LIMITS, callOwnerOf } from '@shuvix/agent-runtime'
@@ -106,7 +107,7 @@ const LEGACY_ACTIONS: Readonly<Record<string, SessionAction>> = {
 
 export const SessionParamsSchema = obj(
   {
-    action: oneOf(ACTIONS, {
+    action: StringEnum(ACTIONS, {
       description: 'What to do. See the tool description for what each action does.'
     }),
     title: opt(

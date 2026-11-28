@@ -27,7 +27,8 @@
  *
  * 宿主无关：文件经 FileSystemPort，库的解析 / 列举 / 扫描 / 检索 / 管理员派发全部注入。
  */
-import { arr, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { arr, num, obj, opt, str } from '@earendil-works/pi-schema'
 import type { ToolResult } from '../tools/toolResult'
 import type { FileSystemPort } from '../fileTools/port'
 import {
@@ -81,7 +82,7 @@ const MIGRATE_TARGET_HINT =
 const MIGRATE_MAX_BYTES = 200 * 1024
 
 export const KnowledgeParamsSchema = obj({
-  action: oneOf(ACTIONS, {
+  action: StringEnum(ACTIONS, {
     description: 'See the tool description.'
   }),
   base: opt(

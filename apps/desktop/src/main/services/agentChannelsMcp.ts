@@ -8,17 +8,8 @@
  * 给模型看的结果里一律只说有没有值。远程服务器的认证头照旧用 `{{VAR}}` 模板引用 env（McpManager 现成的替换），
  * 这样卡上要填的只是那串 token 本身。
  */
-import {
-  arr,
-  bool,
-  map,
-  nullable,
-  obj,
-  oneOf,
-  opt,
-  str,
-  type Schema
-} from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { arr, bool, map, nullable, obj, opt, str, type Schema } from '@earendil-works/pi-schema'
 import type { AskField } from '@shuvix/chat-protocol/types/inputRequest'
 import type {
   McpServer,
@@ -55,7 +46,7 @@ const HEADERS_DESCRIPTION =
 
 const AddParams = obj({
   name: str({ description: NAME_DESCRIPTION }),
-  type: oneOf(['stdio', 'http'], {
+  type: StringEnum(['stdio', 'http'] as const, {
     description:
       'stdio: ShuviX starts a local command. http: a remote server URL (Streamable HTTP; servers that only speak the older SSE transport are found automatically).'
   }),
@@ -70,7 +61,7 @@ const AddParams = obj({
 const UpdateParams = obj({
   name: str({ description: 'The server to change (its current name).' }),
   newName: opt(str({ description: 'Rename it. ' + NAME_DESCRIPTION })),
-  type: opt(oneOf(['stdio', 'http'])),
+  type: opt(StringEnum(['stdio', 'http'] as const)),
   command: opt(str()),
   args: opt(arr(str(), { description: 'Replaces all arguments.' })),
   cwd: opt(nullable(str(), { description: 'null removes it.' })),

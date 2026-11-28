@@ -11,7 +11,8 @@
  * 写操作，而 durable 的重跑策略是按工具、在调用开始前定死的（中断的调用记成「可能已部分执行」，
  * 不重跑）。失败按裁定 Q12 收成 `isError` 结果（文字与旧版相同），只有取消照旧抛。
  */
-import { arr, bool, lit, num, obj, opt, str, union, type Schema } from '@earendil-works/pi-schema'
+import { StringEnum } from '@earendil-works/pi-ai'
+import { arr, bool, num, obj, opt, str, type Schema } from '@earendil-works/pi-schema'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import { catchToolErrors, toExecutionResult, type ToolResult } from '../tools/toolResult'
 import { backstopOutputLimits } from '../tools/outputLimits'
@@ -48,11 +49,11 @@ interface GitToolParams extends GitOpParams {
   action: GitAction
 }
 
-/** 参数 schema（pi-schema）：action Literal Union + 扁平参数超集（静态，无 caps） */
+/** 参数 schema（pi-schema）：action StringEnum + 扁平参数超集（静态，无 caps） */
 export function buildGitParamsSchema(): Schema {
   return obj({
-    action: union(
-      GIT_OPS.map((op) => lit(op.name)),
+    action: StringEnum(
+      GIT_OPS.map((op) => op.name),
       { description: 'The git operation to perform. Use "help" for the full manual.' }
     ),
     dir: opt(
@@ -86,10 +87,7 @@ export function buildGitParamsSchema(): Schema {
     authorName: opt(str({ description: 'commit: author name (must be paired with authorEmail)' })),
     authorEmail: opt(str({ description: 'commit: author email' })),
     topic: opt(
-      union(
-        GIT_HELP_TOPICS.map((t) => lit(t)),
-        { description: 'help topic (omit for the full manual)' }
-      )
+      StringEnum(GIT_HELP_TOPICS, { description: 'help topic (omit for the full manual)' })
     )
   })
 }
