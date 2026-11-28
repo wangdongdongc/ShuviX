@@ -3,7 +3,7 @@
  * 解析 {{shuvixInlineToken:uid}} 标记，配合 metadata.inlineTokens 使用
  */
 
-import type { InlineToken } from '../types/chatMessage'
+import type { ChatMessage, InlineToken, UserTextMessage } from '../types/chatMessage'
 import { baseNameFromEntryPath } from '../knowledge'
 
 /** 匹配 {{shuvixInlineToken:uid}} 的正则 */
@@ -302,6 +302,30 @@ export function inlineTokensToPlainText(
 ): string {
   if (!tokens || Object.keys(tokens).length === 0) return content
   return content.replace(TOKEN_RE, (_, uid: string) => tokens[uid]?.displayText ?? '')
+}
+
+/** 是否为真实的用户发送消息（排除项目指令注入与系统通知，它们在 UI 上是提示行而非用户气泡） */
+export function isUserHistoryMessage(msg: ChatMessage): msg is UserTextMessage {
+  return (
+    msg.role === 'user' &&
+    msg.type === 'text' &&
+    !msg.metadata?.isInstructionInjection &&
+    !msg.metadata?.isSystemNotice
+  )
+}
+
+/**
+ * 将用户消息内容整理为单行展示摘要（供对话历史定位器 / 压缩历史索引前后端共用）。
+ * 只用 inlineTokens 的 displayText，不展开长粘贴 payload，也不还原脱敏占位符。
+ */
+export function summarizeUserMessageText(
+  content: string,
+  tokens?: Record<string, InlineToken>,
+  maxLength = 200
+): string {
+  const collapsed = inlineTokensToPlainText(content, tokens).replace(/\s+/g, ' ').trim()
+  if (collapsed.length <= maxLength) return collapsed
+  return `${collapsed.slice(0, maxLength - 1)}…`
 }
 
 // ---- 草稿重建（消息回退回填输入框） ----

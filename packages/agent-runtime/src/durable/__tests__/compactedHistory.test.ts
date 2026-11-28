@@ -28,6 +28,7 @@ import { recordPublications } from './support/commits'
 import { appendEntries, compactionDraft } from './support/digest'
 import { answer } from './support/faux'
 import { makeHost, primeRoot, registerHostCleanup, type TestHost } from './support/host'
+import { KEY, P_KEY, REDACT, redactionHost } from './support/redaction'
 import { forkedId, rollbackBase } from './support/rollback'
 import { allEntries } from './support/transcript'
 import { waitFor, withTimeout } from './support/wait'
@@ -362,6 +363,312 @@ describe('compactedMessages · ids it does not recognize', () => {
       const H = await compact(t, session, 'SUMMARY')
       await t.host.close('s1')
       await expect(session.compactedMessages(String(H.id))).rejects.toBeInstanceOf(
+        SessionClosedError
+      )
+    },
+    TIMEOUT
+  )
+})
+
+const TINY_PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+describe('compactedUserMessages · lightweight cross-segment user index', () => {
+  it(
+    'UHI-RT-01 single compaction returns all pre-H.head user messages oldest-first with exact fields and no overlap with live context',
+    async () => {
+      const { t, session } = await openSession()
+      await threeTurns(t, session)
+      const before = await list(session)
+      const H = await compact(t, session, 'SUMMARY')
+      const current = await list(session)
+
+      const index = await session.compactedUserMessages(String(H.id))
+      const expectedUsers = before.filter((m) => m.role === 'user' && Number(m.id) < H.head)
+      expect(expectedUsers.length).toBeGreaterThan(0)
+      expect(index).toStrictEqual(
+        expectedUsers.map((m) => ({
+          id: m.id,
+          compactionId: String(H.id),
+          text: m.content,
+          imageCount: 0,
+          createdAt: m.createdAt
+        }))
+      )
+      const liveIds = new Set(ids(current))
+      expect(index.some((u) => liveIds.has(u.id))).toBe(false)
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-02 chained compactions (H1 -> H2 -> H3) traverse all segments oldest-first with accurate compactionId and no duplicate ids',
+    async () => {
+      const { t, session } = await openSession()
+      await threeTurns(t, session)
+      const H1 = await compact(t, session, 'SUMMARY-1')
+
+      await send(t, session, 'u3', 'a3')
+      await send(t, session, big('u4'), 'a4')
+      const H2 = await compact(t, session, 'SUMMARY-2')
+
+      await send(t, session, 'u5', 'a5')
+      await send(t, session, big('u6'), 'a6')
+      const H3 = await compact(t, session, 'SUMMARY-3')
+
+      const index = await session.compactedUserMessages(String(H3.id))
+      expect(new Set(index.map((e) => e.id)).size).toBe(index.length)
+      expect(index.map((e) => Number(e.id))).toEqual(
+        [...index.map((e) => Number(e.id))].sort((a, b) => a - b)
+      )
+
+      // u1, u1b 在 H1 段；u2, u3 在 H2 段；u4, u5 在 H3 段
+      expect(index.map((e) => [e.text.split(' ')[0], e.compactionId])).toEqual([
+        ['u1', String(H1.id)],
+        ['u1b', String(H1.id)],
+        ['u2', String(H2.id)],
+        ['u3', String(H2.id)],
+        ['u4', String(H3.id)],
+        ['u5', String(H3.id)]
+      ])
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-03 overlapping keep window (H1.head <= H2.head < H1.id) and chain crossing a rollback fork: no duplicates, hidden branch excluded, reaches pre-H1',
+    async () => {
+      // Part 1: keep window reaching back across H1
+      const { t: t1, session: s1 } = await openSession()
+      await threeTurns(t1, s1)
+      const H1 = await compact(t1, s1, 'SUMMARY-1')
+      await send(t1, s1, 'u3', 'a3')
+      const entries = await allEntries(await s1.currentConversation())
+      const a2 = entries.find((e) => e.kind === 'pi.assistant' && (e.id as number) > H1.head)!
+      const [h2] = await appendEntries(s1, [
+        compactionDraft(a2.id as EntryId, 'SUMMARY-2', Date.now())
+      ])
+      const overlapIndex = await s1.compactedUserMessages(String(h2!.id))
+      expect(new Set(overlapIndex.map((e) => e.id)).size).toBe(overlapIndex.length)
+      expect(overlapIndex.map((e) => [e.text.split(' ')[0], e.compactionId])).toEqual([
+        ['u1', String(H1.id)],
+        ['u1b', String(H1.id)],
+        ['u2', String(h2!.id)]
+      ])
+
+      // Part 2: chain crossing a rollback fork
+      const { t: t2, session: s2 } = await openSession()
+      await threeTurns(t2, s2)
+      const F1 = await compact(t2, s2, 'SUMMARY-F1')
+      await send(t2, s2, 'u3', 'a3')
+      await send(t2, s2, 'u4-hidden', 'a4')
+      const u4 = (await list(s2)).find((m) => m.content === 'u4-hidden')!
+      forkedId(await s2.rollbackTo(Number(u4.id)))
+      await send(t2, s2, big('w1'), 'x1')
+      const F2 = await compact(t2, s2, 'SUMMARY-F2')
+
+      const forkIndex = await s2.compactedUserMessages(String(F2.id))
+      expect(new Set(forkIndex.map((e) => e.id)).size).toBe(forkIndex.length)
+      expect(forkIndex.some((e) => e.text.includes('u4-hidden'))).toBe(false)
+      expect(forkIndex.map((e) => [e.text.split(' ')[0], e.compactionId])).toEqual([
+        ['u1', String(F1.id)],
+        ['u1b', String(F1.id)],
+        ['u2', String(F2.id)],
+        ['u3', String(F2.id)]
+      ])
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-04 summary & security invariants: inline tokens use displayText only (no payload); redacted secrets keep placeholder and never leak plaintext',
+    async () => {
+      const t = await makeHost({
+        settingsOverrides: SETTINGS,
+        redaction: redactionHost,
+        redactionPolicy: () => REDACT
+      })
+      const session = await t.open('s1')
+      await primeRoot(session)
+
+      const tokens = {
+        c1: { type: 'cmd', id: 'deploy', displayText: '/deploy', payload: 'CMD_SECRET_PAYLOAD' },
+        p1: {
+          type: 'paste',
+          id: 'paste-1',
+          displayText: '[粘贴文本 #1 · 10 行]',
+          payload: 'PASTE_SECRET_PAYLOAD'
+        }
+      }
+      t.kit.queue(answer('a1'))
+      expect(
+        await session.submitUser(`run CMD_SECRET_PAYLOAD with PASTE_SECRET_PAYLOAD`, {
+          display: {
+            content: 'run {{shuvixInlineToken:c1}} with {{shuvixInlineToken:p1}}',
+            tokens
+          }
+        })
+      ).toEqual({})
+
+      // 含脱敏占位符的用户消息（会话 vault 已登记真值 KEY → 占位符 P_KEY）
+      const masked = await session.redaction!.maskText(`check key ${KEY}`)
+      expect(masked).toBe(`check key ${P_KEY}`)
+      await send(t, session, masked, 'a2')
+      await send(t, session, big('u3'), 'a3')
+
+      const H = await compact(t, session, 'SUMMARY')
+      const index = await session.compactedUserMessages(String(H.id))
+      expect(index).toHaveLength(2)
+
+      expect(index[0]!.text).toBe('run /deploy with [粘贴文本 #1 · 10 行]')
+      expect(index[0]!.text).not.toContain('CMD_SECRET_PAYLOAD')
+      expect(index[0]!.text).not.toContain('PASTE_SECRET_PAYLOAD')
+
+      expect(index[1]!.text).toContain(P_KEY)
+      expect(index[1]!.text).not.toContain(KEY)
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-05 filters out assistant messages and shuvix.notice entries (date / background)',
+    async () => {
+      const { t, session } = await openSession()
+      await send(t, session, 'real-1', 'reply-1')
+      await session.writeNotice({ text: 'bg done', kind: 'background' })
+      await session.writeNotice({ text: '<date-change>2026-11-29</date-change>', kind: 'date' })
+      await send(t, session, 'real-2', 'reply-2')
+      await send(t, session, big('real-3'), 'reply-3')
+
+      const H = await compact(t, session, 'SUMMARY')
+      const index = await session.compactedUserMessages(String(H.id))
+      expect(index.map((e) => e.text)).toEqual(['real-1', 'real-2'])
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-06 imageCount: image-only has empty text and count N; mixed has summary + count; text-only has 0',
+    async () => {
+      const { t, session } = await openSession()
+
+      // 纯图片（2 张）
+      t.kit.queue(answer('a-img'))
+      expect(
+        await session.submitUser([
+          { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' },
+          { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' }
+        ])
+      ).toEqual({})
+
+      // 图文混合（1 张图 + 文字）
+      t.kit.queue(answer('a-mixed'))
+      expect(
+        await session.submitUser([
+          { type: 'text', text: 'describe this screenshot' },
+          { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' }
+        ])
+      ).toEqual({})
+
+      // 纯文本
+      await send(t, session, 'plain text only', 'a-plain')
+      await send(t, session, big('u-keep'), 'a-keep')
+
+      const H = await compact(t, session, 'SUMMARY')
+      const index = await session.compactedUserMessages(String(H.id))
+      expect(index.map((e) => ({ text: e.text, imageCount: e.imageCount }))).toEqual([
+        { text: '', imageCount: 2 },
+        { text: 'describe this screenshot', imageCount: 1 },
+        { text: 'plain text only', imageCount: 0 }
+      ])
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-07 stops at pi.reset: pre-reset history does not appear, and passing the reset entry id returns []',
+    async () => {
+      const { t, session } = await openSession()
+      await send(t, session, 'before-reset', 'a0')
+      const conversation = await session.currentConversation()
+      await conversation.reset('HANDOFF-TEXT', BG)
+      await threeTurns(t, session)
+      const H = await compact(t, session, 'SUMMARY')
+
+      const index = await session.compactedUserMessages(String(H.id))
+      expect(index.map((e) => e.text)).toEqual(['u1', 'u1b'])
+      expect(index.some((e) => e.text.includes('before-reset'))).toBe(false)
+
+      const reset = (await allEntries(conversation)).find((e) => e.kind === 'pi.reset')!
+      expect(await session.compactedUserMessages(String(reset.id))).toEqual([])
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-08 unrecognized compactionId and uncompacted session return [] without throwing',
+    async () => {
+      const { t, session } = await openSession()
+      await send(t, session, 'u1', 'a1')
+      for (const m of await list(session)) {
+        expect(await session.compactedUserMessages(m.id)).toEqual([])
+      }
+
+      await send(t, session, 'u1b', 'a1b')
+      await send(t, session, big('u2'), 'a2')
+      const H = await compact(t, session, 'SUMMARY')
+      const userId = (await list(session)).find((m) => m.role === 'user')!.id
+
+      for (const bad of [
+        '',
+        '0',
+        '1',
+        '-3',
+        'abc',
+        '007',
+        ' 5',
+        '1.5',
+        userId,
+        String(H.id + 1000)
+      ]) {
+        expect(await session.compactedUserMessages(bad), bad).toEqual([])
+      }
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-09 read-only invariant: no commit is published, runState stays idle, no projector is mounted',
+    async () => {
+      const { t, session } = await openSession()
+      await threeTurns(t, session)
+      const H = await compact(t, session, 'SUMMARY')
+      await settleFrames()
+      const recorder = recordPublications(session.harness)
+      const projector = vi.spyOn(session, 'projector')
+
+      const index = await session.compactedUserMessages(String(H.id))
+      expect(index.length).toBeGreaterThan(0)
+      await session.compactedUserMessages('invalid')
+      await settleFrames()
+
+      expect(recorder.publications).toEqual([])
+      expect(projector).not.toHaveBeenCalled()
+      expect(session.runState).toBe('idle')
+      recorder.stop()
+      projector.mockRestore()
+    },
+    TIMEOUT
+  )
+
+  it(
+    'UHI-RT-10 closed handle rejects with SessionClosedError',
+    async () => {
+      const { t, session } = await openSession()
+      await threeTurns(t, session)
+      const H = await compact(t, session, 'SUMMARY')
+      await t.host.close('s1')
+      await expect(session.compactedUserMessages(String(H.id))).rejects.toBeInstanceOf(
         SessionClosedError
       )
     },

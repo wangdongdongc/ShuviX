@@ -20,7 +20,7 @@
  */
 import { SessionClosedError } from '@shuvix/agent-runtime'
 import { CURRENT_SESSION_STORAGE_KIND } from '@shuvix/chat-protocol/sessionStorageKind'
-import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
+import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import { chatFrontendRegistry } from '../frontend/core/ChatFrontendRegistry'
 import { readLegacyTranscript } from './sessionStorage'
 import { getSessionHost } from './sessionHost'
@@ -60,6 +60,26 @@ export class MessageService {
       if (session === undefined) return []
       try {
         return await session.compactedMessages(compactionId)
+      } catch (error) {
+        if (!(error instanceof SessionClosedError) || attempt > 0) throw error
+      }
+    }
+  }
+
+  /**
+   * 压缩前历史中的用户消息轻量索引（沿压缩链向上遍历所有段，最旧在前）。
+   * 同 `listCompacted` 只 `peek`；旧格式会话 → `[]`。
+   */
+  async listCompactedUserIndex(
+    sessionId: string,
+    compactionId: string
+  ): Promise<CompactedUserMessage[]> {
+    if (isLegacySession(sessionId)) return []
+    for (let attempt = 0; ; attempt++) {
+      const session = await getSessionHost().peek(sessionId)
+      if (session === undefined) return []
+      try {
+        return await session.compactedUserMessages(compactionId)
       } catch (error) {
         if (!(error instanceof SessionClosedError) || attempt > 0) throw error
       }

@@ -10,7 +10,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionClosedError } from '@shuvix/agent-runtime'
-import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
+import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
 
 const legacy = vi.hoisted(() => ({ ids: new Set<string>() }))
 
@@ -124,6 +124,72 @@ describe('messageService.listCompacted', () => {
       throw boom
     }
     await expect(messageService.listCompacted('s1', '9')).rejects.toBe(boom)
+    expect(fakeHost.callsOf('peek')).toEqual(['s1'])
+  })
+})
+
+const userEntry = (id: string, text: string, compactionId = '9'): CompactedUserMessage => ({
+  id,
+  compactionId,
+  text,
+  imageCount: 0,
+  createdAt: 1000
+})
+
+describe('messageService.listCompactedUserIndex', () => {
+  it('UHI-SV-01 legacy session returns [] without calling SessionHost.peek', async () => {
+    legacy.ids.add('old')
+    fakeHost.put('old').compactedUserIndex.set('9', [userEntry('2', 'u1')])
+    fakeHost.calls.length = 0
+    expect(await messageService.listCompactedUserIndex('old', '9')).toEqual([])
+    expect(fakeHost.calls).toEqual([])
+    expect(fakeHost.get('old')!.calls.some((c) => c[0] === 'compactedUserMessages')).toBe(false)
+  })
+
+  it('UHI-SV-02 missing session / no storage (peek returns undefined) returns []', async () => {
+    expect(await messageService.listCompactedUserIndex('nope', '9')).toEqual([])
+    expect(fakeHost.callsOf('peek')).toEqual(['nope'])
+    expect(fakeHost.callsOf('open')).toEqual([])
+    expect(fakeHost.storages.has('nope')).toBe(false)
+
+    // sealed host also returns []
+    fakeHost.put('s1').compactedUserIndex.set('9', [userEntry('2', 'u1')])
+    fakeHost.sealed = true
+    expect(await messageService.listCompactedUserIndex('s1', '9')).toEqual([])
+  })
+
+  it('UHI-SV-03 retries once on SessionClosedError; succeeds on 2nd try or rethrows if 2nd try also throws SessionClosedError', async () => {
+    const first = fakeHost.put('s1')
+    first.compactedUserMessages = async () => {
+      fakeHost.sessions.delete('s1')
+      throw new SessionClosedError('s1')
+    }
+    const reopened = [userEntry('2', 'u1'), userEntry('4', 'u2')]
+    fakeHost.configure = (session: FakeDurableSession) =>
+      session.compactedUserIndex.set('9', reopened)
+    expect(await messageService.listCompactedUserIndex('s1', '9')).toStrictEqual(reopened)
+    expect(fakeHost.callsOf('peek')).toEqual(['s1', 's1'])
+
+    // 2nd try also throws SessionClosedError -> rethrows
+    resetFakeHost()
+    const closed = new SessionClosedError('s1')
+    fakeHost.configure = (session) => {
+      session.compactedUserMessages = async () => {
+        throw closed
+      }
+    }
+    fakeHost.storages.add('s1')
+    fakeHost.put('s1')
+    await expect(messageService.listCompactedUserIndex('s1', '9')).rejects.toBe(closed)
+    expect(fakeHost.callsOf('peek')).toEqual(['s1', 's1'])
+  })
+
+  it('UHI-SV-04 non-SessionClosedError is not retried and rethrows immediately', async () => {
+    const boom = new Error('boom')
+    fakeHost.put('s1').compactedUserMessages = async () => {
+      throw boom
+    }
+    await expect(messageService.listCompactedUserIndex('s1', '9')).rejects.toBe(boom)
     expect(fakeHost.callsOf('peek')).toEqual(['s1'])
   })
 })

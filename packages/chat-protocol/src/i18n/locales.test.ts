@@ -542,4 +542,28 @@ describe('i18n 语言包', () => {
       expect(leaf(bundle, 'input.secretHide'), lang).not.toBe(leaf(bundle, 'input.secretShow'))
     }
   })
+
+  /**
+   * UHI-PR-04：对话历史用户消息定位器新增的 6 个 chat.userHistory* 键在 zh/en/ja 中齐全非空，
+   * 且 userHistoryImages 恰含 {{count}} 插值。
+   */
+  it('UHI-PR-04 chat.userHistory* 六键三语齐全非空且 userHistoryImages 含 {{count}}', () => {
+    const KEYS = [
+      'chat.userHistoryOutline',
+      'chat.userHistorySearchPlaceholder',
+      'chat.userHistoryNoMatch',
+      'chat.userHistoryLoadOlder',
+      'chat.userHistoryImage',
+      'chat.userHistoryImages'
+    ]
+    for (const [lang, bundle] of Object.entries({ en, zh, ja })) {
+      for (const key of KEYS) {
+        const text = leaf(bundle, key)
+        expect(text?.trim(), `${lang} ${key}`).toBeTruthy()
+        expect(placeholders(text ?? ''), `${lang} ${key}`).toEqual(
+          key === 'chat.userHistoryImages' ? ['count'] : []
+        )
+      }
+    }
+  })
 })

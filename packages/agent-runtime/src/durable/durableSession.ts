@@ -74,6 +74,7 @@ import type { AssistantMessage } from '@earendil-works/pi-ai'
 import {
   AgentDoc,
   AssistantEntry,
+  CompactionEntry,
   ConversationBusy,
   InboxDoc,
   LiveDoc,
@@ -107,7 +108,11 @@ import type {
 } from '@shuvix/chat-protocol/systemPromptStatus'
 import { isUnattendedOrigin, type InputOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
-import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
+import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
+import {
+  isUserHistoryMessage,
+  summarizeUserMessageText
+} from '@shuvix/chat-protocol/utils/inlineTokens'
 import type { SessionView } from '@shuvix/chat-protocol/types/sessionView'
 import type { ThinkingLevel } from '@shuvix/chat-protocol/types/thinking'
 import type { PromptBlockTexts, PromptBlocksCtx } from '../agentProfile/promptBlocks'
@@ -616,6 +621,11 @@ export interface DurableSession {
    * 拿它的 id 再调一次就是再往上一段。认不出 → `[]`。只读：不挂载投影、不开启调度器、不写。
    */
   compactedMessages(compactionId: string): Promise<ChatMessage[]>
+  /**
+   * 压缩前历史中的全部用户消息轻量索引：从 `compactionId` 起沿压缩链向上遍历所有段，按最旧在前返回。
+   * 认不出 → `[]`。只读：不挂载投影、不开启调度器、不写。
+   */
+  compactedUserMessages(compactionId: string): Promise<CompactedUserMessage[]>
   /**
    * 运行状态变化（PIN-23）：每次 `runState` 变了都在微任务里调用（含没有提交发布的转变 —— 继续 / 中止
    * 开启调度器的那一刻），读 `runState` 得到的就是新值。关停之后不再调用。监听器抛错只记日志。
@@ -2966,6 +2976,59 @@ export class DurableSessionImpl implements DurableSession {
         docs: {}
       })
       return view.messages
+    })
+  }
+
+  compactedUserMessages(compactionId: string): Promise<CompactedUserMessage[]> {
+    return this.op(async () => {
+      if (!/^[1-9]\d*$/.test(compactionId)) return []
+      const conversation = await this.currentConversation()
+      const watch = await conversation.watch(BG, { min: 1, max: 1 })
+      const frame = watch.value
+      void watch.stop().catch(() => undefined)
+      const host = this.projectorHost()
+
+      const segments: CompactedUserMessage[][] = []
+      const visited = new Set<number>()
+      let curId = Number(compactionId)
+      const MAX_SEGMENTS = 200
+      while (segments.length < MAX_SEGMENTS && !visited.has(curId)) {
+        visited.add(curId)
+        const entries = await compactedSegment(conversation, curId)
+        if (entries.length === 0) break
+        const headEntry = entries[0]
+        const nextId =
+          headEntry !== undefined && headEntry.kind === CompactionEntry.kind
+            ? Number(headEntry.id)
+            : null
+        const view = await SessionProjectorImpl.snapshot(host, conversation.id, {
+          conversation: frame.conversation,
+          entries,
+          docs: {}
+        })
+        const segmentCompactionId = String(curId)
+        const users: CompactedUserMessage[] = []
+        for (const msg of view.messages) {
+          if (!isUserHistoryMessage(msg)) continue
+          users.push({
+            id: msg.id,
+            compactionId: segmentCompactionId,
+            text: summarizeUserMessageText(msg.content, msg.metadata?.inlineTokens),
+            imageCount: msg.metadata?.images?.length ?? 0,
+            createdAt: msg.createdAt
+          })
+        }
+        segments.push(users)
+        if (nextId === null || nextId >= curId) break
+        curId = nextId
+      }
+
+      // segments 里最新段在前，翻转后按最旧在前展开
+      const result: CompactedUserMessage[] = []
+      for (let i = segments.length - 1; i >= 0; i--) {
+        for (const item of segments[i]!) result.push(item)
+      }
+      return result
     })
   }
 

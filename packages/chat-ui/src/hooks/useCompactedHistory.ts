@@ -9,7 +9,7 @@
  * 取回的消息只给人看：不进 chatStore、不进模型上下文，界面也不在它们身上给回退 / 重新生成 / 分支。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
+import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import { getHostApi } from '../api/chatApi'
 
 /** 一段压缩前的历史：`compactionId` 那条压缩摘要压缩掉的消息（最旧在前） */
@@ -65,6 +65,8 @@ export interface CompactedHistory {
   readonly segments: readonly CompactedSegment[]
   /** 还能往上取（有下一段、没在取、宿主有这条读取路径） */
   readonly canLoad: boolean
+  /** 正在取上一段 */
+  readonly loading: boolean
   /** 取上面一段；不能取时什么都不做 */
   readonly load: () => void
 }
@@ -132,5 +134,55 @@ export function useCompactedHistory(
       })
   }, [canLoad, cursor, listCompacted, sessionId, anchorId])
 
-  return { segments, canLoad, load }
+  return { segments, canLoad, loading: own.loading, load }
+}
+
+const EMPTY_USER_INDEX: readonly CompactedUserMessage[] = []
+
+interface UserIndexState {
+  readonly sessionId: string
+  readonly anchorId: string | null
+  readonly entries: readonly CompactedUserMessage[]
+}
+
+/**
+ * 压缩前历史中的全部用户消息轻量索引（跨所有未加载压缩段，最旧在前）。
+ *
+ * 仅当当前视图存在压缩锚点（`compactionAnchorOf(messages) !== null`）且宿主实现
+ * `message.listCompactedUserIndex` 时发起一次异步拉取；锚点不变时缓存复用，换会话或再次压缩时自动刷新。
+ */
+export function useCompactedUserIndex(
+  sessionId: string,
+  messages: readonly ChatMessage[]
+): readonly CompactedUserMessage[] {
+  const anchorId = compactionAnchorOf(messages)
+  const [state, setState] = useState<UserIndexState>(() => ({
+    sessionId,
+    anchorId,
+    entries: EMPTY_USER_INDEX
+  }))
+
+  useEffect(() => {
+    if (anchorId === null) return
+    const listUserIndex = getHostApi()?.message?.listCompactedUserIndex
+    if (!listUserIndex) return
+    let cancelled = false
+    listUserIndex({ sessionId, compactionId: anchorId })
+      .then((entries) => {
+        if (cancelled) return
+        setState({ sessionId, anchorId, entries: entries.length > 0 ? entries : EMPTY_USER_INDEX })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setState({ sessionId, anchorId, entries: EMPTY_USER_INDEX })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, anchorId])
+
+  if (anchorId === null || state.sessionId !== sessionId || state.anchorId !== anchorId) {
+    return EMPTY_USER_INDEX
+  }
+  return state.entries
 }

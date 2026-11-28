@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import type { InlineToken } from '../types/chatMessage'
+import type { ChatMessage, InlineToken } from '../types/chatMessage'
 import { baseNameFromEntryPath } from '../knowledge'
 import {
   atTokenRef,
   buildAtToken,
+  buildCommandToken,
   buildPasteToken,
   inlineTokensToPlainText,
+  isUserHistoryMessage,
   makeTokenMarker,
   mentionRefId,
   parseSlashCommandInput,
@@ -14,6 +16,7 @@ import {
   resolveTokensForCopy,
   segmentContent,
   sessionMentionPayload,
+  summarizeUserMessageText,
   type AtMentionRef
 } from './inlineTokens'
 import { midRunNoteDisplay, midRunNoteToken } from '../midRunNote'
@@ -418,5 +421,106 @@ describe('添加的文件（path 引用）', () => {
   it('AF-T3 工作区文件的 token 不受影响', () => {
     const file = { kind: 'file' as const, rel: 'src/a.ts', base: 'a.ts' }
     expect(atTokenRef(buildAtToken(file))).toEqual(file)
+  })
+})
+
+describe('用户历史定位工具（isUserHistoryMessage / summarizeUserMessageText）', () => {
+  const baseUser = (overrides: Record<string, unknown> = {}): ChatMessage =>
+    ({
+      id: 'm1',
+      sessionId: 's1',
+      role: 'user',
+      type: 'text',
+      content: 'hello',
+      model: '',
+      createdAt: 1000,
+      metadata: null,
+      ...overrides
+    }) as ChatMessage
+
+  it('UHI-PR-01 isUserHistoryMessage 识别全来源真实用户消息，排除指令注入/系统通知/助手/错误', () => {
+    expect(isUserHistoryMessage(baseUser())).toBe(true)
+    for (const origin of [
+      { kind: 'remote', deviceId: 'd1', deviceName: 'iPad' },
+      { kind: 'chrome', url: 'https://example.com', title: 'Example' },
+      { kind: 'telegram', chatId: '1', from: 'u' },
+      { kind: 'session', sessionId: 'parent', title: 'Parent' },
+      { kind: 'trigger', triggerId: 't1', label: 'Cron' }
+    ]) {
+      expect(isUserHistoryMessage(baseUser({ metadata: { origin } })), origin.kind).toBe(true)
+    }
+
+    expect(isUserHistoryMessage(baseUser({ metadata: { isInstructionInjection: true } }))).toBe(
+      false
+    )
+    expect(isUserHistoryMessage(baseUser({ metadata: { isSystemNotice: true } }))).toBe(false)
+    expect(
+      isUserHistoryMessage({
+        id: 'a1',
+        sessionId: 's1',
+        role: 'assistant',
+        type: 'message',
+        content: 'reply',
+        model: 'm',
+        createdAt: 1001,
+        metadata: null
+      } as ChatMessage)
+    ).toBe(false)
+    expect(
+      isUserHistoryMessage({
+        id: 'e1',
+        sessionId: 's1',
+        role: 'system_notify',
+        type: 'error_event',
+        content: 'err',
+        model: '',
+        createdAt: 1002,
+        metadata: null
+      } as ChatMessage)
+    ).toBe(false)
+  })
+
+  it('UHI-PR-02 summarizeUserMessageText 仅展开 displayText、丢弃缺失 uid、保留脱敏占位符', () => {
+    const cmd = buildCommandToken(
+      { commandId: 'review', name: 'Review', template: 'SECRET_CMD_TEMPLATE $ARGUMENTS' },
+      'pr-12',
+      { uid: 'c1' }
+    )
+    const tokens: Record<string, InlineToken> = {
+      ...cmd.inlineTokens,
+      p1: buildPasteToken({
+        payload: 'SUPER_LONG_SECRET_PASTE_PAYLOAD',
+        displayText: '[粘贴文本 #1 · 12 行]',
+        seq: 1
+      }),
+      a1: buildAtToken({ kind: 'file', rel: 'src/secret/path.ts', base: 'path.ts' })
+    }
+    const raw = `${makeTokenMarker('c1')} 看一下 ${makeTokenMarker('a1')} 和 ${makeTokenMarker('p1')} {{shuvixInlineToken:missing99}} 密钥 [REDACTED:api_key_1]`
+    const out = summarizeUserMessageText(raw, tokens)
+    expect(out).toBe('/review 看一下 path.ts 和 [粘贴文本 #1 · 12 行] 密钥 [REDACTED:api_key_1]')
+    expect(out).not.toContain('SECRET_CMD_TEMPLATE')
+    expect(out).not.toContain('SUPER_LONG_SECRET_PASTE_PAYLOAD')
+    expect(out).not.toContain('src/secret/path.ts')
+    expect(out).not.toContain('missing99')
+  })
+
+  it('UHI-PR-03 summarizeUserMessageText 空白折叠与截断边界', () => {
+    expect(summarizeUserMessageText('  \n\t  \r\n  ')).toBe('')
+    expect(summarizeUserMessageText('  第一行\n\t第二行   第三列 \r\n ')).toBe(
+      '第一行 第二行 第三列'
+    )
+
+    const exact200 = 'a'.repeat(200)
+    expect(summarizeUserMessageText(exact200)).toBe(exact200)
+    expect(summarizeUserMessageText(exact200).length).toBe(200)
+
+    const over200 = 'a'.repeat(201)
+    const truncated = summarizeUserMessageText(over200)
+    expect(truncated.length).toBe(200)
+    expect(truncated).toBe(`${'a'.repeat(199)}…`)
+
+    // 自定义 maxLength 同样遵守精确边界
+    expect(summarizeUserMessageText('12345', undefined, 5)).toBe('12345')
+    expect(summarizeUserMessageText('123456', undefined, 5)).toBe('1234…')
   })
 })

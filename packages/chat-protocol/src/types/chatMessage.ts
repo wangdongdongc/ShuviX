@@ -539,3 +539,20 @@ export interface ErrorEventMessage extends MessageBase {
 
 /** 判别联合：所有消息类型 */
 export type ChatMessage = UserTextMessage | AssistantMessage | ErrorEventMessage
+
+/**
+ * 压缩前历史中的用户消息轻量索引项（供对话历史定位器跨未加载压缩段检索与跳转）。
+ * 只带给人看的单行摘要与所属压缩段锚点，不传输助手回复与大段正文。
+ */
+export interface CompactedUserMessage {
+  /** 消息 id（条目 id 字符串） */
+  id: string
+  /** 所在压缩段的压缩摘要 id（点选跳转时按需拉取到此段） */
+  compactionId: string
+  /** 展示用单行摘要（inlineTokens 已转为 displayText、空白折叠并截断，不还原脱敏明文） */
+  text: string
+  /** 附图数量 */
+  imageCount: number
+  /** 发送时间戳（ms） */
+  createdAt: number
+}

@@ -14,6 +14,7 @@ import {
   type ContextProp,
   type FlatIndexLocationWithAlign,
   type ListProps,
+  type ListRange,
   type VirtuosoHandle
 } from 'react-virtuoso'
 import {
@@ -25,7 +26,7 @@ import {
   selectSessionQueueItems
 } from '../../stores/chatStore'
 import { useChatActions } from '../../hooks/useChatActions'
-import { useCompactedHistory } from '../../hooks/useCompactedHistory'
+import { useCompactedHistory, useCompactedUserIndex } from '../../hooks/useCompactedHistory'
 import { forkRefusalKey, selectSessionForkable, useSessionFork } from '../../hooks/useSessionFork'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { MessageRenderer, type VisibleItem } from './MessageRenderer'
@@ -39,6 +40,12 @@ import { TaskListPanel } from './TaskListPanel'
 import { PendingInputsCard, pendingCardOnScreen } from './PendingInputsCard'
 import { InputArea } from './InputArea'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
+import { ConversationMinimap, MINIMAP_MIN_ENTRIES } from './ConversationMinimap'
+import {
+  activeUserHistoryIndex,
+  buildUserHistoryEntries,
+  type UserHistoryEntry
+} from './userHistoryIndex'
 import { ViewLoadGate } from './ConversationLoadBar'
 import type { InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
@@ -147,6 +154,19 @@ const PIN_TO_BOTTOM_MS = 3000
 const REVEAL_ASK_MS = 400
 /** 离底部超过几屏就直接跳，不做平滑滚动：虚拟列表平滑滚过很长一段要沿途量一遍高度，又慢又抖 */
 const SMOOTH_SCROLL_MAX_SCREENS = 3
+/** 滚动容器至少这么宽（px）才在右侧画刻度轨：正文最大 784px 居中，两侧各留 33px+ 不压气泡 */
+const MINIMAP_RAIL_MIN_WIDTH = 850
+/** 历史定位跳转后的目标消息高亮持续时间（ms） */
+const JUMP_HIGHLIGHT_MS = 1400
+
+/** 当前焦点是否在已有文字的可编辑控件里（此时不抢占 Alt+↑/↓ 的段落光标移动） */
+function isEditingNonEmptyText(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    return target.value.length > 0
+  }
+  return target.isContentEditable && (target.textContent?.length ?? 0) > 0
+}
 
 // 折叠规则本体搬去了 `conversationItems.ts`（纯逻辑，不牵扯渲染树）；按同名再导出，
 // ThreadDrawer 等既有 import 路径不动
@@ -170,9 +190,15 @@ interface MessageListProps {
   /** 当前上下文的项（压缩前历史由列表自己接在它们上面） */
   items: VisibleItem[]
   /**
-   * 画一项。`index` 是它在 `items`（当前上下文）里的下标；`compacted` = 接上来的压缩前历史（只读），那时 index 为 -1
+   * 画一项。`index` 是它在 `items`（当前上下文）里的下标；`compacted` = 接上来的压缩前历史（只读），那时 index 为 -1；
+   * `highlighted` = 历史定位跳转落定的短时脉冲高亮
    */
-  renderItem: (index: number, item: VisibleItem, compacted: boolean) => React.ReactNode
+  renderItem: (
+    index: number,
+    item: VisibleItem,
+    compacted: boolean,
+    highlighted: boolean
+  ) => React.ReactNode
   /** 本会话正在运行：按钮平时换成运行指示（见 ScrollToBottomButton） */
   running: boolean
   /** 本会话待办的日历跳转（点进某天 → 滚到当天第一条用户消息）；没有为 null */
@@ -234,6 +260,7 @@ function MessageList({
   }, [])
   const compactedOptions = useMemo(() => ({ onBeforePrepend: captureAnchor }), [captureAnchor])
   const compacted = useCompactedHistory(sessionId, messages, compactedOptions)
+  const compactedUserIndex = useCompactedUserIndex(sessionId, messages)
   const compactedItems = useMemo(
     () =>
       compacted.segments.flatMap((segment) =>
@@ -252,6 +279,29 @@ function MessageList({
     () => (prependedCount === 0 ? currentItems : [...compactedItems, ...currentItems]),
     [compactedItems, currentItems, prependedCount]
   )
+  const userHistoryEntries = useMemo(
+    () => buildUserHistoryEntries(items, prependedCount, compactedUserIndex),
+    [items, prependedCount, compactedUserIndex]
+  )
+  const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: 0
+  })
+  const activeHistoryIndex = useMemo(
+    () => activeUserHistoryIndex(userHistoryEntries, visibleRange.start, visibleRange.end),
+    [userHistoryEntries, visibleRange.start, visibleRange.end]
+  )
+  const [wide, setWide] = useState(false)
+  const [minimapOpen, setMinimapOpen] = useState(false)
+  const [jumpingToId, setJumpingToId] = useState<string | null>(null)
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const flashHighlight = useCallback((msgId: string) => {
+    clearTimeout(highlightTimerRef.current)
+    setHighlightedMsgId(msgId)
+    highlightTimerRef.current = setTimeout(() => setHighlightedMsgId(null), JUMP_HIGHLIGHT_MS)
+  }, [])
+  useEffect(() => () => clearTimeout(highlightTimerRef.current), [])
   const onReachTop = compacted.canLoad ? compacted.load : undefined
   // 布局阶段就跟上（排在下面那个摆位置的 useLayoutEffect 之前）：摆位置时要读这一次的 items
   const itemsRef = useRef(items)
@@ -479,8 +529,10 @@ function MessageList({
       resizeRef.current = null
       const scroller = scrollerRef.current
       if (!scroller) return
-      const measureScrollbar = (): void =>
+      const measureScrollbar = (): void => {
         reportScrollbarWidth(scroller.offsetWidth - scroller.clientWidth)
+        setWide(scroller.clientWidth >= MINIMAP_RAIL_MIN_WIDTH)
+      }
       measureScrollbar()
       if (typeof ResizeObserver !== 'undefined') {
         let prevHeight = scroller.clientHeight
@@ -619,21 +671,110 @@ function MessageList({
     return stop
   }, [prependedCount])
   const firstItemIndex = FIRST_ITEM_BASE - prependedCount
+  const firstItemIndexRef = useRef(firstItemIndex)
+  useLayoutEffect(() => {
+    firstItemIndexRef.current = firstItemIndex
+  }, [firstItemIndex])
+
+  const handleRangeChanged = useCallback((range: ListRange) => {
+    const base = firstItemIndexRef.current
+    const start = Math.max(0, range.startIndex - base)
+    const end = Math.max(start, range.endIndex - base)
+    setVisibleRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
+  }, [])
+
+  const scrollToHistoryItem = useCallback(
+    (dataIndex: number, msgId: string) => {
+      unpin()
+      const dist = Math.abs(dataIndex - visibleRange.start)
+      virtuosoRef.current?.scrollToIndex({
+        index: dataIndex,
+        align: 'start',
+        behavior: dist > 18 ? 'auto' : 'smooth'
+      })
+      flashHighlight(msgId)
+    },
+    [unpin, visibleRange.start, flashHighlight]
+  )
+
+  const handleJumpToEntry = useCallback(
+    (entry: UserHistoryEntry) => {
+      if (entry.itemIndex >= 0) {
+        setJumpingToId(null)
+        scrollToHistoryItem(entry.itemIndex, entry.id)
+      } else {
+        setJumpingToId(entry.id)
+      }
+    },
+    [scrollToHistoryItem]
+  )
+
+  // 点击未加载压缩段里的某条用户消息：按需连续往上拉取压缩段，目标进入 items 后立刻跳转并高亮
+  useEffect(() => {
+    if (jumpingToId === null) return
+    const idx = indexOfMessage(items, jumpingToId)
+    if (idx >= 0) {
+      const targetId = jumpingToId
+      setJumpingToId(null)
+      scrollToHistoryItem(idx, targetId)
+      return
+    }
+    if (compacted.canLoad) {
+      compacted.load()
+    } else if (!compacted.loading) {
+      setJumpingToId(null)
+    }
+  }, [jumpingToId, items, compacted, scrollToHistoryItem])
+
+  // 键盘快捷键：⌘/Ctrl+J 打开/关闭目录并聚焦筛选；Alt+↑/↓ 在用户消息间逐条步进
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing) return
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
+        if (userHistoryEntries.length < MINIMAP_MIN_ENTRIES) return
+        e.preventDefault()
+        setMinimapOpen((v) => !v)
+        return
+      }
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+        if (userHistoryEntries.length < 2) return
+        if (isEditingNonEmptyText(document.activeElement)) return
+        e.preventDefault()
+        const delta = e.key === 'ArrowUp' ? -1 : 1
+        let targetIdx: number
+        if (activeHistoryIndex < 0) {
+          targetIdx = delta < 0 ? userHistoryEntries.length - 1 : 0
+        } else {
+          targetIdx = Math.max(
+            0,
+            Math.min(userHistoryEntries.length - 1, activeHistoryIndex + delta)
+          )
+        }
+        const target = userHistoryEntries[targetIdx]
+        if (target) handleJumpToEntry(target)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [userHistoryEntries, activeHistoryIndex, handleJumpToEntry])
+
   // Virtuoso 交给 itemContent 的下标带着 firstItemIndex；外面按当前上下文里的下标认。压缩前的历史只读：
   // 提议卡片没有会话上下文就只读（不能拿一组旧提议去「采纳」）
   const itemContent = useCallback(
     (index: number, item: VisibleItem) => {
       const dataIndex = index - firstItemIndex
+      const highlighted = highlightedMsgId !== null && item.msg.id === highlightedMsgId
       if (dataIndex < prependedCount) {
         return (
           <SuggestionContext.Provider value={null}>
-            {renderItem(-1, item, true)}
+            {renderItem(-1, item, true, highlighted)}
           </SuggestionContext.Provider>
         )
       }
-      return renderItem(dataIndex - prependedCount, item, false)
+      return renderItem(dataIndex - prependedCount, item, false, highlighted)
     },
-    [renderItem, firstItemIndex, prependedCount]
+    [renderItem, firstItemIndex, prependedCount, highlightedMsgId]
   )
 
   const scrollToBottom = useCallback(() => {
@@ -666,9 +807,22 @@ function MessageList({
         atTopThreshold={AT_TOP_THRESHOLD}
         skipAnimationFrameInResizeObserver
         atTopStateChange={setAtTop}
+        rangeChanged={handleRangeChanged}
         totalListHeightChanged={handleTotalHeightChange}
       />
-      {/* 排在输入卡片之前：卡片向上展开的浮层要盖住它（见 ScrollToBottomButton） */}
+      {/* 排在输入卡片之前：卡片向上展开的浮层要盖住它们 */}
+      <ConversationMinimap
+        entries={userHistoryEntries}
+        activeIndex={activeHistoryIndex}
+        wide={wide}
+        open={minimapOpen}
+        onOpenChange={setMinimapOpen}
+        jumpingToId={jumpingToId}
+        canLoadMoreCompacted={compacted.canLoad && compactedUserIndex.length === 0}
+        loadingCompacted={compacted.loading}
+        onLoadMoreCompacted={compacted.load}
+        onJump={handleJumpToEntry}
+      />
       <ScrollToBottomButton
         visible={settled && (activeAsk ? !askCardVisible : !atBottom)}
         running={running}
@@ -817,9 +971,9 @@ export function Conversation({
 
   /** 渲染单条可见消息。接上来的压缩前历史只读：不给回退 / 重新生成 / 分支，也不画「新内容」分隔线 */
   const renderItem = useCallback(
-    (index: number, item: VisibleItem, compactedItem: boolean) => {
+    (index: number, item: VisibleItem, compactedItem: boolean, highlighted: boolean) => {
       const message = compactedItem ? (
-        <MessageRenderer item={item} lastAssistantId={null} />
+        <MessageRenderer item={item} lastAssistantId={null} highlighted={highlighted} />
       ) : (
         <MessageRenderer
           item={item}
@@ -827,6 +981,7 @@ export function Conversation({
           onRollback={onRollback}
           onRegenerate={onRegenerate}
           onFork={onFork}
+          highlighted={highlighted}
         />
       )
       // 接上来的压缩前历史以 index -1 进来：dividerIndex 也是 -1（不画分隔线）时不能把它们当成那一项

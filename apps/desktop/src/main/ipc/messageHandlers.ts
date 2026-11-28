@@ -22,6 +22,15 @@ export function registerMessageHandlers(): void {
       )
   )
 
+  /** 压缩前历史中的全部用户消息轻量索引（沿压缩链向上遍历） */
+  defineHandler(
+    'message:listCompactedUserIndex',
+    (ctx, params: { sessionId: string; compactionId: string }) =>
+      operationContext.run(createClientContext(ctx, params.sessionId), () =>
+        chatGateway.listCompactedUserIndex(params.sessionId, params.compactionId)
+      )
+  )
+
   // 注：message:add 已移除 —— 迁移到 AgentHarness 后消息只能由 harness 产生，
   // 外部前端不再能凭空插入一条消息进会话树。
 

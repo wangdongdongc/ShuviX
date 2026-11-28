@@ -21,7 +21,7 @@ import type {
   RedactionMarkInfo,
   UserSecret
 } from '@shuvix/chat-protocol/utils/redactionPlaceholders'
-import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
+import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import type { SubmitErrorCode } from '@shuvix/agent-runtime'
 import type { InlineToken } from '@shuvix/chat-protocol/types/chatMessage'
 import type { DriveOptions } from '../../services/agentSession'
@@ -182,6 +182,8 @@ export interface ChatGateway {
   listMessages(sessionId: string): Promise<ChatMessage[]>
   /** 压缩前的历史：`compactionId` 那条压缩摘要压缩掉的一段（只读） */
   listCompactedMessages(sessionId: string, compactionId: string): Promise<ChatMessage[]>
+  /** 压缩前历史中的全部用户消息轻量索引（沿压缩链向上遍历） */
+  listCompactedUserIndex(sessionId: string, compactionId: string): Promise<CompactedUserMessage[]>
 
   /** 清空会话所有消息（整棵 entry 树）；先关停运行时再删，故为异步 */
   clearMessages(sessionId: string): Promise<void>

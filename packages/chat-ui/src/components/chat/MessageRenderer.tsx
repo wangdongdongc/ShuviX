@@ -57,6 +57,8 @@ interface MessageRendererProps {
   onRegenerate?: (assistantMsgId: string) => void
   /** 从某张卡分支出新会话（每张定稿的卡都给；不给 = 没有这个按钮） */
   onFork?: (assistantMsgId: string) => void
+  /** 历史定位跳转后的短时脉冲高亮 */
+  highlighted?: boolean
 }
 
 function ErrorEventBlock({ msg }: { msg: ErrorEventMessage }): React.JSX.Element {
@@ -126,10 +128,13 @@ export function MessageRenderer(props: MessageRendererProps): React.JSX.Element 
   }
   return (
     <div
-      className={CONTENT_MAX_W}
+      className={`${CONTENT_MAX_W} rounded-xl transition-[background-color,box-shadow] duration-500 ${
+        props.highlighted ? 'bg-accent/[0.08] ring-1 ring-accent/45' : ''
+      }`}
       data-msg-id={msg.id}
       data-msg-role={msg.role}
       data-msg-type={msg.type}
+      data-jump-highlight={props.highlighted ? '' : undefined}
     >
       <MessageBody {...props} />
     </div>

@@ -47,7 +47,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { CHROME_PANEL_CHANNEL_PATHS } from '@shuvix/chat-protocol/chromeBridge'
-import { API_OVERRIDE_CHANNELS, API_TABLE } from '../apiTable'
+import { API_OVERRIDE_CHANNELS, API_TABLE, DESKTOP_ONLY_CHANNELS } from '../apiTable'
 import {
   CHANNEL_ACCESS,
   CHANNEL_SCOPES,
@@ -711,5 +711,23 @@ describe('压缩前的历史（message:listCompacted，2026-11-23）', () => {
       channel: 'message:listCompacted',
       args: 1
     })
+  })
+
+  it('UHI-CA-01 message:listCompactedUserIndex 是 1 参 invoke、read，scope 与 message:list / listCompacted 一致且不在 DESKTOP_ONLY_CHANNELS 中', () => {
+    expect(API_TABLE.message.listCompactedUserIndex).toEqual({
+      kind: 'invoke',
+      channel: 'message:listCompactedUserIndex',
+      args: 1
+    })
+    expect(REQUEST_CHANNELS.has('message:listCompactedUserIndex')).toBe(true)
+    expect(CHANNEL_ACCESS['message:listCompactedUserIndex']).toBe('read')
+    expect(channelAccessOf('message:listCompactedUserIndex')).toBe('read')
+    expect(channelScopeOf('message:listCompactedUserIndex')).toBe(channelScopeOf('message:list'))
+    expect(channelScopeOf('message:listCompactedUserIndex')).toBe(
+      channelScopeOf('message:listCompacted')
+    )
+    expect(channelGroupOf('message:listCompactedUserIndex')).toBe('message')
+    expect(Object.hasOwn(CHANNEL_SCOPE_OVERRIDES, 'message:listCompactedUserIndex')).toBe(false)
+    expect(Object.hasOwn(DESKTOP_ONLY_CHANNELS, 'message:listCompactedUserIndex')).toBe(false)
   })
 })

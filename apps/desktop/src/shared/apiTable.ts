@@ -174,6 +174,7 @@ export const API_TABLE = {
   message: {
     list: invoke('message:list', 1),
     listCompacted: invoke('message:listCompacted', 1),
+    listCompactedUserIndex: invoke('message:listCompactedUserIndex', 1),
     clear: invoke('message:clear', 1),
     rollback: invoke('message:rollback', 1)
   },

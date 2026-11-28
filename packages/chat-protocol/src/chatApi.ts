@@ -16,7 +16,7 @@ import type { AppEvent } from './appEvents'
 import type { ShuvixMdValidation } from './shuvixMdContract'
 import type { MdMetaNoteView, MdMetaWriteResult } from './mdMeta'
 import type { FileOpenResult, FileReadResult } from './types/filePreview'
-import type { ChatMessage } from './types/chatMessage'
+import type { ChatMessage, CompactedUserMessage } from './types/chatMessage'
 import type { BgTaskLogChunk } from './types/bgTask'
 import type { TaskInfo } from './types/task'
 import type {
@@ -1120,6 +1120,14 @@ export interface HostApi {
      * 宿主面：Chrome 侧边栏没有它，那里压缩之前的历史照旧看不到
      */
     listCompacted: (params: { sessionId: string; compactionId: string }) => Promise<ChatMessage[]>
+    /**
+     * 压缩前历史中的全部用户消息轻量索引（沿压缩链向上遍历所有段，最旧在前）。
+     * 供对话历史定位器在不加载完整历史正文的前提下展示与搜索全部历史提问；旧格式 / 认不出 → `[]`。
+     */
+    listCompactedUserIndex: (params: {
+      sessionId: string
+      compactionId: string
+    }) => Promise<CompactedUserMessage[]>
     clear: (sessionId: string) => Promise<{ success: boolean }>
     rollback: (params: { sessionId: string; messageId: string }) => Promise<{ success: boolean }>
   }

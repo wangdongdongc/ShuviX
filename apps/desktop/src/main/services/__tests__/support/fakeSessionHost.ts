@@ -160,6 +160,11 @@ export class FakeDurableSession implements DurableSession {
   view: SessionView | undefined
   /** `compactedMessages(id)` 交的消息（按压缩摘要 id；缺省 `[]`） */
   readonly compacted = new Map<string, ChatMessage[]>()
+  /** `compactedUserMessages(id)` 交的索引（按压缩摘要 id；缺省 `[]`） */
+  readonly compactedUserIndex = new Map<
+    string,
+    import('@shuvix/chat-protocol/types/chatMessage').CompactedUserMessage[]
+  >()
 
   constructor(sessionId: string) {
     this.sessionId = sessionId
@@ -561,6 +566,14 @@ export class FakeDurableSession implements DurableSession {
     this.calls.push(['compactedMessages', compactionId])
     if (this.closed) throw new Error(`Session ${this.sessionId} is closed`)
     return this.compacted.get(compactionId) ?? []
+  }
+
+  async compactedUserMessages(
+    compactionId: string
+  ): Promise<import('@shuvix/chat-protocol/types/chatMessage').CompactedUserMessage[]> {
+    this.calls.push(['compactedUserMessages', compactionId])
+    if (this.closed) throw new Error(`Session ${this.sessionId} is closed`)
+    return this.compactedUserIndex.get(compactionId) ?? []
   }
 
   onRunStateChange(): () => void {

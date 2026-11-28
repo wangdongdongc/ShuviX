@@ -16,9 +16,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ChatApi } from '@shuvix/chat-protocol/chatApi'
-import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
+import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import { setChatApi } from '../../api/chatApi'
-import { useCompactedHistory, type CompactedHistory } from '../useCompactedHistory'
+import {
+  useCompactedHistory,
+  useCompactedUserIndex,
+  type CompactedHistory
+} from '../useCompactedHistory'
 import { assistant, text, user } from '../../__tests__/support/views'
 
 declare global {
@@ -223,5 +227,126 @@ describe('useCompactedHistory', () => {
     expect(hook.segments).toEqual([])
     load()
     expect(calls[1]!.params).toEqual({ sessionId: 's2', compactionId: '10' })
+  })
+})
+
+describe('useCompactedUserIndex', () => {
+  interface IndexCall {
+    params: { sessionId: string; compactionId: string }
+    resolve: (entries: CompactedUserMessage[]) => void
+    reject: (error: unknown) => void
+  }
+
+  let indexCalls: IndexCall[]
+  let listCompactedUserIndex: ReturnType<typeof vi.fn>
+  let indexResult: readonly CompactedUserMessage[]
+
+  const entry = (id: string, text: string, compactionId = '10'): CompactedUserMessage => ({
+    id,
+    compactionId,
+    text,
+    imageCount: 0,
+    createdAt: 100
+  })
+
+  function IndexProbe({
+    sessionId,
+    messages
+  }: {
+    sessionId: string
+    messages: ChatMessage[]
+  }): null {
+    const value = useCompactedUserIndex(sessionId, messages)
+    useEffect(() => {
+      indexResult = value
+    })
+    return null
+  }
+
+  function renderIndex(messages: ChatMessage[], sessionId = 's1'): void {
+    act(() => root.render(createElement(IndexProbe, { sessionId, messages })))
+  }
+
+  async function settleIndex(
+    call: IndexCall,
+    result: CompactedUserMessage[] | Error
+  ): Promise<void> {
+    await act(async () => {
+      if (result instanceof Error) call.reject(result)
+      else call.resolve(result)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+
+  beforeEach(() => {
+    indexCalls = []
+    listCompactedUserIndex = vi.fn(
+      (params: IndexCall['params']) =>
+        new Promise<CompactedUserMessage[]>((resolve, reject) =>
+          indexCalls.push({ params, resolve, reject })
+        )
+    )
+    setChatApi({ message: { listCompacted, listCompactedUserIndex } } as unknown as ChatApi)
+  })
+
+  it('UHI-HK-01 no anchor or host without listCompactedUserIndex does not request and returns []', () => {
+    renderIndex([user('1', 'u1'), assistant('2', [text('a1')])])
+    expect(indexResult).toEqual([])
+    expect(listCompactedUserIndex).not.toHaveBeenCalled()
+
+    setChatApi({ message: { listCompacted } } as unknown as ChatApi)
+    renderIndex(current())
+    expect(indexResult).toEqual([])
+    expect(listCompactedUserIndex).not.toHaveBeenCalled()
+
+    setChatApi(null as unknown as ChatApi)
+    renderIndex(current())
+    expect(indexResult).toEqual([])
+  })
+
+  it('UHI-HK-02 same sessionId + anchorId requests only once; reject degrades safely to []', async () => {
+    renderIndex(current())
+    expect(listCompactedUserIndex).toHaveBeenCalledTimes(1)
+    expect(indexCalls[0]!.params).toEqual({ sessionId: 's1', compactionId: '10' })
+
+    // 同 sessionId + 同 anchorId 再次渲染（如新消息到达）不重复请求
+    renderIndex([...current(), user('13', 'u4')])
+    expect(listCompactedUserIndex).toHaveBeenCalledTimes(1)
+
+    const fetched = [entry('1', 'u1'), entry('3', 'u2')]
+    await settleIndex(indexCalls[0]!, fetched)
+    expect(indexResult).toStrictEqual(fetched)
+
+    // reject 安全降级为 []
+    renderIndex([summary('20'), user('21', 'u5')], 's1')
+    expect(listCompactedUserIndex).toHaveBeenCalledTimes(2)
+    await settleIndex(indexCalls[1]!, new Error('network error'))
+    expect(indexResult).toEqual([])
+  })
+
+  it('UHI-HK-03 switching sessionId or anchorId immediately returns [] and discards late resolve of old request', async () => {
+    renderIndex(current(), 's1')
+    expect(indexCalls).toHaveLength(1)
+    await settleIndex(indexCalls[0]!, [entry('1', 'u1')])
+    expect(indexResult.map((e) => e.id)).toEqual(['1'])
+
+    // 切换 anchorId：立即返回 [] 并发起新请求
+    renderIndex([summary('20'), user('21', 'u4')], 's1')
+    expect(indexResult).toEqual([])
+    expect(indexCalls).toHaveLength(2)
+    expect(indexCalls[1]!.params).toEqual({ sessionId: 's1', compactionId: '20' })
+
+    // 在新请求尚未返回前切换 sessionId：立即返回 []，旧请求的延迟 resolve 被丢弃
+    renderIndex(current(), 's2')
+    expect(indexResult).toEqual([])
+    expect(indexCalls).toHaveLength(3)
+    expect(indexCalls[2]!.params).toEqual({ sessionId: 's2', compactionId: '10' })
+
+    await settleIndex(indexCalls[1]!, [entry('9', 'stale-from-s1', '20')])
+    expect(indexResult).toEqual([])
+
+    await settleIndex(indexCalls[2]!, [entry('5', 'from-s2', '10')])
+    expect(indexResult.map((e) => e.id)).toEqual(['5'])
   })
 })
