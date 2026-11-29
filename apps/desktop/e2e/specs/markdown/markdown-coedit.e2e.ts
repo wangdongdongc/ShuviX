@@ -795,6 +795,11 @@ describe('生成期间的虚影', () => {
     await w.client.eval(`window.api.agent.abort(${JSON.stringify(w.sid)})`)
     await poll(async () => (await w.pane.ghosts()).length === 0, 'ghost gone after abort')
     await w.ev.waitFor((e) => e.type === 'agent_end' || e.type === 'error', 'run ended by abort')
+    // 追平 SyncProbe 缓冲里积压的 MC12 流式帧与 abort 清空帧，免得下一用例首次读 view() 看到残留的 mc12_edit
+    await poll(async () => {
+      const v = await w.ev.view()
+      return v !== undefined && v.run.state !== 'busy' && v.live === null
+    }, 'probe view settled after abort')
     expect(await w.pane.targetText()).toBe('')
     expect(await w.pane.docText()).toBe(before)
     await expectFileUnchanged(w.path, before, 700)
