@@ -128,13 +128,10 @@ export function MessageRenderer(props: MessageRendererProps): React.JSX.Element 
   }
   return (
     <div
-      className={`${CONTENT_MAX_W} rounded-xl transition-[background-color,box-shadow] duration-500 ${
-        props.highlighted ? 'bg-accent/[0.08] ring-1 ring-accent/45' : ''
-      }`}
+      className={CONTENT_MAX_W}
       data-msg-id={msg.id}
       data-msg-role={msg.role}
       data-msg-type={msg.type}
-      data-jump-highlight={props.highlighted ? '' : undefined}
     >
       <MessageBody {...props} />
     </div>
@@ -146,7 +143,8 @@ function MessageBody({
   lastAssistantId,
   onRollback,
   onRegenerate,
-  onFork
+  onFork,
+  highlighted
 }: MessageRendererProps): React.JSX.Element | null {
   const { msg } = item
 
@@ -173,8 +171,15 @@ function MessageBody({
       return <BackgroundNoticeRow msg={msg} />
     }
     // 乐观占位（还没落库）：按用户气泡画但压淡，不给回退 —— 树上还没有它
-    if (msg.id === PENDING_PROMPT_ID) return <UserBubble msg={msg} pending />
-    return <UserBubble msg={msg} onRollback={onRollback ? () => onRollback(msg.id) : undefined} />
+    if (msg.id === PENDING_PROMPT_ID)
+      return <UserBubble msg={msg} pending highlighted={highlighted} />
+    return (
+      <UserBubble
+        msg={msg}
+        highlighted={highlighted}
+        onRollback={onRollback ? () => onRollback(msg.id) : undefined}
+      />
+    )
   }
 
   if (msg.role !== 'assistant' || !item.msgs) return null

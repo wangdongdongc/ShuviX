@@ -24,6 +24,8 @@ interface UserBubbleProps {
   actionSlot?: React.ReactNode
   /** 没有文字时气泡里显示的占位（排队气泡：只有图片的那条） */
   emptyText?: string
+  /** 历史定位跳转落定后的短时高亮（仅高亮气泡本身，不波及行外空白） */
+  highlighted?: boolean
 }
 
 /** 超过任一阈值即默认折叠（行数 / 字符数，字符兜底捕捉无换行长段落） */
@@ -47,7 +49,8 @@ export const UserBubble = memo(function UserBubble({
   pending = false,
   metaSlot,
   actionSlot,
-  emptyText
+  emptyText,
+  highlighted = false
 }: UserBubbleProps): React.JSX.Element {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
@@ -132,7 +135,9 @@ export const UserBubble = memo(function UserBubble({
               <img
                 src={imageSrc(img)}
                 alt={t('message.attachment', { index: idx + 1 })}
-                className="max-w-[240px] max-h-[180px] rounded-lg border border-border-primary object-contain"
+                className={`max-w-[240px] max-h-[180px] rounded-lg border border-border-primary object-contain transition-shadow duration-500 ${
+                  highlighted && !msg.content && !emptyText ? 'ring-2 ring-accent/70' : ''
+                }`}
               />
             </button>
           ))}
@@ -143,8 +148,11 @@ export const UserBubble = memo(function UserBubble({
       <div className="flex w-full justify-end">
         <div
           data-user-bubble=""
+          data-jump-highlight={highlighted ? '' : undefined}
           onClick={touch ? () => setShowActions((v) => !v) : undefined}
-          className={`max-w-[85%] rounded-lg text-text-primary px-3 py-1.5 ${tone ? '' : 'bg-accent/10'}`}
+          className={`max-w-[85%] rounded-lg text-text-primary px-3 py-1.5 transition-[box-shadow,background-color] duration-500 ${
+            tone ? '' : highlighted ? 'bg-accent/20' : 'bg-accent/10'
+          } ${highlighted ? 'ring-2 ring-accent/70 shadow-sm' : ''}`}
           style={tone ? { backgroundColor: tone.tint } : undefined}
           data-origin-tone={origin && tone ? origin.kind : undefined}
         >
