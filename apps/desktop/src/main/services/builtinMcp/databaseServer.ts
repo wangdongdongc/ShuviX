@@ -49,7 +49,7 @@ const LIST_CONNECTIONS_TOOL = {
   description:
     "List the database connections the user has saved in ShuviX: each one's name, engine, whether it is read-only, and whether this session is already connected to it. Pass a name from this list as `connection` to query. Hosts, users and passwords are never shown and cannot be supplied here — connections are added by the user in settings.",
   // 无参工具的规范写法：显式只接受空对象
-  inputSchema: { type: 'object' as const, additionalProperties: false },
+  inputSchema: { type: 'object' as const, properties: {}, additionalProperties: false },
   outputSchema: {
     type: 'object' as const,
     properties: {

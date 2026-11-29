@@ -429,7 +429,11 @@ describe('database 内置服务器的工具声明', () => {
     expect(qs.additionalProperties).toBe(false)
     expect(Object.keys(qs.properties as object)).toEqual(['connection', 'sql', 'description'])
 
-    expect(list.inputSchema).toEqual({ type: 'object', additionalProperties: false })
+    expect(list.inputSchema).toEqual({
+      type: 'object',
+      properties: {},
+      additionalProperties: false
+    })
     const out = list.outputSchema as unknown as {
       required: string[]
       properties: { connections: { items: { required: string[] } } }

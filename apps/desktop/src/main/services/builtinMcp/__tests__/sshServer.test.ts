@@ -603,8 +603,11 @@ describe('ssh 内置服务器的工具声明', () => {
     const { client } = await open()
     const [tool] = (await client.listTools()).tools
 
-    expect(tool.inputSchema).toEqual({ type: 'object', additionalProperties: false })
-    expect(tool.inputSchema.properties).toBeUndefined()
+    expect(tool.inputSchema).toEqual({
+      type: 'object',
+      properties: {},
+      additionalProperties: false
+    })
   })
 
   it('SSHS-U-87: annotations 如实声明「只读、不破坏、幂等、封闭世界」', async () => {

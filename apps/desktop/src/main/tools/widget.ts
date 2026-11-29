@@ -20,7 +20,7 @@
 import { readFileSync } from 'fs'
 import { isAbsolute, resolve } from 'path'
 import { StringEnum } from '@earendil-works/pi-ai'
-import { arr, bool, obj, opt, str, unknown } from '@earendil-works/pi-schema'
+import { arr, bool, map, obj, opt, str, unknown } from '@earendil-works/pi-schema'
 import type { ToolCallScope, ToolResult } from '@shuvix/agent-runtime'
 import { BaseTool, callOwnerOf } from '@shuvix/agent-runtime'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
@@ -80,7 +80,7 @@ export const WidgetParamsSchema = obj({
   widget: opt(str({ description: 'The widget id (every action but "list").' })),
   op: opt(str({ description: 'For "test": the operation name.' })),
   args: opt(
-    unknown({
+    map(unknown(), {
       description: `For "test": the operation's input, as its input schema says (default {}).`
     })
   ),

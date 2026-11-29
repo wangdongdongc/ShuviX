@@ -419,6 +419,7 @@ describe('T7 入参 schema', () => {
     })
     expect(props('cdp').params).toEqual({
       type: 'object',
+      properties: {},
       additionalProperties: true,
       description: expect.any(String)
     })

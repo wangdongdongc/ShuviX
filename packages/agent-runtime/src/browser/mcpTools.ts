@@ -405,6 +405,7 @@ const TOOLS: readonly BrowserToolSpec[] = [
       params: {
         schema: {
           type: 'object',
+          properties: {},
           additionalProperties: true,
           description: 'Method parameters (may use the uid macros).'
         }

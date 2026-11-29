@@ -209,7 +209,7 @@ const LIST_HOSTS_TOOL = {
   description:
     "List the host aliases defined in the user's ~/.ssh/config. These aliases are the only way to address a machine with this server — there is no way to pass a raw hostname, user or credential, because connection details and authentication are resolved by ssh itself from the user's own config. If the list is empty the user has not configured any SSH hosts yet; tell them to add one to ~/.ssh/config.",
   // 无参工具的规范写法：显式只接受空对象
-  inputSchema: { type: 'object' as const, additionalProperties: false },
+  inputSchema: { type: 'object' as const, properties: {}, additionalProperties: false },
   outputSchema: {
     type: 'object' as const,
     properties: {
