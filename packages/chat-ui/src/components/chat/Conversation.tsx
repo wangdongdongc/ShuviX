@@ -168,6 +168,34 @@ function isEditingNonEmptyText(target: EventTarget | null): boolean {
   return target.isContentEditable && (target.textContent?.length ?? 0) > 0
 }
 
+/**
+ * 量真实落进滚动视口的首末项（0-based `data-index`），排除 Virtuoso `increaseViewportBy` 预渲染缓冲区
+ * （top: 200px）导致 `rangeChanged.startIndex` 往前多算 1~2 项、使右侧刻度轨偏上一条的问题。
+ * 无真实几何布局（如 jsdom）时返回 null，调用方回退到 `rangeChanged`。
+ */
+function measureVisibleRange(
+  scroller: HTMLElement | null
+): { start: number; end: number; atEnd: boolean } | null {
+  if (!scroller) return null
+  const view = scroller.getBoundingClientRect()
+  if (view.height <= 0) return null
+  const nodes = scroller.querySelectorAll<HTMLElement>('[data-index]')
+  let start = -1
+  let end = -1
+  for (const node of nodes) {
+    const rect = node.getBoundingClientRect()
+    if (rect.bottom <= view.top + 8) continue
+    if (rect.top >= view.bottom) break
+    const idx = Number(node.dataset.index)
+    if (!Number.isFinite(idx)) continue
+    if (start < 0) start = idx
+    end = idx
+  }
+  if (start < 0) return null
+  const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24
+  return { start, end, atEnd }
+}
+
 // 折叠规则本体搬去了 `conversationItems.ts`（纯逻辑，不牵扯渲染树）；按同名再导出，
 // ThreadDrawer 等既有 import 路径不动
 export { buildVisibleItems } from './conversationItems'
@@ -283,14 +311,23 @@ function MessageList({
     () => buildUserHistoryEntries(items, prependedCount, compactedUserIndex),
     [items, prependedCount, compactedUserIndex]
   )
-  const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
+  const [visibleRange, setVisibleRange] = useState<{
+    start: number
+    end: number
+    atEnd: boolean
+  }>({
     start: 0,
-    end: 0
+    end: 0,
+    atEnd: false
   })
-  const activeHistoryIndex = useMemo(
-    () => activeUserHistoryIndex(userHistoryEntries, visibleRange.start, visibleRange.end),
-    [userHistoryEntries, visibleRange.start, visibleRange.end]
-  )
+  const activeHistoryIndex = useMemo(() => {
+    if (visibleRange.atEnd) {
+      for (let i = userHistoryEntries.length - 1; i >= 0; i--) {
+        if (userHistoryEntries[i]!.itemIndex >= 0) return i
+      }
+    }
+    return activeUserHistoryIndex(userHistoryEntries, visibleRange.start, visibleRange.end)
+  }, [userHistoryEntries, visibleRange.start, visibleRange.end, visibleRange.atEnd])
   const [wide, setWide] = useState(false)
   const [minimapOpen, setMinimapOpen] = useState(false)
   const [jumpingToId, setJumpingToId] = useState<string | null>(null)
@@ -520,24 +557,54 @@ function MessageList({
   )
   useEffect(() => () => reportScrollbarWidth(0), [reportScrollbarWidth])
 
+  const rangeFrameRef = useRef(0)
+  const syncVisibleRange = useCallback(() => {
+    if (rangeFrameRef.current) return
+    rangeFrameRef.current = requestAnimationFrame(() => {
+      rangeFrameRef.current = 0
+      const measured = measureVisibleRange(scrollerRef.current)
+      if (!measured) return
+      setVisibleRange((prev) =>
+        prev.start === measured.start && prev.end === measured.end && prev.atEnd === measured.atEnd
+          ? prev
+          : measured
+      )
+    })
+  }, [])
+  useEffect(() => () => cancelAnimationFrame(rangeFrameRef.current), [])
+
+  // 滚动时按真实视口几何同步当前轮次，消除 increaseViewportBy 预渲染缓冲区偏移
+  const rangeScrollRef = useRef<AbortController | null>(null)
+  useEffect(() => () => rangeScrollRef.current?.abort(), [])
+
   const handleScrollerRef = useCallback(
     (el: HTMLElement | Window | null) => {
       scrollerRef.current = el instanceof HTMLElement ? el : null
       listenersRef.current?.abort()
       listenersRef.current = null
+      rangeScrollRef.current?.abort()
+      rangeScrollRef.current = null
       resizeRef.current?.disconnect()
       resizeRef.current = null
       const scroller = scrollerRef.current
       if (!scroller) return
+      const rangeScroll = new AbortController()
+      scroller.addEventListener('scroll', syncVisibleRange, {
+        passive: true,
+        signal: rangeScroll.signal
+      })
+      rangeScrollRef.current = rangeScroll
       const measureScrollbar = (): void => {
         reportScrollbarWidth(scroller.offsetWidth - scroller.clientWidth)
         setWide(scroller.clientWidth >= MINIMAP_RAIL_MIN_WIDTH)
       }
       measureScrollbar()
+      syncVisibleRange()
       if (typeof ResizeObserver !== 'undefined') {
         let prevHeight = scroller.clientHeight
         const observer = new ResizeObserver(() => {
           measureScrollbar()
+          syncVisibleRange()
           const height = scroller.clientHeight
           const wasAtEnd = scroller.scrollHeight - scroller.scrollTop - prevHeight <= 2
           if (pinnedRef.current || (height < prevHeight && wasAtEnd)) stickToBottom()
@@ -565,7 +632,7 @@ function MessageList({
       )
       listenersRef.current = listeners
     },
-    [unpin, stickToBottom, reportScrollbarWidth, checkLanded]
+    [unpin, stickToBottom, reportScrollbarWidth, checkLanded, syncVisibleRange]
   )
   // 翻到顶：初始定位落了地才算，接上一段之后还在顶部就接着取，直到上面没有可取的。只看 settled 不够：Virtuoso 挂上的
   // 那一刻条目还没画出来，滚动区就一屏高、scrollTop 0，它同时报「在顶部」与「在底部」（settled 随之成立），跳到底之后的
@@ -677,10 +744,21 @@ function MessageList({
   }, [firstItemIndex])
 
   const handleRangeChanged = useCallback((range: ListRange) => {
+    const measured = measureVisibleRange(scrollerRef.current)
+    if (measured) {
+      setVisibleRange((prev) =>
+        prev.start === measured.start && prev.end === measured.end && prev.atEnd === measured.atEnd
+          ? prev
+          : measured
+      )
+      return
+    }
     const base = firstItemIndexRef.current
     const start = Math.max(0, range.startIndex - base)
     const end = Math.max(start, range.endIndex - base)
-    setVisibleRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
+    setVisibleRange((prev) =>
+      prev.start === start && prev.end === end && !prev.atEnd ? prev : { start, end, atEnd: false }
+    )
   }, [])
 
   const scrollToHistoryItem = useCallback(

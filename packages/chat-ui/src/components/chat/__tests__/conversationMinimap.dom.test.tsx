@@ -120,12 +120,11 @@ describe('ConversationMinimap', () => {
     expect(container.querySelector('[data-user-history-rail]')).not.toBeNull()
   })
 
-  it('UHI-DOM-02 宽屏刻度轨：data-history-dash-active 标出当前轮次，宽度区分当前/压缩/常规，并渲染压缩分隔线', () => {
+  it('UHI-DOM-02 宽屏刻度轨：data-history-dash-active 标出当前轮次，宽度区分当前/压缩/常规', () => {
     renderMinimap({ entries: threeEntries(), activeIndex: 1, wide: true })
     const rail = container.querySelector('[data-user-history-rail]')!
     const dashes = [...rail.querySelectorAll<HTMLSpanElement>('[data-history-dash]')]
     expect(dashes).toHaveLength(3)
-    expect(rail.querySelector('[data-history-rail-compaction-divider]')).not.toBeNull()
 
     // #1 压缩态（非当前）：7px
     expect(dashes[0]!.hasAttribute('data-history-dash-active')).toBe(false)

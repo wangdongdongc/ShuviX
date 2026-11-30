@@ -310,27 +310,19 @@ export function ConversationMinimap({
           {entries.map((entry, i) => {
             const isCurrent = i === activeIndex
             return (
-              <div key={entry.id} className="flex flex-col items-end">
-                <span
-                  data-history-dash=""
-                  data-history-dash-active={isCurrent ? '' : undefined}
-                  style={{ width: isCurrent ? 16 : entry.compacted ? 7 : 10 }}
-                  className={`block h-[2px] shrink-0 rounded-full transition-[width,background-color] duration-150 ${
-                    isCurrent
-                      ? 'bg-text-primary'
-                      : entry.compacted
-                        ? 'bg-text-tertiary/30'
-                        : 'bg-text-tertiary/55'
-                  }`}
-                />
-                {i === lastCompactedIdx && (
-                  <span
-                    data-history-rail-compaction-divider=""
-                    aria-hidden
-                    className="mt-[7px] block h-[2px] w-[16px] shrink-0 rounded-full bg-accent/70"
-                  />
-                )}
-              </div>
+              <span
+                key={entry.id}
+                data-history-dash=""
+                data-history-dash-active={isCurrent ? '' : undefined}
+                style={{ width: isCurrent ? 16 : entry.compacted ? 7 : 10 }}
+                className={`block h-[2px] shrink-0 rounded-full transition-[width,background-color] duration-150 ${
+                  isCurrent
+                    ? 'bg-text-primary'
+                    : entry.compacted
+                      ? 'bg-text-tertiary/30'
+                      : 'bg-text-tertiary/55'
+                }`}
+              />
             )
           })}
         </nav>
