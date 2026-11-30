@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Image as ImageIcon, ListTree, Loader2 } from 'lucide-react'
+import { Archive, Image as ImageIcon, ListTree, Loader2 } from 'lucide-react'
 import { useChatDensity } from '../../host/chatHostContext'
 import { useClickOutside } from '../../hooks/useClickOutside'
 import { TouchSheet } from '../common/TouchSheet'
@@ -169,6 +169,15 @@ export function ConversationMinimap({
 
   if (entries.length < MINIMAP_MIN_ENTRIES) return null
 
+  // 最后一条压缩前历史消息的下标：在其下方画一条与正文一致的压缩边界分隔线
+  let lastCompactedIdx = -1
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]!.compacted) {
+      lastCompactedIdx = i
+      break
+    }
+  }
+
   const renderPanelContent = (isTouchSheet: boolean): React.JSX.Element => (
     <div
       ref={listRef}
@@ -199,38 +208,54 @@ export function ConversationMinimap({
             ? t('chat.userHistoryImages', { count: entry.imageCount })
             : t('chat.userHistoryImage'))
         return (
-          <button
-            key={entry.id}
-            type="button"
-            data-history-entry-id={entry.id}
-            data-history-compacted={entry.compacted ? '' : undefined}
-            aria-current={isCurrent ? 'location' : undefined}
-            title={preview}
-            onClick={(e) => {
-              if (e.detail > 0) e.currentTarget.blur()
-              selectEntry(entry)
-            }}
-            onMouseEnter={() => setCursor(idx)}
-            className={`flex w-full items-center gap-1.5 rounded-md text-left transition-colors ${
-              isTouchSheet
-                ? 'px-3 py-2 text-[13px] leading-[1.35]'
-                : 'px-2 py-1 text-[12px] leading-[1.4]'
-            } ${isFocused ? 'bg-bg-hover' : isCurrent ? 'bg-bg-hover/60' : 'hover:bg-bg-hover'} ${
-              isCurrent
-                ? 'font-medium text-text-primary'
-                : entry.compacted
-                  ? 'text-text-tertiary hover:text-text-secondary'
-                  : 'text-text-secondary hover:text-text-primary'
-            }`}
-          >
-            <span className="min-w-0 flex-1 truncate">{preview}</span>
-            {entry.imageCount > 0 && entry.text && (
-              <ImageIcon size={11} className="shrink-0 text-text-tertiary/80" aria-hidden />
+          <div key={entry.id}>
+            <button
+              type="button"
+              data-history-entry-id={entry.id}
+              data-history-compacted={entry.compacted ? '' : undefined}
+              aria-current={isCurrent ? 'location' : undefined}
+              title={preview}
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur()
+                selectEntry(entry)
+              }}
+              onMouseEnter={() => setCursor(idx)}
+              className={`flex w-full items-center gap-1.5 rounded-md text-left transition-colors ${
+                isTouchSheet
+                  ? 'px-3 py-2 text-[13px] leading-[1.35]'
+                  : 'px-2 py-1 text-[12px] leading-[1.4]'
+              } ${isFocused ? 'bg-bg-hover' : isCurrent ? 'bg-bg-hover/60' : 'hover:bg-bg-hover'} ${
+                isCurrent
+                  ? entry.compacted
+                    ? 'font-medium italic text-text-secondary'
+                    : 'font-medium text-text-primary'
+                  : entry.compacted
+                    ? 'italic text-text-tertiary/85 hover:text-text-secondary'
+                    : 'text-text-secondary hover:text-text-primary'
+              }`}
+            >
+              <span className="min-w-0 flex-1 truncate">{preview}</span>
+              {entry.imageCount > 0 && entry.text && (
+                <ImageIcon size={11} className="shrink-0 text-text-tertiary/80" aria-hidden />
+              )}
+              {isJumping && (
+                <Loader2 size={11} className="shrink-0 animate-spin text-accent" aria-hidden />
+              )}
+            </button>
+            {idx === lastCompactedIdx && (
+              <div
+                data-history-compaction-divider=""
+                className="my-1.5 flex select-none items-center gap-1.5 px-2 text-[10px] text-text-tertiary/80"
+              >
+                <Archive size={10} className="shrink-0 text-accent/65" aria-hidden />
+                <span className="shrink-0">{t('compact.dividerLabel')}</span>
+                <span
+                  aria-hidden
+                  className="h-px flex-1 border-t border-dashed border-border-secondary/80"
+                />
+              </div>
             )}
-            {isJumping && (
-              <Loader2 size={11} className="shrink-0 animate-spin text-accent" aria-hidden />
-            )}
-          </button>
+          </div>
         )
       })}
     </div>
@@ -290,18 +315,27 @@ export function ConversationMinimap({
           {entries.map((entry, i) => {
             const isCurrent = i === activeIndex
             return (
-              <span
-                key={entry.id}
-                data-history-dash-active={isCurrent ? '' : undefined}
-                style={{ width: isCurrent ? 16 : entry.compacted ? 7 : 10 }}
-                className={`block h-[2px] shrink-0 rounded-full transition-[width,background-color] duration-150 ${
-                  isCurrent
-                    ? 'bg-text-primary'
-                    : entry.compacted
-                      ? 'bg-text-tertiary/30'
-                      : 'bg-text-tertiary/55'
-                }`}
-              />
+              <div key={entry.id} className="flex flex-col items-end">
+                <span
+                  data-history-dash=""
+                  data-history-dash-active={isCurrent ? '' : undefined}
+                  style={{ width: isCurrent ? 16 : entry.compacted ? 7 : 10 }}
+                  className={`block h-[2px] shrink-0 rounded-full transition-[width,background-color] duration-150 ${
+                    isCurrent
+                      ? 'bg-text-primary'
+                      : entry.compacted
+                        ? 'bg-text-tertiary/30'
+                        : 'bg-text-tertiary/55'
+                  }`}
+                />
+                {i === lastCompactedIdx && (
+                  <span
+                    data-history-rail-compaction-divider=""
+                    aria-hidden
+                    className="mt-[7px] block h-[2px] w-[16px] shrink-0 rounded-full bg-accent/70"
+                  />
+                )}
+              </div>
             )
           })}
         </nav>

@@ -120,11 +120,12 @@ describe('ConversationMinimap', () => {
     expect(container.querySelector('[data-user-history-rail]')).not.toBeNull()
   })
 
-  it('UHI-DOM-02 宽屏刻度轨：data-history-dash-active 标出当前轮次，宽度区分当前/压缩/常规', () => {
+  it('UHI-DOM-02 宽屏刻度轨：data-history-dash-active 标出当前轮次，宽度区分当前/压缩/常规，并渲染压缩分隔线', () => {
     renderMinimap({ entries: threeEntries(), activeIndex: 1, wide: true })
     const rail = container.querySelector('[data-user-history-rail]')!
-    const dashes = [...rail.querySelectorAll<HTMLSpanElement>('span')]
+    const dashes = [...rail.querySelectorAll<HTMLSpanElement>('[data-history-dash]')]
     expect(dashes).toHaveLength(3)
+    expect(rail.querySelector('[data-history-rail-compaction-divider]')).not.toBeNull()
 
     // #1 压缩态（非当前）：7px
     expect(dashes[0]!.hasAttribute('data-history-dash-active')).toBe(false)
@@ -150,6 +151,10 @@ describe('ConversationMinimap', () => {
     expect(panel).not.toBeNull()
     expect(panel.querySelector('[data-user-history-search]')).toBeNull()
     expect(panel.textContent).not.toContain('#1')
+    // 压缩前历史下方显示与正文一致的压缩边界分隔线
+    const divider = panel.querySelector('[data-history-compaction-divider]')
+    expect(divider).not.toBeNull()
+    expect(divider!.textContent).toContain(zh.compact.dividerLabel)
 
     // 移出鼠标：100ms 时仍打开，120ms 后关闭
     act(() => {
