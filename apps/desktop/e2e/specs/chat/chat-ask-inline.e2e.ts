@@ -590,15 +590,26 @@ describe('询问卡片在对话流里（桌面）', () => {
     await chat.waitIdle()
     await ask.scrollToEnd()
 
-    // 这一轮：两组各两个 read，中间那个人答过的不在组里
-    await until(async () => (await ask.records()).some((r) => r.selections[0] === 'Both'), 'ask')
-    const groups = await chat.stepGroupShots()
-    expect(groups.filter((g) => g.size === 2).length).toBeGreaterThanOrEqual(2)
+    // 这一轮：左侧两个普通 read 合并为 size=2，中间人审批过的 six.log 独立不在组里，
+    // 右侧两个普通 read 与已完成的 ask 合并为 size=3（0d690ad7 起已落定 ask 随相邻步骤折叠）
+    await until(async () => {
+      const gs = await chat.stepGroupShots()
+      return gs.some((g) => g.size === 2) && gs.some((g) => g.size === 3)
+    }, 'step groups (2 and 3)')
     const rows = await chat.toolRowShots()
     const answered = rows.find((r) => r.detail.includes('six.log'))!
     expect(answered.inGroup).toBe(false)
-    const askRow = rows.filter((r) => r.name === 'ask').at(-1)!
-    expect(askRow.inGroup).toBe(false)
+
+    // 展开右侧含 ask 的步骤组，确认 Both 记录在组内完整可见，随后收起
+    const groupsBefore = await chat.stepGroupShots()
+    const askGroupIdx = groupsBefore.findLastIndex((g) => g.size === 3)
+    expect(askGroupIdx).toBeGreaterThanOrEqual(0)
+    await chat.toggleStepGroup(askGroupIdx)
+    await until(async () => (await ask.records()).some((r) => r.selections[0] === 'Both'), 'ask')
+    const expandedRows = await chat.toolRowShots()
+    const askRow = expandedRows.filter((r) => r.name === 'ask').at(-1)!
+    expect(askRow.inGroup).toBe(true)
+    await chat.toggleStepGroup(askGroupIdx)
   })
 
   it('E-13 模型隔离：所有请求里都没有记录的内容；反馈只在工具结果里', async () => {
@@ -630,7 +641,8 @@ describe('询问卡片在对话流里（桌面）', () => {
     expect(liveAnswers.map((a) => a.outcome)).toEqual(
       expect.arrayContaining(['allowed', 'feedback', 'denied', 'remembered'])
     )
-    expect(liveRecords).toHaveLength(2)
+    // E-12 的 ask 折在步骤组内，顶层直接可见的是前序独立成行的那 1 条 ask 记录
+    expect(liveRecords).toHaveLength(1)
 
     await app.main.eval('location.reload()')
     await sleep(1000)
@@ -644,10 +656,15 @@ describe('询问卡片在对话流里（桌面）', () => {
     expect(reloaded).toEqual(liveRecords)
 
     await ask.scrollToEnd()
+    const reloadedGroups = await chat.stepGroupShots()
+    const askGroupIdx = reloadedGroups.findLastIndex((g) => g.size === 3)
+    expect(askGroupIdx).toBeGreaterThanOrEqual(0)
+    await chat.toggleStepGroup(askGroupIdx)
     await until(async () => (await ask.records()).length > 0, 'a record in the DOM')
     await ask.toggleRecord(0)
     expect((await ask.records())[0]!.options).toHaveLength(3)
     await ask.toggleRecord(0)
+    await chat.toggleStepGroup(askGroupIdx)
   })
 
   it('E-15 从记录所在的回复分支：记录一样；分支的下一次请求同样不带记录', async () => {

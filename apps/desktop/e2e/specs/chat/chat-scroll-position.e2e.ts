@@ -92,6 +92,8 @@ async function seedTurns(sid: string, tag: string, turns: number): Promise<void>
     async () => (await listIds(sid)).length === before + turns * 2,
     `${tag}: ${turns} turns persisted`
   )
+  // 后台播种产生的未读标记会触发底部「新内容 ↑」跳转按钮，清掉以免干扰本套滚动位置测试
+  await app.main.eval('window.api.session.markAllRead()')
 }
 
 /** 发一轮挂住的回复（不 await：它要等 release 才落定），等提供商真的挂上 */

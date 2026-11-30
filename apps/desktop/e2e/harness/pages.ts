@@ -373,6 +373,8 @@ export interface ChatPane {
   toolRowShots(): Promise<ChatToolRowShot[]>
   /** 步骤合并行的完整快照（DOM 序） */
   stepGroupShots(): Promise<ChatStepGroupShot[]>
+  /** 点击第 index 个步骤合并行（展开/收起） */
+  toggleStepGroup(index: number): Promise<boolean>
   /** 输入卡片顶上的询问卡片；没有挂着的询问时为 null */
   pendingAskShot(): Promise<PendingAskShot | null>
   /**
@@ -906,6 +908,15 @@ export function chatPane(main: CdpClient): ChatPane {
               count: Number((btn?.querySelector('[data-group-count]')?.textContent ?? '').trim() || 0)
             }
           })
+        })()`
+      ),
+    toggleStepGroup: (index) =>
+      main.eval<boolean>(
+        `(() => {
+          const btn = ${GROUPS}[${index}]?.querySelector(':scope > button')
+          if (!btn) return false
+          btn.click()
+          return true
         })()`
       ),
     // 询问卡片 = 待处理面板（`[data-pending-inputs]`，普通会话在对话流末尾，笔记本在输入卡片顶格）里的 AskForm（`[data-ask-card]`）：
