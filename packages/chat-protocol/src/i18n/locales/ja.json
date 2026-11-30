@@ -255,8 +255,6 @@
     "historyLoadFailed": "この会話の履歴を読み込めませんでした",
     "scrollToBottom": "一番下へ",
     "userHistoryOutline": "送信履歴の目次",
-    "userHistorySearchPlaceholder": "送信したメッセージを検索…",
-    "userHistoryNoMatch": "一致するメッセージがありません",
     "userHistoryLoadOlder": "以前の履歴を読み込む…",
     "userHistoryImage": "[画像]",
     "userHistoryImages": "[画像 ×{{count}}]",

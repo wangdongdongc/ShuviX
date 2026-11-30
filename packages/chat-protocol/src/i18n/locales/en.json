@@ -255,8 +255,6 @@
     "historyLoadFailed": "Couldn't load this conversation's history",
     "scrollToBottom": "Scroll to bottom",
     "userHistoryOutline": "Your message history",
-    "userHistorySearchPlaceholder": "Search your messages…",
-    "userHistoryNoMatch": "No matching messages",
     "userHistoryLoadOlder": "Load older history…",
     "userHistoryImage": "[Image]",
     "userHistoryImages": "[{{count}} images]",

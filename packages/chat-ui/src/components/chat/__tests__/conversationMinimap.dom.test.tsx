@@ -109,14 +109,6 @@ function renderMinimap(
   return props
 }
 
-function setInputValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-  act(() => {
-    setter.call(input, value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-}
-
 describe('ConversationMinimap', () => {
   it('UHI-DOM-01 0/1/2 条不渲染，>= 3 条渲染', () => {
     for (const count of [0, 1, 2]) {
@@ -145,7 +137,7 @@ describe('ConversationMinimap', () => {
     expect(dashes[2]!.style.width).toBe('10px')
   })
 
-  it('UHI-DOM-03 悬停展开与 120ms 延迟关闭；输入搜索词后 mouseLeave 不关闭；点击外部可关闭（缺陷 1）', () => {
+  it('UHI-DOM-03 悬停展开与 120ms 延迟关闭；点击外部可关闭；精简卡片无搜索框与序号列', () => {
     vi.useFakeTimers()
     renderMinimap({ wide: true, open: false })
     const wrapper = container.firstElementChild as HTMLElement
@@ -154,7 +146,10 @@ describe('ConversationMinimap', () => {
     act(() => {
       wrapper.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
     })
-    expect(container.querySelector('[data-user-history-panel]')).not.toBeNull()
+    const panel = container.querySelector('[data-user-history-panel]')!
+    expect(panel).not.toBeNull()
+    expect(panel.querySelector('[data-user-history-search]')).toBeNull()
+    expect(panel.textContent).not.toContain('#1')
 
     // 移出鼠标：100ms 时仍打开，120ms 后关闭
     act(() => {
@@ -171,21 +166,11 @@ describe('ConversationMinimap', () => {
     })
     expect(container.querySelector('[data-user-history-panel]')).toBeNull()
 
-    // 重新悬停展开并输入搜索词：mouseLeave 不关闭
+    // 重新悬停展开后，点击面板外部（document.body mousedown）应立即关闭面板
     act(() => {
       wrapper.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
     })
-    const input = container.querySelector<HTMLInputElement>('[data-user-history-search]')!
-    setInputValue(input, 'auth')
-    act(() => {
-      wrapper.dispatchEvent(
-        new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })
-      )
-      vi.advanceTimersByTime(500)
-    })
     expect(container.querySelector('[data-user-history-panel]')).not.toBeNull()
-
-    // 点击面板外部（document.body mousedown）应关闭面板
     act(() => {
       document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     })
@@ -251,64 +236,29 @@ describe('ConversationMinimap', () => {
     expect(document.body.querySelector('[data-touch-sheet="user-history"]')).toBeNull()
   })
 
-  it('UHI-DOM-06 筛选、计数（filtered/total）、无匹配文案、清空并重聚焦搜索框', () => {
-    renderMinimap({ open: true })
-    const panel = container.querySelector('[data-user-history-panel]')!
-    const input = panel.querySelector<HTMLInputElement>('[data-user-history-search]')!
-
-    // 初始计数为 3
-    expect(panel.textContent).toContain('3')
-    expect(panel.querySelectorAll('[data-history-entry-id]')).toHaveLength(3)
-
-    // 输入筛选词
-    setInputValue(input, 'database')
-    expect(panel.querySelectorAll('[data-history-entry-id]')).toHaveLength(1)
-    expect(panel.textContent).toContain('1/3')
-
-    // 无匹配
-    setInputValue(input, 'no-such-keyword')
-    expect(panel.querySelectorAll('[data-history-entry-id]')).toHaveLength(0)
-    expect(panel.textContent).toContain('0/3')
-    expect(panel.textContent).toContain(zh.chat.userHistoryNoMatch)
-
-    // 点击清空按钮：恢复全部条目并重新聚焦搜索框
-    const clearBtn = panel.querySelector<HTMLButtonElement>(
-      `button[aria-label="${zh.common.clear}"]`
-    )!
-    expect(clearBtn).not.toBeNull()
-    clearBtn.focus()
-    act(() => {
-      clearBtn.click()
-    })
-    expect(input.value).toBe('')
-    expect(panel.querySelectorAll('[data-history-entry-id]')).toHaveLength(3)
-    expect(document.activeElement).toBe(input)
-  })
-
-  it('UHI-DOM-07 键盘 ↓/↑/Enter 跳转并关闭、任意焦点按 Esc 关闭（缺陷 2）、点选跳转与 jumpingToId 加载态', () => {
+  it('UHI-DOM-07 键盘 ↓/↑/Enter 跳转并关闭、任意焦点按 Esc 关闭、点选跳转与 jumpingToId 加载态', () => {
     const onJump = vi.fn()
     const onOpenChange = vi.fn()
     renderMinimap({ open: true, onJump, onOpenChange })
 
-    const input = container.querySelector<HTMLInputElement>('[data-user-history-search]')!
     // ↓ 选中索引 0 -> 再 ↓ 选中索引 1 -> ↑ 回到索引 0 -> Enter 跳转 u1 并关闭
     act(() => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     })
     act(() => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     })
     act(() => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
     })
     act(() => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
     expect(onJump).toHaveBeenCalledTimes(1)
     expect(onJump.mock.calls[0]![0].id).toBe('u1')
     expect(onOpenChange).toHaveBeenCalledWith(false)
 
-    // 任意焦点（悬停打开、焦点不在搜索框而在列表项上）按 Esc 关闭
+    // 任意焦点（悬停打开、焦点在列表项上）按 Esc 关闭
     onOpenChange.mockClear()
     renderMinimap({ open: false, onJump, onOpenChange })
     const wrapper = container.firstElementChild as HTMLElement
@@ -364,7 +314,7 @@ describe('ConversationMinimap', () => {
     expect(b3.querySelector('svg')).not.toBeNull()
   })
 
-  it('UHI-DOM-09 canLoadMoreCompacted 兜底按钮：点击回调、loadingCompacted 禁用、搜索时隐藏', () => {
+  it('UHI-DOM-09 canLoadMoreCompacted 兜底按钮：点击回调、loadingCompacted 禁用', () => {
     const onLoadMoreCompacted = vi.fn()
     renderMinimap({
       open: true,
@@ -396,10 +346,5 @@ describe('ConversationMinimap', () => {
     const loadingBtn = findLoadBtn()!
     expect(loadingBtn.disabled).toBe(true)
     expect(loadingBtn.querySelector('svg.animate-spin')).not.toBeNull()
-
-    // 输入搜索词后隐藏兜底按钮
-    const input = container.querySelector<HTMLInputElement>('[data-user-history-search]')!
-    setInputValue(input, 'auth')
-    expect(findLoadBtn()).toBeUndefined()
   })
 })

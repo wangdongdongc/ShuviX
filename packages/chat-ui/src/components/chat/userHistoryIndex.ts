@@ -104,25 +104,3 @@ export function activeUserHistoryIndex(
   }
   return active >= 0 ? active : firstInView
 }
-
-/**
- * 过滤目录项：空白查询原样返回；支持多词（空格分隔，全部命中，忽略大小写）与 `#序号` 快捷匹配。
- */
-export function filterUserHistoryEntries(
-  entries: readonly UserHistoryEntry[],
-  query: string
-): readonly UserHistoryEntry[] {
-  const trimmed = query.trim().toLowerCase()
-  if (!trimmed) return entries
-  const terms = trimmed.split(/\s+/)
-  return entries.filter((entry) => {
-    const lowerText = entry.text.toLowerCase()
-    const ordinalTag = `#${entry.ordinal}`
-    return terms.every((term) => {
-      if (/^#\d+$/.test(term)) {
-        return ordinalTag === term || ordinalTag.startsWith(term) || lowerText.includes(term)
-      }
-      return lowerText.includes(term)
-    })
-  })
-}

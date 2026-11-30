@@ -6,8 +6,6 @@
  *   UHI-IDX-04 摘要提取（内联 Token displayText、空白折叠）与附图计数
  *   UHI-IDX-05 activeUserHistoryIndex 标准轮次反推
  *   UHI-IDX-06 activeUserHistoryIndex 边界（首屏无用户消息、全未加载、空列表、均在视口外）
- *   UHI-IDX-07 filterUserHistoryEntries 空白原样返回、多词 AND 忽略大小写
- *   UHI-IDX-08 filterUserHistoryEntries #序号前缀匹配、#序号+词组合、非数字 #todo / ## 标题正文匹配
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
@@ -20,7 +18,6 @@ import type { VisibleItem } from '../MessageRenderer'
 import {
   activeUserHistoryIndex,
   buildUserHistoryEntries,
-  filterUserHistoryEntries,
   type UserHistoryEntry
 } from '../userHistoryIndex'
 
@@ -250,57 +247,5 @@ describe('activeUserHistoryIndex', () => {
     expect(activeUserHistoryIndex([entry(1, -1), entry(2, -1)], 0, 10)).toBe(-1)
     // 空列表
     expect(activeUserHistoryIndex([], 0, 10)).toBe(-1)
-  })
-})
-
-describe('filterUserHistoryEntries', () => {
-  const makeEntries = (texts: string[]): UserHistoryEntry[] =>
-    texts.map((text, i) => ({
-      id: `u${i + 1}`,
-      ordinal: i + 1,
-      text,
-      imageCount: 0,
-      createdAt: i * 100,
-      itemIndex: i,
-      compacted: false,
-      compactionId: null
-    }))
-
-  it('UHI-IDX-07 空白查询原样返回同一引用；多词空格分隔 AND 且忽略大小写', () => {
-    const entries = makeEntries([
-      'Fix Auth Token Bug',
-      'Update README docs',
-      'fix login token refresh'
-    ])
-    expect(filterUserHistoryEntries(entries, '')).toBe(entries)
-    expect(filterUserHistoryEntries(entries, '   \t  ')).toBe(entries)
-
-    expect(filterUserHistoryEntries(entries, 'TOKEN fix').map((e) => e.id)).toEqual(['u1', 'u3'])
-    expect(filterUserHistoryEntries(entries, 'token auth').map((e) => e.id)).toEqual(['u1'])
-    expect(filterUserHistoryEntries(entries, 'nonexistent')).toEqual([])
-  })
-
-  it('UHI-IDX-08 #序号前缀匹配、#序号+正文词组合、非数字 #todo / ## 标题正常匹配正文', () => {
-    const entries = makeEntries([
-      'first foo message', // #1
-      'second bar message', // #2
-      'issue #100 discussed', // #3
-      'remember #todo list', // #4
-      '## 标题 说明', // #5
-      'six', // #6
-      'seven', // #7
-      'eight', // #8
-      'nine', // #9
-      'tenth foo item', // #10
-      'eleventh bar item' // #11
-    ])
-
-    // #1 匹配序号前缀 #1 / #10 / #11，同时允许命中正文含 #1（如 #3 的 "issue #100"）
-    expect(filterUserHistoryEntries(entries, '#1').map((e) => e.ordinal)).toEqual([1, 3, 10, 11])
-    // #1 foo 组合查询：同时满足 #1 和 foo
-    expect(filterUserHistoryEntries(entries, '#1 foo').map((e) => e.ordinal)).toEqual([1, 10])
-    // 非数字 # 词走正文子串匹配
-    expect(filterUserHistoryEntries(entries, '#todo').map((e) => e.ordinal)).toEqual([4])
-    expect(filterUserHistoryEntries(entries, '## 标题').map((e) => e.ordinal)).toEqual([5])
   })
 })

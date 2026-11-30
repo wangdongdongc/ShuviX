@@ -255,8 +255,6 @@
     "historyLoadFailed": "无法加载这条会话的记录",
     "scrollToBottom": "回到底部",
     "userHistoryOutline": "历史消息目录",
-    "userHistorySearchPlaceholder": "搜索我的历史消息…",
-    "userHistoryNoMatch": "没有匹配的历史消息",
     "userHistoryLoadOlder": "加载更早的历史…",
     "userHistoryImage": "[图片]",
     "userHistoryImages": "[图片 ×{{count}}]",
