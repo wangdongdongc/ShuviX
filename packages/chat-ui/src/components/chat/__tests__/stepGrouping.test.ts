@@ -406,8 +406,13 @@ describe('groupConsecutiveSteps —— 人答过的调用留在对话里', () =>
       g.kind === 'single' ? 'single' : `group:${g.blocks.length}`
     )
 
-  it('SG-A1 [read, 答完的 ask, read]：三段单行', () => {
-    expect(shape([read('1'), askDone('2'), read('3')])).toEqual(['single', 'single', 'single'])
+  it('SG-A1 [read, 答完的 ask, read]：答完的 ask 可随相邻工具折叠成一组（keepAskSeparate 时仍拆三段）', () => {
+    expect(shape([read('1'), askDone('2'), read('3')])).toEqual(['group:3'])
+    expect(
+      groupConsecutiveSteps([read('1'), askDone('2'), read('3')], { keepAskSeparate: true }).map(
+        (g) => (g.kind === 'single' ? 'single' : `group:${g.blocks.length}`)
+      )
+    ).toEqual(['single', 'single', 'single'])
   })
 
   it('SG-A2 [read, 人批过的 read, read]：三段单行，没有合并行', () => {
@@ -435,19 +440,15 @@ describe('groupConsecutiveSteps —— 人答过的调用留在对话里', () =>
     expect(shape([reviewed, read('2')])).toEqual(['group:2'])
   })
 
-  it('SG-A6 [思考, ask, 思考]：没有哪一组跨过 ask', () => {
-    expect(shape([thinking('a'), askDone('2'), thinking('b')])).toEqual([
-      'single',
-      'single',
-      'single'
-    ])
+  it('SG-A6 [思考, ask, 思考]：答完的 ask 与两侧思考折叠成一组', () => {
+    expect(shape([thinking('a'), askDone('2'), thinking('b')])).toEqual(['group:3'])
   })
 
-  it('SG-A7 ask 没选 / 结果为空串：还是单行', () => {
+  it('SG-A7 ask 没选 / 结果为空串：也视为已完成，可折叠进组', () => {
     const none = askDone('2', { details: { type: 'ask', question: 'q', selections: [] } })
     const emptyResult = askDone('3', { result: '' })
-    expect(shape([read('1'), none, read('4')])).toEqual(['single', 'single', 'single'])
-    expect(shape([read('1'), emptyResult, read('4')])).toEqual(['single', 'single', 'single'])
+    expect(shape([read('1'), none, read('4')])).toEqual(['group:3'])
+    expect(shape([read('1'), emptyResult, read('4')])).toEqual(['group:3'])
   })
 
   it('SG-A8 ask 还在等（result undefined）：单行，与从前一样', () => {

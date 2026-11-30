@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Archive, Image as ImageIcon, ListTree, Loader2 } from 'lucide-react'
+import { Image as ImageIcon, ListTree, Loader2 } from 'lucide-react'
 import { useChatDensity } from '../../host/chatHostContext'
 import { useClickOutside } from '../../hooks/useClickOutside'
 import { TouchSheet } from '../common/TouchSheet'
@@ -245,14 +245,9 @@ export function ConversationMinimap({
             {idx === lastCompactedIdx && (
               <div
                 data-history-compaction-divider=""
-                className="my-1.5 flex select-none items-center gap-1.5 px-2 text-[10px] text-text-tertiary/80"
+                className="my-1 select-none px-2 text-[10px] text-text-tertiary/70"
               >
-                <Archive size={10} className="shrink-0 text-accent/65" aria-hidden />
-                <span className="shrink-0">{t('compact.dividerLabel')}</span>
-                <span
-                  aria-hidden
-                  className="h-px flex-1 border-t border-dashed border-border-secondary/80"
-                />
+                {t('compact.dividerLabel')}
               </div>
             )}
           </div>

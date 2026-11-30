@@ -282,16 +282,16 @@ describe('TB-9 合并行不吞掉这些行', () => {
         : `single:${(group.block as AssistantToolBlock).toolCallId}`
     )
 
-  it('没人答的 ask 夹在两次 read 之间：三段单行，ask 自己一行', () => {
+  it('没人答的 ask 夹在两次 read 之间：与普通已落定工具一样并进同一组', () => {
     const blocks = [
       tool('r1', 'read', { result: 'A' }),
       tool('q', 'ask', { result: UNATTENDED_QUESTION_TEXT, details: ASK_DETAILS([]) }),
       tool('r2', 'read', { result: 'B' })
     ]
-    expect(shape(blocks)).toEqual(['single:r1', 'single:q', 'single:r2'])
+    expect(shape(blocks)).toEqual(['group:3'])
   })
 
-  it('没人答的 ask 夹在两组 read 之间：组、单行、组', () => {
+  it('没人答的 ask 夹在两组 read 之间：整段合并为一组', () => {
     const blocks = [
       tool('r1', 'read', { result: 'A' }),
       tool('r2', 'read', { result: 'B' }),
@@ -299,7 +299,7 @@ describe('TB-9 合并行不吞掉这些行', () => {
       tool('r3', 'read', { result: 'C' }),
       tool('r4', 'read', { result: 'D' })
     ]
-    expect(shape(blocks)).toEqual(['group:2', 'single:q', 'group:2'])
+    expect(shape(blocks)).toEqual(['group:5'])
   })
 
   it('被拒的权限询问是失败的调用：不并进两边的组', () => {

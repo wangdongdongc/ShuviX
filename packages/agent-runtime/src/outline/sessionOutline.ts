@@ -319,7 +319,7 @@ function blockRow(
  * 交回的每一段是「一个块」或「两个以上可折叠的块」。
  */
 function outlineGroups(blocks: readonly AssistantBlock[]): AssistantBlock[][] {
-  return groupConsecutiveSteps(blocks).map((group) =>
+  return groupConsecutiveSteps(blocks, { keepAskSeparate: true }).map((group) =>
     group.kind === 'single' ? [group.block] : group.blocks
   )
 }

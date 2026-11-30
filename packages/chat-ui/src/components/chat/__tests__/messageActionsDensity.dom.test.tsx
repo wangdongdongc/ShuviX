@@ -391,20 +391,19 @@ describe('C-17 压缩摘要行是分隔线', () => {
   )
 
   it.each(DENSITIES)(
-    'C-17 %s：折叠时是「标签 + 细线」，不带摘要预览；点开是摘要全文',
+    'C-17 %s：折叠时是无图标/无分割线的居中胶囊，不带摘要预览；点开是摘要全文',
     (density) => {
       renderItems(density, [{ key: 'c1', msg: SUMMARY }])
       const notice = container.querySelector<HTMLElement>('[data-system-notice="compaction"]')!
       expect(notice.getAttribute('data-notice-state')).toBe('collapsed')
-      expect(notice.textContent).toContain(en.compact.dividerLabel)
-      const line = notice.querySelector<HTMLElement>('[data-compaction-divider]')
-      expect(line).not.toBeNull()
-      expect(line!.getAttribute('aria-hidden')).toBe('true')
-      expect(line!.textContent).toBe('')
+      const pill = notice.querySelector<HTMLButtonElement>('[data-compaction-divider]')
+      expect(pill).not.toBeNull()
+      expect(pill!.textContent).toBe(en.compact.dividerLabel)
+      expect(pill!.querySelector('svg')).toBeNull()
       expect(notice.textContent).not.toContain('Conversation summary')
       expect(notice.textContent).not.toContain('SECRET-FIRST-LINE')
 
-      click(notice.querySelector('button')!)
+      click(pill!)
       expect(notice.getAttribute('data-notice-state')).toBe('expanded')
       expect(notice.textContent).toContain('SECRET-FIRST-LINE body')
       expect(notice.querySelector('.markdown-body h2')?.textContent).toBe('Conversation summary')

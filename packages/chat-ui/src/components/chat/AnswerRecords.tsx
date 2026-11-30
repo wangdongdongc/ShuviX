@@ -6,7 +6,7 @@
  */
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, ChevronRight, MessageCircleQuestion, X } from 'lucide-react'
+import { Check, MessageCircleQuestion, X } from 'lucide-react'
 import type { AskToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import type { ToolAnswerNote } from '@shuvix/chat-protocol/types/toolAnswer'
 import { useChatDensity } from '../../host/chatHostContext'
@@ -173,14 +173,6 @@ export function AskRecord({
             <AnsweredByParentBadge title={answeredBy.title} kind={answeredBy.kind} />
           </span>
         )}
-        <span className="flex-1" />
-        <ChevronRight
-          size={12}
-          aria-hidden="true"
-          className={`flex-shrink-0 transition-transform ${open ? 'rotate-90' : ''} ${
-            touch || open ? '' : 'opacity-0 group-hover:opacity-100'
-          }`}
-        />
       </button>
       {open && (
         <div

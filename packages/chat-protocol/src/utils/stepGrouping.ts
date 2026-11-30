@@ -39,14 +39,20 @@ export const EXPLORATION_TOOL_NAMES = new Set([
  * 「已完成」按契约认 `result !== undefined`（chatMessage.ts：未回填即仍在执行），不按真值：
  * 只交回图片的工具投影出的 result 是空串，按真值判会让它永远是「运行中」。
  */
-function settledStep(block: AssistantBlock): StepBlock | null {
+export interface GroupStepsOptions {
+  /** 是否将已完成的 `ask` 单独拆行而不并入步骤组（子会话大纲用；界面默认折叠进步骤组） */
+  keepAskSeparate?: boolean
+}
+
+function settledStep(block: AssistantBlock, options?: GroupStepsOptions): StepBlock | null {
   if (block.type === 'thinking') return block
   if (block.type !== 'tool') return null
   if (block.result === undefined) return null
   if (!block.toolName) return null
   if (block.isError && !EXPLORATION_TOOL_NAMES.has(block.toolName)) return null
-  // 人答过的调用留在对话里：选择题的问答、审批的决定并进计数徽章就看不见了
-  if (block.toolName === 'ask' || toolAnswersOf(block.details).length > 0) return null
+  // 带审批决定的调用留在对话里；`ask` 默认可随其他工具一起折叠（仅大纲等调用方按需单独保留）
+  if (toolAnswersOf(block.details).length > 0) return null
+  if (options?.keepAskSeparate && block.toolName === 'ask') return null
   // 摆给用户的图不是过程步骤：并进计数徽章就等于没给用户看（和中间文本一样切开一段）
   if (isSettledShowImageBlock(block)) return null
   return block
@@ -58,13 +64,16 @@ function settledStep(block: AssistantBlock): StepBlock | null {
  * 全是同一个工具时行的形态与从前完全一样（图标 + 工具名 + 去重摘要 + 次数）。
  * 顺序保持不变，单个步骤、中间文本与不可合并的工具调用原样透传。
  */
-export function groupConsecutiveSteps(blocks: readonly AssistantBlock[]): BlockGroup[] {
+export function groupConsecutiveSteps(
+  blocks: readonly AssistantBlock[],
+  options?: GroupStepsOptions
+): BlockGroup[] {
   const out: BlockGroup[] = []
   let i = 0
   const keyOf = (block: AssistantBlock, idx: number): string =>
     block.type === 'tool' ? block.toolCallId : `${block.type}-${idx}`
   while (i < blocks.length) {
-    const head = settledStep(blocks[i])
+    const head = settledStep(blocks[i], options)
     if (!head) {
       out.push({ kind: 'single', block: blocks[i], key: keyOf(blocks[i], i) })
       i += 1
@@ -73,7 +82,7 @@ export function groupConsecutiveSteps(blocks: readonly AssistantBlock[]): BlockG
     const run: StepBlock[] = [head]
     let j = i + 1
     while (j < blocks.length) {
-      const next = settledStep(blocks[j])
+      const next = settledStep(blocks[j], options)
       if (!next) break
       run.push(next)
       j += 1
