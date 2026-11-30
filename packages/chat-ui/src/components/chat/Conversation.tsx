@@ -696,14 +696,22 @@ function MessageList({
       if (Math.abs(delta) > 0.5) scroller.scrollTop += delta
       return delta
     }
+    const restoreAnchor = (): number => {
+      const delta = correct()
+      if (Number.isNaN(delta)) {
+        // 锚点和它上方那项都可能被移出虚拟渲染范围；在绘制前就让列表找回它，不等帧后的 settle。
+        virtuosoRef.current?.scrollToIndex({ index, align: 'start', offset: -anchor.offset })
+      }
+      return delta
+    }
     const list = scroller.querySelector<HTMLElement>('[data-testid="virtuoso-item-list"]')
     const observer =
       list && typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
-            correct()
+            restoreAnchor()
             cancelAnimationFrame(followRaf)
             followRaf = requestAnimationFrame(() => {
-              correct()
+              restoreAnchor()
             })
           })
         : null
@@ -720,15 +728,8 @@ function MessageList({
       scroller.addEventListener(type, stop, { passive: true, signal: listeners.signal })
     }
     const settle = (): void => {
-      const delta = correct()
-      if (!Number.isNaN(delta)) {
-        if (Math.abs(delta) > 0.5) still = 0
-        else still++
-      } else {
-        // 被顶出了渲染范围：先让 Virtuoso 把它滚回来，下一帧再量
-        virtuosoRef.current?.scrollToIndex({ index, align: 'start', offset: -anchor.offset })
-        still = 0
-      }
+      const delta = restoreAnchor()
+      still = Number.isFinite(delta) && Math.abs(delta) <= 0.5 ? still + 1 : 0
       frames++
       if (still >= PREPEND_SETTLE_FRAMES || frames >= PREPEND_MAX_FRAMES) {
         stop()
