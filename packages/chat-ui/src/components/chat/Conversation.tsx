@@ -31,7 +31,6 @@ import { forkRefusalKey, selectSessionForkable, useSessionFork } from '../../hoo
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { MessageRenderer, type VisibleItem } from './MessageRenderer'
 import { buildVisibleItems, isAssistantMessage, newContentIndex } from './conversationItems'
-import { NewContentDivider } from './NewContentDivider'
 import { useUnreadStore } from '../../stores/unreadStore'
 import { SuggestionContext } from './SuggestionCards'
 import { suggestionStatesOf } from '@shuvix/chat-protocol/suggestions'
@@ -169,31 +168,34 @@ function isEditingNonEmptyText(target: EventTarget | null): boolean {
 }
 
 /**
- * 量真实落进滚动视口的首末项（0-based `data-index`），排除 Virtuoso `increaseViewportBy` 预渲染缓冲区
- * （top: 200px）导致 `rangeChanged.startIndex` 往前多算 1~2 项、使右侧刻度轨偏上一条的问题。
+ * 量真实落进肉眼可见视口的首末项（0-based `data-index`），扣除底部悬浮输入卡片的高度（`--chat-input-h`），
+ * 排除 Virtuoso `increaseViewportBy` 预渲染缓冲区与被输入框挡住的项。
  * 无真实几何布局（如 jsdom）时返回 null，调用方回退到 `rangeChanged`。
  */
 function measureVisibleRange(
-  scroller: HTMLElement | null
-): { start: number; end: number; atEnd: boolean } | null {
+  scroller: HTMLElement | null,
+  firstItemIndex: number
+): { start: number; end: number } | null {
   if (!scroller) return null
   const view = scroller.getBoundingClientRect()
   if (view.height <= 0) return null
+  const inputH = parseFloat(getComputedStyle(scroller).getPropertyValue('--chat-input-h')) || 0
+  const visibleBottom = Math.max(view.top + 16, view.bottom - inputH)
   const nodes = scroller.querySelectorAll<HTMLElement>('[data-index]')
   let start = -1
   let end = -1
   for (const node of nodes) {
     const rect = node.getBoundingClientRect()
-    if (rect.bottom <= view.top + 8) continue
-    if (rect.top >= view.bottom) break
-    const idx = Number(node.dataset.index)
-    if (!Number.isFinite(idx)) continue
+    if (rect.bottom <= view.top + 4) continue
+    if (rect.top >= visibleBottom - 8) break
+    const raw = Number(node.dataset.index)
+    if (!Number.isFinite(raw)) continue
+    const idx = raw >= firstItemIndex ? raw - firstItemIndex : raw
     if (start < 0) start = idx
     end = idx
   }
   if (start < 0) return null
-  const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24
-  return { start, end, atEnd }
+  return { start, end }
 }
 
 // 折叠规则本体搬去了 `conversationItems.ts`（纯逻辑，不牵扯渲染树）；按同名再导出，
@@ -229,6 +231,8 @@ interface MessageListProps {
   ) => React.ReactNode
   /** 本会话正在运行：按钮平时换成运行指示（见 ScrollToBottomButton） */
   running: boolean
+  /** 本次打开会话时未读新内容的起点在 `items`（当前上下文）中的下标；没有为 -1 */
+  newContentIdx: number
   /** 本会话待办的日历跳转（点进某天 → 滚到当天第一条用户消息）；没有为 null */
   scrollRequest: { messageId: string; nonce: number } | null
   /**
@@ -248,6 +252,7 @@ function MessageList({
   items: currentItems,
   renderItem,
   running,
+  newContentIdx,
   scrollRequest,
   onScrollbarWidthChange,
   onLanded,
@@ -311,23 +316,17 @@ function MessageList({
     () => buildUserHistoryEntries(items, prependedCount, compactedUserIndex),
     [items, prependedCount, compactedUserIndex]
   )
-  const [visibleRange, setVisibleRange] = useState<{
-    start: number
-    end: number
-    atEnd: boolean
-  }>({
+  const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
     start: 0,
-    end: 0,
-    atEnd: false
+    end: 0
   })
-  const activeHistoryIndex = useMemo(() => {
-    if (visibleRange.atEnd) {
-      for (let i = userHistoryEntries.length - 1; i >= 0; i--) {
-        if (userHistoryEntries[i]!.itemIndex >= 0) return i
-      }
-    }
-    return activeUserHistoryIndex(userHistoryEntries, visibleRange.start, visibleRange.end)
-  }, [userHistoryEntries, visibleRange.start, visibleRange.end, visibleRange.atEnd])
+  const [atBottom, setAtBottom] = useState(true)
+  /** 初始定位是否已过：过了才认「不在底部」、才执行后到的日历跳转（见 BOTTOM_STATE_GRACE_MS） */
+  const [settled, setSettled] = useState(false)
+  const activeHistoryIndex = useMemo(
+    () => activeUserHistoryIndex(userHistoryEntries, visibleRange.start, visibleRange.end),
+    [userHistoryEntries, visibleRange.start, visibleRange.end]
+  )
   const [wide, setWide] = useState(false)
   const [minimapOpen, setMinimapOpen] = useState(false)
   const [jumpingToId, setJumpingToId] = useState<string | null>(null)
@@ -358,10 +357,6 @@ function MessageList({
       ? { location: { index, align: 'start' }, request: scrollRequest }
       : { location: LIST_BOTTOM, request: null }
   })
-  const [atBottom, setAtBottom] = useState(true)
-  /** 初始定位是否已过：过了才认「不在底部」、才执行后到的日历跳转（见 BOTTOM_STATE_GRACE_MS） */
-  const [settled, setSettled] = useState(false)
-
   // 落地后的短暂跟随（见 PIN_TO_BOTTOM_MS）。listeners 是挂在滚动容器上、用来察觉用户动作的那几个监听
   const pinnedRef = useRef(initial.location === LIST_BOTTOM)
   /** 已经落到过底部：在那之前 Virtuoso 自己的初始定位也会上下修正，不能当成用户往上滚 */
@@ -557,21 +552,28 @@ function MessageList({
   )
   useEffect(() => () => reportScrollbarWidth(0), [reportScrollbarWidth])
 
+  const firstItemIndex = FIRST_ITEM_BASE - prependedCount
+  const firstItemIndexRef = useRef(firstItemIndex)
+  useLayoutEffect(() => {
+    firstItemIndexRef.current = firstItemIndex
+  }, [firstItemIndex])
+
   const rangeFrameRef = useRef(0)
   const syncVisibleRange = useCallback(() => {
     if (rangeFrameRef.current) return
     rangeFrameRef.current = requestAnimationFrame(() => {
       rangeFrameRef.current = 0
-      const measured = measureVisibleRange(scrollerRef.current)
+      const measured = measureVisibleRange(scrollerRef.current, firstItemIndexRef.current)
       if (!measured) return
       setVisibleRange((prev) =>
-        prev.start === measured.start && prev.end === measured.end && prev.atEnd === measured.atEnd
-          ? prev
-          : measured
+        prev.start === measured.start && prev.end === measured.end ? prev : measured
       )
     })
   }, [])
   useEffect(() => () => cancelAnimationFrame(rangeFrameRef.current), [])
+  useEffect(() => {
+    syncVisibleRange()
+  }, [items, atBottom, syncVisibleRange])
 
   // 滚动时按真实视口几何同步当前轮次，消除 increaseViewportBy 预渲染缓冲区偏移
   const rangeScrollRef = useRef<AbortController | null>(null)
@@ -737,28 +739,18 @@ function MessageList({
     next()
     return stop
   }, [prependedCount])
-  const firstItemIndex = FIRST_ITEM_BASE - prependedCount
-  const firstItemIndexRef = useRef(firstItemIndex)
-  useLayoutEffect(() => {
-    firstItemIndexRef.current = firstItemIndex
-  }, [firstItemIndex])
-
   const handleRangeChanged = useCallback((range: ListRange) => {
-    const measured = measureVisibleRange(scrollerRef.current)
+    const measured = measureVisibleRange(scrollerRef.current, firstItemIndexRef.current)
     if (measured) {
       setVisibleRange((prev) =>
-        prev.start === measured.start && prev.end === measured.end && prev.atEnd === measured.atEnd
-          ? prev
-          : measured
+        prev.start === measured.start && prev.end === measured.end ? prev : measured
       )
       return
     }
     const base = firstItemIndexRef.current
     const start = Math.max(0, range.startIndex - base)
     const end = Math.max(start, range.endIndex - base)
-    setVisibleRange((prev) =>
-      prev.start === start && prev.end === end && !prev.atEnd ? prev : { start, end, atEnd: false }
-    )
+    setVisibleRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
   }, [])
 
   const scrollToHistoryItem = useCallback(
@@ -855,6 +847,18 @@ function MessageList({
     [renderItem, firstItemIndex, prependedCount, highlightedMsgId]
   )
 
+  // 新内容定位提示：本次打开会话时有未读新内容且起点不在当前视口内时，借「回到底部」按钮位显示；点一下直达后收起
+  const [newContentDismissed, setNewContentDismissed] = useState(false)
+  const newContentItemIndex = newContentIdx >= 0 ? prependedCount + newContentIdx : -1
+  const newContentDirection: 'up' | 'down' | null =
+    !settled || newContentDismissed || newContentItemIndex < 0
+      ? null
+      : newContentItemIndex < visibleRange.start
+        ? 'up'
+        : newContentItemIndex > visibleRange.end
+          ? 'down'
+          : null
+
   const scrollToBottom = useCallback(() => {
     const el = scrollerRef.current
     const far =
@@ -862,6 +866,25 @@ function MessageList({
       el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * SMOOTH_SCROLL_MAX_SCREENS
     virtuosoRef.current?.scrollToIndex({ ...LIST_BOTTOM, behavior: far ? 'auto' : 'smooth' })
   }, [])
+
+  const handleScrollButtonClick = useCallback(() => {
+    if (!activeAsk && newContentDirection !== null && newContentItemIndex >= 0) {
+      setNewContentDismissed(true)
+      const target = items[newContentItemIndex]
+      if (target) {
+        scrollToHistoryItem(newContentItemIndex, target.msg.id)
+      }
+      return
+    }
+    scrollToBottom()
+  }, [
+    activeAsk,
+    newContentDirection,
+    newContentItemIndex,
+    items,
+    scrollToHistoryItem,
+    scrollToBottom
+  ])
 
   return (
     <>
@@ -902,10 +925,13 @@ function MessageList({
         onJump={handleJumpToEntry}
       />
       <ScrollToBottomButton
-        visible={settled && (activeAsk ? !askCardVisible : !atBottom)}
+        visible={
+          settled && (activeAsk ? !askCardVisible : newContentDirection !== null || !atBottom)
+        }
         running={running}
         waiting={activeAsk?.kind ?? null}
-        onClick={scrollToBottom}
+        newContent={activeAsk ? null : newContentDirection}
+        onClick={handleScrollButtonClick}
       />
     </>
   )
@@ -1047,10 +1073,10 @@ export function Conversation({
     s.scrollToMessageRequest?.sessionId === sessionId ? s.scrollToMessageRequest : null
   )
 
-  /** 渲染单条可见消息。接上来的压缩前历史只读：不给回退 / 重新生成 / 分支，也不画「新内容」分隔线 */
+  /** 渲染单条可见消息。接上来的压缩前历史只读：不给回退 / 重新生成 / 分支 */
   const renderItem = useCallback(
-    (index: number, item: VisibleItem, compactedItem: boolean, highlighted: boolean) => {
-      const message = compactedItem ? (
+    (_index: number, item: VisibleItem, compactedItem: boolean, highlighted: boolean) => {
+      return compactedItem ? (
         <MessageRenderer item={item} lastAssistantId={null} highlighted={highlighted} />
       ) : (
         <MessageRenderer
@@ -1062,16 +1088,8 @@ export function Conversation({
           highlighted={highlighted}
         />
       )
-      // 接上来的压缩前历史以 index -1 进来：dividerIndex 也是 -1（不画分隔线）时不能把它们当成那一项
-      if (compactedItem || index !== dividerIndex || newContentAt === null) return message
-      return (
-        <>
-          <NewContentDivider at={newContentAt} />
-          {message}
-        </>
-      )
     },
-    [lastAssistantId, onRollback, onRegenerate, onFork, dividerIndex, newContentAt]
+    [lastAssistantId, onRollback, onRegenerate, onFork]
   )
 
   return (
@@ -1115,6 +1133,7 @@ export function Conversation({
                   items={visibleItems}
                   renderItem={renderItem}
                   running={isStreaming}
+                  newContentIdx={dividerIndex}
                   scrollRequest={scrollRequest}
                   onScrollbarWidthChange={handleScrollbarWidthChange}
                   onLanded={onPainted}

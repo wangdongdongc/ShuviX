@@ -77,30 +77,22 @@ export function buildUserHistoryEntries(
 }
 
 /**
- * 按 Virtuoso 当前可见区间 `[startIndex, endIndex]` 反推用户正在浏览哪一轮（在 `entries` 中的下标）。
+ * 按当前视口可见区间 `[startIndex, endIndex]` 反推用户正在浏览哪一轮（在 `entries` 中的下标）。
  *
- * 规则：
- * 1. 优先取最后一个 `itemIndex <= startIndex` 的已加载用户消息（即当前视口顶部所处的那一轮）；
- * 2. 若视口顶部在第一条用户消息之前（如开头是日期/压缩分隔线），则取落在可见区间内（`<= endIndex`）
- *    的第一条已加载用户消息；
- * 3. 都找不到时返回 -1。
+ * 规则：直接定位到当前窗口中显示的最下面那一项（`endIndex`）所属的用户消息——即最后一个
+ * `itemIndex <= endIndex` 的已加载用户消息；找不到时返回 -1。
  */
 export function activeUserHistoryIndex(
   entries: readonly UserHistoryEntry[],
-  startIndex: number,
+  _startIndex: number,
   endIndex: number
 ): number {
   let active = -1
-  let firstInView = -1
   for (let i = 0; i < entries.length; i++) {
     const idx = entries[i]!.itemIndex
     if (idx < 0) continue
-    if (idx <= startIndex) {
-      active = i
-    } else {
-      if (firstInView < 0 && idx <= endIndex) firstInView = i
-      break
-    }
+    if (idx <= endIndex) active = i
+    else break
   }
-  return active >= 0 ? active : firstInView
+  return active
 }

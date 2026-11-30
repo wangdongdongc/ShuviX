@@ -229,17 +229,18 @@ describe('activeUserHistoryIndex', () => {
     compactionId: itemIndex < 0 ? 'c1' : null
   })
 
-  it('UHI-IDX-05 标准轮次反推：取最后一个 itemIndex <= startIndex 的已加载项', () => {
+  it('UHI-IDX-05 标准轮次反推：取最后一个 itemIndex <= endIndex 的已加载项（窗口最下面消息所属轮次）', () => {
     const entries = [entry(1, -1), entry(2, 1), entry(3, 4), entry(4, 7)]
+    expect(activeUserHistoryIndex(entries, 0, 1)).toBe(1)
     expect(activeUserHistoryIndex(entries, 1, 3)).toBe(1)
-    expect(activeUserHistoryIndex(entries, 3, 5)).toBe(1)
+    expect(activeUserHistoryIndex(entries, 1, 4)).toBe(2)
     expect(activeUserHistoryIndex(entries, 4, 6)).toBe(2)
-    expect(activeUserHistoryIndex(entries, 9, 10)).toBe(3)
+    expect(activeUserHistoryIndex(entries, 5, 10)).toBe(3)
   })
 
-  it('UHI-IDX-06 边界：首屏顶部在第一条用户消息之前回退到视口内第一条；全未加载/空列表/视口外返回 -1', () => {
+  it('UHI-IDX-06 边界：视口内全在第一条用户消息之前、全未加载、或空列表返回 -1', () => {
     const entries = [entry(1, -1), entry(2, 2), entry(3, 5)]
-    // 顶部在下标 0（分隔线），视口内 [0, 3] 包含 entry(2, itemIndex=2)
+    // 视口 [0, 3] 最下面覆盖到 itemIndex=2
     expect(activeUserHistoryIndex(entries, 0, 3)).toBe(1)
     // 视口 [0, 1] 内还没有任何已加载用户消息
     expect(activeUserHistoryIndex(entries, 0, 1)).toBe(-1)

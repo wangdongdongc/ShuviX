@@ -1,4 +1,4 @@
-import { ArrowDown } from 'lucide-react'
+import { ArrowDown, ArrowUp } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { InputRequestKind } from '@shuvix/chat-protocol/types/inputRequest'
 
@@ -23,6 +23,7 @@ export function ScrollToBottomButton({
   visible,
   running,
   waiting = null,
+  newContent = null,
   onClick
 }: {
   visible: boolean
@@ -30,6 +31,8 @@ export function ScrollToBottomButton({
   running: boolean
   /** 有询问在等人回答：ask = 审批，choice = 选择题，form = 表单；null = 没有 */
   waiting?: InputRequestKind | null
+  /** 有未读新内容且起点不在当前视口内：'up' 在上方 / 'down' 在下方；优先级低于 waiting */
+  newContent?: 'up' | 'down' | null
   onClick: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
@@ -54,6 +57,28 @@ export function ScrollToBottomButton({
       >
         {label}
         <ArrowDown size={13} />
+      </button>
+    )
+  }
+  if (newContent) {
+    return (
+      <button
+        type="button"
+        data-scroll-to-bottom=""
+        data-new-content-jump={newContent}
+        aria-hidden={!visible}
+        tabIndex={visible ? 0 : -1}
+        onClick={onClick}
+        style={{
+          bottom: 'calc(var(--chat-input-h, 0px) + 4px)',
+          left: 'calc((100% - var(--chat-scrollbar-w, 0px)) / 2)'
+        }}
+        className={`absolute -translate-x-1/2 flex items-center gap-1.5 h-7 px-3 rounded-full border border-accent/45 bg-bg-primary/90 backdrop-blur-md shadow-md text-xs font-medium text-accent whitespace-nowrap hover:bg-bg-hover transition-[opacity,translate] duration-150 ${
+          visible ? 'opacity-100' : 'opacity-0 translate-y-1 pointer-events-none'
+        }`}
+      >
+        {t('chat.newContent')}
+        {newContent === 'up' ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
       </button>
     )
   }

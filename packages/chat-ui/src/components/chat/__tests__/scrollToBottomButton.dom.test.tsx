@@ -58,4 +58,54 @@ describe('ScrollToBottomButton', () => {
     act(() => btn!.click())
     expect(onClick).toHaveBeenCalledTimes(1)
   })
+
+  it('newContent="up" / "down" 时渲染 [data-new-content-jump] 及新内容文案并响应点击', () => {
+    const onClick = vi.fn()
+    act(() => {
+      root.render(
+        createElement(ScrollToBottomButton, {
+          visible: true,
+          running: false,
+          newContent: 'up',
+          onClick
+        })
+      )
+    })
+    const upBtn = container.querySelector<HTMLButtonElement>('[data-new-content-jump="up"]')
+    expect(upBtn).not.toBeNull()
+    expect(upBtn!.textContent).toContain(en.chat.newContent)
+    expect(upBtn!.querySelector('svg.lucide-arrow-up')).not.toBeNull()
+    act(() => upBtn!.click())
+    expect(onClick).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.render(
+        createElement(ScrollToBottomButton, {
+          visible: true,
+          running: false,
+          newContent: 'down',
+          onClick
+        })
+      )
+    })
+    const downBtn = container.querySelector<HTMLButtonElement>('[data-new-content-jump="down"]')
+    expect(downBtn).not.toBeNull()
+    expect(downBtn!.querySelector('svg.lucide-arrow-down')).not.toBeNull()
+  })
+
+  it('waiting 优先级高于 newContent', () => {
+    act(() => {
+      root.render(
+        createElement(ScrollToBottomButton, {
+          visible: true,
+          running: true,
+          waiting: 'ask',
+          newContent: 'up',
+          onClick: vi.fn()
+        })
+      )
+    })
+    expect(container.querySelector('[data-pending-jump="ask"]')).not.toBeNull()
+    expect(container.querySelector('[data-new-content-jump]')).toBeNull()
+  })
 })
