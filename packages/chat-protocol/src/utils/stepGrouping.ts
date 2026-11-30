@@ -16,18 +16,35 @@ export type BlockGroup =
   | { kind: 'stepGroup'; key: string; blocks: StepBlock[] }
 
 /**
- * 已落定的步骤 —— 只有这类会被合并：思考块，以及已成功完成的工具调用。
+ * 只读探索类工具：偶发失败（如 read 猜错路径 File not found、grep 未命中）属于探索期自愈噪音，
+ * 不应把连续的折叠步骤组劈碎成满屏红叉；并入组后由折叠行尾的轻量错误角标提示，展开后仍标红可见。
+ * 有副作用或执行类工具（bash / write / edit / delete / move / git / session 等）出错仍独立外露。
+ */
+export const EXPLORATION_TOOL_NAMES = new Set([
+  'read',
+  'ls',
+  'grep',
+  'glob',
+  'doc_read',
+  'knowledge',
+  'web_search',
+  'tool_search'
+])
+
+/**
+ * 已落定的步骤 —— 只有这类会被合并：思考块、已成功完成的工具调用，以及已落定的只读探索类失败调用。
  *
- * 运行中 / 出错的调用保持独立行并把一段切开：它们的状态需要被看到，合并进计数徽章就藏
- * 起来了。中间文本也切开一段 —— 它是模型对用户说的话，不是过程步骤，文本前后的步骤各自成组。
+ * 运行中的调用与非探索类工具的出错调用保持独立行并把一段切开：它们的状态需要立刻被看到。
+ * 中间文本也切开一段 —— 它是模型对用户说的话，不是过程步骤，文本前后的步骤各自成组。
  * 「已完成」按契约认 `result !== undefined`（chatMessage.ts：未回填即仍在执行），不按真值：
  * 只交回图片的工具投影出的 result 是空串，按真值判会让它永远是「运行中」。
  */
 function settledStep(block: AssistantBlock): StepBlock | null {
   if (block.type === 'thinking') return block
   if (block.type !== 'tool') return null
-  if (block.result === undefined || block.isError) return null
+  if (block.result === undefined) return null
   if (!block.toolName) return null
+  if (block.isError && !EXPLORATION_TOOL_NAMES.has(block.toolName)) return null
   // 人答过的调用留在对话里：选择题的问答、审批的决定并进计数徽章就看不见了
   if (block.toolName === 'ask' || toolAnswersOf(block.details).length > 0) return null
   // 摆给用户的图不是过程步骤：并进计数徽章就等于没给用户看（和中间文本一样切开一段）

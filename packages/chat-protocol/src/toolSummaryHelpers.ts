@@ -17,14 +17,22 @@ export const field =
   (args) =>
     asStr(args[name])
 
-/** 文件路径摘要：绝对路径只取末段文件名（相对路径原样保留，更短且含上下文） */
+/** 文件路径摘要：绝对路径取末段文件名；深层相对路径（>2 段）压缩为 `…/父目录/文件名`，短相对路径原样保留 */
 export const fileNameOf = (v: unknown): string | undefined => {
-  const p = asStr(v)
+  const p = asStr(v)?.trim()
   if (!p) return undefined
+  if (/^https?:\/\//i.test(p)) return p
   const isAbsolute = p.startsWith('/') || p.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(p)
-  if (!isAbsolute) return p
   const segments = p.split(/[\\/]/).filter(Boolean)
-  return segments[segments.length - 1] ?? p
+  if (isAbsolute) {
+    return segments[segments.length - 1] ?? p
+  }
+  const meaningful = segments.filter((seg) => seg !== '.')
+  if (meaningful.length <= 2) return p
+  const last = meaningful[meaningful.length - 1]
+  const parent = meaningful[meaningful.length - 2]
+  const pair = `…/${parent}/${last}`
+  return pair.length <= 44 ? pair : `…/${last}`
 }
 
 /** 单字段文件路径摘要：fileNameOf 的字段版（read/write/edit/ls 等文件工具用） */

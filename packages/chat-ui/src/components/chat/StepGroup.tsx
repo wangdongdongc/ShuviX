@@ -36,15 +36,21 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
   )
   const uniformPresentation = toolName ? presentationOf(toolName) : undefined
 
-  // 各次调用的摘要去重后拼接（思考没有摘要）
+  // 各次调用的摘要去重后拼接（思考没有摘要）；组内有成功调用时优先展示成功项，免得猜错的路径霸占摘要
   const detail = useMemo(() => {
-    const seen = new Set<string>()
-    for (const b of blocks) {
-      if (b.type !== 'tool') continue
-      const first = buildToolSummary(b.toolName, b.args)?.split('\n')[0]?.trim()
-      if (first) seen.add(first)
+    const collect = (includeErrors: boolean): string[] => {
+      const seen = new Set<string>()
+      for (const b of blocks) {
+        if (b.type !== 'tool') continue
+        if (!includeErrors && b.isError) continue
+        const first = buildToolSummary(b.toolName, b.args)?.split('\n')[0]?.trim()
+        if (first) seen.add(first)
+      }
+      return [...seen]
     }
-    return clipLine([...seen].join(' · '), 60)
+    const okItems = collect(false)
+    const items = okItems.length > 0 ? okItems : collect(true)
+    return clipLine(items.join(' · '), 60)
   }, [blocks])
 
   // 混合段的标签：每种工具各几次，`阅读 ×2 · 文本编辑`；思考不进标签，除非这一段只有思考
@@ -80,12 +86,26 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
     }
     return top
   }, [blocks])
+  const errorCount = useMemo(
+    () => blocks.reduce((acc, b) => acc + (b.type === 'tool' && b.isError ? 1 : 0), 0),
+    [blocks]
+  )
   // `data-group-count`：计数徽章的语义锚点（e2e 据此定位，不认样式类）
   const count = <CountBadge count={blocks.length} data-group-count="" />
+  const errorBadge =
+    errorCount > 0 && !expanded ? (
+      <span
+        data-group-errors={errorCount}
+        className="flex-shrink-0 rounded-full bg-error/10 px-1.5 text-[10px] leading-4 tabular-nums text-error/80"
+      >
+        {errorCount}×
+      </span>
+    ) : null
   const trailing =
-    reviewed && !expanded ? (
+    (reviewed && !expanded) || errorBadge ? (
       <>
-        <ReviewedMark note={reviewed} />
+        {reviewed && !expanded && <ReviewedMark note={reviewed} />}
+        {errorBadge}
         {count}
       </>
     ) : (
@@ -122,7 +142,7 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
               args={b.args}
               result={b.result}
               details={b.details}
-              status="done"
+              status={b.isError ? 'error' : 'done'}
             />
           )
         )}
