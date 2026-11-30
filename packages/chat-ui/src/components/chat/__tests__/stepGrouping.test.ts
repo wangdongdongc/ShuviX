@@ -84,16 +84,16 @@ describe('groupConsecutiveSteps —— 相邻步骤合并', () => {
     expect(groups.map((g) => g.key)).toEqual(['a', 'b', 'c'])
   })
 
-  it('G-4 非探索类工具出错切开一段，只读探索类出错并入合并组；异名调用**会**合并（同名不再是条件）', () => {
-    // 非探索类（如 bash / edit）出错独立呈现（一次失败不该被数字盖住）
+  it('G-4 已落定的出错调用一律并入合并组（所有工具一视同仁）；异名调用**会**合并（同名不再是条件）', () => {
+    // 所有工具出错均不拆组，并入同一 stepGroup（行尾以错误角标提示、展开态标红）
     const withActionError = groupConsecutiveSteps([
       tool('a', 'read', { result: 'A' }),
       tool('b', 'bash', { result: 'exit 1', isError: true }),
       tool('c', 'read', { result: 'C' })
     ])
-    expect(withActionError.map((g) => g.kind)).toEqual(['single', 'single', 'single'])
+    expect(withActionError).toHaveLength(1)
+    expect(withActionError[0]).toMatchObject({ kind: 'stepGroup', key: 'a' })
 
-    // 只读探索类（如 read 找不到文件）出错不拆组，并入同一 stepGroup
     const withReadError = groupConsecutiveSteps([
       tool('a', 'read', { result: 'A' }),
       tool('b', 'read', { result: 'File not found.', isError: true }),
@@ -335,26 +335,31 @@ describe('摆给用户看的图（show_image）不进步骤组', () => {
     expect(kinds(groupConsecutiveSteps([shown('s1'), shown('s2')]))).toEqual(['single', 'single'])
   })
 
-  it('SG-SI-3 [thinking, show_image✓, thinking] → 三个单个；执行中 / 出错的 show_image 是普通的单行', () => {
+  it('SG-SI-3 [thinking, show_image✓, thinking] → 三个单个；执行中的 show_image 保持单行，失败的 show_image 照普通失败工具并入步骤组', () => {
     expect(kinds(groupConsecutiveSteps([thinking('t1'), shown('s'), thinking('t2')]))).toEqual([
       'single',
       'single',
       'single'
     ])
     const running = tool('s', 'show_image')
+    const runningGroups = groupConsecutiveSteps([
+      tool('a', 'read', { result: 'A' }),
+      running,
+      tool('c', 'read', { result: 'C' })
+    ])
+    expect(kinds(runningGroups)).toEqual(['single', 'single', 'single'])
+    expect(runningGroups[1]).toEqual({ kind: 'single', key: 's', block: running })
+
     const failed = tool('s', 'show_image', {
       result: 'images[0].path: no such file',
       isError: true
     })
-    for (const odd of [running, failed]) {
-      const groups = groupConsecutiveSteps([
-        tool('a', 'read', { result: 'A' }),
-        odd,
-        tool('c', 'read', { result: 'C' })
-      ])
-      expect(kinds(groups)).toEqual(['single', 'single', 'single'])
-      expect(groups[1]).toEqual({ kind: 'single', key: 's', block: odd })
-    }
+    const failedGroups = groupConsecutiveSteps([
+      tool('a', 'read', { result: 'A' }),
+      failed,
+      tool('c', 'read', { result: 'C' })
+    ])
+    expect(kinds(failedGroups)).toEqual(['stepGroup'])
   })
 
   it('SG-SI-4 按分组归纳的计数（徽章）从不数 show_image', () => {
@@ -457,19 +462,16 @@ describe('groupConsecutiveSteps —— 人答过的调用留在对话里', () =>
   })
 })
 
-describe('groupConsecutiveSteps —— 只读探索类工具失败不拆组（SG-E1…SG-E4）', () => {
-  it.each(['read', 'ls', 'grep', 'glob', 'doc_read', 'knowledge', 'web_search', 'tool_search'])(
-    'SG-E1 只读探索类工具 %s 失败不拆组：[read✓, %s✗, read✓] 合并为单个 stepGroup',
-    (name) => {
-      const a = tool('a', 'read', { result: 'A' })
-      const b = tool('b', name, { result: 'err', isError: true })
-      const c = tool('c', 'read', { result: 'C' })
-      const groups = groupConsecutiveSteps([a, b, c])
-      expect(groups).toEqual([{ kind: 'stepGroup', key: 'a', blocks: [a, b, c] }])
-    }
-  )
-
+describe('groupConsecutiveSteps —— 所有工具失败均不拆组（SG-E1…SG-E4）', () => {
   it.each([
+    'read',
+    'ls',
+    'grep',
+    'glob',
+    'doc_read',
+    'knowledge',
+    'web_search',
+    'tool_search',
     'bash',
     'powershell',
     'write',
@@ -478,22 +480,22 @@ describe('groupConsecutiveSteps —— 只读探索类工具失败不拆组（SG
     'move',
     'git',
     'session',
+    'update_plan',
     'artifact',
     'widget',
     'agent',
     'mcp__browser__click'
-  ])('SG-E2 非探索类工具 %s 失败仍独立且切开分组：[read✓, %s✗, read✓] → 3 个 single', (name) => {
+  ])('SG-E1 工具 %s 已落定失败不拆组：[read✓, %s✗, read✓] 合并为单个 stepGroup', (name) => {
     const a = tool('a', 'read', { result: 'A' })
     const b = tool('b', name, { result: 'err', isError: true })
     const c = tool('c', 'read', { result: 'C' })
     const groups = groupConsecutiveSteps([a, b, c])
-    expect(groups.map((g) => g.kind)).toEqual(['single', 'single', 'single'])
-    expect(groups.map((g) => g.key)).toEqual(['a', 'b', 'c'])
+    expect(groups).toEqual([{ kind: 'stepGroup', key: 'a', blocks: [a, b, c] }])
   })
 
   it('SG-E3 全失败与混合思考：全失败合并、单条失败保持 single、思考+失败合并、空串结果失败合并', () => {
     const rErr = tool('r', 'read', { result: 'not found', isError: true })
-    const gErr = tool('g', 'grep', { result: 'no match', isError: true })
+    const gErr = tool('g', 'bash', { result: 'exit 1', isError: true })
     expect(groupConsecutiveSteps([rErr, gErr])).toEqual([
       { kind: 'stepGroup', key: 'r', blocks: [rErr, gErr] }
     ])
@@ -512,11 +514,11 @@ describe('groupConsecutiveSteps —— 只读探索类工具失败不拆组（SG
     ])
   })
 
-  it('SG-E4 既有切段规则优先级高于探索类豁免：运行中、带人工回答、ask/show_image 失败均拆组', () => {
+  it('SG-E4 既有切段规则优先级高于失败合并：运行中、带人工回答、keepAskSeparate 下的 ask 均拆组', () => {
     const before = tool('a', 'read', { result: 'A' })
     const after = tool('c', 'read', { result: 'C' })
 
-    // 探索类运行中（result undefined）即使标了 isError 也保持 single
+    // 运行中（result undefined）即使标了 isError 也保持 single
     const runningErr = tool('b1', 'read', { isError: true })
     expect(groupConsecutiveSteps([before, runningErr, after]).map((g) => g.kind)).toEqual([
       'single',
@@ -524,7 +526,7 @@ describe('groupConsecutiveSteps —— 只读探索类工具失败不拆组（SG
       'single'
     ])
 
-    // 探索类带人工回答（如审批拒绝）即使失败也保持 single
+    // 带人工回答（如审批拒绝）即使失败也保持 single
     const deniedRead: AssistantToolBlock = {
       ...tool('b2', 'read', { result: 'denied', isError: true }),
       details: {
@@ -537,13 +539,109 @@ describe('groupConsecutiveSteps —— 只读探索类工具失败不拆组（SG
       'single'
     ])
 
-    // ask 与 show_image 失败仍拆组
-    for (const special of ['ask', 'show_image']) {
-      const failed = tool('b3', special, { result: 'err', isError: true })
-      expect(
-        groupConsecutiveSteps([before, failed, after]).map((g) => g.kind),
-        special
-      ).toEqual(['single', 'single', 'single'])
+    // keepAskSeparate: true 时 ask 失败仍拆组
+    const failedAsk = tool('b3', 'ask', { result: 'err', isError: true })
+    expect(
+      groupConsecutiveSteps([before, failedAsk, after], { keepAskSeparate: true }).map(
+        (g) => g.kind
+      )
+    ).toEqual(['single', 'single', 'single'])
+  })
+})
+
+describe('groupConsecutiveSteps —— keepErrorsSeparate 选项（SG-KE-1…SG-KE-4）', () => {
+  it.each(['read', 'bash', 'update_plan', 'mcp__browser__click', 'show_image'])(
+    'SG-KE-1 keepErrorsSeparate: true 时，%s 已落定失败切开前后分组并保持 single',
+    (name) => {
+      const a = tool('a', 'read', { result: 'A' })
+      const b = tool('b', 'read', { result: 'B' })
+      const err = tool('err', name, { result: 'failed', isError: true })
+      const c = tool('c', 'read', { result: 'C' })
+      const d = tool('d', 'read', { result: 'D' })
+      const groups = groupConsecutiveSteps([a, b, err, c, d], { keepErrorsSeparate: true })
+      expect(groups).toEqual([
+        { kind: 'stepGroup', key: 'a', blocks: [a, b] },
+        { kind: 'single', key: 'err', block: err },
+        { kind: 'stepGroup', key: 'c', blocks: [c, d] }
+      ])
     }
+  )
+
+  it('SG-KE-2 keepErrorsSeparate: false 显式传参与缺省行为一致：失败工具并入相邻 stepGroup', () => {
+    const a = tool('a', 'read', { result: 'A' })
+    const bashErr = tool('b', 'bash', { result: 'exit 1', isError: true })
+    const readErr = tool('c', 'read', { result: 'not found', isError: true })
+    const d = tool('d', 'read', { result: 'D' })
+
+    const explicitFalse = groupConsecutiveSteps([a, bashErr, readErr, d], {
+      keepErrorsSeparate: false
+    })
+    const defaultGroups = groupConsecutiveSteps([a, bashErr, readErr, d])
+
+    expect(explicitFalse).toEqual([
+      { kind: 'stepGroup', key: 'a', blocks: [a, bashErr, readErr, d] }
+    ])
+    expect(explicitFalse).toEqual(defaultGroups)
+  })
+
+  it('SG-KE-3 keepErrorsSeparate: true 边界：连续失败各自 single、思考夹失败拆三段、空串结果失败仍 single', () => {
+    const readErr = tool('r', 'read', { result: 'enoent', isError: true })
+    const bashErr = tool('b', 'bash', { result: 'exit 1', isError: true })
+    expect(groupConsecutiveSteps([readErr, bashErr], { keepErrorsSeparate: true })).toEqual([
+      { kind: 'single', key: 'r', block: readErr },
+      { kind: 'single', key: 'b', block: bashErr }
+    ])
+
+    const t1 = thinking('t1')
+    const t2 = thinking('t2')
+    expect(groupConsecutiveSteps([t1, readErr, t2], { keepErrorsSeparate: true })).toEqual([
+      { kind: 'single', key: 'thinking-0', block: t1 },
+      { kind: 'single', key: 'r', block: readErr },
+      { kind: 'single', key: 'thinking-2', block: t2 }
+    ])
+
+    const emptyErr = tool('e', 'read', { result: '', isError: true })
+    const ok1 = tool('ok1', 'read', { result: '1' })
+    const ok2 = tool('ok2', 'read', { result: '2' })
+    expect(groupConsecutiveSteps([ok1, emptyErr, ok2], { keepErrorsSeparate: true })).toEqual([
+      { kind: 'single', key: 'ok1', block: ok1 },
+      { kind: 'single', key: 'e', block: emptyErr },
+      { kind: 'single', key: 'ok2', block: ok2 }
+    ])
+  })
+
+  it('SG-KE-4 keepErrorsSeparate: true 不误伤成功步骤，且与 keepAskSeparate: true 组合生效', () => {
+    const t = thinking('plan')
+    const ok1 = tool('ok1', 'read', { result: 'A' })
+    const askDone: AssistantToolBlock = {
+      ...tool('ask1', 'ask', { result: 'User selected: yes' }),
+      details: { type: 'ask', question: 'proceed?', selections: ['yes'] }
+    }
+    const ok2 = tool('ok2', 'read', { result: 'B' })
+    const failed = tool('err1', 'bash', { result: 'exit 1', isError: true })
+    const ok3 = tool('ok3', 'read', { result: 'C' })
+
+    // 仅 keepErrorsSeparate: true：思考 + 成功 read + ask✓ + 成功 read 成组，失败工具单独拆开
+    const onlyKeepErrors = groupConsecutiveSteps([t, ok1, askDone, ok2, failed, ok3], {
+      keepErrorsSeparate: true
+    })
+    expect(onlyKeepErrors).toEqual([
+      { kind: 'stepGroup', key: 'thinking-0', blocks: [t, ok1, askDone, ok2] },
+      { kind: 'single', key: 'err1', block: failed },
+      { kind: 'single', key: 'ok3', block: ok3 }
+    ])
+
+    // keepErrorsSeparate: true + keepAskSeparate: true：成功思考+read 成组，ask✓ 与失败工具各自拆开
+    const both = groupConsecutiveSteps([t, ok1, askDone, ok2, failed, ok3], {
+      keepErrorsSeparate: true,
+      keepAskSeparate: true
+    })
+    expect(both).toEqual([
+      { kind: 'stepGroup', key: 'thinking-0', blocks: [t, ok1] },
+      { kind: 'single', key: 'ask1', block: askDone },
+      { kind: 'single', key: 'ok2', block: ok2 },
+      { kind: 'single', key: 'err1', block: failed },
+      { kind: 'single', key: 'ok3', block: ok3 }
+    ])
   })
 })

@@ -61,7 +61,7 @@ describe('SG —— 新家里的规则（大纲直接引用的那一份）', () 
     })
   }
 
-  it('思考与已完成的调用相邻成段；未回填 / 出错 / 正文 / 空工具名切开；单个步骤不成段', () => {
+  it('思考与已落定的调用（含出错）相邻成段；未回填 / 正文 / 空工具名切开；单个步骤不成段', () => {
     const blocks: AssistantBlock[] = [
       { type: 'thinking', text: 't' },
       ok('a'),
@@ -79,9 +79,7 @@ describe('SG —— 新家里的规则（大纲直接引用的那一份）', () 
     expect(spans(blocks)).toEqual([
       'stepGroup:0-2',
       'single:3',
-      'single:4',
-      'single:5',
-      'stepGroup:6-7',
+      'stepGroup:4-7',
       'single:8',
       'single:9',
       'stepGroup:10-11'

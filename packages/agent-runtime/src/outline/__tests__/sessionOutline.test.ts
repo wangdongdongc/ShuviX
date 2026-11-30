@@ -1301,7 +1301,7 @@ describe('D. 助手卡的各种行', () => {
     expect(res.lines).toEqual(['#1 [unattributed] go', '#2.0 read a.ts', '#2.1 text: t'])
   })
 
-  it('WP4-52 大纲的折叠与界面同一份规则（groupConsecutiveSteps），只是把 ask 调用另拎出来', () => {
+  it('WP4-52 大纲的折叠与界面同一份规则（groupConsecutiveSteps），只是把 ask 与失败调用另拎出来', () => {
     const ok = (i: number, name = 'read'): AssistantToolBlock =>
       T(`c${i}`, name, { path: `f${i}.ts` }, { result: 'ok' })
     const cases: AssistantBlock[][] = [
@@ -1315,7 +1315,7 @@ describe('D. 助手卡的各种行', () => {
       [ok(1), T('e', '', {}, { result: 'x' }), ok(2), ok(3), ok(4)]
     ]
     for (const blocks of cases) {
-      // 界面的区间：stepGroup 覆盖的下标段，再在 ask 处切开（只留下两个以上的段）
+      // 界面的区间：stepGroup 覆盖的下标段，再在 ask 与失败调用处切开（只留下两个以上的段）
       const expected: string[] = []
       let cursor = 0
       for (const group of groupConsecutiveSteps(blocks)) {
@@ -1329,7 +1329,7 @@ describe('D. 助手卡的各种行', () => {
           run = []
         }
         for (const b of group.blocks) {
-          if (b.type === 'tool' && b.toolName === 'ask') flush()
+          if (b.type === 'tool' && (b.toolName === 'ask' || b.isError)) flush()
           else run.push(cursor)
           cursor += 1
         }

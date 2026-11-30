@@ -315,13 +315,15 @@ function blockRow(
 }
 
 /**
- * 界面的折叠分组：ask 调用和人答过的调用不进合并行（groupConsecutiveSteps），父会话看得见问了什么、得到了什么回答。
+ * 界面的折叠分组：ask 调用、人答过的调用与失败调用不进合并行（groupConsecutiveSteps），
+ * 父会话在大纲里看得见问了什么、得到了什么回答以及哪一步 FAILED。
  * 交回的每一段是「一个块」或「两个以上可折叠的块」。
  */
 function outlineGroups(blocks: readonly AssistantBlock[]): AssistantBlock[][] {
-  return groupConsecutiveSteps(blocks, { keepAskSeparate: true }).map((group) =>
-    group.kind === 'single' ? [group.block] : group.blocks
-  )
+  return groupConsecutiveSteps(blocks, {
+    keepAskSeparate: true,
+    keepErrorsSeparate: true
+  }).map((group) => (group.kind === 'single' ? [group.block] : group.blocks))
 }
 
 function assistantRows(

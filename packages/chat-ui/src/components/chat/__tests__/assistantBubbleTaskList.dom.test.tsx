@@ -185,7 +185,7 @@ describe('落定的卡（TLC-1…TLC-5）', () => {
     expect(rows('read')).toHaveLength(1)
   })
 
-  it('TLC-3 失败的列表调用：一条红行（error 状态、任务列表标签、当前步骤作摘要），不并进步骤组', () => {
+  it('TLC-3 失败的列表调用：并入步骤组并标出错误角标；展开后保留红行（error 状态、任务列表标签、当前步骤作摘要）', () => {
     show([
       assistant(
         'a1',
@@ -198,6 +198,16 @@ describe('落定的卡（TLC-1…TLC-5）', () => {
       ),
       assistant('a2', [text('final')], SID)
     ])
+    const groups = stepGroups()
+    expect(groups).toHaveLength(1)
+    expect(groups[0].querySelector('[data-group-count]')?.textContent).toBe('3')
+    expect(groups[0].querySelector('[data-group-errors]')?.getAttribute('data-group-errors')).toBe(
+      '1'
+    )
+    // 展开步骤组后，失败的列表调用仍以红行呈现
+    act(() => {
+      groups[0].querySelector<HTMLButtonElement>('button')!.click()
+    })
     const [row, ...more] = planRows()
     expect(more).toHaveLength(0)
     expect(row.getAttribute('data-tool-status')).toBe('error')
@@ -205,10 +215,6 @@ describe('落定的卡（TLC-1…TLC-5）', () => {
     expect(row.querySelector('span.font-mono')?.textContent).toBe('Read the code')
     // 图标槽里是出错的 ×（所有工具出错时都一样，状态图标顶替工具图标）
     expect(row.querySelector('svg.lucide-x')).not.toBeNull()
-    // 不进步骤组：它把两个 read 隔开，三行各自独立
-    expect(row.closest('[data-step-group]')).toBeNull()
-    expect(stepGroups()).toHaveLength(0)
-    expect(rows('read')).toHaveLength(2)
   })
 
   it('TLC-4 [read a, 成功的列表调用, read b]：一个步骤组、计数 3', () => {
