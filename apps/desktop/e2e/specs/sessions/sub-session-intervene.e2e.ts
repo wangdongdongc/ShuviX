@@ -1330,14 +1330,17 @@ describe('steer 落进跑着的一轮；inspect 的大纲 / 展开 / 搜索', ()
     expect(resultAt).toBeGreaterThan(-1)
     expect(lines.slice(resultAt + 1).join('\n')).toContain('File not found')
 
-    // 2. 搜索覆盖大纲里隐藏的工具结果：命中的是 ls 那一行（行本身不含该串，带片段）
+    // 2. 搜索覆盖大纲里隐藏的结果：ls 列出文件，失败的 read 也在同目录提示中列出它。
     const match = (await resultOf(pair.parent, 'call_f_match')).result
-    expect(match).toContain(`<transcript match="${SEED_FILE}" hits="1" shown="1">`)
-    const hit = match.split('\n').find((l) => l.startsWith('#')) ?? ''
-    expect(hit).toMatch(/^#\S+ ls /)
-    const [line, ...snippet] = hit.split('  … ')
-    expect(line).not.toContain(SEED_FILE)
-    expect(snippet.join('  … ')).toContain(SEED_FILE)
+    expect(match).toContain(`<transcript match="${SEED_FILE}" hits="2" shown="2">`)
+    const hits = match.split('\n').filter((l) => l.startsWith('#'))
+    expect(hits).toEqual([expect.stringMatching(/^#\S+ ls /), expect.stringMatching(/^#\S+ read /)])
+    expect(hits[1].startsWith(`${failedRef} read `)).toBe(true)
+    for (const hit of hits) {
+      const [line, ...snippet] = hit.split('  … ')
+      expect(line).not.toContain(SEED_FILE)
+      expect(snippet.join('  … ')).toContain(SEED_FILE)
+    }
   })
 })
 

@@ -310,10 +310,16 @@ describe('回到底部按钮', () => {
   })
 
   it('SCR-11 运行中滚上去：按钮带运行指示；这一轮跑完（仍在上面）指示撤掉、箭头留下', async () => {
+    // 先打开已读会话再开始流式回复，避免「新内容」跳转覆盖本用例要看的运行指示。
+    await app.main.eval('window.api.session.markAllRead()')
+    await openAndLand(TITLES.running, await lastIdOf(sids.running))
     await startHeldTurn(sids.running, 'R second live answer')
     try {
-      await openAndLand(TITLES.l1, await lastIdOf(sids.l1))
-      const { shot } = await openAndLand(TITLES.running, STREAMING_ID)
+      await until(
+        async () => (await scroll.shot())?.lastItem?.id === STREAMING_ID,
+        'live reply visible'
+      )
+      const shot = await scroll.waitAtBottom()
       await scroll.scrollToDistFromBottom(Math.round(shot.clientHeight * 1.5))
       const running = await scroll.waitButton(true)
       expect(running.running).toBe(true)

@@ -602,7 +602,7 @@ describe('询问卡片在对话流里（桌面）', () => {
 
     // 展开右侧含 ask 的步骤组，确认 Both 记录在组内完整可见，随后收起
     const groupsBefore = await chat.stepGroupShots()
-    const askGroupIdx = groupsBefore.findLastIndex((g) => g.size === 3)
+    const askGroupIdx = groupsBefore.map((g) => g.size).lastIndexOf(3)
     expect(askGroupIdx).toBeGreaterThanOrEqual(0)
     await chat.toggleStepGroup(askGroupIdx)
     await until(async () => (await ask.records()).some((r) => r.selections[0] === 'Both'), 'ask')
@@ -657,7 +657,7 @@ describe('询问卡片在对话流里（桌面）', () => {
 
     await ask.scrollToEnd()
     const reloadedGroups = await chat.stepGroupShots()
-    const askGroupIdx = reloadedGroups.findLastIndex((g) => g.size === 3)
+    const askGroupIdx = reloadedGroups.map((g) => g.size).lastIndexOf(3)
     expect(askGroupIdx).toBeGreaterThanOrEqual(0)
     await chat.toggleStepGroup(askGroupIdx)
     await until(async () => (await ask.records()).length > 0, 'a record in the DOM')

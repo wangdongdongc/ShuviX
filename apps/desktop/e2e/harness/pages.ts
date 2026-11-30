@@ -53,6 +53,8 @@ export interface ChatStepGroup {
   state: 'collapsed' | 'expanded'
   /** 合并进这一行的步骤数（思考 / 已完成的工具调用） */
   size: number
+  /** 折叠行上可见的错误徽章计数；没有徽章时为 0 */
+  errorCount: number
   /** 合并行头一行的文本（标签 / 步骤序列 + 摘要 + 计数） */
   text: string
 }
@@ -903,6 +905,7 @@ export function chatPane(main: CdpClient): ChatPane {
             return {
               state: el.dataset.groupState ?? '',
               size: Number(el.dataset.groupSize ?? 0),
+              errorCount: Number(el.querySelector('[data-group-errors]')?.dataset.groupErrors ?? 0),
               text: (btn?.textContent ?? '').trim(),
               ...parts(btn),
               count: Number((btn?.querySelector('[data-group-count]')?.textContent ?? '').trim() || 0)
@@ -1108,6 +1111,7 @@ export function chatPane(main: CdpClient): ChatPane {
         `${GROUPS}.map((el) => ({
           state: el.dataset.groupState ?? '',
           size: Number(el.dataset.groupSize ?? 0),
+          errorCount: Number(el.querySelector('[data-group-errors]')?.dataset.groupErrors ?? 0),
           text: (el.querySelector('button')?.textContent ?? '').trim()
         }))`
       ),

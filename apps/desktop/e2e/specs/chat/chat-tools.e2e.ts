@@ -229,7 +229,7 @@ describe('一条消息里的多个同名调用', () => {
 })
 
 describe('工具报错', () => {
-  it('错误行独立呈现、不参与同名合并，重开一致', async () => {
+  it('同名的成功与失败读取并组，折叠时标出失败数，重开一致', async () => {
     provider.reset()
     await events.clear()
     provider.script(
@@ -253,19 +253,24 @@ describe('工具报错', () => {
     expect(blocks.find((b) => b.toolCallId === 'call_bad')?.isError).toBe(true)
     expect(blocks.find((b) => b.toolCallId === 'call_ok')?.isError).toBeUndefined()
 
-    // 出错的调用切开一段：两行各自独立，没有合并行
-    expect(await chat.stepGroups()).toEqual([])
-    // 出错的那条被 completedToolCall 排除 → 两行都保持独立，无合并徽章
-    expect(await chat.groupBadges()).toEqual([])
-    const rows = await chat.toolRows()
-    expect(rows.map((r) => r.status).sort()).toEqual(['done', 'error'])
+    const expectErrorGroup = async (): Promise<void> => {
+      expect(await chat.stepGroups()).toMatchObject([
+        { state: 'collapsed', size: 2, errorCount: 1 }
+      ])
+      expect(await chat.groupBadges()).toEqual(['2'])
+      expect(await chat.toolRows()).toEqual([])
+      await chat.expandGroups()
+      expect(await chat.toolRows()).toEqual([
+        { name: 'read', status: 'done' },
+        { name: 'read', status: 'error' }
+      ])
+    }
+    await expectErrorGroup()
 
     expect(await sidebar.openSession('T-scratch')).toBe(true)
     expect(await sidebar.openSession('T-error')).toBe(true)
-    await until(async () => (await chat.toolRows()).length === 2, 'error rows reprojected')
-    expect((await chat.toolRows()).map((r) => r.status).sort()).toEqual(['done', 'error'])
-    expect(await chat.groupBadges()).toEqual([])
-    expect(await chat.stepGroups()).toEqual([])
+    await until(async () => (await chat.stepGroups()).length === 1, 'error group reprojected')
+    await expectErrorGroup()
   })
 })
 
