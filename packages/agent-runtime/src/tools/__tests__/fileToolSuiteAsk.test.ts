@@ -776,7 +776,7 @@ describe('文件工具套件 — 路径本身是符号链接：不跟（port.rea
 
     // 对照：同一个套件里真不存在（不是链接）的路径才走 File not found + 相似路径建议
     const missing = await messageOf(executeTool(h.suite.read, 's6m', { path: 'dang.tx' }))
-    expect(missing).toContain('File not found: dang.tx')
+    expect(missing).toContain('File not found.')
     expect(missing).toContain('Did you mean')
     expect(suggestSimilar).toHaveBeenCalledTimes(1)
   })

@@ -496,6 +496,79 @@ abstract class FileToolBase<
   }
 }
 
+const MAX_NOT_FOUND_SIBLING_ENTRIES = 20
+
+/** 拆出路径的父目录与文件名（兼容 POSIX `/` 与 Windows `\`，去掉尾部多余分隔符） */
+function splitDirAndBase(filePath: string): { dir: string; base: string } {
+  if (!filePath) return { dir: '', base: '' }
+  const trimmed = filePath.replace(/[\\/]+$/, '')
+  if (!trimmed) {
+    return { dir: filePath.startsWith('\\') ? '\\' : '/', base: '' }
+  }
+  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (lastSep === -1) {
+    return { dir: '.', base: trimmed }
+  }
+  if (lastSep === 0) {
+    return { dir: trimmed[0], base: trimmed.slice(1) }
+  }
+  // Windows 盘符根（如 C:\foo → dir='C:\'）
+  if (lastSep === 2 && /^[A-Za-z]:/.test(trimmed)) {
+    return { dir: trimmed.slice(0, 3), base: trimmed.slice(3) }
+  }
+  return { dir: trimmed.slice(0, lastSep), base: trimmed.slice(lastSep + 1) }
+}
+
+/** 规范化目录路径用于同目录判等（统一 `/` 并折叠连续分隔符） */
+function normalizeDirForCompare(dir: string): string {
+  return dir.replace(/\\/g, '/').replace(/\/+/g, '/')
+}
+
+/** 按输入路径的目录前缀格式化同目录文件名，保持与输入一致的相对/绝对路径风格 */
+function formatSiblingLikeInput(inputPath: string, siblingName: string): string {
+  const normalized = inputPath.startsWith('@') ? inputPath.slice(1) : inputPath
+  const trimmed = normalized.replace(/[\\/]+$/, '')
+  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (lastSep === -1) return siblingName
+  return trimmed.slice(0, lastSep + 1) + siblingName
+}
+
+/** 将建议路径对齐到输入路径的相对/绝对模式（同目录建议复用输入前缀；跨目录原样保留） */
+function formatSuggestionForInput(inputPath: string, portPath: string, suggestion: string): string {
+  const target = splitDirAndBase(portPath)
+  const cand = splitDirAndBase(suggestion)
+  if (
+    cand.base &&
+    target.dir &&
+    normalizeDirForCompare(cand.dir) === normalizeDirForCompare(target.dir)
+  ) {
+    return formatSiblingLikeInput(inputPath, cand.base)
+  }
+  return suggestion
+}
+
+async function listSameDirEntries(
+  port: FileSystemPort,
+  portPath: string,
+  maxEntries = MAX_NOT_FOUND_SIBLING_ENTRIES
+): Promise<{ entries: string[]; total: number } | null> {
+  const { dir } = splitDirAndBase(portPath)
+  if (!dir) return null
+  try {
+    const raw = await port.readdir(dir)
+    if (raw.length === 0) return null
+    const formatted = raw
+      .map((entry) => (entry.isDirectory ? `${entry.name}/` : entry.name))
+      .sort((a, b) => a.localeCompare(b))
+    return {
+      entries: formatted.slice(0, maxEntries),
+      total: formatted.length
+    }
+  } catch {
+    return null
+  }
+}
+
 class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
   readonly name = 'read'
   readonly label: string
@@ -551,15 +624,28 @@ class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
       portPath = this.deps.resolvePath(params.path, 'read')
     }
 
-    // 不存在 → 报错 + 相似路径建议
+    // 不存在 → 报错（不重复回显输入路径）；有相似路径给对齐风格后的建议，否则兜底列同目录文件名
     const st = await port.stat(portPath)
     if (!st) {
-      const suggestions = dec?.suggestSimilar?.(portPath) ?? []
-      throw new Error(
-        suggestions.length > 0
-          ? `File not found: ${params.path}\n\nDid you mean one of these?\n${suggestions.join('\n')}`
-          : `File not found: ${params.path}`
-      )
+      if (libraryId !== null) {
+        throw new Error('File not found.')
+      }
+      const rawSuggestions = dec?.suggestSimilar?.(portPath) ?? []
+      if (rawSuggestions.length > 0) {
+        const formatted = rawSuggestions.map((s) =>
+          formatSuggestionForInput(params.path, portPath, s)
+        )
+        throw new Error(`File not found. Did you mean:\n${formatted.join('\n')}`)
+      }
+      const siblings = await listSameDirEntries(port, portPath)
+      if (siblings) {
+        const header =
+          siblings.total > siblings.entries.length
+            ? `File not found. Entries in the same directory (${siblings.entries.length} of ${siblings.total}):`
+            : 'File not found. Entries in the same directory:'
+        throw new Error(`${header}\n${siblings.entries.join(', ')}`)
+      }
+      throw new Error('File not found.')
     }
 
     try {

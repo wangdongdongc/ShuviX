@@ -399,7 +399,7 @@ describe('read × 文件库链接（fileToolSuite 的库分支）', () => {
     const h = makeSuite({ withLibrary: false })
 
     expect(await failureText(executeTool(h.suite.read, 'rd-4n', { path: LINK_PNG }))).toContain(
-      `File not found: ${LINK_PNG}`
+      'File not found.'
     )
     expect(h.resolvePath).toHaveBeenCalledWith(LINK_PNG, 'read')
     expect(h.enforceLibrary).not.toHaveBeenCalled()

@@ -877,6 +877,13 @@ describe('read 工具 - 目录读取', () => {
 })
 
 describe('read 工具 - 文件不存在', () => {
+  beforeAll(() => {
+    mkdirSync(join(TEST_DIR, 'notfound-nonempty', 'child'), { recursive: true })
+    writeFileSync(join(TEST_DIR, 'notfound-nonempty', 'alpha.txt'), 'a')
+    writeFileSync(join(TEST_DIR, 'notfound-nonempty', 'beta.md'), 'b')
+    mkdirSync(join(TEST_DIR, 'notfound-empty'), { recursive: true })
+  })
+
   it('有近似文件时返回 Did you mean', async () => {
     const tool = makeReadTool(ctx)
     const failure = await failureText(executeTool(tool, 'tc7', { path: join(TEST_DIR, 'readme') }))
@@ -890,6 +897,56 @@ describe('read 工具 - 文件不存在', () => {
     )
     expect(msg).toContain('File not found')
     expect(msg).not.toContain('Did you mean')
+  })
+
+  it('RN-11 真实 FS 相对与绝对路径的近似建议保持对应风格且不回显输入路径', async () => {
+    const tool = makeReadTool(ctx)
+
+    // 相对路径（根目录）
+    const relMsg = await failureText(executeTool(tool, 'rn-11-rel', { path: 'readme' }))
+    expect(relMsg).toBe('File not found. Did you mean:\nREADME.md')
+    expect(relMsg).not.toContain(TEST_DIR)
+    expect(relMsg).not.toContain('readme')
+
+    // 相对路径（子目录）
+    const relSubMsg = await failureText(
+      executeTool(tool, 'rn-11-rel-sub', { path: 'notfound-nonempty/alpha' })
+    )
+    expect(relSubMsg).toBe('File not found. Did you mean:\nnotfound-nonempty/alpha.txt')
+    expect(relSubMsg).not.toContain(TEST_DIR)
+    expect(relSubMsg.split('\n')[0]).toBe('File not found. Did you mean:')
+
+    // 绝对路径
+    const absInput = join(TEST_DIR, 'readme')
+    const absMsg = await failureText(executeTool(tool, 'rn-11-abs', { path: absInput }))
+    expect(absMsg).toBe(`File not found. Did you mean:\n${join(TEST_DIR, 'README.md')}`)
+    expect(absMsg).not.toContain(absInput)
+  })
+
+  it('RN-12 真实 FS 同目录兜底 / 空目录 / 父目录不存在', async () => {
+    const tool = makeReadTool(ctx)
+
+    // 非空目录（无近似匹配）：只列条目名，子目录带 /，不含父目录前缀，不回显输入名
+    const nonEmptyMsg = await failureText(
+      executeTool(tool, 'rn-12-nonempty', { path: 'notfound-nonempty/zzzzmissing.xyz' })
+    )
+    expect(nonEmptyMsg).toBe(
+      'File not found. Entries in the same directory:\nalpha.txt, beta.md, child/'
+    )
+    expect(nonEmptyMsg).not.toContain('notfound-nonempty')
+    expect(nonEmptyMsg).not.toContain('zzzzmissing.xyz')
+
+    // 空目录：精确返回 File not found.
+    const emptyMsg = await failureText(
+      executeTool(tool, 'rn-12-empty', { path: 'notfound-empty/missing.txt' })
+    )
+    expect(emptyMsg).toBe('File not found.')
+
+    // 父目录不存在：精确返回 File not found.
+    const noParentMsg = await failureText(
+      executeTool(tool, 'rn-12-noparent', { path: 'notfound-no-parent/missing.txt' })
+    )
+    expect(noParentMsg).toBe('File not found.')
   })
 })
 
@@ -1759,6 +1816,7 @@ describe.skipIf(process.platform === 'win32')('read 工具 - 符号链接不跟�
     )
     expect(msg).not.toContain('File not found')
     expect(msg).not.toContain('Did you mean')
+    expect(msg).not.toContain('Entries in the same directory')
     expect(enforcePath).not.toHaveBeenCalled()
 
     // 对照：同一个目录里一个真不存在（不是链接）的名字 —— 相似路径建议照常出现
