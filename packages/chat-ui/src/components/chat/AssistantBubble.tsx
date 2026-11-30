@@ -243,11 +243,11 @@ export const AssistantBubble = memo(function AssistantBubble({
             <span>{t('chat.mcpConnecting', { names: mcpConnecting.join(', ') })}</span>
           </div>
         )}
-        {/* 过程区（步骤 + 思考）— 左侧极淡引导轨与终答正文拉开层级；终答出现后轻微降噪，悬停恢复 */}
+        {/* 过程区（步骤 + 思考）— 不画左侧竖线，靠字号/低对比度与终答正文拉开层级；终答出现后柔和降噪，悬停恢复 */}
         {(blockGroups.length > 0 || liveThinkingRow) && (
           <div
             data-process-rail=""
-            className={`pl-2.5 border-l-2 border-border-secondary/50 transition-opacity ${
+            className={`transition-opacity ${
               fullAnswer.trim().length > 0
                 ? `mb-3.5${!isStreaming ? ' opacity-85 hover:opacity-100' : ''}`
                 : 'mb-1'
