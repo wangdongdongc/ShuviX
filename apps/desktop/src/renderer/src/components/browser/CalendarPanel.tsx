@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   copyToClipboard,
+  forkRefusalKey,
   getChatApi,
   getHostApi,
   isSubSession,
   useAppEvent,
   useChatStore,
+  useSessionFork,
   type Session
 } from '@shuvix/chat-ui'
 import {
@@ -28,6 +30,8 @@ import {
 } from '@shuvix/chat-protocol/dailyNotes'
 import { useBrowserStore } from '../../stores/browserStore'
 import { usePinChatStore } from '../../stores/pinChatStore'
+import { ConfirmDialog } from '../common/ConfirmDialog'
+import { ProjectEditDialog } from '../sidebar/ProjectEditDialog'
 import {
   archiveBot,
   createBot,
@@ -60,6 +64,10 @@ export interface CalendarPanelProps {
    * 两层行（标题 + 时间、所在的组、摘要），最近动过的在前。缺省 = 桌面右侧面板那一副
    */
   mobile?: boolean
+  /**
+   * 「项目配置」换一种开法（如手机整屏推入）；缺省 = 桌面那个居中的对话框
+   */
+  onEditProject?: (projectId: string) => void
 }
 
 /** 平铺模式用不到往下钻：给列表一个什么都不做的 onOpen */
@@ -67,7 +75,8 @@ const FLAT_DRILL = { scope: null, onOpen: () => undefined, flat: true }
 
 export function CalendarPanel({
   onOpenSession,
-  mobile = false
+  mobile = false,
+  onEditProject
 }: CalendarPanelProps = {}): React.JSX.Element {
   const { t } = useTranslation()
   const { projects, archivedProjects } = useProjects()
@@ -79,7 +88,16 @@ export function CalendarPanel({
   // 专注模式：月历、日期行、日报行跟会话列表一起淡（会话行由 ProjectSessionGroups 自己淡）；手机没有专注模式
   const { dim: focusDim } = useFocusDim()
   const dim = focusDim && !mobile
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null)
   const [configuringSessionId, setConfiguringSessionId] = useState<string | null>(null)
+  const openSession = useCallback(
+    (id: string): void => {
+      setActiveSessionId(id)
+      onOpenSession?.(id)
+    },
+    [setActiveSessionId, onOpenSession]
+  )
+  const { forkSession, forkError, clearForkError } = useSessionFork(openSession)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [selected, setSelected] = useState<Date>(() => new Date())
   const [month, setMonth] = useState<Date>(() => new Date())
@@ -301,7 +319,9 @@ export function CalendarPanel({
               onNewChat={(pid) => void handleNewChat(pid)}
               onSelect={handleSelect}
               onDelete={handleDelete}
+              onEditProject={onEditProject ?? setEditingProjectId}
               onConfigureSession={setConfiguringSessionId}
+              onForkSession={(id) => void forkSession(id)}
               onCopyLink={(id) => void handleCopyLink(id)}
               bots={botsSection}
               caps={{ pin: true }}
@@ -311,6 +331,9 @@ export function CalendarPanel({
           )}
         />
       </div>
+      {editingProjectId && (
+        <ProjectEditDialog projectId={editingProjectId} onClose={() => setEditingProjectId(null)} />
+      )}
       {configuringSessionId && (
         <SessionConfigDialog
           sessionId={configuringSessionId}
@@ -318,6 +341,16 @@ export function CalendarPanel({
         />
       )}
       {deleteDialog}
+      {forkError && (
+        <ConfirmDialog
+          title={t('chat.forkFailedTitle')}
+          description={t(forkRefusalKey(forkError))}
+          confirmText={t('common.close')}
+          danger={false}
+          onConfirm={clearForkError}
+          onCancel={clearForkError}
+        />
+      )}
     </div>
   )
 }

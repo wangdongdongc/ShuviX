@@ -141,9 +141,20 @@ vi.mock('@shuvix/chat-ui', async () => {
     },
     useChatStore,
     isSubSession: () => false,
-    copyToClipboard: (text: string) => rec.copyToClipboard(text)
+    copyToClipboard: (text: string) => rec.copyToClipboard(text),
+    useSessionFork: () => ({
+      available: true,
+      forkSession: async () => undefined,
+      forkError: null,
+      clearForkError: () => undefined
+    }),
+    forkRefusalKey: () => 'chat.forkFailed'
   }
 })
+
+vi.mock('../../sidebar/ProjectEditDialog', () => ({
+  ProjectEditDialog: () => null
+}))
 
 vi.mock('../../../stores/browserStore', () => ({
   useBrowserStore: (selector: (s: { width: number }) => unknown) => selector({ width: 360 })
