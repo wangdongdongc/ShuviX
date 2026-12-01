@@ -12,12 +12,14 @@ export type SystemNoticeKind =
 
 interface SystemNoticeRowProps {
   kind: SystemNoticeKind
-  icon: ReactNode
+  icon?: ReactNode
   label: ReactNode
   /** 折叠态的一行摘要 */
   detail?: ReactNode
   trailing?: ReactNode
   defaultExpanded?: boolean
+  /** 嵌在过程步骤组（StepGroup / AssistantBubble）内时去掉外层消息流边距 */
+  inline?: boolean
   /** 展开后从下方长出的正文 */
   children: ReactNode
 }
@@ -37,12 +39,13 @@ export function SystemNoticeRow({
   detail,
   trailing,
   defaultExpanded = false,
+  inline = false,
   children
 }: SystemNoticeRowProps): React.JSX.Element {
   const [expanded, setExpanded] = useState(defaultExpanded)
   return (
     <div
-      className="px-4 py-1"
+      className={inline ? undefined : 'px-4 py-1'}
       data-system-notice={kind}
       data-notice-state={expanded ? 'expanded' : 'collapsed'}
     >

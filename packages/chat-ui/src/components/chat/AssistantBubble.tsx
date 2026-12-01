@@ -34,6 +34,7 @@ import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallBlock } from './ToolCallBlock'
 import { StepGroupView } from './StepGroupView'
 import { CountBadge, StepRow } from './StepRow'
+import { BACKGROUND_NOTICE_TOOL_NAME } from './conversationItems'
 import {
   formatStepSequence,
   groupConsecutiveSteps,
@@ -213,6 +214,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     const errorCount = toolBlocks.reduce((acc, b) => acc + (b.isError ? 1 : 0), 0)
     const labelOf = (b: StepBlock): string => {
       if (b.type === 'thinking') return t('steps.thinking')
+      if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) return t('backgroundNotice.title')
       const pres = toolPresentations[b.toolName] ?? fallbackToolPresentation(b.toolName, t)
       return pres?.label || b.toolName
     }

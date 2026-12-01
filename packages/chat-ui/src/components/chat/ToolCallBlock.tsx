@@ -70,6 +70,8 @@ import { InvocationView } from './SandboxTag'
 import { toolReviewOf } from '@shuvix/chat-protocol/types/toolReview'
 import { toolAnswersOf } from '@shuvix/chat-protocol/types/toolAnswer'
 import { AskRecord, ToolAnswerLines } from './AnswerRecords'
+import { BackgroundNoticeRow } from './BackgroundNoticeRow'
+import { BACKGROUND_NOTICE_TOOL_NAME, backgroundNoticeOfArgs } from './conversationItems'
 import { clipLine } from '../../utils/clipLine'
 import { RedactedText } from './RedactedText'
 import { useRestoreForCopy } from '../../hooks/useRedaction'
@@ -317,6 +319,12 @@ export function ToolCallBlock({
 
   // 人在审批卡片上的决定：工具行下面一行，折叠与展开都留着
   const answerLines = <ToolAnswerLines notes={answers} />
+
+  // 并入过程区的后台任务完成通知（单条未成组时）：以无图标极简步骤行呈现
+  if (toolName === BACKGROUND_NOTICE_TOOL_NAME) {
+    const origin = backgroundNoticeOfArgs(args)
+    if (origin) return <BackgroundNoticeRow msg={origin} inline />
+  }
 
   // 答完的选择题：问题与答案留在对话里，不再是一行工具调用
   if (status === 'done' && details?.type === 'ask' && !unattended) {

@@ -16,13 +16,27 @@ import { describe, it, expect } from 'vitest'
 import type {
   AssistantBlock,
   AssistantMessage,
+  AssistantToolBlock,
   ChatMessage,
   ErrorEventMessage,
   UserTextMessage
 } from '@shuvix/chat-protocol/types/chatMessage'
-import { buildVisibleItems } from '../conversationItems'
+import {
+  DATE_NOTICE_KIND,
+  EMPTY_REPLY_NOTICE_KIND,
+  GOAL_NOTICE_TAGS
+} from '@shuvix/chat-protocol/systemNoticeContract'
+import {
+  BACKGROUND_NOTICE_TOOL_NAME,
+  backgroundNoticeOfArgs,
+  buildVisibleItems,
+  isBackgroundNoticeMessage,
+  newContentIndex
+} from '../conversationItems'
 import { STREAMING_PLACEHOLDER_ID } from '../MessageRenderer'
 import { PENDING_PROMPT_ID, pendingPromptMessage } from '../../../stores/chatStore'
+import { groupConsecutiveSteps, uniformToolName, type StepBlock } from '../stepGrouping'
+import { buildUserHistoryEntries } from '../userHistoryIndex'
 
 const SID = 'sess-1'
 
@@ -706,5 +720,430 @@ describe('buildVisibleItems —— keyPrefix（压缩前的历史）', () => {
       'kp4-u1',
       'compacted:kp4-c1:turn:1.0'
     ])
+  })
+})
+
+function bgNoticeMsg(
+  id: string,
+  opts: {
+    content?: string
+    noticeKind?: NonNullable<UserTextMessage['metadata']>['noticeKind']
+    createdAt?: number
+  } = {}
+): UserTextMessage {
+  return {
+    ...base(id),
+    createdAt: opts.createdAt ?? 0,
+    role: 'user',
+    type: 'text',
+    content:
+      opts.content ?? `<background-task pid="${id}" status="done">echo ${id}</background-task>`,
+    metadata: {
+      isSystemNotice: true,
+      ...(opts.noticeKind !== undefined ? { noticeKind: opts.noticeKind } : {})
+    }
+  }
+}
+
+function systemNoticeMsg(
+  id: string,
+  noticeKind: NonNullable<UserTextMessage['metadata']>['noticeKind'],
+  content = 'notice'
+): UserTextMessage {
+  return {
+    ...base(id),
+    role: 'user',
+    type: 'text',
+    content,
+    metadata: { isSystemNotice: true, noticeKind }
+  }
+}
+
+function hiddenSystemNotify(id: string): ChatMessage {
+  return {
+    ...base(id),
+    role: 'system_notify',
+    type: 'notice',
+    content: 'hidden',
+    metadata: null
+  } as unknown as ChatMessage
+}
+
+function wrappedToolBlockOf(msg: AssistantMessage): AssistantToolBlock {
+  expect(msg.blocks).toHaveLength(1)
+  const block = msg.blocks[0]
+  expect(block.type).toBe('tool')
+  return block as AssistantToolBlock
+}
+
+describe('buildVisibleItems —— 后台通知识别与对话流收纳（BG-I-01…BG-I-11）', () => {
+  it('BG-I-01 夹在助手步骤之间合并为同一张卡，noticeKind 为 undefined 与 background 均生效', () => {
+    for (const noticeKind of [undefined, 'background'] as const) {
+      const u1 = userMsg(`bg1-u1-${String(noticeKind)}`)
+      const a1 = agentMsg(`bg1-a1-${String(noticeKind)}`, { tools: 1 })
+      const bg = bgNoticeMsg(`bg1-n-${String(noticeKind)}`, { noticeKind })
+      const a2 = agentMsg(`bg1-a2-${String(noticeKind)}`)
+
+      expect(isBackgroundNoticeMessage(bg)).toBe(true)
+
+      const items = buildVisibleItems([u1, a1, bg, a2], false)
+      expect(items).toHaveLength(2)
+      expect(items[0].key).toBe(u1.id)
+      expect(items[1].key).toBe('turn:1.0')
+      expect(items[1].msg).toBe(a2)
+      expect(items[1].msgs).toHaveLength(3)
+      expect(items[1].msgs![0]).toBe(a1)
+      expect(items[1].msgs![2]).toBe(a2)
+
+      const wrapped = items[1].msgs![1]
+      const block = wrappedToolBlockOf(wrapped)
+      expect(block.toolName).toBe(BACKGROUND_NOTICE_TOOL_NAME)
+      expect(backgroundNoticeOfArgs(block.args)).toBe(bg)
+    }
+  })
+
+  it('BG-I-02 连续多条后台通知一并收纳并各自可还原原消息', () => {
+    const u1 = userMsg('bg2-u1')
+    const a1 = agentMsg('bg2-a1', { tools: 1 })
+    const bg1 = bgNoticeMsg('bg2-n1')
+    const bg2 = bgNoticeMsg('bg2-n2', { noticeKind: 'background' })
+    const a2 = agentMsg('bg2-a2')
+
+    const items = buildVisibleItems([u1, a1, bg1, bg2, a2], false)
+    expect(items).toHaveLength(2)
+    expect(items[1].key).toBe('turn:1.0')
+    expect(items[1].msg).toBe(a2)
+    expect(items[1].msgs).toHaveLength(4)
+    expect(items[1].msgs![0]).toBe(a1)
+    expect(items[1].msgs![3]).toBe(a2)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(items[1].msgs![1]).args)).toBe(bg1)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(items[1].msgs![2]).args)).toBe(bg2)
+  })
+
+  it('BG-I-03 前有终答或用户消息、后跟助手回复时收纳进后续助手卡开头且不递增轮次', () => {
+    const u1 = userMsg('bg3-u1')
+    const bg1 = bgNoticeMsg('bg3-n1')
+    const a1 = agentMsg('bg3-a1')
+
+    const afterUser = buildVisibleItems([u1, bg1, a1], false)
+    expect(afterUser).toHaveLength(2)
+    expect(afterUser[0].key).toBe(u1.id)
+    expect(afterUser[1].key).toBe('turn:1.0')
+    expect(afterUser[1].msg).toBe(a1)
+    expect(afterUser[1].msgs).toHaveLength(2)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(afterUser[1].msgs![0]).args)).toBe(bg1)
+    expect(afterUser[1].msgs![1]).toBe(a1)
+
+    const u2 = userMsg('bg3-u2')
+    const a0 = agentMsg('bg3-a0')
+    const bg2 = bgNoticeMsg('bg3-n2')
+    const a2 = agentMsg('bg3-a2')
+
+    const afterFinal = buildVisibleItems([u2, a0, bg2, a2], false)
+    expect(afterFinal).toHaveLength(3)
+    expect(afterFinal.map((i) => i.key)).toEqual([u2.id, 'turn:1.0', 'turn:1.1'])
+    expect(afterFinal[1].msgs).toEqual([a0])
+    expect(afterFinal[2].msgs).toHaveLength(2)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(afterFinal[2].msgs![0]).args)).toBe(bg2)
+    expect(afterFinal[2].msgs![1]).toBe(a2)
+  })
+
+  it('BG-I-04 流式续跑中收纳（含前有工具步与紧跟用户消息两种形态）', () => {
+    const u1 = userMsg('bg4-u1')
+    const a1 = agentMsg('bg4-a1', { tools: 1 })
+    const bg1 = bgNoticeMsg('bg4-n1')
+
+    const withPrev = buildVisibleItems([u1, a1, bg1], true)
+    expect(withPrev).toHaveLength(2)
+    expect(withPrev[1].key).toBe('turn:1.0')
+    expect(withPrev[1].isStreamingPlaceholder).toBe(true)
+    expect(withPrev[1].msg.id).toBe(STREAMING_PLACEHOLDER_ID)
+    expect(withPrev[1].msgs).toHaveLength(3)
+    expect(withPrev[1].msgs![0]).toBe(a1)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(withPrev[1].msgs![1]).args)).toBe(bg1)
+    expect(withPrev[1].msgs![2].id).toBe(STREAMING_PLACEHOLDER_ID)
+
+    const u2 = userMsg('bg4-u2')
+    const bg2 = bgNoticeMsg('bg4-n2')
+    const onlyBg = buildVisibleItems([u2, bg2], true)
+    expect(onlyBg).toHaveLength(2)
+    expect(onlyBg[1].key).toBe('turn:1.0')
+    expect(onlyBg[1].isStreamingPlaceholder).toBe(true)
+    expect(onlyBg[1].msgs).toHaveLength(2)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(onlyBg[1].msgs![0]).args)).toBe(bg2)
+    expect(onlyBg[1].msgs![1].id).toBe(STREAMING_PLACEHOLDER_ID)
+  })
+
+  it('BG-I-05 穿透隐藏的 system_notify 判断后续助手回复与流式续跑', () => {
+    const u1 = userMsg('bg5-u1')
+    const a1 = agentMsg('bg5-a1', { tools: 1 })
+    const bg1 = bgNoticeMsg('bg5-n1')
+    const hidden1 = hiddenSystemNotify('bg5-h1')
+    const a2 = agentMsg('bg5-a2')
+
+    const settled = buildVisibleItems([u1, a1, bg1, hidden1, a2], false)
+    expect(settled).toHaveLength(2)
+    expect(settled[1].key).toBe('turn:1.0')
+    expect(settled[1].msgs).toHaveLength(3)
+    expect(settled[1].msgs![0]).toBe(a1)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(settled[1].msgs![1]).args)).toBe(bg1)
+    expect(settled[1].msgs![2]).toBe(a2)
+
+    const bg2 = bgNoticeMsg('bg5-n2')
+    const hidden2 = hiddenSystemNotify('bg5-h2')
+    const streaming = buildVisibleItems([u1, a1, bg2, hidden2], true)
+    expect(streaming).toHaveLength(2)
+    expect(streaming[1].isStreamingPlaceholder).toBe(true)
+    expect(streaming[1].msgs).toHaveLength(3)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(streaming[1].msgs![1]).args)).toBe(bg2)
+    expect(streaming[1].msgs![2].id).toBe(STREAMING_PLACEHOLDER_ID)
+  })
+
+  it('BG-I-06 末尾孤立后台通知在非流式状态下不强行并入前卡', () => {
+    const u1 = userMsg('bg6-u1')
+    const a1 = agentMsg('bg6-a1', { tools: 1 })
+    const bg1 = bgNoticeMsg('bg6-n1')
+
+    const items = buildVisibleItems([u1, a1, bg1], false)
+    expect(items).toHaveLength(3)
+    expect(items[0].msg).toBe(u1)
+    expect(items[1].key).toBe('turn:1.0')
+    expect(items[1].msgs).toEqual([a1])
+    expect(items[2].key).toBe(bg1.id)
+    expect(items[2].msg).toBe(bg1)
+    expect(items[2].msgs).toBeUndefined()
+  })
+
+  it('BG-I-07 后台通知后紧跟普通用户消息 / error_event / 压缩摘要时保持独立顶层项', () => {
+    const u1 = userMsg('bg7-u1')
+    const u2 = userMsg('bg7-u2')
+    const a1 = agentMsg('bg7-a1', { tools: 1 })
+    const a2 = agentMsg('bg7-a2')
+    const bgUser = bgNoticeMsg('bg7-n-user')
+
+    const withUser = buildVisibleItems([u1, a1, bgUser, u2, a2], false)
+    expect(withUser.map((i) => i.msg.id)).toEqual([u1.id, a1.id, bgUser.id, u2.id, a2.id])
+    expect(withUser[2].msgs).toBeUndefined()
+
+    const bgErr = bgNoticeMsg('bg7-n-err')
+    const err1 = errMsg('bg7-e1')
+    const withErr = buildVisibleItems([a1, bgErr, err1, a2], false)
+    expect(withErr.map((i) => i.msg.id)).toEqual([a1.id, bgErr.id, err1.id, a2.id])
+    expect(withErr[1].msgs).toBeUndefined()
+
+    const bgComp = bgNoticeMsg('bg7-n-comp')
+    const comp = compactionMsg('bg7-c1')
+    const withComp = buildVisibleItems([a1, bgComp, comp, a2], false)
+    expect(withComp.map((i) => i.msg.id)).toEqual([a1.id, bgComp.id, comp.id, a2.id])
+    expect(withComp[1].msgs).toBeUndefined()
+  })
+
+  it('BG-I-08 后台通知后紧跟其他系统通知（如 date）再跟助手回复时保持独立顶层项', () => {
+    const a1 = agentMsg('bg8-a1', { tools: 1 })
+    const bg1 = bgNoticeMsg('bg8-n1')
+    const dateNotice = systemNoticeMsg('bg8-date', DATE_NOTICE_KIND, '<date>2026-12-01</date>')
+    const a2 = agentMsg('bg8-a2')
+
+    const items = buildVisibleItems([a1, bg1, dateNotice, a2], false)
+    expect(items.map((i) => i.msg.id)).toEqual([a1.id, bg1.id, dateNotice.id, a2.id])
+    expect(items[1].msgs).toBeUndefined()
+    expect(items[2].msgs).toBeUndefined()
+    expect(items[3].msgs).toEqual([a2])
+  })
+
+  it('BG-I-09 其他系统通知与指令注入回归：isBackgroundNoticeMessage 为 false 并分割助手卡', () => {
+    const nonBgNotices: UserTextMessage[] = [
+      systemNoticeMsg('bg9-date', DATE_NOTICE_KIND),
+      systemNoticeMsg('bg9-empty', EMPTY_REPLY_NOTICE_KIND),
+      ...GOAL_NOTICE_TAGS.map((tag) => systemNoticeMsg(`bg9-${tag}`, tag)),
+      {
+        ...base('bg9-inst'),
+        role: 'user',
+        type: 'text',
+        content: 'instruction',
+        metadata: { isInstructionInjection: true }
+      },
+      userMsg('bg9-plain')
+    ]
+
+    for (const notice of nonBgNotices) {
+      expect(isBackgroundNoticeMessage(notice)).toBe(false)
+      const a1 = agentMsg(`bg9-a1-${notice.id}`, { tools: 1 })
+      const a2 = agentMsg(`bg9-a2-${notice.id}`)
+      const items = buildVisibleItems([a1, notice, a2], false)
+      expect(items).toHaveLength(3)
+      expect(items[0].msgs).toEqual([a1])
+      expect(items[1].msg).toBe(notice)
+      expect(items[1].msgs).toBeUndefined()
+      expect(items[2].msgs).toEqual([a2])
+    }
+  })
+
+  it('BG-I-10 存在乐观占位 pending + isStreaming=true 时的末尾孤立后台通知保持独立顶层项', () => {
+    const u1 = userMsg('bg10-u1')
+    const a1 = agentMsg('bg10-a1')
+    const bg1 = bgNoticeMsg('bg10-n1')
+    const pending = pendingPromptMessage(SID, 'next question')
+
+    const items = buildVisibleItems([u1, a1, bg1], true, pending)
+    expect(items.map((i) => i.msg.id)).toEqual([
+      u1.id,
+      a1.id,
+      bg1.id,
+      PENDING_PROMPT_ID,
+      STREAMING_PLACEHOLDER_ID
+    ])
+    expect(items[2].msg).toBe(bg1)
+    expect(items[2].msgs).toBeUndefined()
+    expect(items[4].isStreamingPlaceholder).toBe(true)
+    expect(items[4].msgs).toHaveLength(1)
+    expect(items[4].msgs![0].id).toBe(STREAMING_PLACEHOLDER_ID)
+  })
+
+  it('BG-I-11 合成步骤块契约与 WeakMap 引用稳定，且不原地修改原通知消息', () => {
+    const u1 = userMsg('bg11-u1')
+    const a1 = agentMsg('bg11-a1', { tools: 1 })
+    const bg1 = bgNoticeMsg('bg11-n1', { createdAt: 12345 })
+    const bgSnapshot = structuredClone(bg1)
+    const a2 = agentMsg('bg11-a2')
+
+    const first = buildVisibleItems([u1, a1, bg1, a2], false)
+    const second = buildVisibleItems([u1, a1, bg1, a2], false)
+
+    expect(second[1]).toBe(first[1])
+    expect(second[1].msgs).toBe(first[1].msgs)
+
+    const wrapped = first[1].msgs![1]
+    expect(wrapped.id).toBe(bg1.id)
+    expect(wrapped.createdAt).toBe(bg1.createdAt)
+    expect(wrapped.role).toBe('assistant')
+    expect(wrapped.type).toBe('message')
+
+    const block = wrappedToolBlockOf(wrapped)
+    expect(block.toolCallId).toBe(`bg-notice:${bg1.id}`)
+    expect(block.toolName).toBe(BACKGROUND_NOTICE_TOOL_NAME)
+    expect(block.result).toBe('')
+    expect(backgroundNoticeOfArgs(block.args)).toBe(bg1)
+
+    const bg1Clone = structuredClone(bg1)
+    const third = buildVisibleItems([u1, a1, bg1Clone, a2], false)
+    expect(third[1]).not.toBe(first[1])
+    expect(third[1].msgs![1]).not.toBe(wrapped)
+    expect(backgroundNoticeOfArgs(wrappedToolBlockOf(third[1].msgs![1]).args)).toBe(bg1Clone)
+
+    expect(bg1).toEqual(bgSnapshot)
+  })
+})
+
+describe('后台通知步骤分组与历史/定位回归（BG-G-01…BG-G-02, BG-R-01…BG-R-02）', () => {
+  it('BG-G-01 收纳后的后台通知参与相邻步骤分组，遇文本或运行中工具则独立成步', () => {
+    const bg1 = bgNoticeMsg('bgg1-n1')
+    const bg2 = bgNoticeMsg('bgg1-n2')
+    const aEnd = agentMsg('bgg1-end')
+    const items = buildVisibleItems([bg1, bg2, aEnd], false)
+    const bgBlock1 = wrappedToolBlockOf(items[0].msgs![0])
+    const bgBlock2 = wrappedToolBlockOf(items[0].msgs![1])
+    const thinkingBlock: AssistantBlock = { type: 'thinking', text: 'checking' }
+    const settledTool: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 't-done',
+      toolName: 'read',
+      args: { path: 'a.ts' },
+      result: 'ok'
+    }
+    const runningTool: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 't-run',
+      toolName: 'read',
+      args: { path: 'b.ts' }
+    }
+
+    const mixedGroups = groupConsecutiveSteps([thinkingBlock, bgBlock1, settledTool])
+    expect(mixedGroups).toHaveLength(1)
+    expect(mixedGroups[0].kind).toBe('stepGroup')
+    if (mixedGroups[0].kind === 'stepGroup') {
+      expect(mixedGroups[0].blocks).toEqual([thinkingBlock, bgBlock1, settledTool])
+    }
+
+    const pureBgGroups = groupConsecutiveSteps([bgBlock1, bgBlock2])
+    expect(pureBgGroups).toHaveLength(1)
+    expect(pureBgGroups[0].kind).toBe('stepGroup')
+    if (pureBgGroups[0].kind === 'stepGroup') {
+      expect(pureBgGroups[0].blocks).toEqual([bgBlock1, bgBlock2])
+    }
+
+    const textSandwiched = groupConsecutiveSteps([
+      { type: 'text', text: 'before' },
+      bgBlock1,
+      { type: 'text', text: 'after' }
+    ])
+    expect(textSandwiched.map((g) => g.kind)).toEqual(['single', 'single', 'single'])
+    if (textSandwiched[1].kind === 'single') {
+      expect(textSandwiched[1].block).toBe(bgBlock1)
+    }
+
+    const withRunning = groupConsecutiveSteps([bgBlock1, runningTool])
+    expect(withRunning.map((g) => g.kind)).toEqual(['single', 'single'])
+    if (withRunning[0].kind === 'single') {
+      expect(withRunning[0].block).toBe(bgBlock1)
+    }
+  })
+
+  it('BG-G-02 uniformToolName 判定：纯后台通知返回合成工具名，混排返回 null', () => {
+    const bg1 = bgNoticeMsg('bgg2-n1')
+    const bg2 = bgNoticeMsg('bgg2-n2')
+    const items = buildVisibleItems([bg1, bg2, agentMsg('bgg2-end')], false)
+    const bgBlock1: StepBlock = wrappedToolBlockOf(items[0].msgs![0])
+    const bgBlock2: StepBlock = wrappedToolBlockOf(items[0].msgs![1])
+    const thinkingBlock: StepBlock = { type: 'thinking', text: 'hmm' }
+    const readBlock: StepBlock = {
+      type: 'tool',
+      toolCallId: 'bgg2-r1',
+      toolName: 'read',
+      result: 'ok'
+    }
+
+    expect(uniformToolName([bgBlock1, bgBlock2])).toBe(BACKGROUND_NOTICE_TOOL_NAME)
+    expect(uniformToolName([thinkingBlock, bgBlock1])).toBeNull()
+    expect(uniformToolName([bgBlock1, readBlock])).toBeNull()
+  })
+
+  it('BG-R-01 用户历史索引跳过独立与已收纳的后台通知，ordinal 与 itemIndex 准确', () => {
+    const u1 = userMsg('bgr1-u1')
+    const a1 = agentMsg('bgr1-a1', { tools: 1 })
+    const bg1 = bgNoticeMsg('bgr1-bg1')
+    const a2 = agentMsg('bgr1-a2')
+    const bg2 = bgNoticeMsg('bgr1-bg2')
+    const u2 = userMsg('bgr1-u2')
+    const a3 = agentMsg('bgr1-a3')
+
+    const items = buildVisibleItems([u1, a1, bg1, a2, bg2, u2, a3], false)
+    expect(items.map((i) => i.msg.id)).toEqual([u1.id, a2.id, bg2.id, u2.id, a3.id])
+
+    const entries = buildUserHistoryEntries(items, 0, [])
+    expect(entries.map((e) => e.id)).toEqual([u1.id, u2.id])
+    expect(entries.map((e) => e.ordinal)).toEqual([1, 2])
+    expect(entries.map((e) => e.itemIndex)).toEqual([0, 3])
+  })
+
+  it('BG-R-02 按消息 ID 查找可见项与新内容锚点均可命中含后台通知的助手卡', () => {
+    const u1: UserTextMessage = { ...userMsg('bgr2-u1'), createdAt: 100 }
+    const a1: AssistantMessage = { ...agentMsg('bgr2-a1', { tools: 1 }), createdAt: 150 }
+    const bg1 = bgNoticeMsg('bgr2-bg1', { createdAt: 200 })
+    const a2: AssistantMessage = { ...agentMsg('bgr2-a2'), createdAt: 300 }
+
+    const items = buildVisibleItems([u1, a1, bg1, a2], false)
+    const indexOfMessage = (id: string): number =>
+      items.findIndex((item) => item.msg.id === id || item.msgs?.some((m) => m.id === id))
+
+    expect(indexOfMessage(bg1.id)).toBe(1)
+    expect(indexOfMessage(a1.id)).toBe(1)
+    expect(indexOfMessage(a2.id)).toBe(1)
+
+    const cardStartsWithBg = buildVisibleItems([u1, bg1, a2], false)
+    expect(cardStartsWithBg).toHaveLength(2)
+    expect(cardStartsWithBg[1].msgs![0].createdAt).toBe(200)
+    expect(newContentIndex(cardStartsWithBg, 200)).toBe(1)
+    expect(newContentIndex(cardStartsWithBg, 201)).toBe(-1)
   })
 })

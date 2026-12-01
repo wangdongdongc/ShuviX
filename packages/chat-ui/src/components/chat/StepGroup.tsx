@@ -10,6 +10,9 @@ import { toolReviewOf, type ToolReviewNote } from '@shuvix/chat-protocol/types/t
 import { PERMISSION_RISKS } from '@shuvix/chat-protocol/types/permissionReview'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallBlock, renderToolIcon } from './ToolCallBlock'
+import { BackgroundNoticeRow } from './BackgroundNoticeRow'
+import { BACKGROUND_NOTICE_TOOL_NAME, backgroundNoticeOfArgs } from './conversationItems'
+import { summarizeSystemNotice } from './systemNotice'
 import { formatStepSequence, summarizeSteps, uniformToolName, type StepBlock } from './stepGrouping'
 
 /**
@@ -31,7 +34,12 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
   const toolName = uniformToolName(blocks)
   // 宿主下发的表里没有的（内置 MCP 工具、退役的旧工具）走 chat-protocol 的兜底呈现
   const presentationOf = useCallback(
-    (name: string) => presentations[name] ?? fallbackToolPresentation(name, t),
+    (name: string) => {
+      if (name === BACKGROUND_NOTICE_TOOL_NAME) {
+        return { label: t('backgroundNotice.title') }
+      }
+      return presentations[name] ?? fallbackToolPresentation(name, t)
+    },
     [presentations, t]
   )
   const uniformPresentation = toolName ? presentationOf(toolName) : undefined
@@ -43,6 +51,15 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
       for (const b of blocks) {
         if (b.type !== 'tool') continue
         if (!includeErrors && b.isError) continue
+        if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) {
+          const origin = backgroundNoticeOfArgs(b.args)
+          if (origin) {
+            for (const item of summarizeSystemNotice(origin.content)) {
+              if (item.text) seen.add(item.text)
+            }
+          }
+          continue
+        }
         const first = buildToolSummary(b.toolName, b.args)?.split('\n')[0]?.trim()
         if (first) seen.add(first)
       }
@@ -63,7 +80,10 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
 
   const rowProps = toolName
     ? {
-        icon: renderToolIcon(uniformPresentation),
+        icon:
+          toolName === BACKGROUND_NOTICE_TOOL_NAME
+            ? undefined
+            : renderToolIcon(uniformPresentation),
         label: uniformPresentation?.label || toolName,
         detail: detail ? <span className="font-mono">{detail}</span> : undefined
       }
@@ -131,10 +151,15 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
     <div {...rootData}>
       <StepRow {...rowProps} trailing={trailing} expandable onClick={() => setExpanded(false)} />
       <div className="ml-3 pl-2 border-l border-border-secondary/50 space-y-0.5">
-        {blocks.map((b, idx) =>
-          b.type === 'thinking' ? (
-            <ThinkingBlock key={`thinking-${idx}`} content={b.text} />
-          ) : (
+        {blocks.map((b, idx) => {
+          if (b.type === 'thinking') {
+            return <ThinkingBlock key={`thinking-${idx}`} content={b.text} />
+          }
+          if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) {
+            const origin = backgroundNoticeOfArgs(b.args)
+            if (origin) return <BackgroundNoticeRow key={b.toolCallId} msg={origin} inline />
+          }
+          return (
             <ToolCallBlock
               key={b.toolCallId}
               toolName={b.toolName}
@@ -145,7 +170,7 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
               status={b.isError ? 'error' : 'done'}
             />
           )
-        )}
+        })}
       </div>
     </div>
   )

@@ -9,7 +9,66 @@
  */
 import type { ChatMessage, AssistantMessage, UserTextMessage } from '../../stores/chatStore'
 import type { QueuedInputView } from '@shuvix/chat-protocol/types/sessionView'
+import {
+  DATE_NOTICE_KIND,
+  EMPTY_REPLY_NOTICE_KIND
+} from '@shuvix/chat-protocol/systemNoticeContract'
+import { isGoalNoticeKind } from './goalNotice'
 import { STREAMING_PLACEHOLDER_ID, type VisibleItem } from './MessageRenderer'
+
+/**
+ * 后台任务完成通知并入助手过程步骤时使用的前端合成工具名（仅用于呈现层折叠进 StepGroup，不落盘）。
+ */
+export const BACKGROUND_NOTICE_TOOL_NAME = 'shuvix_background_notice'
+
+/** 是否为后台任务完成通知（自动续跑触发消息，区别于日期/空回复/目标通知） */
+export function isBackgroundNoticeMessage(msg: ChatMessage): msg is UserTextMessage {
+  return (
+    msg.role === 'user' &&
+    msg.type === 'text' &&
+    msg.metadata?.isSystemNotice === true &&
+    msg.metadata.noticeKind !== DATE_NOTICE_KIND &&
+    msg.metadata.noticeKind !== EMPTY_REPLY_NOTICE_KIND &&
+    !isGoalNoticeKind(msg.metadata.noticeKind)
+  )
+}
+
+const backgroundStepCache = new WeakMap<UserTextMessage, AssistantMessage>()
+const backgroundNoticeOrigin = new WeakMap<object, UserTextMessage>()
+
+/** 从合成的后台通知步骤块 args 取回原始 UserTextMessage */
+export function backgroundNoticeOfArgs(args: unknown): UserTextMessage | undefined {
+  return typeof args === 'object' && args !== null ? backgroundNoticeOrigin.get(args) : undefined
+}
+
+/** 将一条后台完成通知包装为只读合成助手步骤消息（WeakMap 按原消息身份缓存，不破坏 AssistantBubble memo） */
+function wrapBackgroundNoticeStep(msg: UserTextMessage): AssistantMessage {
+  const cached = backgroundStepCache.get(msg)
+  if (cached) return cached
+  const args = { content: msg.content }
+  backgroundNoticeOrigin.set(args, msg)
+  const wrapped: AssistantMessage = {
+    id: msg.id,
+    sessionId: msg.sessionId,
+    role: 'assistant',
+    type: 'message',
+    content: '',
+    model: '',
+    createdAt: msg.createdAt,
+    metadata: null,
+    blocks: [
+      {
+        type: 'tool',
+        toolCallId: `bg-notice:${msg.id}`,
+        toolName: BACKGROUND_NOTICE_TOOL_NAME,
+        args,
+        result: ''
+      }
+    ]
+  }
+  backgroundStepCache.set(msg, wrapped)
+  return wrapped
+}
 
 /** 助手消息（会话树里一条 assistant entry = 一次 LLM 调用） */
 export function isAssistantMessage(msg: ChatMessage): msg is AssistantMessage {
@@ -179,7 +238,8 @@ export function buildVisibleItems(
     card = 0
   }
 
-  for (const msg of messages) {
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]
     // 跳过 system_notify（但保留 error_event）
     if (msg.role === 'system_notify' && msg.type !== 'error_event') continue
 
@@ -194,6 +254,23 @@ export function buildVisibleItems(
       group.push(msg)
       if (isFinalAnswer(msg)) flush()
       continue
+    }
+
+    // 后台任务完成通知：若其后（跳过连续的后台通知与被忽略的 system_notify）紧跟真实助手回复或正在流式续跑，
+    // 则不劈开助手卡，而是作为合成步骤并入过程区随相邻工具调用一起折叠进 StepGroup。
+    if (isBackgroundNoticeMessage(msg)) {
+      let followedByAssistant = isStreaming && !pending
+      for (let k = i + 1; k < messages.length; k++) {
+        const next = messages[k]
+        if (next.role === 'system_notify' && next.type !== 'error_event') continue
+        if (isBackgroundNoticeMessage(next)) continue
+        followedByAssistant = isAssistantMessage(next) && !next.metadata?.isCompactionSummary
+        break
+      }
+      if (followedByAssistant) {
+        group.push(wrapBackgroundNoticeStep(msg))
+        continue
+      }
     }
 
     flush()

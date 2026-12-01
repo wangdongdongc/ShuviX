@@ -397,8 +397,8 @@ describe('后台完成通知', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ kind: 'background', state: 'collapsed' })
     expect(rows[0].text).toContain('exited with code 0')
-    // 两条 user 角色的项：用户那句 + 通知；通知那条已由上面的 systemNotices() 断成通知行
-    expect((await chat.settledItems()).filter((i) => i.role === 'user')).toHaveLength(2)
+    // 后台完成通知并入助手卡片（不再拆成独立 user 行），顶层 user 项只剩用户原话
+    expect((await chat.settledItems()).filter((i) => i.role === 'user')).toHaveLength(1)
 
     await reopen('F-bg-steer')
     await until(async () => (await chat.systemNotices()).length === 1, 'notice row reprojected')
