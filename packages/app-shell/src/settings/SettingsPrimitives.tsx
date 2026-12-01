@@ -340,20 +340,26 @@ export function InlineSelect({
   value,
   onChange,
   children,
-  width = 200
+  width = 200,
+  disabled,
+  ariaLabel
 }: {
   value: string
   onChange: (v: string) => void
   children: ReactNode
   /** 固定宽度（默认 200px），便于同一页面的多个 select 视觉对齐 */
   width?: number
+  disabled?: boolean
+  ariaLabel?: string
 }): React.JSX.Element {
   return (
     <div className="relative inline-block" style={{ width }}>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full appearance-none bg-bg-primary rounded-md pl-2.5 pr-7 py-1 text-[11px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary cursor-pointer truncate focus:outline-none focus:border-accent/60"
+        disabled={disabled}
+        aria-label={ariaLabel}
+        className="w-full appearance-none bg-bg-primary rounded-md pl-2.5 pr-7 py-1 text-[11px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary cursor-pointer truncate focus:outline-none focus:border-accent/60 disabled:opacity-60 disabled:cursor-not-allowed"
       >
         {children}
       </select>

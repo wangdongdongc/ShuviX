@@ -1,27 +1,34 @@
 import { useTranslation } from 'react-i18next'
+import { InlineSelect } from '@shuvix/app-shell'
 import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
+
+function formatProjectAgentOption(option: ProjectAgentOption): string {
+  return option.label === option.name ? option.name : `${option.label} (${option.name})`
+}
 
 export function ProjectDefaultAgentSelect({
   value,
   options,
   onChange,
-  disabled
+  disabled,
+  width = 280
 }: {
   value: string | null
   options: ProjectAgentOption[]
   onChange: (value: string | null) => void
   disabled?: boolean
+  width?: number
 }): React.JSX.Element {
   const { t } = useTranslation()
   const missing = value !== null && !options.some((option) => option.name === value)
   return (
-    <div className="min-w-0 text-right">
-      <select
-        aria-label={t('projectForm.defaultAgent')}
+    <div className="flex flex-col items-end" style={{ width }}>
+      <InlineSelect
+        ariaLabel={t('projectForm.defaultAgent')}
         value={value ?? ''}
-        onChange={(event) => onChange(event.target.value || null)}
+        onChange={(next) => onChange(next || null)}
         disabled={disabled}
-        className="max-w-full rounded-md border border-border-secondary bg-bg-primary px-2 py-1 text-text-primary focus:outline-none focus:border-accent"
+        width={width}
       >
         <option value="">{t('projectForm.defaultAgentWork')}</option>
         {missing && (
@@ -29,14 +36,14 @@ export function ProjectDefaultAgentSelect({
             {value}
           </option>
         )}
-        {options.map(({ name, label }) => (
-          <option key={name} value={name}>
-            {label === name ? name : `${label} (${name})`}
+        {options.map((option) => (
+          <option key={option.name} value={option.name}>
+            {formatProjectAgentOption(option)}
           </option>
         ))}
-      </select>
+      </InlineSelect>
       {missing && (
-        <p role="status" className="mt-1 text-xs text-warning">
+        <p role="status" className="mt-1 w-full text-right text-[11px] text-warning">
           {t('projectForm.defaultAgentMissing', { name: value })}
         </p>
       )}

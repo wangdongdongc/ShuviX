@@ -15,13 +15,16 @@ import { ChevronRight } from 'lucide-react'
 import { isImeComposing } from '@shuvix/chat-ui'
 import { ConfirmDialog, ExtensionsSection } from '@shuvix/app-shell'
 import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
-import { ProjectDefaultAgentSelect } from '../components/sidebar/ProjectDefaultAgentSelect'
 import type { ToolItem } from '../components/common/ToolSelectList'
 import { MobilePage, pageCard, pageRow, pageRowBase, pageSectionLabel } from './MobilePage'
 import type { MobileProjectPage } from './panelPure'
 
 /** 提示词停笔这么久就存一次 */
 const PROMPT_SAVE_MS = 600
+
+function formatProjectAgentOption(option: ProjectAgentOption): string {
+  return option.label === option.name ? option.name : `${option.label} (${option.name})`
+}
 
 export interface MobileProjectSettingsProps {
   projectId: string
@@ -287,6 +290,21 @@ export function MobileProjectSettings({
   const kbCount = data
     ? data.knowledgeBases.filter((name) => kbOptions.some((o) => o.name === name)).length
     : 0
+  const defaultAgentOption =
+    data?.defaultAgent && agentOptions
+      ? agentOptions.find((option) => option.name === data.defaultAgent)
+      : undefined
+  const defaultAgentMissing =
+    data !== null &&
+    agentOptions !== null &&
+    data.defaultAgent !== null &&
+    defaultAgentOption === undefined
+  const defaultAgentLabel =
+    data?.defaultAgent === null || data === null
+      ? t('projectForm.defaultAgentWork')
+      : defaultAgentOption
+        ? formatProjectAgentOption(defaultAgentOption)
+        : data.defaultAgent
 
   return (
     <MobilePage
@@ -324,27 +342,61 @@ export function MobileProjectSettings({
               </span>
             </div>
             {agentOptions !== null && (
-              <div className={`${pageRow} py-2 items-start`}>
-                <div className="min-w-0 flex-1">
-                  <div className="text-text-secondary">{t('projectForm.defaultAgent')}</div>
-                  <div className="text-xs text-text-tertiary">
-                    {t('projectForm.defaultAgentHint')}
-                  </div>
-                  {agentSaveError && (
-                    <p role="alert" className="text-xs text-error">
-                      {t('projectForm.defaultAgentSaveError')}
-                    </p>
-                  )}
-                </div>
-                <ProjectDefaultAgentSelect
-                  value={data.defaultAgent}
-                  options={agentOptions}
-                  onChange={(value) => void changeDefaultAgent(value)}
-                  disabled={savingAgent}
+              <label
+                className={`${pageRow} relative ${savingAgent ? 'opacity-60' : 'active:bg-bg-hover'}`}
+              >
+                <span className="shrink-0 text-text-secondary">
+                  {t('projectForm.defaultAgent')}
+                </span>
+                <span
+                  className={`min-w-0 flex-1 truncate text-right text-[15px] ${
+                    defaultAgentMissing ? 'text-warning' : 'text-text-tertiary'
+                  }`}
+                >
+                  {defaultAgentLabel}
+                </span>
+                <ChevronRight
+                  size={16}
+                  className="shrink-0 text-text-tertiary"
+                  aria-hidden="true"
                 />
-              </div>
+                {/* 整行就是那个下拉框（透明地盖在行上）：点哪儿都弹出系统的选择器 */}
+                <select
+                  aria-label={t('projectForm.defaultAgent')}
+                  value={data.defaultAgent ?? ''}
+                  onChange={(event) => void changeDefaultAgent(event.target.value || null)}
+                  disabled={savingAgent}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                >
+                  <option value="">{t('projectForm.defaultAgentWork')}</option>
+                  {defaultAgentMissing && (
+                    <option value={data.defaultAgent ?? ''} disabled>
+                      {data.defaultAgent}
+                    </option>
+                  )}
+                  {agentOptions.map((option) => (
+                    <option key={option.name} value={option.name}>
+                      {formatProjectAgentOption(option)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
           </div>
+          {agentOptions !== null && (defaultAgentMissing || agentSaveError) && (
+            <div className="-mt-3 space-y-1 px-4">
+              {defaultAgentMissing && (
+                <p role="status" className="text-[13px] text-warning">
+                  {t('projectForm.defaultAgentMissing', { name: data.defaultAgent })}
+                </p>
+              )}
+              {agentSaveError && (
+                <p role="alert" className="text-[13px] text-error">
+                  {t('projectForm.defaultAgentSaveError')}
+                </p>
+              )}
+            </div>
+          )}
 
           <div className={pageCard}>
             {navRow(
