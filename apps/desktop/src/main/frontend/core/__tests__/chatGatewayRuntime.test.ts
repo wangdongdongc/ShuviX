@@ -82,6 +82,7 @@ vi.mock('../../../services/sessionService', () => ({
     getAgentSession: mocks.getAgentSession,
     peekAgentSession: mocks.peekAgentSession,
     resolveRunConfig: mocks.resolveRunConfig,
+    lockedAgentToolDefaults: vi.fn().mockResolvedValue(undefined),
     resolveAgentProfileName: mocks.resolveAgentProfileName,
     hasAgentRuntime: mocks.hasAgentRuntime,
     setModel: mocks.setModel,
@@ -306,7 +307,7 @@ describe('DefaultChatGateway.listTools —— 内置 database server 那一行',
 
   it.each(['en', 'zh', 'ja'])(
     'GW-3 (%s) 五个基座档案（work / chat / notebook / bot / coding）都不声明 mcp:database；那一行是内置的、没有 declaredBy；退役的 database 工具不是谁的默认',
-    (language) => {
+    async (language) => {
       const profiles = buildBuiltinProfiles({ language, readMd })
       mocks.getProfile.mockImplementation((name: string) => profiles.find((p) => p.name === name))
       mocks.mcpInfos = [
@@ -328,7 +329,7 @@ describe('DefaultChatGateway.listTools —— 内置 database server 那一行',
           `${form} 档案存在`
         ).toBe(true)
 
-        const rows = chatGateway.listTools(SID)
+        const rows = await chatGateway.listTools(SID)
         const row = rows.find((r) => r.name === 'mcp:database')
         expect(row, form).toMatchObject({ name: 'mcp:database', isBuiltin: true })
         expect(row?.declaredBy, form).toBeUndefined()

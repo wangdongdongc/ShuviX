@@ -4,6 +4,7 @@ export type { Project, ProjectEnvVar, ProjectSettings, ToolSettings } from '../d
 
 /** IPC: 创建项目参数 */
 export interface ProjectCreateParams {
+  defaultAgent?: string | null
   name?: string
   path: string
   systemPrompt?: string
@@ -14,6 +15,7 @@ export interface ProjectCreateParams {
 
 /** IPC: 更新项目参数 */
 export interface ProjectUpdateParams {
+  defaultAgent?: string | null
   id: string
   name?: string
   path?: string

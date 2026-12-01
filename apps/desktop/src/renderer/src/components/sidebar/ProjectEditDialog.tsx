@@ -6,8 +6,11 @@ import {
   ExtensionsSection,
   ProjectConfigDialog,
   ProjectInfoForm,
+  SettingsRow,
   type ProjectConfigTab
 } from '@shuvix/app-shell'
+import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
+import { ProjectDefaultAgentSelect } from './ProjectDefaultAgentSelect'
 import { ProjectEnvVarsSection, type EnvVar } from './ProjectFormSections'
 
 interface ProjectEditDialogProps {
@@ -30,6 +33,10 @@ export function ProjectEditDialog({
   const [name, setName] = useState('')
   const [path, setPath] = useState('')
   const [systemPrompt, setSystemPrompt] = useState('')
+  const [defaultAgent, setDefaultAgent] = useState<string | null>(null)
+  const [savedDefaultAgent, setSavedDefaultAgent] = useState<string | null>(null)
+  const [agentOptions, setAgentOptions] = useState<ProjectAgentOption[] | null>(null)
+  const [saveError, setSaveError] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
   const [allTools, setAllTools] = useState<ToolItem[]>([])
@@ -46,16 +53,18 @@ export function ProjectEditDialog({
   useEffect(() => {
     Promise.all([
       window.api.project.getById(projectId),
-      window.api.tools.list(),
-      window.api.knowledge.baseOptions()
-    ]).then(([project, tools, kb]) => {
-      setAllTools(tools)
+      window.api.knowledge.baseOptions(),
+      window.api.project.agentOptions?.().catch(() => null)
+    ]).then(([project, kb, agents]) => {
+      setAgentOptions(agents ?? null)
       setKbOptions(kb.options)
       if (project) {
         setName(project.name)
         setPath(project.path)
         setSystemPrompt(project.systemPrompt ?? '')
         const settings = project.settings || {}
+        setDefaultAgent(settings.defaultAgent ?? null)
+        setSavedDefaultAgent(settings.defaultAgent ?? null)
         // 没保存过扩展能力 = 一个都不勾：新会话照此继承，与无项目的聊天会话一致
         setEnabledTools(Array.isArray(settings.enabledTools) ? settings.enabledTools : [])
         setKnowledgeBases(
@@ -68,6 +77,21 @@ export function ProjectEditDialog({
       setLoading(false)
     })
   }, [projectId])
+
+  const toolProfile = agentOptions?.find((option) => option.name === defaultAgent)?.name ?? 'work'
+  useEffect(() => {
+    if (loading) return
+    let alive = true
+    void window.api.tools
+      .list(undefined, { profile: toolProfile })
+      .then((tools) => {
+        if (alive) setAllTools(tools)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [loading, toolProfile])
 
   // MCP 服务器（技能不按项目勾选：启用着的全部上货架）
   const mcpTools = allTools.filter((t) => t.group?.startsWith('mcp:'))
@@ -96,12 +120,14 @@ export function ProjectEditDialog({
 
   const handleSave = async (): Promise<void> => {
     setSaving(true)
+    setSaveError(false)
     try {
       await window.api.project.update({
         id: projectId,
         name: name.trim() || undefined,
         path: path || undefined,
         systemPrompt,
+        ...(defaultAgent !== savedDefaultAgent ? { defaultAgent } : {}),
         enabledTools,
         // 没动过就不写：让这个项目继续跟着缺省走
         ...(kbTouched ? { knowledgeBases } : {}),
@@ -112,6 +138,9 @@ export function ProjectEditDialog({
         }
       })
       onClose()
+    } catch {
+      setActiveTab('basic')
+      setSaveError(true)
     } finally {
       setSaving(false)
     }
@@ -136,8 +165,30 @@ export function ProjectEditDialog({
           onSelectFolder={handleSelectFolder}
           systemPrompt={systemPrompt}
           onSystemPromptChange={setSystemPrompt}
+          defaultAgentRow={
+            agentOptions !== null && (
+              <SettingsRow
+                title={t('projectForm.defaultAgent')}
+                description={t('projectForm.defaultAgentHint')}
+                control={
+                  <ProjectDefaultAgentSelect
+                    value={defaultAgent}
+                    options={agentOptions}
+                    onChange={setDefaultAgent}
+                    disabled={saving}
+                  />
+                }
+              />
+            )
+          }
           hideTitle
-        />
+        >
+          {saveError && (
+            <p role="alert" className="text-xs text-error">
+              {t('projectForm.defaultAgentSaveError')}
+            </p>
+          )}
+        </ProjectInfoForm>
       )
     },
     {

@@ -140,7 +140,8 @@ export function buildSessionHostDeps(
       const hit = resolveProfileModelSpec(spec)
       return hit ? { provider: hit.provider, modelId: hit.model } : null
     },
-    resolveAgentConfig: (sessionId) => sessionService.resolveAgentConfig(sessionId),
+    resolveAgentConfig: (sessionId, locked) =>
+      sessionService.resolveAgentConfig(sessionId, undefined, locked),
     onLockChange: (sessionId, locked) => writeSessionMirror(sessionId, { agentLocked: locked }),
     onRunStateChange: (sessionId, state) => writeSessionMirror(sessionId, { runState: state }),
     openStorage: openSessionStorage,

@@ -196,6 +196,8 @@ export interface ToolSettings {
 }
 
 export interface ProjectSettings {
+  /** 项目普通会话默认使用的档案名；未设置时用 work。 */
+  defaultAgent?: string
   /** 这个项目新会话的扩展能力勾选缺省（与会话的同一种记号，含取消档案声明项的 `-<name>`） */
   enabledTools?: string[]
   /** 这个项目里新会话缺省启用哪几个知识库（用户库名 / 保留名 `project`）；没设过 = 全部用户库 + 项目库 */
@@ -497,7 +499,13 @@ export interface ProviderUpdateModelCapabilitiesParams {
   capabilities: ModelCapabilities
 }
 
+export interface ProjectAgentOption {
+  name: string
+  label: string
+}
+
 export interface ProjectCreateParams {
+  defaultAgent?: string | null
   name?: string
   path: string
   systemPrompt?: string
@@ -508,6 +516,7 @@ export interface ProjectCreateParams {
 }
 
 export interface ProjectUpdateParams {
+  defaultAgent?: string | null
   id: string
   name?: string
   path?: string
@@ -976,6 +985,7 @@ export interface HostApi {
     update: (params: ProjectUpdateParams) => Promise<{ success: boolean }>
     delete: (params: ProjectDeleteParams) => Promise<{ success: boolean }>
     getKnownFields: () => Promise<Record<string, ConfigMeta>>
+    agentOptions?: () => Promise<ProjectAgentOption[]>
   }
   /**
    * 知识库（**桌面独有**）。扩展端不实现 —— 配置界面拿不到候选项，那一节自动不显示，

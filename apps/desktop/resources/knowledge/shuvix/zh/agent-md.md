@@ -154,9 +154,12 @@ agent `coding`、`explore`、`titler`，以及两个只由 ShuviX 派发的 agen
 —— 它替自动审查回答审批请求（见 `policy-md` 条目），和 `knowledge-writer` —— 知识库管理员，唯一写
 知识库的 agent，收录别的 agent 经 `knowledge` 工具提交的内容（见 `knowledge-entry` 条目）。
 
-- **会话的根人格由会话形态推导，从不选择**：笔记本或 md 窗口 → `notebook`，bot 会话 → `bot`，Chrome 侧边栏 →
-  `tab`，在项目里 → `work`，否则 → `chat`。没有设置项，没有选择器。想改主对话的行为，**按名字覆盖基座**：
+- **会话的根人格由会话形态和项目设置决定**：笔记本或 md 窗口 → `notebook`，bot 会话 → `bot`，Chrome 侧边栏 →
+  `tab`，项目普通会话 → 项目的默认智能体（未设置时是 `work`），无项目普通会话 → `chat`。
+  想改某个基座本身的行为，仍可**按名字覆盖基座**：
   `~/.shuvix/agents/work.md` 整个取代内置的 `work`（侧栏「智能体」分组里内置行菜单的「创建覆盖副本」给你当前文本作起点）。
+- 在「项目设置 → 基本配置 → 默认智能体」选择档案。不打断现有 Agent；新建或重建时生效。
+  显式指定档案的子会话优先。已选档案不可用时回落 `work`，设置页保留原值并给出提示。
 - 任何 `name` 与内置同名的用户文件都取代那个内置。用户文件之间的同名按 `shuvix-files` 条目里的规则
   裁决；输的那几份列为已被覆盖。写坏的覆盖永远不会遮蔽内置。
 - 基座**从不被派发、从不被点名**：`agent` 工具、hook 的 `shuvix-hook-agent`、子会话的 `agent_profile`

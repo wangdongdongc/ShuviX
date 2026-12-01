@@ -140,6 +140,8 @@ declare global {
 
   /** 项目扩展配置 */
   interface ProjectSettings {
+    /** 项目普通会话默认使用的档案名；未设置时用 work。 */
+    defaultAgent?: string
     enabledTools?: string[]
     /** 这个项目里新会话缺省启用哪几个知识库（用户库名 / 保留名 `project`）；没设过 = 全部用户库 + 项目库 */
     knowledgeBases?: string[]
@@ -504,6 +506,7 @@ declare global {
       delete: (params: ProjectDeleteParams) => Promise<{ success: boolean }>
       /** 获取已知项目字段的元数据（labelKey + desc） */
       getKnownFields: () => Promise<Record<string, ConfigMeta>>
+      agentOptions: () => Promise<import('@shuvix/chat-protocol/chatApi').ProjectAgentOption[]>
     }
     session: {
       list: () => Promise<Session[]>

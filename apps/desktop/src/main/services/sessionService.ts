@@ -632,6 +632,10 @@ export class SessionService {
   }
 
   resolveAgentProfileName(sessionId: string): string {
+    return this.host.get(sessionId)?.lock?.profileName ?? this.configuredAgentProfileName(sessionId)
+  }
+
+  private configuredAgentProfileName(sessionId: string): string {
     const session = sessionRecords.pick(sessionId, ['projectId', 'parentId', 'settings'])
     const settings = session?.settings
     // Chrome 标签页会话：根 Agent 恒为基座 `tab`（只有它声明 mcp:chrome —— 用户真实的 Chrome）。
@@ -648,7 +652,19 @@ export class SessionService {
       log.warn(`子会话档案 "${pinned}" 已不存在，回落形态基座（session=${sessionId}）`)
     }
     // 引用工作项目的（bot 会话的子会话）与项目会话同一个基座：它就在那个项目里干活
-    return projectContextIdOf(session) ? WORK_PROFILE_NAME : CHAT_PROFILE_NAME
+    return this.resolveProjectProfileName(projectContextIdOf(session))
+  }
+
+  /** 未建会话和普通项目会话共用同一条项目默认规则。 */
+  resolveProjectProfileName(projectId?: string | null): string {
+    if (!projectId) return CHAT_PROFILE_NAME
+    const name = projectDao.pick(projectId, ['settings'])?.settings?.defaultAgent
+    if (name) {
+      const profile = agentService.getProfile(name)
+      if (profile && agentService.isSessionProfile(profile)) return profile.name
+      log.warn(`项目默认智能体 "${name}" 不可用，回落到 work（project=${projectId}）`)
+    }
+    return WORK_PROFILE_NAME
   }
 
   /**
@@ -924,7 +940,7 @@ export class SessionService {
     const durable = await this.agentSessionFor(sessionId)
     if (!durable?.lock) return none
     try {
-      const config = await this.resolveAgentConfig(sessionId, change)
+      const config = await this.resolveAgentConfig(sessionId, change, durable.lock)
       return await durable.previewAgentChange(config)
     } catch (error) {
       if (error instanceof SessionClosedError) return none
@@ -1122,15 +1138,24 @@ export class SessionService {
    */
   async resolveAgentConfig(
     sessionId: string,
-    overrides?: SessionConfigOverrides
+    overrides?: SessionConfigOverrides,
+    locked?: LockRecord
   ): Promise<AgentConfig> {
     // 档案只取一次：上下文要它声明的模型 / 档位（会话没选过时），这里要它本身
     let named: { profile: SessionProfile } | undefined
-    const lookup = (): SessionProfile =>
-      (named ??= { profile: this.sessionProfile(sessionId) }).profile
+    const lookup = (): SessionProfile => {
+      if (named) return named.profile
+      const name = locked?.profileName ?? this.configuredAgentProfileName(sessionId)
+      const profile =
+        agentService.getProfile(name) ?? (locked && this.unavailableLockedProfile(locked))
+      named = { profile }
+      return profile
+    }
     const ctx = await this.resolveSessionAgentContext(sessionId, overrides, lookup)
     if (!ctx) throw new Error(`Session ${sessionId} does not exist`)
     const profile = toInProcessAgentType(lookup() ?? agentService.getProfile(WORK_PROFILE_NAME)!)
+    // 原地重配只改会话勾选；档案声明从上锁时固定，不从此刻的文件重新取。
+    if (locked?.profileToolDefaults) profile.tools = [...locked.profileToolDefaults.tools]
     return {
       profile,
       toolOverlay: ctx.enabledTools,
@@ -1174,9 +1199,56 @@ export class SessionService {
     }
   }
 
+  /** 工具选择器按锁展示；未上锁时由调用方解析当前档案。只 peek 已有锁，不创建 Agent。 */
+  async lockedAgentToolDefaults(sessionId: string): Promise<LockRecord['profileToolDefaults']> {
+    const durable = await this.agentSessionFor(sessionId).catch((error: unknown) => {
+      if (!(error instanceof SessionClosedError)) {
+        log.warn(`读取工具声明时无法打开会话 session=${sessionId}: ${error}`)
+      }
+      return undefined
+    })
+    const lock = durable?.lock
+    if (!lock) return undefined
+    if (lock.profileToolDefaults) return lock.profileToolDefaults
+    const profile = agentService.getProfile(lock.profileName)
+    if (profile)
+      return { tools: [...profile.tools], displayName: profile.displayName || profile.name }
+    return { tools: this.legacyLockedToolDefaults(lock), displayName: lock.profileName }
+  }
+
+  /** 老锁没有档案快照且原档案已不可用：从实际工具恢复，排除明确由会话勾选的 MCP。 */
+  private legacyLockedToolDefaults(lock: LockRecord): string[] {
+    const selected = new Set(lock.selection)
+    return [
+      ...lock.toolNames,
+      ...Object.keys(lock.mcp)
+        .map((server) => `mcp:${server}`)
+        .filter((name) => !selected.has(name))
+    ]
+  }
+
+  /** 档案已删除时，重配仍不能把新默认档案的 MCP 工具装进旧 Agent。 */
+  private unavailableLockedProfile(lock: LockRecord): NonNullable<SessionProfile> {
+    const provider = rowForProviderId(
+      providerCredentialPort.listProviders(),
+      lock.model.provider
+    )?.id
+    return {
+      name: lock.profileName,
+      displayName: lock.profileName,
+      description: '',
+      systemPrompt: '',
+      tools: lock.profileToolDefaults?.tools ?? this.legacyLockedToolDefaults(lock),
+      promptBlocks: [],
+      source: 'user',
+      basePath: '',
+      ...(provider ? { model: `${provider}/${lock.model.modelId}` } : {})
+    }
+  }
+
   /** 这条会话的档案（形态推导 / 子会话钉的，见 resolveAgentProfileName）；名字对不上任何档案 → undefined */
   private sessionProfile(sessionId: string): SessionProfile {
-    return agentService.getProfile(this.resolveAgentProfileName(sessionId))
+    return agentService.getProfile(this.configuredAgentProfileName(sessionId))
   }
 
   /**
@@ -1219,7 +1291,7 @@ export class SessionService {
    * 否则 `chat`）。所以欢迎页显示的，就是那条会话建好后 agent.init 会报的。
    */
   newSessionDefaults(params: { projectId?: string | null }): AgentNewSessionDefaults {
-    const base = params.projectId ? WORK_PROFILE_NAME : CHAT_PROFILE_NAME
+    const base = this.resolveProjectProfileName(params.projectId)
     const run = this.resolveRunSelection({}, () => agentService.getProfile(base))
     return {
       provider: run.provider,

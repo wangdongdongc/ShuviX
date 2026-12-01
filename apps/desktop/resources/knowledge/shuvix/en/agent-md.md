@@ -180,12 +180,14 @@ the `policy-md` entry), and `knowledge-writer`, the knowledge librarian — the 
 writes knowledge bases, recording what other agents submit through the `knowledge` tool (see the
 `knowledge-entry` entry).
 
-- **A session's root persona is derived from the session's form, never chosen**: notebook or
-  markdown window → `notebook`, bot chat → `bot`, Chrome side panel → `tab`, in a project → `work`, otherwise →
-  `chat`. There is no setting
-  and no picker. To change how a main conversation behaves, **override the base by name**:
+- **The root persona follows the session form and project settings**: notebook or markdown window → `notebook`,
+  bot chat → `bot`, Chrome side panel → `tab`, ordinary project session → the project's default agent (`work` if unset),
+  ordinary session outside a project → `chat`. To change a base itself, **override it by name**:
   `~/.shuvix/agents/work.md` replaces the builtin `work` completely ("Create override copy" in
   the builtin row's menu in the sidebar's Agents group gives you the current text to start from).
+- Choose a profile under Project Settings → Basic Info → Default agent. It takes effect when an agent is created or rebuilt,
+  without interrupting a running agent. An explicitly pinned sub-session profile takes precedence. If the selected profile
+  becomes unavailable, new or rebuilt agents use `work`; the settings page keeps the selection and shows a warning.
 - Any user file whose `name` equals a builtin's name replaces that builtin. Same-name copies
   among user files are resolved by the rule in the `shuvix-files` entry; losers are listed as
   Overridden. A broken override never shadows the builtin.

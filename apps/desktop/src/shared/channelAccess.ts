@@ -100,6 +100,7 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
   'project:update': 'write',
   'project:delete': 'write',
   'project:getKnownFields': 'read',
+  'project:agentOptions': 'read',
 
   // ─── session：会话 ───
   'session:list': 'read',
@@ -594,6 +595,7 @@ export const CHANNEL_SCOPE_OVERRIDES: Readonly<Record<string, ChannelScope>> = {
   'knowledge:mentionEntries': 'knowledge',
   // 页面每次加载都调（useAppInit）：拒掉它们整页起不来，所以归 app
   'project:getKnownFields': 'app',
+  'project:agentOptions': 'app',
   'tools:presentations': 'app',
   // 属性卡读一份注册表笔记的元数据（agent / bot / hook / policy 都有）
   'mdMeta:get': 'app',

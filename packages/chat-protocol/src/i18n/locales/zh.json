@@ -689,6 +689,11 @@
     "widgetUnnamed": "已删除的小组件"
   },
   "projectForm": {
+    "defaultAgent": "默认智能体",
+    "defaultAgentWork": "使用 work",
+    "defaultAgentHint": "新会话立即生效；已有会话在下次创建或重建智能体时生效。",
+    "defaultAgentMissing": "「{{name}}」不可用，创建智能体时将回落到 work。",
+    "defaultAgentSaveError": "保存失败，请检查所选档案是否仍可用后重试。",
     "createTitle": "新建项目",
     "editTitle": "项目配置",
     "basicInfoTitle": "基本信息",

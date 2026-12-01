@@ -15,6 +15,7 @@ import {
   DECL_DOCS,
   DECL_RESOLVE,
   E_W,
+  W_PROFILE_TOOLS,
   markerVars,
   scenarioConfig,
   scenarioToolHost,
@@ -77,6 +78,7 @@ export function lockW(overrides: Partial<LockRecord> = {}): LockRecord {
   return {
     conversationId: ROOT_CONVERSATION_ID,
     profileName: 'work',
+    profileToolDefaults: { tools: [...W_PROFILE_TOOLS], displayName: 'Work' },
     kind: 'root',
     model: { provider: 'faux', modelId: 'faux-1' },
     thinkingLevel: 'low',

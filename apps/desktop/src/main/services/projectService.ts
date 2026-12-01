@@ -7,6 +7,8 @@ import { appEventBus } from '../utils/appEventBus'
 import type { Project, ProjectSettings } from '../types'
 import { basename, resolve } from 'path'
 import { expandPath } from '../utils/toolUtils/pathUtils'
+import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
+import { agentService } from './agentService'
 
 // ---------- 项目字段元数据注册表 ----------
 
@@ -79,8 +81,25 @@ export class ProjectService {
     return projectDao.findByPath(path)
   }
 
+  agentOptions(): ProjectAgentOption[] {
+    return agentService
+      .listAll()
+      .filter((profile) => agentService.isSessionProfile(profile))
+      .map((profile) => ({ name: profile.name, label: profile.displayName || profile.name }))
+  }
+
+  private validatedDefaultAgent(value: string | null): string | undefined {
+    if (value === null) return undefined
+    const profile = typeof value === 'string' ? agentService.getProfile(value) : undefined
+    if (!profile || !agentService.isSessionProfile(profile)) {
+      throw new Error('This agent profile cannot be used as a project default')
+    }
+    return profile.name
+  }
+
   /** 创建项目 */
   create(params: {
+    defaultAgent?: string | null
     name?: string
     path: string
     systemPrompt?: string
@@ -92,6 +111,10 @@ export class ProjectService {
     const now = Date.now()
     const id = uuidv7()
     const settings: ProjectSettings = {}
+    const defaultAgent = this.validatedDefaultAgent(
+      params.defaultAgent === undefined ? null : params.defaultAgent
+    )
+    if (defaultAgent) settings.defaultAgent = defaultAgent
     if (params.enabledTools) settings.enabledTools = params.enabledTools
     if (params.knowledgeBases) settings.knowledgeBases = params.knowledgeBases
     if (params.tool) settings.tool = params.tool
@@ -114,6 +137,7 @@ export class ProjectService {
   update(
     id: string,
     params: {
+      defaultAgent?: string | null
       name?: string
       path?: string
       systemPrompt?: string
@@ -128,6 +152,7 @@ export class ProjectService {
     if (
       params.enabledTools !== undefined ||
       params.knowledgeBases !== undefined ||
+      params.defaultAgent !== undefined ||
       params.tool !== undefined
     ) {
       const existing = projectDao.pick(id, ['settings'])
@@ -135,6 +160,11 @@ export class ProjectService {
       if (params.enabledTools !== undefined) current.enabledTools = params.enabledTools
       if (params.knowledgeBases !== undefined) current.knowledgeBases = params.knowledgeBases
       if (params.tool !== undefined) current.tool = { ...(current.tool || {}), ...params.tool }
+      if (params.defaultAgent !== undefined) {
+        const name = this.validatedDefaultAgent(params.defaultAgent)
+        if (name) current.defaultAgent = name
+        else delete current.defaultAgent
+      }
       settingsUpdate = current
     }
     const newPath = params.path !== undefined ? resolve(expandPath(params.path)) : undefined

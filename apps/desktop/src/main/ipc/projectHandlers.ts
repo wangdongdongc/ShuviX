@@ -54,6 +54,8 @@ export function registerProjectHandlers(): void {
     return { success: true }
   })
 
+  defineHandler('project:agentOptions', () => projectService.agentOptions())
+
   /** 获取已知项目字段的元数据（labelKey + desc） */
   defineHandler('project:getKnownFields', () => {
     return KNOWN_PROJECT_FIELDS

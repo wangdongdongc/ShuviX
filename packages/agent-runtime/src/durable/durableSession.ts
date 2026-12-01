@@ -859,7 +859,7 @@ export interface DurableSessionDeps {
   /** 这条会话自己的注册表（K1；段落扩展已装好） */
   registry: Registry<ToolRegistration>
   toolHost: ToolHost
-  resolveAgentConfig: (sessionId: string) => AgentConfig | Promise<AgentConfig>
+  resolveAgentConfig: (sessionId: string, locked?: LockRecord) => AgentConfig | Promise<AgentConfig>
   modelCatalog: ModelCatalog
   promptExtensions: PromptExtensions
   promptBlocks: (ctx: PromptBlocksCtx) => PromptBlockTexts | Promise<PromptBlockTexts>

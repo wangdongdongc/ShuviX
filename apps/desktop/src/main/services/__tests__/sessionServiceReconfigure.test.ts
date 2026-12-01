@@ -100,7 +100,8 @@ vi.mock('../agentService', () => ({
       name,
       tools: [],
       promptBlocks: []
-    }))
+    })),
+    isSessionProfile: (profile: { name: string }) => profile.name === 'project-custom'
   }
 }))
 vi.mock('../sessionHost', async () =>
@@ -232,6 +233,25 @@ beforeEach(() => {
   mocks.findByKey.mockReturnValue(undefined)
   mocks.filterAvailableTools.mockImplementation((tools) => tools)
   resetFakeHost()
+})
+
+describe('会话形态与项目默认智能体（DA-07）', () => {
+  it('标签页形态优先于有效项目默认；同项目的普通会话使用该默认', () => {
+    seedSession({})
+    const row = sessions.get(SID)!
+    // Chrome 创建入口会去掉 projectId：用行 fixture 直接检验解析优先级。
+    row.projectId = 'project-id'
+    mocks.projectPick.mockImplementation((id, cols) =>
+      pickCols(
+        id === row.projectId ? { settings: { defaultAgent: 'project-custom' } } : undefined,
+        cols
+      )
+    )
+    expect(sessionService.resolveAgentProfileName(SID)).toBe('project-custom')
+
+    row.settings = { chromeTab: { installId: 'extension', runId: 'browser-run', tabId: 1 } }
+    expect(sessionService.resolveAgentProfileName(SID)).toBe('tab')
+  })
 })
 
 // ─── updateEnabledTools ─────────────────────────────────────────────────────
@@ -577,12 +597,12 @@ describe('RD-5 previewAgentChange', () => {
     expect(config.toolOverlay).toEqual([])
   })
 
-  it('RD-5 什么都不改 → 交给运行时的就是 resolveAgentConfig(sid) 那一份', async () => {
+  it('RD-5 什么都不改 → 交给运行时的就是按锁定档案解析的那一份', async () => {
     seedSession({ enabledTools: ['mcp:old', 'mcp:a'], model: M1 })
     const session = fakeHost.put(SID, { lock: lockRecord() })
     await sessionService.previewAgentChange(SID, {})
     expect(session.callsOf('previewAgentChange')[0][1]).toEqual(
-      await sessionService.resolveAgentConfig(SID)
+      await sessionService.resolveAgentConfig(SID, undefined, session.lock)
     )
   })
 

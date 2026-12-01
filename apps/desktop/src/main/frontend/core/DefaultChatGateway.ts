@@ -715,32 +715,31 @@ export class DefaultChatGateway implements ChatGateway {
 
   // ─── 工具发现 ──────────────────────────────────
 
-  listTools(
+  async listTools(
     sessionId?: string,
     options?: { profile?: string }
-  ): Array<{
-    name: string
-    label: string
-    hint?: string
-    group?: string
-    defaultEnabled?: boolean
-    serverStatus?: string
-    isBuiltin?: boolean
-    isWidget?: boolean
-    declaredBy?: string
-  }> {
-    // 默认勾选 = 这条会话根 Agent 档案的白名单：档案由会话形态推导（项目 work / 无项目 chat /
-    // 笔记本 notebook / bot 会话 bot，子会话可能被父级钉成 coding），含用户 ~/.shuvix/agents/<name>.md
-    // 覆盖 —— 覆盖后会话真的按它创建，UI 的默认勾选就该跟着走。没有会话时按调用方说的档案
-    // （欢迎页：直接发送新建的是无项目会话 → chat），没说回落 work（项目编辑页画的是项目会话）
-    const profileName = sessionId
-      ? sessionService.resolveAgentProfileName(sessionId)
-      : options?.profile || WORK_PROFILE_NAME
-    const profile = agentService.getProfile(profileName)
-    const defaultProfileTools = profile?.tools ?? []
-    // 档案声明的 mcp: 项对这条会话缺省生效（名单归一），选择器据此画成默认勾上、可以取消
-    //（取消写成勾选里的 `-<name>` 记号，见 chat-protocol toolSelection）；值是档案显示名，悬停时说「谁声明的」
-    const declared = new Set(defaultProfileTools)
+  ): Promise<
+    Array<{
+      name: string
+      label: string
+      hint?: string
+      group?: string
+      defaultEnabled?: boolean
+      serverStatus?: string
+      isBuiltin?: boolean
+      isWidget?: boolean
+      declaredBy?: string
+    }>
+  > {
+    // 已上锁优先使用档案快照：原文件被删除或修改也不能改变这条会话的默认声明。
+    const locked = sessionId ? await sessionService.lockedAgentToolDefaults(sessionId) : undefined
+    const profileName = locked
+      ? undefined
+      : sessionId
+        ? sessionService.resolveAgentProfileName(sessionId)
+        : options?.profile || WORK_PROFILE_NAME
+    const profile = locked ?? (profileName ? agentService.getProfile(profileName) : undefined)
+    const declared = new Set(profile?.tools)
     const declaredBy = (name: string): string | undefined =>
       declared.has(name) ? profile?.displayName || profileName : undefined
     /** 内置工具（从注册表读取，system 分组不在 UI 中展示；另一个平台的版本不在这台机器上） */
@@ -752,7 +751,7 @@ export class DefaultChatGateway implements ChatGateway {
         hint: e.getHint(),
         group: e.group,
         // wire 契约保留：defaultEnabled 由会话档案清单派生（注册表字段已退役）
-        defaultEnabled: defaultProfileTools.includes(e.name)
+        defaultEnabled: declared.has(e.name)
       }))
     // 过去的 "plugin 工具" (postgres / python) 已合并进 builtinTools，无需再单独拼接
     const merged = builtinTools

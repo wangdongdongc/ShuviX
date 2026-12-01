@@ -53,6 +53,7 @@ import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
 interface ListContext {
   /** 量到真的贴底了（见 ConversationList） */
   landed: boolean
+  afterListLayout: () => void
   onInputResponse: (requestId: string, response: InputResponse) => void | Promise<void>
 }
 
@@ -82,6 +83,7 @@ const ConversationList = forwardRef<
   HTMLDivElement,
   Omit<ListProps, 'ref'> & ContextProp<ListContext>
 >(function ConversationList({ context, style, ...rest }, ref) {
+  useLayoutEffect(() => context.afterListLayout())
   return (
     <div ref={ref} {...rest} style={context.landed ? { ...style, visibility: 'visible' } : style} />
   )
@@ -379,7 +381,11 @@ function MessageList({
   useEffect(() => {
     if (landed || !startsAtBottom) onLanded()
   }, [landed, startsAtBottom, onLanded])
-  const listContext = useMemo(() => ({ landed, onInputResponse }), [landed, onInputResponse])
+  const restoreAfterLayout = useRef<(() => void) | null>(null)
+  const listContext = useMemo(
+    () => ({ landed, onInputResponse, afterListLayout: () => restoreAfterLayout.current?.() }),
+    [landed, onInputResponse]
+  )
 
   const handleAtBottomChange = useCallback(
     (value: boolean) => {
@@ -641,6 +647,7 @@ function MessageList({
   // 「不在顶部」又节流在 50ms 之后 —— 只看这两个值，一打开长会话就会去取。所以要等量到贴底（landed：条目上了屏，短到一屏
   // 放得下的会话此刻就在顶上；日历跳到中间的不等），再按滚动区此刻的位置核一遍「在顶部」
   const [atTop, setAtTop] = useState(false)
+  const [prependOverscan, setPrependOverscan] = useState(0)
   const positioned = landed || !startsAtBottom
   useEffect(() => {
     if (!atTop || !settled || !positioned) return
@@ -657,7 +664,11 @@ function MessageList({
     const anchor = prependAnchor.current
     prependAnchor.current = null
     const scroller = scrollerRef.current
-    if (prependedCount <= before || !anchor || !scroller) return
+    if (prependedCount <= before || !anchor || !scroller) {
+      setPrependOverscan(0)
+      return
+    }
+    setPrependOverscan(prependedCount - before + 1)
     const index = prependedCount
     let frames = 0
     let still = 0
@@ -677,10 +688,10 @@ function MessageList({
     // 眼前那一项正上方的那一项（新接上的这一段的最后一项）：Virtuoso 量到真高的那一帧可能没画眼前那一项，
     // 它的位置就是这一项的下沿
     const aboveId = itemsRef.current[prependedCount - 1]?.msg.id
+    const findAnchor = (): HTMLElement | null =>
+      scroller.querySelector<HTMLElement>(`[data-msg-id=${JSON.stringify(anchor.id)}]`)
     const topOfAnchor = (): number | null => {
-      const found = scroller.querySelector<HTMLElement>(
-        `[data-msg-id=${JSON.stringify(anchor.id)}]`
-      )
+      const found = findAnchor()
       const node = found?.closest<HTMLElement>('[data-index]') ?? found
       if (node) return node.getBoundingClientRect().top
       if (aboveId === undefined) return null
@@ -704,6 +715,11 @@ function MessageList({
       }
       return delta
     }
+    // Virtuoso 的 prepend 补偿也会只改列表的偏移和渲染范围，不一定触发尺寸观察。
+    // 列表每次提交后、绘制前再按真实锚点补齐。
+    restoreAfterLayout.current = () => {
+      correct()
+    }
     const list = scroller.querySelector<HTMLElement>('[data-testid="virtuoso-item-list"]')
     const observer =
       list && typeof ResizeObserver !== 'undefined'
@@ -722,17 +738,22 @@ function MessageList({
       clearTimeout(timer)
       observer?.disconnect()
       listeners.abort()
+      restoreAfterLayout.current = null
       if (restoring.current === anchor) restoring.current = null
     }
+    const finish = (): void => {
+      stop()
+      setPrependOverscan(0)
+    }
     for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
-      scroller.addEventListener(type, stop, { passive: true, signal: listeners.signal })
+      scroller.addEventListener(type, finish, { passive: true, signal: listeners.signal })
     }
     const settle = (): void => {
       const delta = restoreAnchor()
       still = Number.isFinite(delta) && Math.abs(delta) <= 0.5 ? still + 1 : 0
       frames++
       if (still >= PREPEND_SETTLE_FRAMES || frames >= PREPEND_MAX_FRAMES) {
-        stop()
+        finish()
         return
       }
       next()
@@ -902,6 +923,14 @@ function MessageList({
         context={listContext}
         initialTopMostItemIndex={initial.location}
         increaseViewportBy={{ top: 200, bottom: 400 }}
+        // 接段时暂时把新接上的项和锚点一起保留在虚拟范围里；仅修 scrollTop 可能还要等下一帧才重新挂出锚点。
+        minOverscanItemCount={{
+          top: 1,
+          bottom:
+            prependAnchor.current && prependedCount > prependedRef.current
+              ? prependedCount - prependedRef.current + 1
+              : prependOverscan
+        }}
         computeItemKey={(_index, item) => item.key}
         scrollerRef={handleScrollerRef}
         atBottomThreshold={AT_BOTTOM_THRESHOLD}

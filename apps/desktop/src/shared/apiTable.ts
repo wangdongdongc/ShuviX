@@ -134,7 +134,8 @@ export const API_TABLE = {
     create: invoke('project:create', 1),
     update: invoke('project:update', 1),
     delete: invoke('project:delete', 1),
-    getKnownFields: invoke('project:getKnownFields', 0)
+    getKnownFields: invoke('project:getKnownFields', 0),
+    agentOptions: invoke('project:agentOptions', 0)
   },
   /** 会话 */
   session: {

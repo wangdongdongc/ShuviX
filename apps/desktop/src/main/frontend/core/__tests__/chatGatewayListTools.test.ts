@@ -73,6 +73,7 @@ vi.mock('../../../services/sessionService', () => ({
   sessionService: {
     ensureAgentSession: vi.fn(),
     getAgentSession: vi.fn(),
+    lockedAgentToolDefaults: vi.fn().mockResolvedValue(undefined),
     resolveAgentProfileName: mocks.resolveAgentProfileName
   }
 }))
@@ -129,7 +130,7 @@ const WORK: ProfileShot = {
   tools: ['read', 'mcp:ctx', 'skill']
 }
 
-type Row = ReturnType<typeof chatGateway.listTools>[number]
+type Row = Awaited<ReturnType<typeof chatGateway.listTools>>[number]
 const rowOf = (rows: Row[], name: string): Row | undefined => rows.find((r) => r.name === name)
 /** 带了 declaredBy 的条目（名 → 值） */
 const declaredOf = (rows: Row[]): Record<string, string> =>
@@ -152,8 +153,8 @@ beforeEach(() => {
 })
 
 describe('DefaultChatGateway.listTools —— 档案声明的 mcp: 项', () => {
-  it('LT-1 档案声明的 mcp:ctx 标上档案显示名，其余 mcp 条目不标；技能一条都不列，也不去问 skillService', () => {
-    const rows = chatGateway.listTools(SID)
+  it('LT-1 档案声明的 mcp:ctx 标上档案显示名，其余 mcp 条目不标；技能一条都不列，也不去问 skillService', async () => {
+    const rows = await chatGateway.listTools(SID)
     expect(mocks.resolveAgentProfileName).toHaveBeenCalledWith(SID)
     expect(rowOf(rows, 'mcp:ctx')?.declaredBy).toBe('Work')
     // 条目确实列出来了（不是因为不在列表里才读到 undefined）
@@ -165,8 +166,8 @@ describe('DefaultChatGateway.listTools —— 档案声明的 mcp: 项', () => {
     expect(mocks.findEnabled).not.toHaveBeenCalled()
   })
 
-  it('LT-2 内置工具条目（read）从不带 declaredBy —— 它们照旧只用 defaultEnabled 表达档案白名单', () => {
-    const rows = chatGateway.listTools(SID)
+  it('LT-2 内置工具条目（read）从不带 declaredBy —— 它们照旧只用 defaultEnabled 表达档案白名单', async () => {
+    const rows = await chatGateway.listTools(SID)
     const read = rowOf(rows, 'read')
     expect(read).toBeDefined()
     expect(read?.defaultEnabled).toBe(true)
@@ -177,25 +178,27 @@ describe('DefaultChatGateway.listTools —— 档案声明的 mcp: 项', () => {
     expect(rowOf(rows, 'bash')?.declaredBy).toBeUndefined()
   })
 
-  it('LT-2b 技能工具 skill 是一条普通的内置工具（general 组）：档案写了它 → defaultEnabled，没写 → 不勾；从不带 declaredBy', () => {
-    const skill = rowOf(chatGateway.listTools(SID), 'skill')
+  it('LT-2b 技能工具 skill 是一条普通的内置工具（general 组）：档案写了它 → defaultEnabled，没写 → 不勾；从不带 declaredBy', async () => {
+    const skill = rowOf(await chatGateway.listTools(SID), 'skill')
     expect(skill).toMatchObject({ name: 'skill', group: 'general', defaultEnabled: true })
     expect('declaredBy' in skill!).toBe(false)
 
     mocks.getProfile.mockImplementation((name: string) =>
       name === 'work' ? { ...WORK, tools: ['read', 'mcp:ctx'] } : undefined
     )
-    expect(rowOf(chatGateway.listTools(SID), 'skill')).toMatchObject({ defaultEnabled: false })
+    expect(rowOf(await chatGateway.listTools(SID), 'skill')).toMatchObject({
+      defaultEnabled: false
+    })
   })
 
-  it('LT-3 没有会话（项目编辑页那种调用）→ 回落 work 档案，不去推导形态；声明项照样标', () => {
-    const rows = chatGateway.listTools()
+  it('LT-3 没有会话（项目编辑页那种调用）→ 回落 work 档案，不去推导形态；声明项照样标', async () => {
+    const rows = await chatGateway.listTools()
     expect(mocks.resolveAgentProfileName).not.toHaveBeenCalled()
     expect(mocks.getProfile).toHaveBeenCalledWith('work')
     expect(declaredOf(rows)).toEqual({ 'mcp:ctx': 'Work' })
   })
 
-  it('LT-4 会话形态推导出 bot → 用 bot 档案的声明与显示名', () => {
+  it('LT-4 会话形态推导出 bot → 用 bot 档案的声明与显示名', async () => {
     const BOT: ProfileShot = {
       name: 'bot',
       displayName: 'Bot Persona',
@@ -205,56 +208,53 @@ describe('DefaultChatGateway.listTools —— 档案声明的 mcp: 项', () => {
     mocks.getProfile.mockImplementation((name: string) =>
       name === 'bot' ? BOT : name === 'work' ? WORK : undefined
     )
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(mocks.getProfile).toHaveBeenCalledWith('bot')
     // 标的是 bot 自己声明的那一项：work 声明的 mcp:ctx 在 bot 会话里不标
     expect(declaredOf(rows)).toEqual({ 'mcp:other': 'Bot Persona' })
   })
 
-  it('LT-5 档案显示名为空串 → 退回档案名（悬停提示总得说出是谁声明的）', () => {
+  it('LT-5 档案显示名为空串 → 退回档案名（悬停提示总得说出是谁声明的）', async () => {
     mocks.getProfile.mockImplementation((name: string) =>
       name === 'work' ? { ...WORK, displayName: '' } : undefined
     )
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(declaredOf(rows)).toEqual({ 'mcp:ctx': 'work' })
   })
 
-  it('LT-6 档案解析不出来（getProfile 回 undefined）→ 不抛、一个条目都不标', () => {
+  it('LT-6 档案解析不出来（getProfile 回 undefined）→ 不抛、一个条目都不标', async () => {
     mocks.getProfile.mockReturnValue(undefined)
-    let rows: Row[] = []
-    expect(() => {
-      rows = chatGateway.listTools(SID)
-    }).not.toThrow()
+    const rows = await chatGateway.listTools(SID)
     expect(rows.length).toBeGreaterThan(0)
     expect(declaredOf(rows)).toEqual({})
   })
 
-  it('LT-7 档案点了名但此刻不可用的 mcp:gone（以及一条解析侧本会归成 skill 的残留 skill:missing）→ 不凭空造条目，列表长度不变', () => {
-    const baseline = chatGateway.listTools(SID).length
+  it('LT-7 档案点了名但此刻不可用的 mcp:gone（以及一条解析侧本会归成 skill 的残留 skill:missing）→ 不凭空造条目，列表长度不变', async () => {
+    const baseline = (await chatGateway.listTools(SID)).length
     mocks.getProfile.mockImplementation((name: string) =>
       name === 'work' ? { ...WORK, tools: [...WORK.tools, 'mcp:gone', 'skill:missing'] } : undefined
     )
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(rows).toHaveLength(baseline)
     expect(rowOf(rows, 'mcp:gone')).toBeUndefined()
     expect(rowOf(rows, 'skill:missing')).toBeUndefined()
     expect(declaredOf(rows)).toEqual({ 'mcp:ctx': 'Work' })
   })
 
-  it('LT-8 技能启用与否不影响列表：侧栏里开着几个、关着几个，列出来的都是同一份（技能本就不在其中）', () => {
-    const withSkills = chatGateway.listTools(SID)
+  it('LT-8 技能启用与否不影响列表：侧栏里开着几个、关着几个，列出来的都是同一份（技能本就不在其中）', async () => {
+    const withSkills = await chatGateway.listTools(SID)
     mocks.findEnabled.mockReturnValue([])
-    expect(chatGateway.listTools(SID)).toEqual(withSkills)
+    expect(await chatGateway.listTools(SID)).toEqual(withSkills)
     mocks.findEnabled.mockReturnValue([BUILTIN_DRAWING])
-    expect(chatGateway.listTools(SID)).toEqual(withSkills)
+    expect(await chatGateway.listTools(SID)).toEqual(withSkills)
     expect(rowOf(withSkills, 'skill:builtin:drawing')).toBeUndefined()
   })
 
-  it('LT-9 按全名精确匹配：档案点的是 mcp:ct（前缀相同的另一个名字），就不标 mcp:ctx', () => {
+  it('LT-9 按全名精确匹配：档案点的是 mcp:ct（前缀相同的另一个名字），就不标 mcp:ctx', async () => {
     mocks.getProfile.mockImplementation((name: string) =>
       name === 'work' ? { ...WORK, tools: ['read', 'mcp:ct'] } : undefined
     )
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(rowOf(rows, 'mcp:ctx')).toBeDefined()
     expect(rowOf(rows, 'mcp:ctx')?.declaredBy).toBeUndefined()
     expect(declaredOf(rows)).toEqual({})
@@ -266,11 +266,11 @@ describe('DefaultChatGateway.listTools —— 档案声明的 mcp: 项', () => {
  * `bash, powershell` 两个，这台机器上只有其中一个，另一个既不出现、也不凭空造一行来标。
  */
 describe('DefaultChatGateway.listTools —— 另一个平台的命令工具不列', () => {
-  it('LT-P1 档案点了 powershell（Windows 版）：内置段没有这一行，也没有它的 declaredBy；bash 照列', () => {
+  it('LT-P1 档案点了 powershell（Windows 版）：内置段没有这一行，也没有它的 declaredBy；bash 照列', async () => {
     mocks.getProfile.mockImplementation((name: string) =>
       name === 'work' ? { ...WORK, tools: ['bash', 'powershell', ...WORK.tools] } : undefined
     )
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(rowOf(rows, 'powershell')).toBeUndefined()
     expect(rows.filter((r) => r.name === 'powershell')).toEqual([])
     expect(declaredOf(rows)).not.toHaveProperty('powershell')
@@ -316,16 +316,16 @@ describe('DefaultChatGateway.listTools —— 内置 mcp:chrome 只给声明它�
     )
   })
 
-  it('LT-C1 work 档案的会话：没有 mcp:chrome 这一行；browser 与别的 MCP 照列', () => {
-    const rows = chatGateway.listTools(SID)
+  it('LT-C1 work 档案的会话：没有 mcp:chrome 这一行；browser 与别的 MCP 照列', async () => {
+    const rows = await chatGateway.listTools(SID)
     expect(rowOf(rows, 'mcp:chrome')).toBeUndefined()
     expect(rowOf(rows, 'mcp:browser')).toBeDefined()
     expect(rowOf(rows, 'mcp:ctx')?.declaredBy).toBe('Work')
   })
 
-  it("LT-C2 tab 档案的会话：mcp:chrome 在，标成 'Chrome Tab' 声明的；mcp:browser 不标", () => {
+  it("LT-C2 tab 档案的会话：mcp:chrome 在，标成 'Chrome Tab' 声明的；mcp:browser 不标", async () => {
     mocks.resolveAgentProfileName.mockReturnValue('tab')
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(rowOf(rows, 'mcp:chrome')).toMatchObject({
       name: 'mcp:chrome',
       label: 'chrome',
@@ -337,28 +337,28 @@ describe('DefaultChatGateway.listTools —— 内置 mcp:chrome 只给声明它�
     expect(declaredOf(rows)).toEqual({ 'mcp:chrome': 'Chrome Tab' })
   })
 
-  it('LT-C3 没有会话（项目编辑页）→ 回落 work，没有 mcp:chrome', () => {
-    const rows = chatGateway.listTools()
+  it('LT-C3 没有会话（项目编辑页）→ 回落 work，没有 mcp:chrome', async () => {
+    const rows = await chatGateway.listTools()
     expect(rowOf(rows, 'mcp:chrome')).toBeUndefined()
     expect(mocks.resolveAgentProfileName).not.toHaveBeenCalled()
   })
 
-  it('LT-C4 tab 档案声明了但内置 chrome 行不在（被删 / 停用）→ 不凭空造一条', () => {
+  it('LT-C4 tab 档案声明了但内置 chrome 行不在（被删 / 停用）→ 不凭空造一条', async () => {
     mocks.resolveAgentProfileName.mockReturnValue('tab')
     mocks.mcpInfos = [MCP_BROWSER, MCP_CTX]
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(rowOf(rows, 'mcp:chrome')).toBeUndefined()
     expect(declaredOf(rows)).toEqual({})
   })
 
-  it('LT-C5 别的档案（bot / 子会话钉的 coding）同样见不到 mcp:chrome', () => {
+  it('LT-C5 别的档案（bot / 子会话钉的 coding）同样见不到 mcp:chrome', async () => {
     mocks.getProfile.mockImplementation((name: string) =>
       name === 'coding'
         ? { name: 'coding', displayName: 'Coding', tools: ['read', 'bash'] }
         : undefined
     )
     mocks.resolveAgentProfileName.mockReturnValue('coding')
-    expect(rowOf(chatGateway.listTools(SID), 'mcp:chrome')).toBeUndefined()
+    expect(rowOf(await chatGateway.listTools(SID), 'mcp:chrome')).toBeUndefined()
   })
 })
 
@@ -380,8 +380,8 @@ describe('DefaultChatGateway.listTools —— 没有会话时按 options.profile
     )
   })
 
-  it("ML-U-7a 无 sid + {profile:'chat'} → 取 chat 档案、不推导形态；declaredBy 是 chat 的显示名", () => {
-    const rows = chatGateway.listTools(undefined, { profile: 'chat' })
+  it("ML-U-7a 无 sid + {profile:'chat'} → 取 chat 档案、不推导形态；declaredBy 是 chat 的显示名", async () => {
+    const rows = await chatGateway.listTools(undefined, { profile: 'chat' })
     expect(mocks.resolveAgentProfileName).not.toHaveBeenCalled()
     expect(mocks.getProfile).toHaveBeenCalledWith('chat')
     expect(mocks.getProfile).not.toHaveBeenCalledWith('work')
@@ -391,9 +391,9 @@ describe('DefaultChatGateway.listTools —— 没有会话时按 options.profile
     expect(rowOf(rows, 'mcp:ctx')?.declaredBy).toBeUndefined()
   })
 
-  it('ML-U-7b 有 sid 时 options 不作数：按会话形态推导（这里推出 work）', () => {
+  it('ML-U-7b 有 sid 时 options 不作数：按会话形态推导（这里推出 work）', async () => {
     mocks.resolveAgentProfileName.mockReturnValue('work')
-    const rows = chatGateway.listTools(SID, { profile: 'chat' })
+    const rows = await chatGateway.listTools(SID, { profile: 'chat' })
     expect(mocks.resolveAgentProfileName).toHaveBeenCalledWith(SID)
     expect(mocks.getProfile).toHaveBeenCalledWith('work')
     expect(mocks.getProfile).not.toHaveBeenCalledWith('chat')
@@ -403,19 +403,16 @@ describe('DefaultChatGateway.listTools —— 没有会话时按 options.profile
   it.each<[string, { profile?: string }]>([
     ["profile 为 ''", { profile: '' }],
     ['options 为 {}', {}]
-  ])('ML-U-7c 无 sid、%s → 回落 work', (_label, options) => {
-    const rows = chatGateway.listTools(undefined, options)
+  ])('ML-U-7c 无 sid、%s → 回落 work', async (_label, options) => {
+    const rows = await chatGateway.listTools(undefined, options)
     expect(mocks.resolveAgentProfileName).not.toHaveBeenCalled()
     expect(mocks.getProfile).toHaveBeenCalledWith('work')
     expect(declaredOf(rows)).toEqual({ 'mcp:ctx': 'Work' })
   })
 
-  it('ML-U-7d 无 sid、点名一个不存在的档案 → 不抛、一个条目都不标、列表照常', () => {
-    const baseline = chatGateway.listTools().length
-    let rows: Row[] = []
-    expect(() => {
-      rows = chatGateway.listTools(undefined, { profile: 'no-such-profile' })
-    }).not.toThrow()
+  it('ML-U-7d 无 sid、点名一个不存在的档案 → 不抛、一个条目都不标、列表照常', async () => {
+    const baseline = (await chatGateway.listTools()).length
+    const rows = await chatGateway.listTools(undefined, { profile: 'no-such-profile' })
     expect(mocks.getProfile).toHaveBeenCalledWith('no-such-profile')
     expect(rows).toHaveLength(baseline)
     expect(declaredOf(rows)).toEqual({})
@@ -424,7 +421,7 @@ describe('DefaultChatGateway.listTools —— 没有会话时按 options.profile
 
   it.each(['en', 'zh', 'ja'])(
     "ML-U-7e (%s) 真内置 md：{profile:'chat'} 的技能工具 skill 默认勾上（内置条目，不带 declaredBy），没有任何 skill: 条目，也没有 mcp:chrome",
-    (language) => {
+    async (language) => {
       const profiles = buildBuiltinProfiles({
         language,
         readMd: createInlineMdReader()
@@ -443,7 +440,7 @@ describe('DefaultChatGateway.listTools —— 没有会话时按 options.profile
       // 真内置档案写的是 `skill`（2026-10-28 起不再逐个点名 skill:builtin:<name>）
       expect(chat!.tools).toContain('skill')
       expect(chat!.tools.filter((tool) => tool.startsWith('skill:'))).toEqual([])
-      const rows = chatGateway.listTools(undefined, { profile: 'chat' })
+      const rows = await chatGateway.listTools(undefined, { profile: 'chat' })
       expect(rowOf(rows, 'skill')).toMatchObject({ group: 'general', defaultEnabled: true })
       expect(rowOf(rows, 'skill')?.declaredBy).toBeUndefined()
       expect(rows.filter((r) => r.name.startsWith('skill:'))).toEqual([])
@@ -452,7 +449,7 @@ describe('DefaultChatGateway.listTools —— 没有会话时按 options.profile
       expect(rowOf(rows, 'mcp:browser')?.declaredBy).toBeUndefined()
       // 项目编辑页（work）同样默认勾上技能工具
       expect(work!.tools).toContain('skill')
-      expect(rowOf(chatGateway.listTools(), 'skill')).toMatchObject({ defaultEnabled: true })
+      expect(rowOf(await chatGateway.listTools(), 'skill')).toMatchObject({ defaultEnabled: true })
     }
   )
 })
@@ -467,11 +464,11 @@ describe('DefaultChatGateway.listTools —— 组件', () => {
     isBuiltin: true
   })
 
-  it('LT-W1 显示名、说明、isWidget、不算内置；组和状态照旧', () => {
+  it('LT-W1 显示名、说明、isWidget、不算内置；组和状态照旧', async () => {
     mocks.mcpInfos = [widgetInfo('a-b')]
     mocks.widgetFindById.mockReturnValue({ id: 'a-b', name: 'Reading list', description: 'Books.' })
 
-    const row = rowOf(chatGateway.listTools(SID), 'mcp:widget-a-b')
+    const row = rowOf(await chatGateway.listTools(SID), 'mcp:widget-a-b')
 
     expect(mocks.widgetFindById).toHaveBeenCalledWith('a-b')
     expect(row).toMatchObject({
@@ -485,12 +482,12 @@ describe('DefaultChatGateway.listTools —— 组件', () => {
     })
   })
 
-  it('LT-W2 没有说明 → 没有 hint 键；组件表里没有它（行还在缓存里）→ 名字退回服务器名，仍是组件', () => {
+  it('LT-W2 没有说明 → 没有 hint 键；组件表里没有它（行还在缓存里）→ 名字退回服务器名，仍是组件', async () => {
     mocks.mcpInfos = [widgetInfo('a-b'), widgetInfo('c-d')]
     mocks.widgetFindById.mockImplementation((id: string) =>
       id === 'a-b' ? { id, name: 'A', description: '' } : undefined
     )
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     expect(rowOf(rows, 'mcp:widget-a-b')).not.toHaveProperty('hint')
     expect(rowOf(rows, 'mcp:widget-c-d')).toMatchObject({
       label: 'widget-c-d',
@@ -499,23 +496,23 @@ describe('DefaultChatGateway.listTools —— 组件', () => {
     })
   })
 
-  it('LT-W3 别的条目：没有 isWidget，isBuiltin 照行；id 不合规的 `widget-foo` 不是组件；不去读组件表', () => {
+  it('LT-W3 别的条目：没有 isWidget，isBuiltin 照行；id 不合规的 `widget-foo` 不是组件；不去读组件表', async () => {
     mocks.mcpInfos = [
       { name: 'mcp:browser', label: 'browser', group: 'mcp:browser', isBuiltin: true },
       { name: 'mcp:widget-foo', label: 'widget-foo', group: 'mcp:widget-foo', isBuiltin: false },
       MCP_CTX
     ]
-    const rows = chatGateway.listTools(SID)
+    const rows = await chatGateway.listTools(SID)
     for (const row of rows) expect(row, row.name).not.toHaveProperty('isWidget')
     expect(rowOf(rows, 'mcp:browser')!.isBuiltin).toBe(true)
     expect(rowOf(rows, 'mcp:widget-foo')!.label).toBe('widget-foo')
     expect(mocks.widgetFindById).not.toHaveBeenCalled()
   })
 
-  it('LT-W4 档案声明了这个组件：declaredBy 照标（勾选算同意另说，见 widgetMcpServer.test WM-C4）', () => {
+  it('LT-W4 档案声明了这个组件：declaredBy 照标（勾选算同意另说，见 widgetMcpServer.test WM-C4）', async () => {
     mocks.getProfile.mockReturnValue({ ...WORK, tools: ['mcp:widget-a-b'] })
     mocks.mcpInfos = [widgetInfo('a-b')]
     mocks.widgetFindById.mockReturnValue({ id: 'a-b', name: 'A', description: '' })
-    expect(rowOf(chatGateway.listTools(SID), 'mcp:widget-a-b')!.declaredBy).toBe('Work')
+    expect(rowOf(await chatGateway.listTools(SID), 'mcp:widget-a-b')!.declaredBy).toBe('Work')
   })
 })

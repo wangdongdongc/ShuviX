@@ -14,6 +14,8 @@ import { useTranslation } from 'react-i18next'
 import { ChevronRight } from 'lucide-react'
 import { isImeComposing } from '@shuvix/chat-ui'
 import { ConfirmDialog, ExtensionsSection } from '@shuvix/app-shell'
+import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
+import { ProjectDefaultAgentSelect } from '../components/sidebar/ProjectDefaultAgentSelect'
 import type { ToolItem } from '../components/common/ToolSelectList'
 import { MobilePage, pageCard, pageRow, pageRowBase, pageSectionLabel } from './MobilePage'
 import type { MobileProjectPage } from './panelPure'
@@ -39,6 +41,7 @@ interface Loaded {
   systemPrompt: string
   enabledTools: string[]
   knowledgeBases: string[]
+  defaultAgent: string | null
 }
 
 export function MobileProjectSettings({
@@ -54,32 +57,36 @@ export function MobileProjectSettings({
   const [mcpTools, setMcpTools] = useState<ToolItem[]>([])
   const [kbOptions, setKbOptions] = useState<{ name: string; label: string }[]>([])
   const [nameDraft, setNameDraft] = useState('')
+  const [agentOptions, setAgentOptions] = useState<ProjectAgentOption[] | null>(null)
+  const [savingAgent, setSavingAgent] = useState(false)
+  const [agentSaveError, setAgentSaveError] = useState(false)
   const [archiving, setArchiving] = useState(false)
 
   useEffect(() => {
     let alive = true
     void Promise.all([
       window.api.project.getById(projectId),
-      // 这两样取不到只是少两行，项目本身照样能改名、改提示词、归档
-      window.api.tools.list().catch(() => []),
+      // 候选项取不到时，项目本身照样能改名、改提示词、归档
       window.api.knowledge.baseOptions().catch(() => ({
         options: [] as { name: string; label: string }[],
         selected: [] as string[]
-      }))
+      })),
+      window.api.project.agentOptions?.().catch(() => null)
     ])
-      .then(([project, tools, kb]) => {
+      .then(([project, kb, agents]) => {
         if (!alive) return
         if (!project) {
           onClosed()
           return
         }
         const settings = project.settings || {}
-        setMcpTools((tools as ToolItem[]).filter((tool) => tool.group?.startsWith('mcp:')))
         setKbOptions(kb.options)
+        setAgentOptions(agents ?? null)
         setData({
           name: project.name,
           path: project.path,
           systemPrompt: project.systemPrompt ?? '',
+          defaultAgent: settings.defaultAgent ?? null,
           // 没保存过扩展能力 = 一个都不勾（与桌面对话框同一条）
           enabledTools: Array.isArray(settings.enabledTools) ? settings.enabledTools : [],
           knowledgeBases: Array.isArray(settings.knowledgeBases)
@@ -105,6 +112,33 @@ export function MobileProjectSettings({
       ),
     []
   )
+
+  const loaded = data !== null
+  const toolProfile =
+    agentOptions?.find((option) => option.name === data?.defaultAgent)?.name ?? 'work'
+  useEffect(() => {
+    if (!loaded) return
+    let alive = true
+    void window.api.tools
+      .list(undefined, { profile: toolProfile })
+      .then((tools) => {
+        if (alive) setMcpTools(tools.filter((tool) => tool.group?.startsWith('mcp:')))
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [loaded, toolProfile])
+
+  const changeDefaultAgent = async (value: string | null): Promise<void> => {
+    if (!data || savingAgent || value === data.defaultAgent) return
+    setSavingAgent(true)
+    setAgentSaveError(false)
+    const ok = await save({ id: projectId, defaultAgent: value })
+    if (ok) setData((current) => current && { ...current, defaultAgent: value })
+    else setAgentSaveError(true)
+    setSavingAgent(false)
+  }
 
   const saveName = (): void => {
     if (!data) return
@@ -289,6 +323,27 @@ export function MobileProjectSettings({
                 {data.path}
               </span>
             </div>
+            {agentOptions !== null && (
+              <div className={`${pageRow} py-2 items-start`}>
+                <div className="min-w-0 flex-1">
+                  <div className="text-text-secondary">{t('projectForm.defaultAgent')}</div>
+                  <div className="text-xs text-text-tertiary">
+                    {t('projectForm.defaultAgentHint')}
+                  </div>
+                  {agentSaveError && (
+                    <p role="alert" className="text-xs text-error">
+                      {t('projectForm.defaultAgentSaveError')}
+                    </p>
+                  )}
+                </div>
+                <ProjectDefaultAgentSelect
+                  value={data.defaultAgent}
+                  options={agentOptions}
+                  onChange={(value) => void changeDefaultAgent(value)}
+                  disabled={savingAgent}
+                />
+              </div>
+            )}
           </div>
 
           <div className={pageCard}>

@@ -113,7 +113,7 @@ export interface SessionHostDeps {
   /** 工具的宿主 seam（内置工具 / 按 agent 解析 / 按锁重建） */
   toolHost: ToolHost
   /** 创建 agent 那一刻读一次的会话配置（档案、扩展勾选、模型选择、思考档位、工作目录） */
-  resolveAgentConfig: (sessionId: string) => AgentConfig | Promise<AgentConfig>
+  resolveAgentConfig: (sessionId: string, locked?: LockRecord) => AgentConfig | Promise<AgentConfig>
   /** 模型选择的解析（K5）：注册表 + provider 行（启用位现读） */
   modelCatalog: ModelCatalog
   /** 系统提示词活段落的 seam（缺省 = 都不实现，只有人设段落） */

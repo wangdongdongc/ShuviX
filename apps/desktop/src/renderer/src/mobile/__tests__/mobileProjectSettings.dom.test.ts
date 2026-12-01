@@ -23,6 +23,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
+import zh from '@shuvix/chat-protocol/i18n/locales/zh.json'
+import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
 
 type Props = Record<string, unknown>
 interface ToolRow {
@@ -84,6 +86,7 @@ const F = en.projectForm
 
 const getById = vi.fn<(id: string) => Promise<Record<string, unknown> | null>>()
 const update = vi.fn<(patch: Record<string, unknown>) => Promise<unknown>>()
+const agentOptions = vi.fn<() => Promise<ProjectAgentOption[]>>()
 const toolsList = vi.fn<() => Promise<ToolRow[]>>()
 const baseOptions = vi.fn<() => Promise<KbOptions>>()
 const onOpenPage = vi.fn<(page: string) => void>()
@@ -195,7 +198,7 @@ const knowledgeOf = (
 beforeAll(async () => {
   await i18n.use(initReactI18next).init({
     lng: 'en',
-    resources: { en: { translation: en } },
+    resources: { en: { translation: en }, zh: { translation: zh } },
     showSupportNotice: false
   })
 })
@@ -207,13 +210,14 @@ beforeEach(() => {
   rec.sectionMounts = 0
   getById.mockReset().mockResolvedValue(project())
   update.mockReset().mockResolvedValue(undefined)
+  agentOptions.mockReset().mockResolvedValue([])
   toolsList.mockReset().mockResolvedValue(TOOLS)
   baseOptions.mockReset().mockResolvedValue(KB)
   onOpenPage.mockReset()
   onBack.mockReset()
   onClosed.mockReset()
   ;(window as unknown as { api: unknown }).api = {
-    project: { getById, update },
+    project: { getById, update, agentOptions },
     tools: { list: toolsList },
     knowledge: { baseOptions }
   }
@@ -758,11 +762,90 @@ describe('MobileProjectSettings: the extensions and knowledge pages', () => {
   })
 
   it('MP-23 a sub page before the project loaded draws only its frame', () => {
+    getById.mockReturnValue(new Promise(() => {}))
     render({ page: 'knowledge' })
     expect(kind()).toBe('project-knowledge')
     expect(q('[data-stub-extensions]')).toBeNull()
     click(q('[data-mobile-panel-back]')!)
     expect(onBack).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('MobileProjectSettings: default agent in Chinese (DA-02)', () => {
+  const select = (): HTMLSelectElement =>
+    container.querySelector<HTMLSelectElement>(
+      `select[aria-label="${zh.projectForm.defaultAgent}"]`
+    )!
+
+  async function choose(value: string): Promise<void> {
+    await act(async () => {
+      const input = select()
+      input.value = value
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  }
+
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+    agentOptions.mockResolvedValue([{ name: 'project-a', label: '项目助手 A' }])
+  })
+
+  afterEach(async () => {
+    unmount()
+    await i18n.changeLanguage('en')
+  })
+
+  it('saves the selected name, reopens with it selected, and sends null to return to work', async () => {
+    let settings: Record<string, unknown> = {}
+    getById.mockImplementation(async () => project({ settings }))
+    update.mockImplementation(async ({ defaultAgent }) => {
+      settings = defaultAgent === null ? {} : { defaultAgent }
+    })
+
+    await open()
+    expect(select().selectedOptions[0].textContent).toBe(zh.projectForm.defaultAgentWork)
+    expect([...select().options].map(({ value, textContent }) => [value, textContent])).toEqual([
+      ['', zh.projectForm.defaultAgentWork],
+      ['project-a', '项目助手 A (project-a)']
+    ])
+    expect(update).not.toHaveBeenCalled()
+    await choose('project-a')
+    expect(update).toHaveBeenLastCalledWith({ id: 'p1', defaultAgent: 'project-a' })
+    expect(select().value).toBe('project-a')
+    expect(toolsList).toHaveBeenLastCalledWith(undefined, { profile: 'project-a' })
+
+    unmount()
+    root = createRoot(container)
+    await open()
+    expect(getById).toHaveBeenCalledTimes(2)
+    expect(select().value).toBe('project-a')
+    expect(update).toHaveBeenCalledTimes(1)
+    await choose('')
+    expect(update.mock.calls).toEqual([
+      [{ id: 'p1', defaultAgent: 'project-a' }],
+      [{ id: 'p1', defaultAgent: null }]
+    ])
+    expect(toolsList).toHaveBeenLastCalledWith(undefined, { profile: 'work' })
+    expect(select().selectedOptions[0].textContent).toBe(zh.projectForm.defaultAgentWork)
+  })
+
+  it('warns about the missing profile but does not write it back when renaming the project', async () => {
+    const name = 'removed-profile'
+    getById.mockResolvedValue(project({ settings: { defaultAgent: name } }))
+    await open()
+
+    expect(select().value).toBe(name)
+    expect(select().selectedOptions[0].disabled).toBe(true)
+    expect(text('[role="status"]')).toBe(
+      zh.projectForm.defaultAgentMissing.replace('{{name}}', name)
+    )
+    expect(update).not.toHaveBeenCalled()
+
+    type(nameInput(), '新项目名')
+    blur(nameInput())
+    await flush()
+    expect(update.mock.calls).toEqual([[{ id: 'p1', name: '新项目名' }]])
+    expect(select().value).toBe(name)
   })
 })
 
@@ -775,7 +858,8 @@ describe('MobileProjectSettings: what is never saved', () => {
       'systemPrompt',
       'enabledTools',
       'knowledgeBases',
-      'archived'
+      'archived',
+      'defaultAgent'
     ])
     for (const patch of allUpdates) {
       expect(patch.id).toBe('p1')

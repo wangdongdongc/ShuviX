@@ -689,6 +689,11 @@
     "widgetUnnamed": "削除されたウィジェット"
   },
   "projectForm": {
+    "defaultAgent": "既定のエージェント",
+    "defaultAgentWork": "work を使用",
+    "defaultAgentHint": "新規セッションと、エージェントを作成・再構築する既存セッションに適用されます。",
+    "defaultAgentMissing": "「{{name}}」は利用できません。作成・再構築時には work を使用します。",
+    "defaultAgentSaveError": "保存できませんでした。選択したプロファイルが利用可能か確認して再試行してください。",
     "createTitle": "新規プロジェクト",
     "editTitle": "プロジェクト設定",
     "basicInfoTitle": "基本情報",

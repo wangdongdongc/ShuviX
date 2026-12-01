@@ -689,6 +689,11 @@
     "widgetUnnamed": "Deleted widget"
   },
   "projectForm": {
+    "defaultAgent": "Default agent",
+    "defaultAgentWork": "Use work",
+    "defaultAgentHint": "Applies to new sessions and to existing sessions when their agent is created or rebuilt.",
+    "defaultAgentMissing": "“{{name}}” is unavailable. New or rebuilt agents will use work.",
+    "defaultAgentSaveError": "Could not save. Check that the selected profile is still available and try again.",
     "createTitle": "New Project",
     "editTitle": "Project Config",
     "basicInfoTitle": "Basic Info",

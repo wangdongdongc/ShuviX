@@ -354,7 +354,7 @@ export interface AgentLockDeps {
   /** 这条会话自己的注册表（K1） */
   registry: Registry<ToolRegistration>
   toolHost: ToolHost
-  resolveAgentConfig: (sessionId: string) => AgentConfig | Promise<AgentConfig>
+  resolveAgentConfig: (sessionId: string, locked?: LockRecord) => AgentConfig | Promise<AgentConfig>
   modelCatalog: ModelCatalog
   promptExtensions: PromptExtensions
   promptBlocks: (ctx: PromptBlocksCtx) => PromptBlockTexts | Promise<PromptBlockTexts>
@@ -817,6 +817,10 @@ export class AgentLock {
     const record: LockRecord = {
       conversationId: conversation.id,
       profileName: profile.name,
+      profileToolDefaults: {
+        tools: [...profile.tools],
+        displayName: profile.displayName || profile.name
+      },
       kind,
       model: { ...resolution.model },
       ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
@@ -979,7 +983,7 @@ export class AgentLock {
     if (this.deps.toolHost.reconfigureAgentTools === undefined) {
       throw new AgentCreationError('unsupported', 'This host cannot change a running agent')
     }
-    const config = await this.deps.resolveAgentConfig(sessionId)
+    const config = await this.deps.resolveAgentConfig(sessionId, lock)
     cancelled()
     const resolution = resolveLockModel(
       this.deps.modelCatalog.registry,

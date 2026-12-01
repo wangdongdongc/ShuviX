@@ -44,6 +44,8 @@ export interface LockRecord {
   /** 上锁时的当前对话（回退 fork 之后可能不是根，K20）；按 agent 的扩展以它命名 */
   conversationId: ConversationId
   profileName: string
+  /** 上锁时档案的工具白名单与显示名；不含会话额外勾选，老锁可能没有。 */
+  profileToolDefaults?: { tools: string[]; displayName: string }
   kind: AgentKind
   /** durable 的 ModelRef 形状（pi provider id + 模型 id） */
   model: LockModel
@@ -91,6 +93,7 @@ function cloneJson<T>(value: T): T {
 function parseLockFields(raw: Record<string, unknown>): LockRecord | undefined {
   const { conversationId, profileName, kind, model, thinkingLevel, toolNames } = raw
   const { extensions, sandboxed, mcp, skills, selection, codemodeMcpOnly, createdAt } = raw
+  const defaults = raw.profileToolDefaults
   if (!isPositiveInteger(conversationId)) return undefined
   if (typeof profileName !== 'string') return undefined
   if (kind !== 'root' && kind !== 'spawned') return undefined
@@ -122,6 +125,11 @@ function parseLockFields(raw: Record<string, unknown>): LockRecord | undefined {
     mcp: cloneJson(mcp) as LockRecord['mcp'],
     skills: [...skills],
     // 可选字段宽松读：写坏了只丢掉它，不让整条锁按「写坏了」清掉
+    ...(isObject(defaults) &&
+    isStringArray(defaults.tools) &&
+    typeof defaults.displayName === 'string'
+      ? { profileToolDefaults: { tools: [...defaults.tools], displayName: defaults.displayName } }
+      : {}),
     ...(isStringArray(selection) ? { selection: [...selection] } : {}),
     ...(codemodeMcpOnly === true ? { codemodeMcpOnly: true } : {}),
     createdAt

@@ -8,7 +8,10 @@
  *
  * PH-2（文件末尾）：改项目路径时，引用它当工作位置的 bot 会话的路径快照跟着搬。
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { KNOWLEDGE_PROJECT_ID, KNOWLEDGE_USER_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import type { Project } from '../../types'
@@ -30,7 +33,47 @@ vi.mock('../sessionRecords', () => ({
 
 import { projectDao } from '../../dao/projectDao'
 import { sessionRecords } from '../sessionRecords'
-import { projectService } from '../projectService'
+const registry = vi.hoisted(() => ({ userDir: '' }))
+vi.mock('../../utils/paths', () => ({
+  getDefaultAgentsDir: () => registry.userDir,
+  getBuiltinAgentsDir: () =>
+    `${__dirname}/../../../../../../packages/agent-runtime/src/subagent/builtinAgents/md`
+}))
+vi.mock('electron', () => ({ shell: { openPath: vi.fn() } }))
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} })
+}))
+
+let projectService: (typeof import('../projectService'))['projectService']
+
+beforeAll(async () => {
+  // AgentService 在导入时捕获目录；用真实注册表解析临时档案，不读用户 HOME。
+  registry.userDir = mkdtempSync(join(tmpdir(), 'shuvix-project-agents-'))
+  for (const [file, name, label] of [
+    ['profile-one', 'project-a', '项目助手 A'],
+    ['profile-two', 'project-b', undefined]
+  ]) {
+    writeFileSync(
+      join(registry.userDir, `${file}.md`),
+      [
+        '---',
+        'shuvix: agent v1',
+        `name: ${name}`,
+        'description: project default test fixture',
+        ...(label ? [`shuvix-displayName: ${label}`] : []),
+        '---',
+        '',
+        'Project assistant.',
+        ''
+      ].join('\n')
+    )
+  }
+  ;({ projectService } = await import('../projectService'))
+})
+
+afterAll(() => {
+  rmSync(registry.userDir, { recursive: true, force: true })
+})
 
 const project = (id: string, over: Partial<Project> = {}): Project => ({
   id,
@@ -212,5 +255,71 @@ describe('projectService — 改路径时引用它的会话的路径快照跟着
     projectService.update('p1', { name: 'Renamed', systemPrompt: 'x', knowledgeBases: [] })
     expect(sessionRecords.findAll).not.toHaveBeenCalled()
     expect(sessionRecords.updateSettings).not.toHaveBeenCalled()
+  })
+})
+
+const INVALID_DEFAULTS = [
+  'missing-profile',
+  'permission-reviewer',
+  'knowledge-writer',
+  'work',
+  'chat',
+  'notebook',
+  'bot',
+  'tab'
+]
+
+describe('projectService — 项目默认智能体（DA-01）', () => {
+  it('候选使用档案 name 和展示名，无展示名用 name，不含基座和宿主专用档案', () => {
+    const options = projectService.agentOptions()
+    expect(options).toEqual(
+      expect.arrayContaining([
+        { name: 'project-a', label: '项目助手 A' },
+        { name: 'project-b', label: 'project-b' },
+        { name: 'coding', label: expect.any(String) }
+      ])
+    )
+    for (const name of INVALID_DEFAULTS) {
+      expect(options.map((option) => option.name)).not.toContain(name)
+    }
+  })
+
+  it('create / update 写 name，省略保留设置，null 只清掉默认智能体', () => {
+    const path = '/tmp/shuvix-unit/default-agent'
+    const otherSettings = { enabledTools: ['mcp:database'] }
+    const created = projectService.create({ path, defaultAgent: 'project-a', ...otherSettings })
+    expect(created.settings).toEqual({ ...otherSettings, defaultAgent: 'project-a' })
+    expect(projectDao.insert).toHaveBeenCalledWith(created)
+    expect(projectService.create({ path }).settings).not.toHaveProperty('defaultAgent')
+    expect(projectService.create({ path, defaultAgent: null }).settings).not.toHaveProperty(
+      'defaultAgent'
+    )
+
+    vi.mocked(projectDao.pick).mockReturnValue(created)
+    projectService.update(created.id, { defaultAgent: 'project-b' })
+    const nextSettings = { ...otherSettings, defaultAgent: 'project-b' }
+    expect(projectDao.update).toHaveBeenLastCalledWith(created.id, { settings: nextSettings })
+
+    vi.mocked(projectDao.pick).mockReturnValue({ ...created, settings: nextSettings })
+    projectService.update(created.id, { name: 'Renamed', knowledgeBases: ['notes'] })
+    expect(projectDao.update).toHaveBeenLastCalledWith(created.id, {
+      name: 'Renamed',
+      settings: { ...nextSettings, knowledgeBases: ['notes'] }
+    })
+    projectService.update(created.id, { defaultAgent: null })
+    expect(projectDao.update).toHaveBeenLastCalledWith(created.id, { settings: otherSettings })
+  })
+
+  it.each(INVALID_DEFAULTS)('拒绝 %s：不创建，也不落任何同批更新', (defaultAgent) => {
+    const settings = { defaultAgent: 'project-a', enabledTools: ['mcp:database'] }
+    vi.mocked(projectDao.pick).mockReturnValue(project('p1', { settings }))
+    const patch = { defaultAgent, name: 'Renamed', path: '/new/project', enabledTools: [] }
+
+    expect(() => projectService.create(patch)).toThrow(/project default/)
+    expect(() => projectService.update('p1', patch)).toThrow(/project default/)
+    expect(projectDao.insert).not.toHaveBeenCalled()
+    expect(projectDao.update).not.toHaveBeenCalled()
+    expect(sessionRecords.findAll).not.toHaveBeenCalled()
+    expect(settings).toEqual({ defaultAgent: 'project-a', enabledTools: ['mcp:database'] })
   })
 })

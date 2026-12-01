@@ -21,6 +21,8 @@ export interface ProjectInfoFormProps {
   onSystemPromptChange?: (v: string) => void
   /** 隐藏外层卡片标题（独立 Tab 页中 Tab 栏已标明标题，避免重复） */
   hideTitle?: boolean
+  /** 由宿主提供的默认智能体选择行。 */
+  defaultAgentRow?: React.ReactNode
   /** 宿主追加的额外段（桌面：扩展能力/环境变量；扩展：无） */
   children?: React.ReactNode
 }
@@ -33,6 +35,7 @@ export function ProjectInfoForm({
   systemPrompt = '',
   onSystemPromptChange,
   hideTitle = false,
+  defaultAgentRow,
   children
 }: ProjectInfoFormProps): React.JSX.Element {
   const { t } = useTranslation()
@@ -91,6 +94,7 @@ export function ProjectInfoForm({
             }
           />
         )}
+        {defaultAgentRow}
         {onSystemPromptChange && (
           <SettingsBlock label={t('projectForm.systemPrompt')}>
             {/* 多行输入放不进右侧控件位：标签在上、输入框占满整行，边框与名称输入框同款 */}
