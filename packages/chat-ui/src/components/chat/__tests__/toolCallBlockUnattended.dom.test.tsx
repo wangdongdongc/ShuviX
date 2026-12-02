@@ -302,7 +302,7 @@ describe('TB-9 合并行不吞掉这些行', () => {
     expect(shape(blocks)).toEqual(['group:5'])
   })
 
-  it('被拒的权限询问是失败的调用：不并进两边的组', () => {
+  it('被拒的权限询问是失败的调用：默认并入步骤组（keepErrorsSeparate 时不并入）', () => {
     const blocks = [
       tool('r1', 'read', { result: 'A' }),
       tool('r2', 'read', { result: 'B' }),
@@ -310,7 +310,14 @@ describe('TB-9 合并行不吞掉这些行', () => {
       tool('r3', 'read', { result: 'C' }),
       tool('r4', 'read', { result: 'D' })
     ]
-    expect(shape(blocks)).toEqual(['group:2', 'single:x', 'group:2'])
+    expect(shape(blocks)).toEqual(['group:5'])
+    expect(
+      groupConsecutiveSteps(blocks, { keepErrorsSeparate: true }).map((g) =>
+        g.kind === 'stepGroup'
+          ? `group:${g.blocks.length}`
+          : `single:${g.block.type === 'tool' ? g.block.toolCallId : g.block.type}`
+      )
+    ).toEqual(['group:2', 'single:x', 'group:2'])
   })
 })
 

@@ -379,6 +379,8 @@ describe('在助手卡片里（SIB-9 / SIB-10 / SIB-12）', () => {
     })
     await renderBubble(showImage({ result: undefined, details: undefined }))
     expect(container.querySelector('[data-shown-images]')).toBeNull()
+    const groupBtn = container.querySelector<HTMLButtonElement>('[data-step-group] button')
+    if (groupBtn) act(() => groupBtn.click())
     const row = container.querySelector<HTMLElement>('[data-tool-name="show_image"]')!
     expect(row).not.toBeNull()
     expect(row.getAttribute('data-tool-status')).toBe('running')
@@ -390,6 +392,8 @@ describe('在助手卡片里（SIB-9 / SIB-10 / SIB-12）', () => {
       showImage({ result: 'images[0].path: no such file: /w/chart.png', isError: true })
     )
     expect(container.querySelector('[data-shown-images]')).toBeNull()
+    const groupBtn = container.querySelector<HTMLButtonElement>('[data-step-group] button')
+    if (groupBtn) act(() => groupBtn.click())
     const row = container.querySelector<HTMLElement>('[data-tool-name="show_image"]')!
     expect(row.getAttribute('data-tool-status')).toBe('error')
   })

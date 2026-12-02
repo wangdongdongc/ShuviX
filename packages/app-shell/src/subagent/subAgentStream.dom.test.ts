@@ -253,7 +253,7 @@ describe('系统写的 user 消息在子代理面板里（NTC-1）', () => {
     expect(occurrences('found')).toBe(1)
   })
 
-  it('NTC-1 没有种类的系统通知（后台完成）同样是一行标签，data-system-notice 为空串', () => {
+  it('NTC-1 没有种类的系统通知（后台完成）并入后续助手步骤，渲染为 background 通知行而非用户气泡', () => {
     showMessages([
       user('u2', '<background-task pid="1" status="done">ok</background-task>', 'sub-1', {
         isSystemNotice: true
@@ -261,9 +261,9 @@ describe('系统写的 user 消息在子代理面板里（NTC-1）', () => {
       assistant('a1', [text('noted')], 'sub-1')
     ])
     expect(userBubbles()).toEqual(['draw it'])
-    const line = container.querySelector('[data-system-notice=""]')
+    const line = container.querySelector('[data-system-notice="background"]')
     expect(line).not.toBeNull()
-    expect(line!.textContent).toBe(i18n.t('backgroundNotice.title'))
+    expect(line!.textContent).toContain(i18n.t('backgroundNotice.title'))
   })
 
   it('NTC-1 对照组：只有 noticeKind、没有 isSystemNotice 的 user 消息照常画成用户气泡', () => {
@@ -332,7 +332,7 @@ describe('已落盘转写的步骤合并（与主对话卡同一套，GRP-1..4�
     ])
   })
 
-  it('GRP-2 中间文本、出错与运行中的调用切开一段；只有一步的不成组', () => {
+  it('GRP-2 中间文本切开一段；出错与运行中的调用直接并入步骤组', () => {
     showMessages([
       assistant('a1', [thinking('think'), read('t1')], 'sub-1'),
       assistant('a2', [read('t2')], 'sub-1'),
@@ -342,16 +342,8 @@ describe('已落盘转写的步骤合并（与主对话卡同一套，GRP-1..4�
       assistant('a6', [read('t6')], 'sub-1'),
       assistant('a7', [runningRead('t7')], 'sub-1')
     ])
-    expect(rows()).toEqual([
-      'user:draw it',
-      'group:3',
-      'text:mid',
-      'group:2',
-      'tool:read:error:t5',
-      'tool:read:done:t6',
-      'tool:read:running:t7'
-    ])
-    expect(groups().map((g) => g.getAttribute('data-group-size'))).toEqual(['3', '2'])
+    expect(rows()).toEqual(['user:draw it', 'group:3', 'text:mid', 'group:5'])
+    expect(groups().map((g) => g.getAttribute('data-group-size'))).toEqual(['3', '5'])
   })
 
   it('GRP-3 用户追问与错误行把连续的 assistant 消息切成几段，每段各自成组（没有一组跨过它们）', () => {

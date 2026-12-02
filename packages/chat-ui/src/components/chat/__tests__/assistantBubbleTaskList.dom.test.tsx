@@ -177,11 +177,14 @@ describe('落定的卡（TLC-1…TLC-5）', () => {
     expect(container.textContent).toContain('final')
   })
 
-  it('TLC-2 还在跑的列表调用（没有结果）：一行，不进步骤组', () => {
+  it('TLC-2 还在跑的列表调用（没有结果）：直接并入步骤组，展开后为 running 行', () => {
     show([assistant('a1', [text('start'), toolBlock('p1', PLAN, ITEMS), readOk('r1')], SID)])
+    expect(stepGroups()).toHaveLength(1)
+    expect(stepGroups()[0].getAttribute('data-group-size')).toBe('2')
+    expandGroup()
     const [row, ...more] = planRows()
     expect(more).toHaveLength(0)
-    expect(row.closest('[data-step-group]')).toBeNull()
+    expect(row.getAttribute('data-tool-status')).toBe('running')
     expect(rows('read')).toHaveLength(1)
   })
 
@@ -250,14 +253,17 @@ describe('流式卡（TLC-6 / TLC-7）', () => {
     expect(liveRows()).toEqual([[PLAN, 'generating']])
   })
 
-  it('TLC-7 实时卡 [列表调用, read]（都没进 toolRuns）：列表调用 pending、read generating；反过来也一样', () => {
+  it('TLC-7 实时卡 [列表调用, read]（都没进 toolRuns）：合入步骤组，展开后列表调用 pending、read generating；反过来也一样', () => {
     showLive([toolBlock('p1', PLAN, ITEMS), toolBlock('r1', 'read', { path: 'a' })])
+    expect(stepGroups()).toHaveLength(1)
+    expandGroup()
     expect(liveRows()).toEqual([
       [PLAN, 'pending'],
       ['read', 'generating']
     ])
 
     showLive([toolBlock('r1', 'read', { path: 'a' }), toolBlock('p1', PLAN, { advance: true })])
+    expect(stepGroups()).toHaveLength(1)
     expect(liveRows()).toEqual([
       ['read', 'pending'],
       [PLAN, 'generating']

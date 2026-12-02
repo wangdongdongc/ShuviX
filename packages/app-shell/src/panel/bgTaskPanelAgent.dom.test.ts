@@ -790,7 +790,7 @@ describe('GRP-5/6 step groups across view updates', () => {
     expect(groupNode.contains(running[0]!)).toBe(false)
     expect(groupNode.getAttribute('data-group-size')).toBe('2')
 
-    // ② 实时卡落盘成一条消息，那次调用还在跑（结果没回填）：一张 running 卡，不进合并行，思考不重复
+    // ② 实时卡落盘成一条消息，那次调用还在跑（结果没回填）：直接并入同一个合并行（仍展开、running 态），思考不重复
     act(() =>
       server.change(target('a1'), (draft) => {
         const view = draft as AgentView
@@ -800,10 +800,10 @@ describe('GRP-5/6 step groups across view updates', () => {
     )
     await settle()
     expect(group()).toBe(groupNode)
-    expect(groupNode.getAttribute('data-group-size')).toBe('2')
+    expect(groupNode.getAttribute('data-group-size')).toBe('3')
     expect(cardOf('t3')).toHaveLength(1)
     expect(cardOf('t3')[0]!.getAttribute('data-tool-status')).toBe('running')
-    expect(groupNode.contains(cardOf('t3')[0]!)).toBe(false)
+    expect(groupNode.contains(cardOf('t3')[0]!)).toBe(true)
     // 落盘的那条只带调用：实时那行思考随实时卡一起走了，没有画成两份
     expect(occurrences('live thought')).toBe(0)
 

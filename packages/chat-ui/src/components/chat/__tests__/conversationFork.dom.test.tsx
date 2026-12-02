@@ -272,9 +272,11 @@ describe('按钮在哪（UI-1）', () => {
     load(history())
     render()
     expect(rowsWithFork()).toEqual(['a2', 'a3', 'a4'])
-    for (const id of ['c0', 'u1', 'e1', 'u2', 'n1']) {
+    for (const id of ['c0', 'u1', 'e1', 'u2']) {
       expect(forkButtons(rowOf(id)), id).toHaveLength(0)
     }
+    // 后台通知 n1 后跟助手回复 a4，已收纳进 a4 卡片，不再单独占顶层行
+    expect(container.querySelector('[data-msg-id="n1"]')).toBeNull()
     // 每张卡恰好一颗，悬浮提示是 message.fork
     for (const id of ['a2', 'a3', 'a4']) {
       const buttons = forkButtons(rowOf(id))
@@ -289,9 +291,11 @@ describe('临时会话（UI-1t）', () => {
     load(history(), {}, session({ projectId: null }))
     render()
     expect(rowsWithFork()).toEqual(['a2', 'a3', 'a4'])
-    for (const id of ['c0', 'u1', 'e1', 'u2', 'n1']) {
+    for (const id of ['c0', 'u1', 'e1', 'u2']) {
       expect(forkButtons(rowOf(id)), id).toHaveLength(0)
     }
+    // 后台通知 n1 后跟助手回复 a4，已收纳进 a4 卡片，不再单独占顶层行
+    expect(container.querySelector('[data-msg-id="n1"]')).toBeNull()
     await clickFork('a2')
     expect(host.fork!.mock.calls).toEqual([[{ sessionId: SID, messageId: 'a2' }]])
     expect(probe.host.openSession).toHaveBeenCalledWith(NEW_ID)
