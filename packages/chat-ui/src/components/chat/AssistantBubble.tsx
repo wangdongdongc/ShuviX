@@ -30,7 +30,6 @@ import {
   MarkdownStreamingContext,
   noteTextBlockMessage
 } from './markdownStreaming'
-import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallBlock } from './ToolCallBlock'
 import { StepGroupView } from './StepGroupView'
 import { CountBadge, StepRow } from './StepRow'
@@ -38,6 +37,8 @@ import { BACKGROUND_NOTICE_TOOL_NAME } from './conversationItems'
 import {
   formatStepSequence,
   groupConsecutiveSteps,
+  makeLiveThinkingBlock,
+  makeLiveToolBlock,
   summarizeSteps,
   type StepBlock
 } from './stepGrouping'
@@ -186,8 +187,89 @@ export const AssistantBubble = memo(function AssistantBubble({
     }
   }, [msgs])
 
-  // 相邻的步骤（思考 / 已完成的工具调用）合并为一行 + 次数；中间文本切段，其余块原样透传
-  const blockGroups = useMemo(() => groupConsecutiveSteps(processBlocks), [processBlocks])
+  // 流式正文的最后一帧，按「当时这张卡拿着的是哪一组消息」记下来。
+  //
+  // 一次 LLM 调用落盘时，store 在同一次 set 里清空流式正文、upsert 那张卡；但卡的新消息要经
+  // Virtuoso 传进来，比 store 订阅晚一次渲染。中间那一帧这张卡还拿着旧的 msgs（仍是流式占位），
+  // 正文却已经是空串 —— 正文容器被卸下，下一帧换成新节点：里面的交互图整块重载、加载时的动作
+  // 再跑一遍（chat-interactive e2e 的 E-4b 抓到的），mermaid 重画，展开的东西折回去。
+  // 所以只要 msgs 还是记下时的那一组，就接着显示那一帧；msgs 一换（新消息到了）就放手 ——
+  // 换成的要么是终答（走 answerText），要么是带着这段中间文本的工具卡（文本在过程区里）。
+  // 新出生的流式卡（下一轮占位）没有记下的东西，不会把上一段正文重复显示一遍。
+  const [held, setHeld] = useState<{ msgs: AssistantMessage[]; content: string } | null>(null)
+  if (
+    isStreaming &&
+    storeStreamingContent &&
+    (held?.content !== storeStreamingContent || held.msgs !== msgs)
+  ) {
+    setHeld({ msgs, content: storeStreamingContent })
+  }
+  // 流式结尾还没写完的占位符先不显示（写完了再作为脱敏标记出现）
+  const displayContent = isStreaming
+    ? trimPartialPlaceholder(
+        storeStreamingContent || (held && held.msgs === msgs ? held.content : '')
+      )
+    : answerText
+  // 整段答复：显示源码、复制、朗读都对着它；画的时候仍一条回复一段（引用块要按各自那条回复取钉住的版本）
+  const fullAnswer = [
+    ...leadParts.map((p) => p.text),
+    ...(displayContent ? [displayContent] : [])
+  ].join(ANSWER_PART_SEPARATOR)
+  const restore = useRestoreForCopy()
+  // 落盘后的思考已经是过程区里的块（按原序），这里只补流式期间还在缓冲里的那段
+  const liveThinking =
+    isStreaming && hasThinkingContent(storeStreamingThinking) ? storeStreamingThinking : null
+
+  // 当还没有流式正文时，把流式思考与流式工具调用一并纳入过程块，随前序步骤无缝折叠进同一个 StepGroup；
+  // 只有流式正文已经出现后才在正文下方显示后续工具调用，保持时间顺序不倒挂。
+  const foldLiveTools = !displayContent
+  const effectiveProcessBlocks = useMemo(() => {
+    if (!isStreaming) return processBlocks
+    const extra: AssistantBlock[] = []
+    if (liveThinking) {
+      extra.push(
+        makeLiveThinkingBlock(
+          liveThinking,
+          !displayContent && !streamingToolCall && completedStreamingToolCalls.length === 0
+        )
+      )
+    }
+    if (foldLiveTools) {
+      completedStreamingToolCalls.forEach((tc, i) => {
+        extra.push(
+          makeLiveToolBlock(tc.toolName, {
+            key: `completed-tc-${i}`,
+            status: 'pending',
+            args: tc.args
+          })
+        )
+      })
+      if (streamingToolCall) {
+        extra.push(
+          makeLiveToolBlock(streamingToolCall.toolName, {
+            key: 'streaming-tc',
+            status: 'generating',
+            streamingArgsText: streamingToolCall.argsText
+          })
+        )
+      }
+    }
+    return extra.length > 0 ? [...processBlocks, ...extra] : processBlocks
+  }, [
+    isStreaming,
+    processBlocks,
+    liveThinking,
+    displayContent,
+    foldLiveTools,
+    completedStreamingToolCalls,
+    streamingToolCall
+  ])
+
+  // 相邻的步骤（思考 / 工具调用，含运行中）合并为一行 + 次数；中间文本与 show_image 切段，其余块原样透传
+  const blockGroups = useMemo(
+    () => groupConsecutiveSteps(effectiveProcessBlocks),
+    [effectiveProcessBlocks]
+  )
 
   // 终答后二次收口：当本轮已落定且有终答正文、过程区经一级合并后仍有 ≥3 行且总步骤 ≥6（确属长过程），
   // 且不含必须直出的内容（show_image、ask/人工审批、运行中调用、带 artifact/svg/interactive 的中间文本）时，
@@ -222,44 +304,6 @@ export const AssistantBubble = memo(function AssistantBubble({
     return { stepCount, errorCount, sequence }
   }, [blockGroups.length, processBlocks, toolPresentations, t])
 
-  // 流式正文的最后一帧，按「当时这张卡拿着的是哪一组消息」记下来。
-  //
-  // 一次 LLM 调用落盘时，store 在同一次 set 里清空流式正文、upsert 那张卡；但卡的新消息要经
-  // Virtuoso 传进来，比 store 订阅晚一次渲染。中间那一帧这张卡还拿着旧的 msgs（仍是流式占位），
-  // 正文却已经是空串 —— 正文容器被卸下，下一帧换成新节点：里面的交互图整块重载、加载时的动作
-  // 再跑一遍（chat-interactive e2e 的 E-4b 抓到的），mermaid 重画，展开的东西折回去。
-  // 所以只要 msgs 还是记下时的那一组，就接着显示那一帧；msgs 一换（新消息到了）就放手 ——
-  // 换成的要么是终答（走 answerText），要么是带着这段中间文本的工具卡（文本在过程区里）。
-  // 新出生的流式卡（下一轮占位）没有记下的东西，不会把上一段正文重复显示一遍。
-  const [held, setHeld] = useState<{ msgs: AssistantMessage[]; content: string } | null>(null)
-  if (
-    isStreaming &&
-    storeStreamingContent &&
-    (held?.content !== storeStreamingContent || held.msgs !== msgs)
-  ) {
-    setHeld({ msgs, content: storeStreamingContent })
-  }
-  // 流式结尾还没写完的占位符先不显示（写完了再作为脱敏标记出现）
-  const displayContent = isStreaming
-    ? trimPartialPlaceholder(
-        storeStreamingContent || (held && held.msgs === msgs ? held.content : '')
-      )
-    : answerText
-  // 整段答复：显示源码、复制、朗读都对着它；画的时候仍一条回复一段（引用块要按各自那条回复取钉住的版本）
-  const fullAnswer = [
-    ...leadParts.map((p) => p.text),
-    ...(displayContent ? [displayContent] : [])
-  ].join(ANSWER_PART_SEPARATOR)
-  const restore = useRestoreForCopy()
-  // 落盘后的思考已经是过程区里的块（按原序），这里只补流式期间还在缓冲里的那段
-  const liveThinking =
-    isStreaming && hasThinkingContent(storeStreamingThinking) ? storeStreamingThinking : null
-
-  // 流式期间仍在缓冲的思考 —— 与落盘后同款折叠行，位置也一致（过程区末尾）
-  const liveThinkingRow = liveThinking ? (
-    <ThinkingBlock content={liveThinking} isGenerating={!displayContent && !streamingToolCall} />
-  ) : null
-
   // 操作行的按钮：桌面悬浮才显形；触屏密度（手机）没有悬浮，常驻、点按区放大（与 Claude 的 App 一样，每条回复下面
   // 都有一排）
   const touch = useChatDensity() === 'touch'
@@ -292,7 +336,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         )}
         {/* 过程区（步骤 + 思考）— 不画左侧竖线，靠字号/低对比度与终答正文拉开层级；终答出现后柔和降噪，悬停恢复；
             多行过程在终答落定后自动二次收口为单行摘要，点击展开 */}
-        {(blockGroups.length > 0 || liveThinkingRow) &&
+        {blockGroups.length > 0 &&
           (() => {
             const hasFinalAnswer = fullAnswer.trim().length > 0
             const collapsible = !isStreaming && hasFinalAnswer && processSummary !== null
@@ -348,7 +392,6 @@ export const AssistantBubble = memo(function AssistantBubble({
                     ))}
                   </div>
                 )}
-                {liveThinkingRow}
               </div>
             )
           })()}
@@ -388,8 +431,9 @@ export const AssistantBubble = memo(function AssistantBubble({
           </div>
         )}
 
-        {/* 已完成生成的工具调用（等待执行） */}
+        {/* 已完成生成的工具调用（等待执行；仅在流式正文已输出后显示于正文下方，否则已并入过程区） */}
         {isStreaming &&
+          !foldLiveTools &&
           completedStreamingToolCalls.map((tc, i) => (
             <ToolCallBlock
               key={`completed-tc-${i}`}
@@ -399,8 +443,8 @@ export const AssistantBubble = memo(function AssistantBubble({
             />
           ))}
 
-        {/* 当前正在生成的工具调用 */}
-        {isStreaming && streamingToolCall && (
+        {/* 当前正在生成的工具调用（同上） */}
+        {isStreaming && !foldLiveTools && streamingToolCall && (
           <ToolCallBlock
             toolName={streamingToolCall.toolName}
             streamingArgsText={streamingToolCall.argsText}

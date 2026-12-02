@@ -1065,6 +1065,22 @@ describe('D. 助手卡的各种行', () => {
     ])
   })
 
+  it('SG-OUTLINE-01 运行中工具在大纲中保持独立行并切开前后已完成工具（keepRunningSeparate: true）', () => {
+    const v = view(
+      [
+        U('1', 'go'),
+        A('2', [READ('c1', 'a.ts'), T('c2', 'bash', { description: 'run' }), READ('c3', 'b.ts')])
+      ],
+      { run: 'busy' }
+    )
+    expect(outline(v).lines).toEqual([
+      '#1 [unattributed] go',
+      '#2.0 read a.ts',
+      '#2.1 bash run — running',
+      '#2.2 read b.ts'
+    ])
+  })
+
   it.each<RunViewState>(['idle', 'interrupted'])(
     'WP4-40 没跑完：没回填 + %s → did not finish；展开没有 result: 行',
     (state) => {
@@ -1329,8 +1345,9 @@ describe('D. 助手卡的各种行', () => {
           run = []
         }
         for (const b of group.blocks) {
-          if (b.type === 'tool' && (b.toolName === 'ask' || b.isError)) flush()
-          else run.push(cursor)
+          if (b.type === 'tool' && (b.toolName === 'ask' || b.isError || b.result === undefined)) {
+            flush()
+          } else run.push(cursor)
           cursor += 1
         }
         flush()

@@ -6,7 +6,7 @@ import { ToolCallBlock } from './ToolCallBlock'
 import { StepGroup } from './StepGroup'
 import { ShownImagesBlock } from './ShownImagesBlock'
 import { useResolveMediaUrl } from '../../host/mediaUrl'
-import type { BlockGroup } from './stepGrouping'
+import { isLiveThinkingGenerating, liveToolMetaOf, type BlockGroup } from './stepGrouping'
 import { isSettledShowImageBlock, shownImagesOfBlock } from '@shuvix/chat-protocol/shownImages'
 
 /** 两个分组是否画出同样的东西：种类、key 相同，块逐个是同一个对象（块落盘后身份不变） */
@@ -43,7 +43,9 @@ function StepGroupViewImpl({
   const canShowImages = useResolveMediaUrl() !== null
   if (group.kind === 'stepGroup') return <StepGroup blocks={group.blocks} />
   const block = group.block
-  if (block.type === 'thinking') return <ThinkingBlock content={block.text} />
+  if (block.type === 'thinking') {
+    return <ThinkingBlock content={block.text} isGenerating={isLiveThinkingGenerating(block)} />
+  }
   if (block.type === 'text') {
     return (
       <div className={markdownClassName}>
@@ -58,6 +60,17 @@ function StepGroupViewImpl({
   if (canShowImages && isSettledShowImageBlock(block)) {
     const items = shownImagesOfBlock(block)
     if (items.length > 0) return <ShownImagesBlock items={items} />
+  }
+  const liveMeta = liveToolMetaOf(block)
+  if (liveMeta) {
+    return (
+      <ToolCallBlock
+        toolName={block.toolName}
+        args={liveMeta.status === 'pending' ? block.args : undefined}
+        streamingArgsText={liveMeta.streamingArgsText}
+        status={liveMeta.status}
+      />
+    )
   }
   return (
     <ToolCallBlock

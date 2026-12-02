@@ -321,6 +321,7 @@ function blockRow(
  */
 function outlineGroups(blocks: readonly AssistantBlock[]): AssistantBlock[][] {
   return groupConsecutiveSteps(blocks, {
+    keepRunningSeparate: true,
     keepAskSeparate: true,
     keepAnswersSeparate: true,
     keepErrorsSeparate: true

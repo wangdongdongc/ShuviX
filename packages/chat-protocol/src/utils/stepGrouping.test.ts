@@ -51,9 +51,9 @@ describe('SG —— 新家里的规则（大纲直接引用的那一份）', () 
     protocolSteps
 
   /** 分组 → 每组覆盖的下标段（`single` 是一个下标） */
-  const spans = (blocks: AssistantBlock[]): string[] => {
+  const spans = (blocks: AssistantBlock[], options?: protocolSteps.GroupStepsOptions): string[] => {
     let i = 0
-    return groupConsecutiveSteps(blocks).map((g) => {
+    return groupConsecutiveSteps(blocks, options).map((g) => {
       const n = g.kind === 'single' ? 1 : g.blocks.length
       const span = n === 1 ? `${g.kind}:${i}` : `${g.kind}:${i}-${i + n - 1}`
       i += n
@@ -61,7 +61,7 @@ describe('SG —— 新家里的规则（大纲直接引用的那一份）', () 
     })
   }
 
-  it('思考与已落定的调用（含出错）相邻成段；未回填 / 正文 / 空工具名切开；单个步骤不成段', () => {
+  it('思考与工具调用（含未回填、出错）默认相邻成段，正文 / 空工具名切开；keepRunningSeparate 时未回填拆开', () => {
     const blocks: AssistantBlock[] = [
       { type: 'thinking', text: 't' },
       ok('a'),
@@ -76,7 +76,8 @@ describe('SG —— 新家里的规则（大纲直接引用的那一份）', () 
       ok('i'),
       ok('j', 'read', '')
     ]
-    expect(spans(blocks)).toEqual([
+    expect(spans(blocks)).toEqual(['stepGroup:0-7', 'single:8', 'single:9', 'stepGroup:10-11'])
+    expect(spans(blocks, { keepRunningSeparate: true })).toEqual([
       'stepGroup:0-2',
       'single:3',
       'stepGroup:4-7',

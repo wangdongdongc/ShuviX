@@ -1083,9 +1083,13 @@ describe('后台通知步骤分组与历史/定位回归（BG-G-01…BG-G-02, BG
     }
 
     const withRunning = groupConsecutiveSteps([bgBlock1, runningTool])
-    expect(withRunning.map((g) => g.kind)).toEqual(['single', 'single'])
-    if (withRunning[0].kind === 'single') {
-      expect(withRunning[0].block).toBe(bgBlock1)
+    expect(withRunning.map((g) => g.kind)).toEqual(['stepGroup'])
+    const withRunningSeparate = groupConsecutiveSteps([bgBlock1, runningTool], {
+      keepRunningSeparate: true
+    })
+    expect(withRunningSeparate.map((g) => g.kind)).toEqual(['single', 'single'])
+    if (withRunningSeparate[0].kind === 'single') {
+      expect(withRunningSeparate[0].block).toBe(bgBlock1)
     }
   })
 

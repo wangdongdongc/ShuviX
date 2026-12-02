@@ -16,14 +16,16 @@ export type BlockGroup =
   | { kind: 'stepGroup'; key: string; blocks: StepBlock[] }
 
 /**
- * 已落定的步骤 —— 只有这类会被合并：思考块，以及所有已落定的工具调用（含出错调用与已审批调用，所有工具一视同仁）。
+ * 可并进步骤组的块：思考块与工具调用（含出错、已审批及运行中调用，所有工具一视同仁）。
  *
- * 偶发工具失败不再劈碎连续步骤组，而是并入组后在折叠行尾以轻量错误角标提示，展开后对应行仍标红可见。
- * 运行中的调用、`show_image` 与中间文本仍保持独立并切开一段。
+ * 运行中的调用与偶发工具失败不再劈碎连续步骤组，而是直接并入组内（折叠行头实时显示加载/待审批态与当前步骤摘要），
+ * 避免每跑一步弹出单行、完成后又缩回导致的跳版。`show_image` 与中间文本仍保持独立并切开一段。
  * 「已完成」按契约认 `result !== undefined`（chatMessage.ts：未回填即仍在执行），不按真值：
  * 只交回图片的工具投影出的 result 是空串，按真值判会让它永远是「运行中」。
  */
 export interface GroupStepsOptions {
+  /** 是否将运行中（result === undefined）的工具调用单独拆行而不并入步骤组（子会话大纲用；界面默认并入步骤组） */
+  keepRunningSeparate?: boolean
   /** 是否将已完成的 `ask` 单独拆行而不并入步骤组（子会话大纲用；界面默认折叠进步骤组） */
   keepAskSeparate?: boolean
   /** 是否将带人工审批决定的调用单独拆行而不并入步骤组（子会话大纲用；界面默认折叠进步骤组） */
@@ -32,11 +34,11 @@ export interface GroupStepsOptions {
   keepErrorsSeparate?: boolean
 }
 
-function settledStep(block: AssistantBlock, options?: GroupStepsOptions): StepBlock | null {
+function groupableStep(block: AssistantBlock, options?: GroupStepsOptions): StepBlock | null {
   if (block.type === 'thinking') return block
   if (block.type !== 'tool') return null
-  if (block.result === undefined) return null
   if (!block.toolName) return null
+  if (options?.keepRunningSeparate && block.result === undefined) return null
   if (options?.keepErrorsSeparate && block.isError) return null
   // 带审批决定的调用与 `ask` 默认随其他工具一起折叠（仅大纲等调用方按需单独保留）
   if (options?.keepAnswersSeparate && toolAnswersOf(block.details).length > 0) return null
@@ -61,7 +63,7 @@ export function groupConsecutiveSteps(
   const keyOf = (block: AssistantBlock, idx: number): string =>
     block.type === 'tool' ? block.toolCallId : `${block.type}-${idx}`
   while (i < blocks.length) {
-    const head = settledStep(blocks[i], options)
+    const head = groupableStep(blocks[i], options)
     if (!head) {
       out.push({ kind: 'single', block: blocks[i], key: keyOf(blocks[i], i) })
       i += 1
@@ -70,7 +72,7 @@ export function groupConsecutiveSteps(
     const run: StepBlock[] = [head]
     let j = i + 1
     while (j < blocks.length) {
-      const next = settledStep(blocks[j], options)
+      const next = groupableStep(blocks[j], options)
       if (!next) break
       run.push(next)
       j += 1

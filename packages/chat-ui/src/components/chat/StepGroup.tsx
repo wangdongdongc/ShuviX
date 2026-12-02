@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Loader2, ShieldAlert } from 'lucide-react'
 import { buildToolSummary } from '@shuvix/chat-protocol/toolSummaries'
 import { fallbackToolPresentation } from '@shuvix/chat-protocol/builtinMcpPresentations'
 import { useChatStore } from '../../stores/chatStore'
 import { clipLine } from '../../utils/clipLine'
 import { CountBadge, StepRow } from './StepRow'
-import { ReviewedMark } from './ReviewTag'
+import { ReviewedMark, ReviewingIcon } from './ReviewTag'
 import { toolReviewOf, type ToolReviewNote } from '@shuvix/chat-protocol/types/toolReview'
 import { PERMISSION_RISKS } from '@shuvix/chat-protocol/types/permissionReview'
 import { ThinkingBlock } from './ThinkingBlock'
@@ -13,7 +14,14 @@ import { ToolCallBlock, renderToolIcon } from './ToolCallBlock'
 import { BackgroundNoticeRow } from './BackgroundNoticeRow'
 import { BACKGROUND_NOTICE_TOOL_NAME, backgroundNoticeOfArgs } from './conversationItems'
 import { summarizeSystemNotice } from './systemNotice'
-import { formatStepSequence, summarizeSteps, uniformToolName, type StepBlock } from './stepGrouping'
+import {
+  formatStepSequence,
+  isLiveThinkingGenerating,
+  liveToolMetaOf,
+  summarizeSteps,
+  uniformToolName,
+  type StepBlock
+} from './stepGrouping'
 
 /**
  * 步骤合并行 — 一段相邻的步骤（思考 / 已完成的工具调用，不限同名）折叠成单行，
@@ -30,6 +38,40 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const presentations = useChatStore((s) => s.toolPresentations)
+
+  // 组内当前仍在执行的步骤（未落定的工具调用或正在生成的思考块）
+  const activeBlock = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const b = blocks[i]
+      if (b.type === 'tool' && b.result === undefined) return b
+      if (b.type === 'thinking' && isLiveThinkingGenerating(b)) return b
+    }
+    return undefined
+  }, [blocks])
+  const runningToolIds = useMemo(
+    () =>
+      blocks
+        .filter(
+          (b): b is Extract<StepBlock, { type: 'tool' }> =>
+            b.type === 'tool' && b.result === undefined && !liveToolMetaOf(b)
+        )
+        .map((b) => b.toolCallId),
+    [blocks]
+  )
+  const hasPendingInput = useChatStore((s) => {
+    if (runningToolIds.length === 0 || !s.activeSessionId) return false
+    const pending = s.sessionPendingInputs[s.activeSessionId]
+    if (!pending || pending.length === 0) return false
+    return runningToolIds.some((id) => pending.some((r) => r.id === id))
+  })
+  const isReviewing = useChatStore((s) => {
+    if (runningToolIds.length === 0 || !s.activeSessionId) return false
+    const execs = s.sessionToolExecutions[s.activeSessionId]
+    if (!execs || execs.length === 0) return false
+    return runningToolIds.some((id) =>
+      execs.some((te) => te.toolCallId === id && te.reviewing && te.status === 'running')
+    )
+  })
 
   const toolName = uniformToolName(blocks)
   // 宿主下发的表里没有的（内置 MCP 工具、退役的旧工具）走 chat-protocol 的兜底呈现
@@ -78,19 +120,42 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
     return formatStepSequence(summarizeSteps(tools.length > 0 ? tools : blocks, labelOf))
   }, [blocks, presentationOf, t])
 
+  // 进行中且折叠时，摘要位优先显示当前正在跑的步骤，让用户一眼知道正在干什么
+  const liveDetail = (() => {
+    if (!activeBlock || expanded) return undefined
+    if (activeBlock.type === 'thinking') return t('steps.thinking')
+    const summary = buildToolSummary(activeBlock.toolName, activeBlock.args)?.split('\n')[0]?.trim()
+    if (summary) return clipLine(summary, 60)
+    // 同名工具组里标签位已显示该工具名，摘要位不再重复输出同一个标签
+    if (toolName === activeBlock.toolName) return undefined
+    return presentationOf(activeBlock.toolName)?.label || activeBlock.toolName
+  })()
+
+  const liveLead = hasPendingInput ? (
+    <ShieldAlert data-step-pending-input="" size={11} className="text-warning" />
+  ) : isReviewing ? (
+    <ReviewingIcon />
+  ) : activeBlock ? (
+    <Loader2 size={11} className="animate-spin text-accent" />
+  ) : undefined
+
+  const shownDetail = liveDetail ?? detail
+
   const rowProps = toolName
     ? {
+        lead: liveLead,
         icon:
           toolName === BACKGROUND_NOTICE_TOOL_NAME
             ? undefined
             : renderToolIcon(uniformPresentation),
         label: uniformPresentation?.label || toolName,
-        detail: detail ? <span className="font-mono">{detail}</span> : undefined
+        detail: shownDetail ? <span className="font-mono">{shownDetail}</span> : undefined
       }
     : {
-        // 混合段不出图标：几种工具各有各的图标，再造一枚泛指的只是噪音；图标槽留空保持对齐
+        // 混合段不出图标：几种工具各有各的图标，再造一枚泛指的只是噪音；有运行中步骤时显示状态图标
+        lead: liveLead,
         label: sequence,
-        detail: detail ? <span className="font-mono">{detail}</span> : undefined
+        detail: shownDetail ? <span className="font-mono">{shownDetail}</span> : undefined
       }
   // 折起来时，段里审查员放行过的调用也要看得见：挂风险最高的那一枚（展开后各行自己挂）
   const reviewed = useMemo(() => {
@@ -153,11 +218,29 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
       <div className="ml-3 pl-2 border-l border-border-secondary/50 space-y-0.5">
         {blocks.map((b, idx) => {
           if (b.type === 'thinking') {
-            return <ThinkingBlock key={`thinking-${idx}`} content={b.text} />
+            return (
+              <ThinkingBlock
+                key={`thinking-${idx}`}
+                content={b.text}
+                isGenerating={isLiveThinkingGenerating(b)}
+              />
+            )
           }
           if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) {
             const origin = backgroundNoticeOfArgs(b.args)
             if (origin) return <BackgroundNoticeRow key={b.toolCallId} msg={origin} inline />
+          }
+          const liveMeta = liveToolMetaOf(b)
+          if (liveMeta) {
+            return (
+              <ToolCallBlock
+                key={b.toolCallId}
+                toolName={b.toolName}
+                args={liveMeta.status === 'pending' ? b.args : undefined}
+                streamingArgsText={liveMeta.streamingArgsText}
+                status={liveMeta.status}
+              />
+            )
           }
           return (
             <ToolCallBlock
@@ -167,7 +250,7 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
               args={b.args}
               result={b.result}
               details={b.details}
-              status={b.isError ? 'error' : 'done'}
+              status={b.result === undefined ? 'running' : b.isError ? 'error' : 'done'}
             />
           )
         })}

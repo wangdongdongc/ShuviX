@@ -17,6 +17,10 @@ import type { AssistantBlock, AssistantToolBlock } from '@shuvix/chat-protocol/t
 import {
   formatStepSequence,
   groupConsecutiveSteps,
+  isLiveThinkingGenerating,
+  liveToolMetaOf,
+  makeLiveThinkingBlock,
+  makeLiveToolBlock,
   summarizeSteps,
   uniformToolName,
   type BlockGroup,
@@ -73,15 +77,19 @@ describe('groupConsecutiveSteps —— 相邻步骤合并', () => {
     ).toEqual(['text-0', 'a'])
   })
 
-  it('G-3 未落定（result undefined）的调用切开一段，且自己永不参与合并', () => {
-    // 回归：运行中的行被并进计数徽章，就再也看不见「正在跑」了
-    const groups = groupConsecutiveSteps([
+  it('G-3 未落定（result undefined）的调用默认直接并入步骤组（keepRunningSeparate 时切开并保持 single）', () => {
+    const blocks = [
       tool('a', 'read', { result: 'A' }),
       tool('b', 'read'),
       tool('c', 'read', { result: 'C' })
-    ])
-    expect(groups.map((g) => g.kind)).toEqual(['single', 'single', 'single'])
-    expect(groups.map((g) => g.key)).toEqual(['a', 'b', 'c'])
+    ]
+    const merged = groupConsecutiveSteps(blocks)
+    expect(merged.map((g) => g.kind)).toEqual(['stepGroup'])
+    expect(merged.map((g) => g.key)).toEqual(['a'])
+
+    const separate = groupConsecutiveSteps(blocks, { keepRunningSeparate: true })
+    expect(separate.map((g) => g.kind)).toEqual(['single', 'single', 'single'])
+    expect(separate.map((g) => g.key)).toEqual(['a', 'b', 'c'])
   })
 
   it('G-4 已落定的出错调用一律并入合并组（所有工具一视同仁）；异名调用**会**合并（同名不再是条件）', () => {
@@ -335,20 +343,22 @@ describe('摆给用户看的图（show_image）不进步骤组', () => {
     expect(kinds(groupConsecutiveSteps([shown('s1'), shown('s2')]))).toEqual(['single', 'single'])
   })
 
-  it('SG-SI-3 [thinking, show_image✓, thinking] → 三个单个；执行中的 show_image 保持单行，失败的 show_image 照普通失败工具并入步骤组', () => {
+  it('SG-SI-3 [thinking, show_image✓, thinking] → 三个单个；执行中的 show_image 默认并入组（keepRunningSeparate 时单行），失败的 show_image 照普通失败工具并入步骤组', () => {
     expect(kinds(groupConsecutiveSteps([thinking('t1'), shown('s'), thinking('t2')]))).toEqual([
       'single',
       'single',
       'single'
     ])
     const running = tool('s', 'show_image')
-    const runningGroups = groupConsecutiveSteps([
+    const runningBlocks = [
       tool('a', 'read', { result: 'A' }),
       running,
       tool('c', 'read', { result: 'C' })
-    ])
-    expect(kinds(runningGroups)).toEqual(['single', 'single', 'single'])
-    expect(runningGroups[1]).toEqual({ kind: 'single', key: 's', block: running })
+    ]
+    expect(kinds(groupConsecutiveSteps(runningBlocks))).toEqual(['stepGroup'])
+    const separateGroups = groupConsecutiveSteps(runningBlocks, { keepRunningSeparate: true })
+    expect(kinds(separateGroups)).toEqual(['single', 'single', 'single'])
+    expect(separateGroups[1]).toEqual({ kind: 'single', key: 's', block: running })
 
     const failed = tool('s', 'show_image', {
       result: 'images[0].path: no such file',
@@ -462,9 +472,14 @@ describe('groupConsecutiveSteps —— 人答过的调用留在对话里', () =>
     expect(shape([read('1'), emptyResult, read('4')])).toEqual(['group:3'])
   })
 
-  it('SG-A8 ask 还在等（result undefined）：单行，与从前一样', () => {
+  it('SG-A8 ask 还在等（result undefined）：默认留在步骤组内，keepRunningSeparate 时单行', () => {
     const waiting = tool('2', 'ask')
-    expect(shape([read('1'), waiting, read('3')])).toEqual(['single', 'single', 'single'])
+    expect(shape([read('1'), waiting, read('3')])).toEqual(['group:3'])
+    expect(
+      groupConsecutiveSteps([read('1'), waiting, read('3')], { keepRunningSeparate: true }).map(
+        (g) => (g.kind === 'single' ? 'single' : `group:${g.blocks.length}`)
+      )
+    ).toEqual(['single', 'single', 'single'])
   })
 })
 
@@ -524,13 +539,16 @@ describe('groupConsecutiveSteps —— 所有工具失败均不拆组（SG-E1…
     const before = tool('a', 'read', { result: 'A' })
     const after = tool('c', 'read', { result: 'C' })
 
-    // 运行中（result undefined）即使标了 isError 也保持 single
+    // 运行中（result undefined）默认并入步骤组；keepRunningSeparate: true 时即使标了 isError 也保持 single
     const runningErr = tool('b1', 'read', { isError: true })
     expect(groupConsecutiveSteps([before, runningErr, after]).map((g) => g.kind)).toEqual([
-      'single',
-      'single',
-      'single'
+      'stepGroup'
     ])
+    expect(
+      groupConsecutiveSteps([before, runningErr, after], { keepRunningSeparate: true }).map(
+        (g) => g.kind
+      )
+    ).toEqual(['single', 'single', 'single'])
 
     // 带人工回答（如审批拒绝）默认合并，keepAnswersSeparate: true 时即使失败也保持 single
     const deniedRead: AssistantToolBlock = {
@@ -750,12 +768,150 @@ describe('groupConsecutiveSteps —— 带人工审批决定工具折叠与 keep
       { kind: 'stepGroup', key: 'r2', blocks: [r2, r3] }
     ])
 
-    // result === undefined 的运行中工具即使带 shuvixAnswers 仍保持 single
+    // result === undefined 的运行中工具默认并入组，keepRunningSeparate 时保持 single
     const runningAnswered = answeredTool('run-ans', { result: undefined })
     expect(groupConsecutiveSteps([r1, runningAnswered, r2])).toEqual([
-      { kind: 'single', key: 'r1', block: r1 },
-      { kind: 'single', key: 'run-ans', block: runningAnswered },
-      { kind: 'single', key: 'r2', block: r2 }
+      { kind: 'stepGroup', key: 'r1', blocks: [r1, runningAnswered, r2] }
     ])
+    expect(groupConsecutiveSteps([r1, runningAnswered, r2], { keepRunningSeparate: true })).toEqual(
+      [
+        { kind: 'single', key: 'r1', block: r1 },
+        { kind: 'single', key: 'run-ans', block: runningAnswered },
+        { kind: 'single', key: 'r2', block: r2 }
+      ]
+    )
+  })
+})
+
+describe('groupConsecutiveSteps —— 运行中步骤合组与 keepRunningSeparate（SG-RUN-01…SG-RUN-02）', () => {
+  it('SG-RUN-01 单步运行中保持 single，第 2 步起自动合为 stepGroup', () => {
+    const run1 = tool('running1', 'bash')
+    const run2 = tool('running2', 'read')
+    const t = thinking('plan')
+    const done = tool('done1', 'read', { result: 'ok' })
+
+    expect(groupConsecutiveSteps([run1])).toEqual([
+      { kind: 'single', key: 'running1', block: run1 }
+    ])
+
+    const twoRunning = groupConsecutiveSteps([run1, run2])
+    expect(twoRunning.map((g) => g.kind)).toEqual(['stepGroup'])
+    expect(twoRunning).toEqual([{ kind: 'stepGroup', key: 'running1', blocks: [run1, run2] }])
+
+    const thinkingThenRunning = groupConsecutiveSteps([t, run1])
+    expect(thinkingThenRunning.map((g) => g.kind)).toEqual(['stepGroup'])
+    expect(thinkingThenRunning).toEqual([
+      { kind: 'stepGroup', key: 'thinking-0', blocks: [t, run1] }
+    ])
+
+    const doneThenRunning = groupConsecutiveSteps([done, run1])
+    expect(doneThenRunning.map((g) => g.kind)).toEqual(['stepGroup'])
+    expect(doneThenRunning).toEqual([{ kind: 'stepGroup', key: 'done1', blocks: [done, run1] }])
+  })
+
+  it('SG-RUN-02 keepRunningSeparate 边界与多选项组合互不串扰', () => {
+    const r1 = tool('r1', 'read', { result: 'A' })
+    const running = tool('run1', 'bash')
+    const r2 = tool('r2', 'read', { result: 'B' })
+
+    // ① keepRunningSeparate: false 与缺省一致
+    expect(groupConsecutiveSteps([r1, running, r2], { keepRunningSeparate: false })).toEqual(
+      groupConsecutiveSteps([r1, running, r2])
+    )
+
+    // ② keepRunningSeparate: true 下 result: '' 算已落定、仍合并
+    const emptyDone = tool('empty1', 'read', { result: '' })
+    expect(groupConsecutiveSteps([r1, emptyDone], { keepRunningSeparate: true })).toEqual([
+      { kind: 'stepGroup', key: 'r1', blocks: [r1, emptyDone] }
+    ])
+
+    // ③ keepRunningSeparate: true 与 keepErrorsSeparate / keepAskSeparate / keepAnswersSeparate 组合互不串扰
+    const errTool = tool('err1', 'bash', { result: 'exit 1', isError: true })
+    const askDone: AssistantToolBlock = {
+      ...tool('ask1', 'ask', { result: 'User selected: A' }),
+      details: { type: 'ask', question: 'q', selections: ['A'] }
+    }
+    const answered: AssistantToolBlock = {
+      ...tool('ans1', 'bash', { result: 'ok' }),
+      details: {
+        shuvixAnswers: [{ outcome: 'allowed' }]
+      } as unknown as AssistantToolBlock['details']
+    }
+    const r3 = tool('r3', 'read', { result: 'C' })
+    const seq: AssistantBlock[] = [r1, running, errTool, askDone, answered, r2, r3]
+
+    // 仅 keepRunningSeparate: true → 仅 running 拆开，errTool / askDone / answered 与 r2 / r3 合并
+    expect(groupConsecutiveSteps(seq, { keepRunningSeparate: true })).toEqual([
+      { kind: 'single', key: 'r1', block: r1 },
+      { kind: 'single', key: 'run1', block: running },
+      { kind: 'stepGroup', key: 'err1', blocks: [errTool, askDone, answered, r2, r3] }
+    ])
+
+    // 四项全开 → running / errTool / askDone / answered 各自 single，末尾 [r2, r3] 合并
+    expect(
+      groupConsecutiveSteps(seq, {
+        keepRunningSeparate: true,
+        keepErrorsSeparate: true,
+        keepAskSeparate: true,
+        keepAnswersSeparate: true
+      })
+    ).toEqual([
+      { kind: 'single', key: 'r1', block: r1 },
+      { kind: 'single', key: 'run1', block: running },
+      { kind: 'single', key: 'err1', block: errTool },
+      { kind: 'single', key: 'ask1', block: askDone },
+      { kind: 'single', key: 'ans1', block: answered },
+      { kind: 'stepGroup', key: 'r2', blocks: [r2, r3] }
+    ])
+  })
+})
+
+describe('WeakMap 流式元信息契约（SG-META-01）', () => {
+  it('SG-META-01 makeLiveThinkingBlock / makeLiveToolBlock 精确读回元信息且不向块对象注入私有键', () => {
+    const liveThinkingGen = makeLiveThinkingBlock('planning...', true)
+    const liveThinkingDone = makeLiveThinkingBlock('planned', false)
+    const plainThinking = thinking('plain')
+
+    expect(liveThinkingGen).toEqual({ type: 'thinking', text: 'planning...' })
+    expect(isLiveThinkingGenerating(liveThinkingGen)).toBe(true)
+    expect(isLiveThinkingGenerating(liveThinkingDone)).toBe(false)
+    expect(isLiveThinkingGenerating(plainThinking)).toBe(false)
+    expect(Object.keys(liveThinkingGen).sort()).toEqual(['text', 'type'])
+    expect(Object.keys(liveThinkingDone).sort()).toEqual(['text', 'type'])
+
+    const livePending = makeLiveToolBlock('read', {
+      key: 'completed-tc-0',
+      status: 'pending',
+      args: { path: 'a.ts' }
+    })
+    const liveGenerating = makeLiveToolBlock('write', {
+      key: 'streaming-tc',
+      status: 'generating',
+      streamingArgsText: '{"path":"b.ts"'
+    })
+    const plainTool = tool('t1', 'read', { result: 'ok' })
+
+    expect(livePending).toEqual({
+      type: 'tool',
+      toolCallId: 'completed-tc-0',
+      toolName: 'read',
+      args: { path: 'a.ts' }
+    })
+    expect(liveToolMetaOf(livePending)).toEqual({ status: 'pending', streamingArgsText: undefined })
+    expect(Object.keys(livePending).sort()).toEqual(['args', 'toolCallId', 'toolName', 'type'])
+
+    expect(liveGenerating).toEqual({
+      type: 'tool',
+      toolCallId: 'streaming-tc',
+      toolName: 'write',
+      args: {}
+    })
+    expect(liveToolMetaOf(liveGenerating)).toEqual({
+      status: 'generating',
+      streamingArgsText: '{"path":"b.ts"'
+    })
+    expect(Object.keys(liveGenerating).sort()).toEqual(['args', 'toolCallId', 'toolName', 'type'])
+
+    expect(liveToolMetaOf(plainTool)).toBeUndefined()
   })
 })
