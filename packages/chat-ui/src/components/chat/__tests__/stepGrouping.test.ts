@@ -420,16 +420,22 @@ describe('groupConsecutiveSteps —— 人答过的调用留在对话里', () =>
     ).toEqual(['single', 'single', 'single'])
   })
 
-  it('SG-A2 [read, 人批过的 read, read]：三段单行，没有合并行', () => {
-    expect(shape([read('1'), answered('2'), read('3')])).toEqual(['single', 'single', 'single'])
+  it('SG-A2 [read, 人批过的 read, read]：默认随相邻工具折叠成一组（keepAnswersSeparate 时仍拆三段）', () => {
+    expect(shape([read('1'), answered('2'), read('3')])).toEqual(['group:3'])
+    expect(
+      groupConsecutiveSteps([read('1'), answered('2'), read('3')], {
+        keepAnswersSeparate: true
+      }).map((g) => (g.kind === 'single' ? 'single' : `group:${g.blocks.length}`))
+    ).toEqual(['single', 'single', 'single'])
   })
 
-  it('SG-A3 [read, read, 人批过的, read, read]：组、单行、组', () => {
-    expect(shape([read('1'), read('2'), answered('3'), read('4'), read('5')])).toEqual([
-      'group:2',
-      'single',
-      'group:2'
-    ])
+  it('SG-A3 [read, read, 人批过的, read, read]：默认合并成整组（keepAnswersSeparate 时为组、单行、组）', () => {
+    expect(shape([read('1'), read('2'), answered('3'), read('4'), read('5')])).toEqual(['group:5'])
+    expect(
+      groupConsecutiveSteps([read('1'), read('2'), answered('3'), read('4'), read('5')], {
+        keepAnswersSeparate: true
+      }).map((g) => (g.kind === 'single' ? 'single' : `group:${g.blocks.length}`))
+    ).toEqual(['group:2', 'single', 'group:2'])
   })
 
   it.each([
@@ -526,7 +532,7 @@ describe('groupConsecutiveSteps —— 所有工具失败均不拆组（SG-E1…
       'single'
     ])
 
-    // 带人工回答（如审批拒绝）即使失败也保持 single
+    // 带人工回答（如审批拒绝）默认合并，keepAnswersSeparate: true 时即使失败也保持 single
     const deniedRead: AssistantToolBlock = {
       ...tool('b2', 'read', { result: 'denied', isError: true }),
       details: {
@@ -534,10 +540,13 @@ describe('groupConsecutiveSteps —— 所有工具失败均不拆组（SG-E1…
       } as unknown as AssistantToolBlock['details']
     }
     expect(groupConsecutiveSteps([before, deniedRead, after]).map((g) => g.kind)).toEqual([
-      'single',
-      'single',
-      'single'
+      'stepGroup'
     ])
+    expect(
+      groupConsecutiveSteps([before, deniedRead, after], { keepAnswersSeparate: true }).map(
+        (g) => g.kind
+      )
+    ).toEqual(['single', 'single', 'single'])
 
     // keepAskSeparate: true 时 ask 失败仍拆组
     const failedAsk = tool('b3', 'ask', { result: 'err', isError: true })
@@ -642,6 +651,111 @@ describe('groupConsecutiveSteps —— keepErrorsSeparate 选项（SG-KE-1…SG-
       { kind: 'single', key: 'ok2', block: ok2 },
       { kind: 'single', key: 'err1', block: failed },
       { kind: 'single', key: 'ok3', block: ok3 }
+    ])
+  })
+})
+
+describe('groupConsecutiveSteps —— 带人工审批决定工具折叠与 keepAnswersSeparate（TA-G-01…TA-G-02）', () => {
+  const answeredTool = (
+    id: string,
+    opts: { result?: string; isError?: boolean; outcome?: 'allowed' | 'denied' } = {}
+  ): AssistantToolBlock => ({
+    ...tool(id, 'bash', {
+      result: 'result' in opts ? opts.result : 'ok',
+      isError: opts.isError
+    }),
+    details: {
+      shuvixAnswers: [{ outcome: opts.outcome ?? 'allowed' }]
+    } as unknown as AssistantToolBlock['details']
+  })
+
+  it('TA-G-01 [thinking, answeredTool, thinking] 与 [thinking, answeredTool, read] 默认合组，keepAnswersSeparate 时拆分', () => {
+    const t1 = thinking('plan')
+    const ans1 = answeredTool('ans-1')
+    const t2 = thinking('reflect')
+    const r1 = tool('r-1', 'read', { result: 'content' })
+
+    expect(groupConsecutiveSteps([t1, ans1, t2])).toEqual([
+      { kind: 'stepGroup', key: 'thinking-0', blocks: [t1, ans1, t2] }
+    ])
+    expect(groupConsecutiveSteps([t1, ans1, t2], { keepAnswersSeparate: true })).toEqual([
+      { kind: 'single', key: 'thinking-0', block: t1 },
+      { kind: 'single', key: 'ans-1', block: ans1 },
+      { kind: 'single', key: 'thinking-2', block: t2 }
+    ])
+
+    expect(groupConsecutiveSteps([t1, ans1, r1])).toEqual([
+      { kind: 'stepGroup', key: 'thinking-0', blocks: [t1, ans1, r1] }
+    ])
+    expect(groupConsecutiveSteps([t1, ans1, r1], { keepAnswersSeparate: true })).toEqual([
+      { kind: 'single', key: 'thinking-0', block: t1 },
+      { kind: 'single', key: 'ans-1', block: ans1 },
+      { kind: 'single', key: 'r-1', block: r1 }
+    ])
+  })
+
+  it('TA-G-02 keepAnswersSeparate 选项边界、畸形 details 不误拆、多选项组合互不串扰及运行中工具保持 single', () => {
+    const r1 = tool('r1', 'read', { result: 'A' })
+    const ans = answeredTool('ans-2')
+    const r2 = tool('r2', 'read', { result: 'B' })
+
+    // keepAnswersSeparate: false 与缺省等价
+    expect(groupConsecutiveSteps([r1, ans, r2], { keepAnswersSeparate: false })).toEqual(
+      groupConsecutiveSteps([r1, ans, r2])
+    )
+
+    // keepAnswersSeparate: true 时，空数组 / 畸形 shuvixAnswers 不误拆
+    for (const malformed of [
+      { shuvixAnswers: [] },
+      { shuvixAnswers: 'allowed' },
+      { shuvixAnswers: [{ outcome: 'unknown' }] }
+    ]) {
+      const badTool: AssistantToolBlock = {
+        ...tool('bad', 'read', { result: 'ok' }),
+        details: malformed as unknown as AssistantToolBlock['details']
+      }
+      expect(groupConsecutiveSteps([r1, badTool, r2], { keepAnswersSeparate: true })).toEqual([
+        { kind: 'stepGroup', key: 'r1', blocks: [r1, badTool, r2] }
+      ])
+    }
+
+    // 与 keepAskSeparate / keepErrorsSeparate 组合互不串扰
+    const askDone: AssistantToolBlock = {
+      ...tool('ask-2', 'ask', { result: 'User selected: A' }),
+      details: { type: 'ask', question: 'q', selections: ['A'] }
+    }
+    const errTool = tool('err-2', 'bash', { result: 'exit 1', isError: true })
+    const r3 = tool('r3', 'read', { result: 'C' })
+    const seq: AssistantBlock[] = [r1, ans, askDone, errTool, r2, r3]
+
+    // 仅 keepAnswersSeparate：仅 ans 拆开，askDone 与 errTool 随 r2/r3 合并
+    expect(groupConsecutiveSteps(seq, { keepAnswersSeparate: true })).toEqual([
+      { kind: 'single', key: 'r1', block: r1 },
+      { kind: 'single', key: 'ans-2', block: ans },
+      { kind: 'stepGroup', key: 'ask-2', blocks: [askDone, errTool, r2, r3] }
+    ])
+
+    // 三项全开：ans、askDone、errTool 各自拆开，[r2, r3] 仍合并
+    expect(
+      groupConsecutiveSteps(seq, {
+        keepAnswersSeparate: true,
+        keepAskSeparate: true,
+        keepErrorsSeparate: true
+      })
+    ).toEqual([
+      { kind: 'single', key: 'r1', block: r1 },
+      { kind: 'single', key: 'ans-2', block: ans },
+      { kind: 'single', key: 'ask-2', block: askDone },
+      { kind: 'single', key: 'err-2', block: errTool },
+      { kind: 'stepGroup', key: 'r2', blocks: [r2, r3] }
+    ])
+
+    // result === undefined 的运行中工具即使带 shuvixAnswers 仍保持 single
+    const runningAnswered = answeredTool('run-ans', { result: undefined })
+    expect(groupConsecutiveSteps([r1, runningAnswered, r2])).toEqual([
+      { kind: 'single', key: 'r1', block: r1 },
+      { kind: 'single', key: 'run-ans', block: runningAnswered },
+      { kind: 'single', key: 'r2', block: r2 }
     ])
   })
 })

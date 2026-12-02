@@ -207,7 +207,10 @@ export { buildVisibleItems } from './conversationItems'
 /** 某条消息所在的可见项下标（助手卡里的任一条也算）；不在当前上下文回 -1 */
 function indexOfMessage(items: VisibleItem[], messageId: string): number {
   return items.findIndex(
-    (item) => item.msg.id === messageId || item.msgs?.some((m) => m.id === messageId)
+    (item) =>
+      item.msg.id === messageId ||
+      item.dateNotice?.id === messageId ||
+      item.msgs?.some((m) => m.id === messageId)
   )
 }
 

@@ -16,8 +16,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
+import zh from '@shuvix/chat-protocol/i18n/locales/zh.json'
+import ja from '@shuvix/chat-protocol/i18n/locales/ja.json'
 import type { InputRequest } from '@shuvix/chat-protocol/types/inputRequest'
-import type { ToolResultDetails } from '@shuvix/chat-protocol/types/chatMessage'
+import type { AssistantToolBlock, ToolResultDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import type { ToolPresentation } from '@shuvix/chat-protocol/types/toolPresentation'
 import { withToolAnswers, type ToolAnswerNote } from '@shuvix/chat-protocol/types/toolAnswer'
 import { withToolReview } from '@shuvix/chat-protocol/types/toolReview'
@@ -26,6 +28,8 @@ vi.mock('@shuvix/chat-ui', () => ({ getHostApi: () => null }))
 
 import { useChatStore, type ToolExecution } from '../../../stores/chatStore'
 import { resetStore } from '../../../__tests__/support/views'
+import { ToolAnswerInline } from '../AnswerRecords'
+import { StepGroup } from '../StepGroup'
 import { ToolCallBlock } from '../ToolCallBlock'
 
 declare global {
@@ -46,7 +50,11 @@ let root: Root
 beforeAll(async () => {
   await i18n.use(initReactI18next).init({
     lng: 'en',
-    resources: { en: { translation: en } },
+    resources: {
+      en: { translation: en },
+      zh: { translation: zh },
+      ja: { translation: ja }
+    },
     showSupportNotice: false
   })
 })
@@ -240,5 +248,217 @@ describe('live 的 details', () => {
     setExecs([])
     render({ status: 'done', details: answers({ outcome: 'allowed' }) })
     expect(answerLines()).toEqual(['allowed'])
+  })
+})
+
+describe('审批决定单行内联展示与步骤组集成（TA-UI-01…TA-UI-06）', () => {
+  it('TA-UI-01 四种审批结局在 ToolAnswerInline / ToolCallBlock 中均单行内联呈现、语义色正确且无 <svg>', () => {
+    const cases: Array<{
+      note: ToolAnswerNote
+      expectedText: string
+      expectedClass: string
+    }> = [
+      {
+        note: { outcome: 'allowed' },
+        expectedText: en.pendingInputs.answerAllowed,
+        expectedClass: 'text-text-primary'
+      },
+      {
+        note: { outcome: 'remembered', target: 'git status' },
+        expectedText: `${en.pendingInputs.answerRemembered}git status`,
+        expectedClass: 'text-text-primary'
+      },
+      {
+        note: { outcome: 'remembered' },
+        expectedText: en.pendingInputs.answerRemembered,
+        expectedClass: 'text-text-primary'
+      },
+      {
+        note: { outcome: 'denied' },
+        expectedText: en.pendingInputs.answerDenied,
+        expectedClass: 'text-error'
+      },
+      {
+        note: { outcome: 'feedback', text: 'use --dry-run' },
+        expectedText: `${en.pendingInputs.answerFeedback}use --dry-run`,
+        expectedClass: 'text-error'
+      },
+      {
+        note: { outcome: 'feedback' },
+        expectedText: en.pendingInputs.answerFeedback,
+        expectedClass: 'text-error'
+      }
+    ]
+
+    for (const { note, expectedText, expectedClass } of cases) {
+      // 直接测 ToolAnswerInline
+      act(() => {
+        root.render(createElement(ToolAnswerInline, { notes: [note] }))
+      })
+      expect(container.textContent).toContain('→')
+      const inlineNode = container.querySelector<HTMLElement>(
+        `[data-tool-answer="${note.outcome}"]`
+      )
+      expect(inlineNode).not.toBeNull()
+      expect(inlineNode!.textContent).toBe(expectedText)
+      expect(inlineNode!.className).toContain(expectedClass)
+      expect(container.querySelector('svg')).toBeNull()
+
+      // 经 ToolCallBlock 渲染同样单行内联，且内联决定节点内无 <svg>
+      render({
+        status: note.outcome === 'denied' || note.outcome === 'feedback' ? 'error' : 'done',
+        details: answers(note)
+      })
+      const inRow = rowButton().querySelector<HTMLElement>(`[data-tool-answer="${note.outcome}"]`)
+      expect(inRow).not.toBeNull()
+      expect(rowButton().textContent).toContain('→')
+      expect(inRow!.textContent).toBe(expectedText)
+      expect(inRow!.className).toContain(expectedClass)
+      expect(inRow!.querySelector('svg')).toBeNull()
+    }
+  })
+
+  it('TA-UI-02 多道门审批决定以 ` · ` 串联，各自保留 data-tool-answer 与语义色', () => {
+    act(() => {
+      root.render(
+        createElement(ToolAnswerInline, {
+          notes: [{ outcome: 'allowed' }, { outcome: 'remembered', target: 'npm test' }]
+        })
+      )
+    })
+    const firstPair = [...container.querySelectorAll<HTMLElement>('[data-tool-answer]')]
+    expect(firstPair.map((el) => el.getAttribute('data-tool-answer'))).toEqual([
+      'allowed',
+      'remembered'
+    ])
+    expect(firstPair[0]!.className).toContain('text-text-primary')
+    expect(firstPair[1]!.className).toContain('text-text-primary')
+    expect(container.textContent).toContain(' · ')
+    expect(container.textContent).toContain('npm test')
+    expect(container.querySelector('svg')).toBeNull()
+
+    render({
+      status: 'error',
+      details: answers({ outcome: 'allowed' }, { outcome: 'denied' })
+    })
+    const secondPair = [...rowButton().querySelectorAll<HTMLElement>('[data-tool-answer]')]
+    expect(secondPair.map((el) => el.getAttribute('data-tool-answer'))).toEqual([
+      'allowed',
+      'denied'
+    ])
+    expect(secondPair[0]!.className).toContain('text-text-primary')
+    expect(secondPair[1]!.className).toContain('text-error')
+    expect(rowButton().textContent).toContain(' · ')
+  })
+
+  it('TA-UI-03 人拒绝/附言的 error 不渲染行首红叉；仅允许/记住后失败的 error 仍渲染行首红叉', () => {
+    const leadErrorIcon = (): Element | null => rowButton().querySelector('svg.text-error')
+
+    for (const note of [
+      { outcome: 'denied' } as const,
+      { outcome: 'feedback', text: 'stop' } as const
+    ]) {
+      render({ status: 'error', details: answers(note) })
+      expect(leadErrorIcon()).toBeNull()
+    }
+
+    for (const note of [
+      { outcome: 'allowed' } as const,
+      { outcome: 'remembered', target: 'ls' } as const
+    ]) {
+      render({ status: 'error', details: answers(note) })
+      expect(leadErrorIcon()).not.toBeNull()
+    }
+  })
+
+  it('TA-UI-04 工具行折叠与展开态下 [data-tool-answer] 始终可见且严格只出现 1 份', () => {
+    render({ details: answers({ outcome: 'remembered', target: 'echo hi' }) })
+    expect(container.querySelectorAll('[data-tool-answer]')).toHaveLength(1)
+    expect(rowButton().querySelectorAll('[data-tool-answer="remembered"]')).toHaveLength(1)
+
+    act(() => rowButton().click())
+    expect(row().querySelector('.border-l')).not.toBeNull()
+    expect(container.querySelectorAll('[data-tool-answer]')).toHaveLength(1)
+    expect(rowButton().querySelectorAll('[data-tool-answer="remembered"]')).toHaveLength(1)
+  })
+
+  it('TA-UI-05 步骤组默认折叠为单行，展开后对应工具行内联展示 [data-tool-answer] 且无多余 <svg>', () => {
+    const blocks: AssistantToolBlock[] = [
+      {
+        type: 'tool',
+        toolCallId: 'sg-1',
+        toolName: 'read',
+        args: { path: '/a' },
+        result: 'ok'
+      },
+      {
+        type: 'tool',
+        toolCallId: 'sg-2',
+        toolName: 'read',
+        args: { path: '/b' },
+        result: 'denied',
+        isError: true,
+        details: answers({ outcome: 'denied' })
+      }
+    ]
+    act(() => {
+      root.render(createElement(StepGroup, { blocks }))
+    })
+
+    const group = container.querySelector<HTMLElement>('[data-step-group]')!
+    expect(group.getAttribute('data-group-state')).toBe('collapsed')
+    expect(group.querySelector('[data-tool-answer]')).toBeNull()
+
+    act(() => group.querySelector<HTMLButtonElement>('button')!.click())
+    expect(group.getAttribute('data-group-state')).toBe('expanded')
+
+    const rows = [...group.querySelectorAll<HTMLElement>('[data-tool-name="read"]')]
+    expect(rows).toHaveLength(2)
+    const answerEl = rows[1]!.querySelector<HTMLElement>('[data-tool-answer="denied"]')
+    expect(answerEl).not.toBeNull()
+    expect(answerEl!.className).toContain('text-error')
+    expect(answerEl!.querySelector('svg')).toBeNull()
+    expect(rows[1]!.querySelector('button')?.textContent).toContain('→')
+  })
+
+  it('TA-UI-06 zh / en / ja 语言下四种审批结局均输出对应 locale 文案，结束后恢复默认语言', async () => {
+    const locales = [
+      ['zh', zh.pendingInputs],
+      ['en', en.pendingInputs],
+      ['ja', ja.pendingInputs]
+    ] as const
+    const notes: ToolAnswerNote[] = [
+      { outcome: 'allowed' },
+      { outcome: 'remembered' },
+      { outcome: 'denied' },
+      { outcome: 'feedback', text: 'note' }
+    ]
+
+    try {
+      for (const [lng, dict] of locales) {
+        await act(async () => {
+          await i18n.changeLanguage(lng)
+        })
+        act(() => {
+          root.render(createElement(ToolAnswerInline, { notes }))
+        })
+        expect(container.querySelector('[data-tool-answer="allowed"]')?.textContent).toBe(
+          dict.answerAllowed
+        )
+        expect(container.querySelector('[data-tool-answer="remembered"]')?.textContent).toBe(
+          dict.answerRemembered
+        )
+        expect(container.querySelector('[data-tool-answer="denied"]')?.textContent).toBe(
+          dict.answerDenied
+        )
+        expect(container.querySelector('[data-tool-answer="feedback"]')?.textContent).toBe(
+          `${dict.answerFeedback}note`
+        )
+      }
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en')
+      })
+    }
   })
 })

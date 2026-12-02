@@ -322,6 +322,7 @@ function blockRow(
 function outlineGroups(blocks: readonly AssistantBlock[]): AssistantBlock[][] {
   return groupConsecutiveSteps(blocks, {
     keepAskSeparate: true,
+    keepAnswersSeparate: true,
     keepErrorsSeparate: true
   }).map((group) => (group.kind === 'single' ? [group.block] : group.blocks))
 }

@@ -1,6 +1,6 @@
 import { createContext, useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Lightbulb, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import {
   suggestionGroupKey,
   suggestionsOf,
@@ -93,12 +93,9 @@ export function SuggestionCards({
   }
 
   return (
-    <div data-suggestions data-suggestion-state={state.status} className="mt-2 space-y-1.5">
-      <div className="flex items-center gap-1 text-[11px] text-text-tertiary">
-        <Lightbulb size={12} className="text-warning flex-shrink-0" />
-        <span>{t('suggestion.header')}</span>
-      </div>
-      <div className="space-y-1.5">
+    <div data-suggestions data-suggestion-state={state.status} className="mt-2.5 space-y-1">
+      <div className="px-1 text-[11px] text-text-tertiary">{t('suggestion.header')}</div>
+      <div className="divide-y divide-border-secondary/40">
         {items.map((item, index) => {
           if (!item) return null
           const accepted = state.status === 'accepted' && state.index === index
@@ -109,13 +106,17 @@ export function SuggestionCards({
               key={index}
               data-suggestion-index={index}
               data-suggestion-accepted={accepted || undefined}
-              className={`rounded-lg border px-3 py-2 transition-opacity ${
-                accepted ? 'border-accent/40 bg-accent/[0.04]' : 'border-border-primary'
+              className={`px-1.5 py-2 transition-colors ${
+                accepted
+                  ? 'rounded-md bg-accent/[0.06]'
+                  : state.status === 'open'
+                    ? 'hover:bg-bg-tertiary/40 rounded-md'
+                    : ''
               } ${dimmed ? 'opacity-50' : ''}`}
             >
               <div className="flex items-start gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-text-primary break-words">
+                  <div className="text-[13px] font-medium text-text-primary break-words">
                     {item.title}
                   </div>
                   {item.detail && (
@@ -124,7 +125,7 @@ export function SuggestionCards({
                     </div>
                   )}
                   {/* 采纳时发出去的就是这句话：全文显示，用户点之前看得见自己在同意什么 */}
-                  <div className="mt-1.5 text-xs text-text-tertiary">
+                  <div className="mt-1 text-xs text-text-tertiary">
                     <span>{t('suggestion.willSend')}</span>
                     <span className="mx-1">·</span>
                     <span
@@ -152,8 +153,7 @@ export function SuggestionCards({
                 {/* 动作位定宽：按钮、「已采纳」、空着时宽度一样，缩略图位才对得齐 */}
                 <div className="flex min-w-[4.5rem] flex-shrink-0 justify-end">
                   {accepted ? (
-                    <span className="flex flex-shrink-0 items-center gap-1 text-[11px] text-accent">
-                      <Check size={12} />
+                    <span className="flex-shrink-0 px-1.5 py-0.5 text-[11px] font-medium text-accent">
                       {t('suggestion.accepted')}
                     </span>
                   ) : state.status === 'open' && ctx && accept ? (
@@ -162,7 +162,7 @@ export function SuggestionCards({
                       data-suggestion-accept
                       disabled={!canAccept}
                       onClick={() => void onAccept(index)}
-                      className="flex flex-shrink-0 items-center gap-1 rounded-md border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-60 disabled:cursor-default transition-colors"
+                      className="flex flex-shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-60 disabled:cursor-default transition-colors"
                     >
                       {sending === index && <Loader2 size={11} className="animate-spin" />}
                       {t('suggestion.accept')}
@@ -175,7 +175,7 @@ export function SuggestionCards({
         })}
       </div>
       {error && (
-        <div data-suggestion-error className="text-[11px] text-error">
+        <div data-suggestion-error className="px-1 text-[11px] text-error">
           {error}
         </div>
       )}
@@ -195,9 +195,8 @@ export function SuggestionOriginTag({
     <span
       data-origin-suggestion
       title={t('message.originSuggestionHint')}
-      className="inline-flex items-center gap-0.5 rounded bg-bg-tertiary px-1.5 py-px text-[10px] font-medium text-text-secondary"
+      className="inline-flex items-center rounded bg-bg-tertiary px-1.5 py-px text-[10px] font-medium text-text-secondary"
     >
-      <Lightbulb size={10} />
       {t('message.originSuggestion')}
     </span>
   )

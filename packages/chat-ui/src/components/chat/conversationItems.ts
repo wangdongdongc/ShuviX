@@ -21,6 +21,27 @@ import { STREAMING_PLACEHOLDER_ID, type VisibleItem } from './MessageRenderer'
  */
 export const BACKGROUND_NOTICE_TOOL_NAME = 'shuvix_background_notice'
 
+function asDateNotice(msg: ChatMessage): UserTextMessage | null {
+  return msg.role === 'user' &&
+    msg.type === 'text' &&
+    msg.metadata?.isSystemNotice === true &&
+    msg.metadata.noticeKind === DATE_NOTICE_KIND
+    ? msg
+    : null
+}
+
+/** 是否为日期变更通知（`noticeKind === 'date'`） */
+export function isDateNoticeMessage(msg: ChatMessage): boolean {
+  return asDateNotice(msg) !== null
+}
+
+/** 是否为普通用户消息（非系统通知、非指令注入） */
+function isOrdinaryUserMessage(msg: ChatMessage): boolean {
+  return (
+    msg.role === 'user' && !msg.metadata?.isSystemNotice && !msg.metadata?.isInstructionInjection
+  )
+}
+
 /** 是否为后台任务完成通知（自动续跑触发消息，区别于日期/空回复/目标通知） */
 export function isBackgroundNoticeMessage(msg: ChatMessage): msg is UserTextMessage {
   return (
@@ -98,11 +119,11 @@ function sameMessages(
   return a !== undefined && a.length === b.length && a.every((m, i) => m === b[i])
 }
 
-/** 单条项（用户消息、压缩摘要、错误行 …）：key 就是消息 id，同一条消息交回同一个项 */
-function singleItem(msg: ChatMessage): VisibleItem {
+/** 单条项（用户消息、压缩摘要、错误行 …）：key 就是消息 id，同一条消息与日期标注未变时交回同一个项 */
+function singleItem(msg: ChatMessage, dateNotice?: UserTextMessage): VisibleItem {
   const cached = singleItemCache.get(msg)
-  if (cached && cached.key === msg.id) return cached
-  const item: VisibleItem = { key: msg.id, msg }
+  if (cached && cached.key === msg.id && cached.dateNotice === dateNotice) return cached
+  const item: VisibleItem = dateNotice ? { key: msg.id, msg, dateNotice } : { key: msg.id, msg }
   singleItemCache.set(msg, item)
   return item
 }
@@ -238,10 +259,39 @@ export function buildVisibleItems(
     card = 0
   }
 
+  let pendingDateNotice: UserTextMessage | undefined
+  const flushDateNotice = (): void => {
+    if (!pendingDateNotice) return
+    flush()
+    userTurn()
+    items.push(singleItem(pendingDateNotice))
+    pendingDateNotice = undefined
+  }
+
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]
     // 跳过 system_notify（但保留 error_event）
     if (msg.role === 'system_notify' && msg.type !== 'error_event') continue
+
+    // 日期变更通知：先收掉前面的助手卡并暂存，若紧跟其后是普通用户消息则挂到该用户气泡正上方合并为同一项；
+    // 若后面不是普通用户消息（孤立在末尾或紧跟其他通知/助手消息），再落回独立 DateNoticeRow。
+    const dateNotice = asDateNotice(msg)
+    if (dateNotice) {
+      flush()
+      flushDateNotice()
+      pendingDateNotice = dateNotice
+      continue
+    }
+
+    if (isOrdinaryUserMessage(msg)) {
+      flush()
+      userTurn()
+      items.push(singleItem(msg, pendingDateNotice))
+      pendingDateNotice = undefined
+      continue
+    }
+
+    flushDateNotice()
 
     if (isAssistantMessage(msg)) {
       // 压缩摘要是边界标记，不是某一轮的终答：自成一项，不并入前后任何一张卡 ——
@@ -282,8 +332,11 @@ export function buildVisibleItems(
   if (pending) {
     flush()
     userTurn()
-    items.push(singleItem(pending))
+    items.push(singleItem(pending, pendingDateNotice))
+    pendingDateNotice = undefined
   }
+
+  flushDateNotice()
 
   if (isStreaming) {
     const sessionId =

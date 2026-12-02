@@ -69,7 +69,7 @@ import { isUnattendedResult } from '@shuvix/chat-protocol/unattended'
 import { InvocationView } from './SandboxTag'
 import { toolReviewOf } from '@shuvix/chat-protocol/types/toolReview'
 import { toolAnswersOf } from '@shuvix/chat-protocol/types/toolAnswer'
-import { AskRecord, ToolAnswerLines } from './AnswerRecords'
+import { AskRecord, ToolAnswerInline, ToolAnswerLines } from './AnswerRecords'
 import { BackgroundNoticeRow } from './BackgroundNoticeRow'
 import { BACKGROUND_NOTICE_TOOL_NAME, backgroundNoticeOfArgs } from './conversationItems'
 import { clipLine } from '../../utils/clipLine'
@@ -297,6 +297,7 @@ export function ToolCallBlock({
     icon,
     label: presentation?.label || toolName,
     detail: detail ? <span className="font-mono">{detail}</span> : undefined,
+    inlineNote: answers.length > 0 ? <ToolAnswerInline notes={answers} /> : undefined,
     badge: isBackground ? (
       <BackgroundBadge />
     ) : details?.type === 'ask' && details.answeredBy ? (
@@ -345,7 +346,6 @@ export function ToolCallBlock({
           expandable={canExpand}
           onClick={() => canExpand && setExpanded(true)}
         />
-        {answerLines}
       </div>
     )
   }
@@ -354,7 +354,6 @@ export function ToolCallBlock({
     <div {...rowData}>
       {/* 展开态 — 摘要行原位不动，详情从下方长出（与思考 / 分组同一形态，避免展开时跳版） */}
       <StepRow {...rowProps} expandable onClick={() => setExpanded(false)} />
-      {answerLines}
       <div className="mt-0.5 mb-1 ml-3 pl-2 border-l border-border-secondary/50">
         {/* 外层不限高：diff / 代码 / 裸文本各自是自己那块的唯一滚动主（见 detailViewport.ts） */}
         <div className="py-1 space-y-1.5">

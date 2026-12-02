@@ -48,6 +48,8 @@ export interface VisibleItem {
   isStreamingPlaceholder?: boolean
   /** 排着等边界的一条输入（视图的 `queue`）：`msg` 是为它造的占位用户消息，画成排队气泡 */
   queued?: QueuedInputView
+  /** 紧贴在用户消息前的日期变更通知：与用户消息合成同一项，贴在气泡正上方右对齐展示 */
+  dateNotice?: UserTextMessage
 }
 
 interface MessageRendererProps {
@@ -172,11 +174,12 @@ function MessageBody({
     }
     // 乐观占位（还没落库）：按用户气泡画但压淡，不给回退 —— 树上还没有它
     if (msg.id === PENDING_PROMPT_ID)
-      return <UserBubble msg={msg} pending highlighted={highlighted} />
+      return <UserBubble msg={msg} pending highlighted={highlighted} dateNotice={item.dateNotice} />
     return (
       <UserBubble
         msg={msg}
         highlighted={highlighted}
+        dateNotice={item.dateNotice}
         onRollback={onRollback ? () => onRollback(msg.id) : undefined}
       />
     )

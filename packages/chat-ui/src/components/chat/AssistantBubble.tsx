@@ -408,14 +408,15 @@ export const AssistantBubble = memo(function AssistantBubble({
           />
         )}
 
-        {/* 提议卡片：终答之后、操作行之前 */}
-        {suggestionBlocks.map(({ messageId, block }) => (
-          <SuggestionCards
-            key={`${messageId}:${block.toolCallId}`}
-            messageId={messageId}
-            block={block}
-          />
-        ))}
+        {/* 提议列表：回答结束后才展示，在终答之后、操作行之前 */}
+        {!isStreaming &&
+          suggestionBlocks.map(({ messageId, block }) => (
+            <SuggestionCards
+              key={`${messageId}:${block.toolCallId}`}
+              messageId={messageId}
+              block={block}
+            />
+          ))}
 
         {/* 图片（持久化 metadata；流式期间实时卡不带图） */}
         {(() => {

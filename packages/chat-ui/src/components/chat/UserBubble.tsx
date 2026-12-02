@@ -9,6 +9,7 @@ import { openImageViewer } from '../../stores/imageViewerStore'
 import { TokenBadge, InvalidTokenBadge } from './InlineTokenBadge'
 import { OriginBadge, originTone } from './OriginBadge'
 import { SuggestionOriginTag } from './SuggestionCards'
+import { InlineDateNotice } from './DateNoticeRow'
 import { RedactedText } from './RedactedText'
 import { useRestoreForCopy } from '../../hooks/useRedaction'
 import { useChatDensity } from '../../host/chatHostContext'
@@ -26,6 +27,8 @@ interface UserBubbleProps {
   emptyText?: string
   /** 历史定位跳转落定后的短时高亮（仅高亮气泡本身，不波及行外空白） */
   highlighted?: boolean
+  /** 紧贴在这条消息前的日期变更通知（贴在气泡正上方右对齐，不再单独占一行） */
+  dateNotice?: UserTextMessage
 }
 
 /** 超过任一阈值即默认折叠（行数 / 字符数，字符兜底捕捉无换行长段落） */
@@ -50,7 +53,8 @@ export const UserBubble = memo(function UserBubble({
   metaSlot,
   actionSlot,
   emptyText,
-  highlighted = false
+  highlighted = false,
+  dateNotice
 }: UserBubbleProps): React.JSX.Element {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
@@ -102,6 +106,8 @@ export const UserBubble = memo(function UserBubble({
         pending ? 'opacity-60' : ''
       }`}
     >
+      {dateNotice && <InlineDateNotice msg={dateNotice} />}
+
       {/* 这条消息的右上方（附图也在它下面）：来源（本机窗口打的不标）与「采纳的提议」（文字由 agent 写） */}
       {hasMeta && (
         <div data-user-meta="" className="flex max-w-[85%] items-center justify-end gap-1">

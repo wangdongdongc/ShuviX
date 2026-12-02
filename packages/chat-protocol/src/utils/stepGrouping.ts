@@ -16,16 +16,18 @@ export type BlockGroup =
   | { kind: 'stepGroup'; key: string; blocks: StepBlock[] }
 
 /**
- * 已落定的步骤 —— 只有这类会被合并：思考块，以及所有已落定的工具调用（含出错调用，所有工具一视同仁）。
+ * 已落定的步骤 —— 只有这类会被合并：思考块，以及所有已落定的工具调用（含出错调用与已审批调用，所有工具一视同仁）。
  *
  * 偶发工具失败不再劈碎连续步骤组，而是并入组后在折叠行尾以轻量错误角标提示，展开后对应行仍标红可见。
- * 运行中的调用、带人工审批决定的调用、`show_image` 与中间文本仍保持独立并切开一段。
+ * 运行中的调用、`show_image` 与中间文本仍保持独立并切开一段。
  * 「已完成」按契约认 `result !== undefined`（chatMessage.ts：未回填即仍在执行），不按真值：
  * 只交回图片的工具投影出的 result 是空串，按真值判会让它永远是「运行中」。
  */
 export interface GroupStepsOptions {
   /** 是否将已完成的 `ask` 单独拆行而不并入步骤组（子会话大纲用；界面默认折叠进步骤组） */
   keepAskSeparate?: boolean
+  /** 是否将带人工审批决定的调用单独拆行而不并入步骤组（子会话大纲用；界面默认折叠进步骤组） */
+  keepAnswersSeparate?: boolean
   /** 是否将出错的工具调用单独拆行而不并入步骤组（子会话纯文本大纲无角标，需直出 FAILED 行；界面默认并入步骤组） */
   keepErrorsSeparate?: boolean
 }
@@ -36,8 +38,8 @@ function settledStep(block: AssistantBlock, options?: GroupStepsOptions): StepBl
   if (block.result === undefined) return null
   if (!block.toolName) return null
   if (options?.keepErrorsSeparate && block.isError) return null
-  // 带审批决定的调用留在对话里；`ask` 默认可随其他工具一起折叠（仅大纲等调用方按需单独保留）
-  if (toolAnswersOf(block.details).length > 0) return null
+  // 带审批决定的调用与 `ask` 默认随其他工具一起折叠（仅大纲等调用方按需单独保留）
+  if (options?.keepAnswersSeparate && toolAnswersOf(block.details).length > 0) return null
   if (options?.keepAskSeparate && block.toolName === 'ask') return null
   // 摆给用户的图不是过程步骤：并进计数徽章就等于没给用户看（和中间文本一样切开一段）
   if (isSettledShowImageBlock(block)) return null

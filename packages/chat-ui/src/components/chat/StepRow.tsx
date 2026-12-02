@@ -23,6 +23,8 @@ interface StepRowProps {
   label?: ReactNode
   /** 摘要 — 占满剩余宽度并截断 */
   detail?: ReactNode
+  /** 紧贴摘要后的行内附注（如人工审批决定 `→ 你已允许一次`，类似 AskRecord 单行形态） */
+  inlineNote?: ReactNode
   /** 行尾附加内容（计数徽章、生成中提示等） */
   trailing?: ReactNode
   /** 可展开 — 整行给出 hover 反馈；展开与否由下方内容自身体现，不额外出指示符 */
@@ -42,6 +44,7 @@ export function StepRow({
   badge,
   label,
   detail,
+  inlineNote,
   trailing,
   expandable,
   onClick,
@@ -65,8 +68,13 @@ export function StepRow({
           {label}
         </span>
       )}
-      <span className="flex-1 min-w-0 truncate">
-        {typeof detail === 'string' ? <RedactedText text={detail} /> : detail}
+      <span className="flex-1 min-w-0 flex items-center gap-1.5">
+        {detail != null && detail !== '' && (
+          <span className="min-w-0 truncate">
+            {typeof detail === 'string' ? <RedactedText text={detail} /> : detail}
+          </span>
+        )}
+        {inlineNote}
       </span>
       {trailing}
     </button>

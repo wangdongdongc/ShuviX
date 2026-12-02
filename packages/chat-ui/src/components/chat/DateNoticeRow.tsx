@@ -1,6 +1,5 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CalendarDays } from 'lucide-react'
 import type { UserTextMessage } from '../../stores/chatStore'
 import { SystemNoticeRow } from './SystemNoticeRow'
 import { STREAM_PRE_CLASS } from './detailViewport'
@@ -21,29 +20,52 @@ function formatNoticeDate(date: string | undefined, language: string): string | 
   }
 }
 
+function formatDateNoticeDetail(msg: UserTextMessage, language: string): string {
+  return (
+    formatNoticeDate(msg.metadata?.noticeDate, language) ??
+    msg.content.replace(/<\/?date-change>/g, '').trim()
+  )
+}
+
 /**
- * 日期通知行 —— 跨天后第一次输入之前，系统告诉模型「今天是哪天、上一条消息隔了多久」的那条通知
- * （agent-runtime `maybeAnnounceDate`，条目种类 `date`）。
- *
- * 它与后台完成通知一样是一条系统写的 user 消息，所以同走 SystemNoticeRow、绝不画成用户气泡；
- * 但它不是「后台任务已完成」—— 标签写日期变更，摘要位放界面语言的日期（顺带当一道日期分隔），
- * 展开态仍是写给模型的原文。日期取投影带来的 `noticeDate`，取不到退回去掉标签的正文。
+ * 附着在用户气泡正上方右对齐的极简日期标注（无图标、无「日期变更」前缀；点击可展开原文）。
+ * 正常跨天后发送消息时，日期通知与紧跟其后的用户消息合成同一项，不再单独占一行。
+ */
+export function InlineDateNotice({ msg }: { msg: UserTextMessage }): React.JSX.Element {
+  const { i18n } = useTranslation()
+  const [expanded, setExpanded] = useState(false)
+  const detail = useMemo(() => formatDateNoticeDetail(msg, i18n.language), [msg, i18n.language])
+  return (
+    <div
+      data-system-notice="date"
+      data-notice-state={expanded ? 'expanded' : 'collapsed'}
+      className="flex max-w-[85%] flex-col items-end"
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="px-1 text-[11px] leading-4 text-text-tertiary hover:text-text-secondary transition-colors cursor-pointer"
+      >
+        {detail}
+      </button>
+      {expanded && (
+        <pre className={`${STREAM_PRE_CLASS} mt-1 max-w-full text-left`}>
+          <RedactedText text={msg.content} />
+        </pre>
+      )}
+    </div>
+  )
+}
+
+/**
+ * 兜底的独立日期通知行 —— 仅在日期通知后面未紧跟普通用户消息（如孤立在末尾或其他通知前）时使用。
+ * 去掉图标，保持与对话流一致的极简文字行形态，点击展开可看写给模型的原文。
  */
 export function DateNoticeRow({ msg }: { msg: UserTextMessage }): React.JSX.Element {
   const { t, i18n } = useTranslation()
-  const detail = useMemo(
-    () =>
-      formatNoticeDate(msg.metadata?.noticeDate, i18n.language) ??
-      msg.content.replace(/<\/?date-change>/g, '').trim(),
-    [msg.metadata?.noticeDate, msg.content, i18n.language]
-  )
+  const detail = useMemo(() => formatDateNoticeDetail(msg, i18n.language), [msg, i18n.language])
   return (
-    <SystemNoticeRow
-      kind="date"
-      icon={<CalendarDays size={12} className="flex-shrink-0 text-accent/70" />}
-      label={t('dateNotice.title')}
-      detail={detail}
-    >
+    <SystemNoticeRow kind="date" label={t('dateNotice.title')} detail={detail}>
       <pre className={`${STREAM_PRE_CLASS} my-1`}>
         <RedactedText text={msg.content} />
       </pre>

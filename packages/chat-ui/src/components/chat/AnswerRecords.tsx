@@ -14,6 +14,58 @@ import { AnsweredByParentBadge } from './BgTaskTag'
 import { RedactedText } from './RedactedText'
 import { ICON_SLOT } from './StepRow'
 
+/** 工具行上的审批决定（单行内联形态，类似 AskRecord 的 `→ 回答`） */
+export function ToolAnswerInline({
+  notes
+}: {
+  notes: readonly ToolAnswerNote[]
+}): React.JSX.Element | null {
+  const { t } = useTranslation()
+  if (notes.length === 0) return null
+  return (
+    <>
+      <span aria-hidden="true" className="flex-shrink-0 text-text-tertiary">
+        →
+      </span>
+      <span className="flex-shrink-0 max-w-[55%] truncate font-medium">
+        {notes.map((note, i) => {
+          const positive = note.outcome === 'allowed' || note.outcome === 'remembered'
+          return (
+            <span key={i}>
+              {i > 0 && <span className="text-text-tertiary font-normal"> · </span>}
+              <span
+                data-tool-answer={note.outcome}
+                className={positive ? 'text-text-primary' : 'text-error'}
+              >
+                {note.outcome === 'allowed' && t('pendingInputs.answerAllowed')}
+                {note.outcome === 'denied' && t('pendingInputs.answerDenied')}
+                {note.outcome === 'remembered' && (
+                  <>
+                    {t('pendingInputs.answerRemembered')}
+                    {note.target && (
+                      <span className="ml-1 font-mono font-normal">
+                        <RedactedText text={note.target} />
+                      </span>
+                    )}
+                  </>
+                )}
+                {note.outcome === 'feedback' && (
+                  <>
+                    {t('pendingInputs.answerFeedback')}
+                    <span className="font-normal">
+                      <RedactedText text={note.text ?? ''} />
+                    </span>
+                  </>
+                )}
+              </span>
+            </span>
+          )
+        })}
+      </span>
+    </>
+  )
+}
+
 /** 工具行上人的决定（一次调用过几道门就有几行） */
 export function ToolAnswerLines({
   notes

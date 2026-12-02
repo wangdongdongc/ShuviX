@@ -51,11 +51,12 @@ import {
   type SuggestionGroupState
 } from '@shuvix/chat-protocol/suggestions'
 import type { AssistantToolBlock, ShownImage } from '@shuvix/chat-protocol/types/chatMessage'
+import type { InputOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
 
 vi.mock('@shuvix/chat-ui', () => ({ getHostApi: () => null }))
 
 import { setChatApi } from '../../../api/chatApi'
-import { SuggestionCards, SuggestionContext } from '../SuggestionCards'
+import { SuggestionCards, SuggestionContext, SuggestionOriginTag } from '../SuggestionCards'
 import { AssistantBubble } from '../AssistantBubble'
 import { assistant, resetStore, text, toolBlock } from '../../../__tests__/support/views'
 import { MediaUrlProvider, type ResolveMediaUrl } from '../../../host/mediaUrl'
@@ -419,6 +420,9 @@ describe('C-9 在助手卡片里的位置', () => {
     ])
     expect(container.querySelector('[data-suggestions]')).toBeNull()
     expect(buttons()).toHaveLength(0)
+    // 出错的 suggest 已落定，会与相邻 read 折进步骤组，展开后仍可见其普通工具块
+    const groupToggle = container.querySelector<HTMLButtonElement>('[data-step-group] button')
+    if (groupToggle) act(() => groupToggle.click())
     expect(container.querySelector('[data-tool-name="suggest"]')).not.toBeNull()
   })
 })
@@ -491,7 +495,7 @@ describe('带图的提议（C-10 … C-15）', () => {
   const classes = (el: HTMLElement): string[] => el.className.split(/\s+/).filter(Boolean)
   /** 每条一行：卡片的容器是竖排，整组里没有 grid / 容器查询 */
   const stacked = (): void => {
-    expect(classes(list())).toStrictEqual(['space-y-1.5'])
+    expect(classes(list())).toStrictEqual(['divide-y', 'divide-border-secondary/40'])
     expect(container.querySelector('[data-suggestions] .grid')).toBeNull()
     expect(container.querySelector('[data-suggestions] .\\@container')).toBeNull()
   }
@@ -660,5 +664,242 @@ describe('带图的提议（C-10 … C-15）', () => {
     expect(messages()).toStrictEqual(ITEMS.slice(0, 2).map((i) => i.message))
     expect(buttons()).toHaveLength(2)
     expect(buttons().every((b) => !b.disabled)).toBe(true)
+  })
+})
+
+// ─── SG-UI / SG-TM：无装饰图标、加载态与流式延后展示 ─────────────
+
+describe('提议 UI 简化与回答结束后才展示（SG-UI-01…SG-UI-04, SG-TM-01…SG-TM-02）', () => {
+  it('SG-UI-01 open/accepted 态及 SuggestionOriginTag 无装饰 <svg>，并保留全部语义锚点与可选 detail', () => {
+    renderCards(OPEN)
+    const rootEl = container.querySelector<HTMLElement>('[data-suggestions]')!
+    // 标题行与静态按钮均无装饰 <svg>
+    expect(rootEl.querySelectorAll('svg')).toHaveLength(0)
+    expect(rootEl.firstElementChild?.textContent).toBe(en.suggestion.header)
+    expect(cards().map((c) => c.getAttribute('data-suggestion-index'))).toStrictEqual([
+      '0',
+      '1',
+      '2'
+    ])
+    // 第 0 条有 detail，第 1 条缺省 detail 不多渲染 detail 节点
+    const card0TextCol = cards()[0]!.querySelector('.min-w-0.flex-1')!
+    const card1TextCol = cards()[1]!.querySelector('.min-w-0.flex-1')!
+    expect(card0TextCol.children).toHaveLength(3)
+    expect(card1TextCol.children).toHaveLength(2)
+    expect(messages()).toStrictEqual(ITEMS.map((i) => i.message))
+    expect(buttons().every((b) => b.querySelector('svg') === null)).toBe(true)
+
+    // accepted 态：渲染 [data-suggestion-accepted] 与已采纳文本且无 <svg>
+    renderCards({ status: 'accepted', index: 0 })
+    const acceptedCard = container.querySelector<HTMLElement>('[data-suggestion-accepted]')!
+    expect(acceptedCard).not.toBeNull()
+    expect(acceptedCard.textContent).toContain(en.suggestion.accepted)
+    expect(container.querySelector('[data-suggestions]')!.querySelectorAll('svg')).toHaveLength(0)
+
+    // SuggestionOriginTag：带 suggestion 时渲染锚点与 title 且无 <svg>；不带时返回 null
+    const originWithSuggestion: InputOrigin = {
+      kind: 'local',
+      suggestion: { messageId: MSG, toolCallId: CALL, index: 0 }
+    }
+    act(() => {
+      root.render(createElement(SuggestionOriginTag, { origin: originWithSuggestion }))
+    })
+    const tag = container.querySelector<HTMLElement>('[data-origin-suggestion]')!
+    expect(tag).not.toBeNull()
+    expect(tag.getAttribute('title')).toBe(en.message.originSuggestionHint)
+    expect(tag.textContent).toBe(en.message.originSuggestion)
+    expect(tag.querySelector('svg')).toBeNull()
+
+    act(() => {
+      root.render(createElement(SuggestionOriginTag, { origin: { kind: 'local' } }))
+    })
+    expect(container.querySelector('[data-origin-suggestion]')).toBeNull()
+    expect(container.innerHTML).toBe('')
+  })
+
+  it('SG-UI-02 采纳未决期间仅被点击按钮显示 .animate-spin <svg> 且同组全部禁用；失败或 reject 后旋转图标消失并报错', async () => {
+    const firstPending = deferred<AcceptSuggestionResult>()
+    accept.mockImplementationOnce(() => firstPending.promise)
+    renderCards(OPEN)
+
+    await click(buttons()[1]!)
+    expect(buttons().every((b) => b.disabled)).toBe(true)
+    expect(buttons()[0]!.querySelector('svg.animate-spin')).toBeNull()
+    expect(buttons()[1]!.querySelector('svg.animate-spin')).not.toBeNull()
+    expect(buttons()[2]!.querySelector('svg.animate-spin')).toBeNull()
+
+    // 返回失败：加载 <svg> 消失并显示错误文案
+    await act(async () => {
+      firstPending.resolve({ success: false, reason: 'failed', error: 'busy' })
+      await firstPending.promise
+    })
+    expect(container.querySelector('svg.animate-spin')).toBeNull()
+    expect(errorText()).toBe('Could not send it: busy')
+    expect(buttons().every((b) => !b.disabled)).toBe(true)
+
+    // reject 抛错：加载 <svg> 同样消失并显示异常文案
+    const secondPending = deferred<AcceptSuggestionResult>()
+    accept.mockImplementationOnce(() => secondPending.promise)
+    await click(buttons()[0]!)
+    expect(buttons()[0]!.querySelector('svg.animate-spin')).not.toBeNull()
+
+    await act(async () => {
+      secondPending.reject(new Error('timeout'))
+      await Promise.resolve()
+    })
+    expect(container.querySelector('svg.animate-spin')).toBeNull()
+    expect(errorText()).toBe('Could not send it: timeout')
+    expect(buttons().every((b) => !b.disabled)).toBe(true)
+  })
+
+  it('SG-UI-03 closed / 缺 Context / 缺 hostApi.suggestion.accept 不渲染采纳按钮；非法 args 返回 null', () => {
+    renderCards({ status: 'closed' })
+    expect(buttons()).toHaveLength(0)
+
+    renderCards(undefined)
+    expect(buttons()).toHaveLength(0)
+
+    setChatApi({ suggestion: {} } as unknown as ChatApi)
+    renderCards(OPEN)
+    expect(buttons()).toHaveLength(0)
+
+    setChatApi({ suggestion: { accept } } as unknown as ChatApi)
+    renderCards(OPEN, [{ title: '', message: '' }, null])
+    expect(container.querySelector('[data-suggestions]')).toBeNull()
+    expect(container.innerHTML).toBe('')
+  })
+
+  it('SG-UI-04 至少一条带图且存在 mediaUrl 解析器时全行渲染缩略图位；全无图或解析器为 null 时不渲染', async () => {
+    const HASH = 'd'.repeat(64)
+    const resolver: ResolveMediaUrl = ({ sessionId, path }) => ({
+      url: `test://${sessionId}/${path}`
+    })
+    const img: ShownImage = {
+      file: `${HASH}.png`,
+      source: `/w/${HASH}.png`,
+      mimeType: 'image/png',
+      width: 200,
+      height: 120,
+      bytes: 1024
+    }
+    const blockWithImg = suggestBlock(ITEMS, {
+      details: {
+        type: 'suggest',
+        images: [img, null, null]
+      } as unknown as AssistantToolBlock['details']
+    })
+
+    await act(async () => {
+      root.render(
+        createElement(
+          MediaUrlProvider,
+          { value: resolver },
+          createElement(
+            SuggestionContext.Provider,
+            { value: provider(OPEN) },
+            createElement(SuggestionCards, { messageId: MSG, block: blockWithImg })
+          )
+        )
+      )
+      await Promise.resolve()
+    })
+    expect(container.querySelectorAll('[data-suggestion-thumb-slot]')).toHaveLength(3)
+    expect(container.querySelectorAll('[data-suggestion-image]')).toHaveLength(1)
+
+    // mediaUrl 为 null 时不渲染缩略图位
+    await act(async () => {
+      root.render(
+        createElement(
+          MediaUrlProvider,
+          { value: null },
+          createElement(
+            SuggestionContext.Provider,
+            { value: provider(OPEN) },
+            createElement(SuggestionCards, { messageId: MSG, block: blockWithImg })
+          )
+        )
+      )
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-suggestion-thumb-slot]')).toBeNull()
+
+    // 全无图时不渲染缩略图位
+    await act(async () => {
+      root.render(
+        createElement(
+          MediaUrlProvider,
+          { value: resolver },
+          createElement(
+            SuggestionContext.Provider,
+            { value: provider(OPEN) },
+            createElement(SuggestionCards, { messageId: MSG, block: suggestBlock(ITEMS) })
+          )
+        )
+      )
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-suggestion-thumb-slot]')).toBeNull()
+  })
+
+  it('SG-TM-01 AssistantBubble 流式期间隐藏提议，切换为非流式（及初始 undefined）后立即展示在正文之后、操作行之前', () => {
+    const msgs = [
+      assistant(MSG, [suggestBlock()], SID),
+      assistant('a2', [text('Here is the final answer.')], SID)
+    ]
+
+    // isStreaming=true：不渲染 [data-suggestions]
+    render(createElement(AssistantBubble, { msgs, isStreaming: true }), OPEN)
+    expect(container.querySelector('[data-suggestions]')).toBeNull()
+
+    // rerender 为 isStreaming=false：立即渲染，且位于正文之后、[data-message-actions] 之前
+    render(createElement(AssistantBubble, { msgs, isStreaming: false }), OPEN)
+    const suggestions = container.querySelector<HTMLElement>('[data-suggestions]')!
+    const answer = container.querySelector<HTMLElement>('.markdown-body')!
+    const actions = container.querySelector<HTMLElement>('[data-message-actions]')!
+    expect(suggestions).not.toBeNull()
+    expect(answer).not.toBeNull()
+    expect(actions).not.toBeNull()
+    expect(
+      answer.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(
+      suggestions.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+
+    // 初始 isStreaming=undefined：直接渲染
+    render(createElement(AssistantBubble, { msgs }), OPEN)
+    expect(container.querySelector('[data-suggestions]')).not.toBeNull()
+  })
+
+  it('SG-TM-02 多组落定 suggest 流式期全隐藏、结束后全展示；未落定或出错的 suggest 非流式也不展示', () => {
+    const second = suggestBlock([{ title: 'Follow up', message: 'do follow up' }], {
+      toolCallId: 'call_2'
+    })
+    const multiMsgs = [
+      assistant(MSG, [suggestBlock()], SID),
+      assistant('a2', [second], SID),
+      assistant('a3', [text('All done.')], SID)
+    ]
+
+    render(createElement(AssistantBubble, { msgs: multiMsgs, isStreaming: true }), OPEN)
+    expect(container.querySelectorAll('[data-suggestions]')).toHaveLength(0)
+
+    render(createElement(AssistantBubble, { msgs: multiMsgs, isStreaming: false }), OPEN)
+    expect(container.querySelectorAll('[data-suggestions]')).toHaveLength(2)
+
+    // 未落定与出错的 suggest 在 isStreaming=false 时也不渲染
+    const badMsgs = [
+      assistant(
+        MSG,
+        [
+          suggestBlock(ITEMS, { toolCallId: 'c-running', result: undefined }),
+          suggestBlock(ITEMS, { toolCallId: 'c-err', isError: true, result: 'invalid args' })
+        ],
+        SID
+      ),
+      assistant('a4', [text('Done anyway.')], SID)
+    ]
+    render(createElement(AssistantBubble, { msgs: badMsgs, isStreaming: false }), OPEN)
+    expect(container.querySelector('[data-suggestions]')).toBeNull()
   })
 })

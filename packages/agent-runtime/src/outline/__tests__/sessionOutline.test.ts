@@ -2491,9 +2491,11 @@ describe('O. 人答过的调用（details.shuvixAnswers）', () => {
       A('2', [READ('c1', 'a.ts'), READ('c2', 'b.ts'), READ('c3', 'c.ts')])
     ])
     expect(outline(merged, ALL).lines.slice(1)).toEqual(['#2.0-2 read ×3  a.ts · b.ts · c.ts'])
-    // 切分的依据与界面相同
+    // 大纲开启 keepAnswersSeparate 时仍切分
     expect(
-      groupConsecutiveSteps(A('2', [READ('c1', 'a.ts'), answered('c2', 'b.ts')]).blocks!)
+      groupConsecutiveSteps(A('2', [READ('c1', 'a.ts'), answered('c2', 'b.ts')]).blocks!, {
+        keepAnswersSeparate: true
+      })
     ).toHaveLength(2)
   })
 })

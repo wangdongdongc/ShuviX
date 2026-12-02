@@ -1147,3 +1147,198 @@ describe('后台通知步骤分组与历史/定位回归（BG-G-01…BG-G-02, BG
     expect(newContentIndex(cardStartsWithBg, 201)).toBe(-1)
   })
 })
+
+function dateNoticeMsg(id: string, noticeDate = '2026-12-02'): UserTextMessage {
+  return {
+    ...base(id),
+    role: 'user',
+    type: 'text',
+    content: `<date-change>Today is ${noticeDate}.</date-change>`,
+    metadata: {
+      isSystemNotice: true,
+      noticeKind: DATE_NOTICE_KIND,
+      noticeDate
+    }
+  }
+}
+
+describe('buildVisibleItems —— 日期变更通知与用户消息合并（DN-I-01…DN-I-05）', () => {
+  it('DN-I-01 [dateNotice, userMsg] 合并为单个 VisibleItem，中间夹杂忽略的 system_notify 仍正常合并', () => {
+    const d1 = dateNoticeMsg('dn1-d1')
+    const u1 = userMsg('dn1-u1')
+    const merged = buildVisibleItems([d1, u1], false)
+    expect(merged).toHaveLength(1)
+    expect(merged[0].key).toBe(u1.id)
+    expect(merged[0].msg).toBe(u1)
+    expect(merged[0].dateNotice).toBe(d1)
+
+    const d2 = dateNoticeMsg('dn1-d2')
+    const hidden = hiddenSystemNotify('dn1-h1')
+    const u2 = userMsg('dn1-u2')
+    const withHidden = buildVisibleItems([d2, hidden, u2], false)
+    expect(withHidden).toHaveLength(1)
+    expect(withHidden[0].key).toBe(u2.id)
+    expect(withHidden[0].msg).toBe(u2)
+    expect(withHidden[0].dateNotice).toBe(d2)
+  })
+
+  it('DN-I-02 乐观占位 pending 合并日期通知，且三阶段后续助手卡 key（turn:2.0）稳定不变', () => {
+    const u1 = userMsg('dn2-u1')
+    const a1 = agentMsg('dn2-a1')
+    const d1 = dateNoticeMsg('dn2-d1')
+    const u2 = userMsg('dn2-u2')
+    const pending = pendingPromptMessage(SID, 'good morning')
+
+    const stage1 = buildVisibleItems([u1, a1], true, pending)
+    const stage2 = buildVisibleItems([u1, a1, d1], true, pending)
+    const stage3 = buildVisibleItems([u1, a1, d1, u2], true)
+
+    expect(stage2.map((i) => i.key)).toEqual([u1.id, 'turn:1.0', PENDING_PROMPT_ID, 'turn:2.0'])
+    expect(stage2[2].msg).toBe(pending)
+    expect(stage2[2].dateNotice).toBe(d1)
+
+    expect(stage1.at(-1)!.key).toBe('turn:2.0')
+    expect(stage2.at(-1)!.key).toBe('turn:2.0')
+    expect(stage3.at(-1)!.key).toBe('turn:2.0')
+    expect(stage3[2].msg).toBe(u2)
+    expect(stage3[2].dateNotice).toBe(d1)
+  })
+
+  it('DN-I-03 合并前先收口前序未收口助手卡，不吞掉也不错位', () => {
+    const u1 = userMsg('dn3-u1')
+    const a1 = agentMsg('dn3-a1', { tools: 1 })
+    const d1 = dateNoticeMsg('dn3-d1')
+    const u2 = userMsg('dn3-u2')
+    const a2 = agentMsg('dn3-a2')
+
+    const items = buildVisibleItems([u1, a1, d1, u2, a2], false)
+    expect(items.map((i) => i.key)).toEqual([u1.id, 'turn:1.0', u2.id, 'turn:2.0'])
+    expect(items[1].msgs).toEqual([a1])
+    expect(items[2].msg).toBe(u2)
+    expect(items[2].dateNotice).toBe(d1)
+    expect(items[3].msgs).toEqual([a2])
+  })
+
+  it('DN-I-04 非普通用户消息前的日期通知回退为独立项（孤立末尾 / 助手 / 错误 / 其他通知 / 连续日期通知）', () => {
+    // ① 孤立在末尾（非流式 & 流式无 pending）
+    const dEnd = dateNoticeMsg('dn4-end')
+    const settledEnd = buildVisibleItems([dEnd], false)
+    expect(settledEnd).toHaveLength(1)
+    expect(settledEnd[0].msg).toBe(dEnd)
+    expect(settledEnd[0].dateNotice).toBeUndefined()
+
+    const streamingEnd = buildVisibleItems([dEnd], true)
+    expect(streamingEnd).toHaveLength(2)
+    expect(streamingEnd[0].msg).toBe(dEnd)
+    expect(streamingEnd[0].dateNotice).toBeUndefined()
+    expect(streamingEnd[1].isStreamingPlaceholder).toBe(true)
+
+    // ② 后跟助手消息
+    const dAsst = dateNoticeMsg('dn4-asst')
+    const a1 = agentMsg('dn4-a1')
+    const withAsst = buildVisibleItems([dAsst, a1], false)
+    expect(withAsst.map((i) => i.msg.id)).toEqual([dAsst.id, a1.id])
+    expect(withAsst[0].dateNotice).toBeUndefined()
+    expect(withAsst[1].msgs).toEqual([a1])
+
+    // ③ 后跟 error_event
+    const dErr = dateNoticeMsg('dn4-err')
+    const e1 = errMsg('dn4-e1')
+    const withErr = buildVisibleItems([dErr, e1], false)
+    expect(withErr.map((i) => i.msg.id)).toEqual([dErr.id, e1.id])
+    expect(withErr[0].dateNotice).toBeUndefined()
+    expect(withErr[1].dateNotice).toBeUndefined()
+
+    // ④ 后跟后台通知 / empty-reply / goal-* / isInstructionInjection
+    const nonUserFollowers: UserTextMessage[] = [
+      bgNoticeMsg('dn4-bg'),
+      systemNoticeMsg('dn4-empty', EMPTY_REPLY_NOTICE_KIND),
+      ...GOAL_NOTICE_TAGS.map((tag) => systemNoticeMsg(`dn4-${tag}`, tag)),
+      {
+        ...base('dn4-inst'),
+        role: 'user',
+        type: 'text',
+        content: 'instructions',
+        metadata: { isInstructionInjection: true }
+      }
+    ]
+    for (const follower of nonUserFollowers) {
+      const d = dateNoticeMsg(`dn4-before-${follower.id}`)
+      const items = buildVisibleItems([d, follower], false)
+      expect(items.map((i) => i.msg.id)).toEqual([d.id, follower.id])
+      expect(items[0].dateNotice).toBeUndefined()
+      expect(items[1].dateNotice).toBeUndefined()
+    }
+
+    // ⑤ 连续两条日期通知：[d1, d2, u1] → d1 独立、d2 与 u1 合并；[d1, d2] 孤立 → 两者均独立
+    const d1 = dateNoticeMsg('dn4-c1', '2026-12-01')
+    const d2 = dateNoticeMsg('dn4-c2', '2026-12-02')
+    const u1 = userMsg('dn4-u1')
+    const chained = buildVisibleItems([d1, d2, u1], false)
+    expect(chained).toHaveLength(2)
+    expect(chained[0].msg).toBe(d1)
+    expect(chained[0].dateNotice).toBeUndefined()
+    expect(chained[1].msg).toBe(u1)
+    expect(chained[1].dateNotice).toBe(d2)
+
+    const chainedTail = buildVisibleItems([d1, d2], false)
+    expect(chainedTail).toHaveLength(2)
+    expect(chainedTail[0].msg).toBe(d1)
+    expect(chainedTail[0].dateNotice).toBeUndefined()
+    expect(chainedTail[1].msg).toBe(d2)
+    expect(chainedTail[1].dateNotice).toBeUndefined()
+  })
+
+  it('DN-I-05 用户历史索引、消息 ID 定位与 singleItemCache 引用稳定性', () => {
+    const dSolo = dateNoticeMsg('dn5-dsolo', '2026-12-01')
+    const a0 = agentMsg('dn5-a0')
+    const dMerged = dateNoticeMsg('dn5-dmerged', '2026-12-02')
+    const u1 = userMsg('dn5-u1')
+    const a1 = agentMsg('dn5-a1')
+    const u2 = userMsg('dn5-u2')
+
+    const items = buildVisibleItems([dSolo, a0, dMerged, u1, a1, u2], false)
+    // items: [dSolo, turn:1.0(a0), u1(dateNotice:dMerged), turn:2.0(a1), u2]
+    expect(items.map((i) => i.msg.id)).toEqual([dSolo.id, a0.id, u1.id, a1.id, u2.id])
+
+    // ① buildUserHistoryEntries 仅索引真实用户消息，ordinal 与 itemIndex 准确
+    const entries = buildUserHistoryEntries(items, 0, [])
+    expect(entries.map((e) => e.id)).toEqual([u1.id, u2.id])
+    expect(entries.map((e) => e.ordinal)).toEqual([1, 2])
+    expect(entries.map((e) => e.itemIndex)).toEqual([2, 4])
+
+    // ② 合并项同时暴露 msg.id 与 dateNotice.id，按任一 ID 查项均命中同一项下标
+    const findIndexById = (id: string): number =>
+      items.findIndex(
+        (item) =>
+          item.msg.id === id || item.dateNotice?.id === id || item.msgs?.some((m) => m.id === id)
+      )
+    expect(items[2].msg.id).toBe(u1.id)
+    expect(items[2].dateNotice?.id).toBe(dMerged.id)
+    expect(findIndexById(u1.id)).toBe(2)
+    expect(findIndexById(dMerged.id)).toBe(2)
+
+    // ③ singleItemCache 引用稳定性
+    const cacheU = userMsg('dn5-cache-u')
+    const cacheD1 = dateNoticeMsg('dn5-cache-d1', '2026-12-02')
+    const cacheD2 = dateNoticeMsg('dn5-cache-d2', '2026-12-03')
+    const extraA = agentMsg('dn5-cache-a')
+
+    const first = buildVisibleItems([cacheD1, cacheU], false)
+    const second = buildVisibleItems([cacheD1, cacheU], false)
+    const appended = buildVisibleItems([cacheD1, cacheU, extraA], false)
+    expect(second[0]).toBe(first[0])
+    expect(appended[0]).toBe(first[0])
+
+    const oldItem = first[0]
+    const replaced = buildVisibleItems([cacheD2, cacheU], false)
+    expect(replaced[0]).not.toBe(oldItem)
+    expect(replaced[0].dateNotice).toBe(cacheD2)
+    expect(oldItem.dateNotice).toBe(cacheD1)
+
+    const removed = buildVisibleItems([cacheU], false)
+    expect(removed[0]).not.toBe(replaced[0])
+    expect(removed[0].dateNotice).toBeUndefined()
+    expect(oldItem.dateNotice).toBe(cacheD1)
+  })
+})
