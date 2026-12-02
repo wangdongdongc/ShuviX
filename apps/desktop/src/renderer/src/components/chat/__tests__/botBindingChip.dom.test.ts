@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
 /**
- * bot 会话头部的两枚胶囊（components/chat/BotBindingChip.tsx，jsdom）：身份（头像 + 显示名，md 不在就灰显）与工作位置
- * （2026-10-31：bot 会话只归属 bot，这一条在哪干活）。
+ * bot 会话头部的工作位置胶囊（components/chat/BotBindingChip.tsx，jsdom）：
+ * bot 会话只归属 bot，这一条在哪干活（不再渲染 bot 身份椭圆标记）。
  *
- *   CH-1  不是 bot 会话 → 什么都不画；身份胶囊显示注册表里的显示名，名字不在注册表里 → data-bot-bound-missing，
- *         `bot.changed` 重查；位置胶囊 `data-bot-location`：引用的项目在（侧栏里的或归档的）→ project + 项目名（没名字 →
- *         「Unnamed Project」）；没有引用 → temp +「Temporary」；引用的项目不在 → gone，先是「Project deleted」，取到
+ *   CH-1  不是 bot 会话 → 什么都不画；bot 会话 → 只画工作位置胶囊 `data-bot-location`（不画 `data-bot-bound`）：
+ *         引用的项目在（侧栏里的或归档的）→ project + 项目名（没名字 → 「Unnamed Project」）；
+ *         没有引用 → temp +「Temporary」；引用的项目不在 → gone，先是「Project deleted」，取到
  *         session.getById 的工作目录后是「Project deleted · <文件夹名>」（悬停提示带完整路径）；点它 → 现取 getById 的
  *         workingDirectory → getHostApi().app.openFolder(那个目录)，取不到就不开；
  *         同一个挂着的胶囊从非 bot 会话切到 bot 会话（ChatView 对每条会话都挂它）照常画出来
  *
- * `@shuvix/chat-ui` 换成替身（按 selector 读的 store、BotAvatar、getChatApi / getHostApi 的 spy、记下 bot.changed 处理函数的
- * useAppEvent）；`@shuvix/app-shell` 只给 useProjects；`window.api.bot.list` 是 spy。真 en 文案。
+ * `@shuvix/chat-ui` 换成替身（按 selector 读的 store、getChatApi / getHostApi 的 spy）；
+ * `@shuvix/app-shell` 只给 useProjects。真 en 文案。
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -24,24 +24,16 @@ const rec = vi.hoisted(() => ({
   sessions: [] as Array<{ id: string; settings: Record<string, unknown> }>,
   projects: [] as Array<{ id: string; name: string }>,
   archivedProjects: [] as Array<{ id: string; name: string }>,
-  handlers: new Map<string, () => void>(),
   getById: null as unknown as (id: string) => Promise<{ workingDirectory?: string } | undefined>,
   openFolder: null as unknown as (dir: string) => Promise<void>
 }))
 
-vi.mock('@shuvix/chat-ui', async () => {
-  const { createElement: h } = await import('react')
-  return {
-    BotAvatar: ({ name }: { name: string }) => h('span', { 'data-avatar': name }),
-    useChatStore: (selector: (s: { sessions: typeof rec.sessions }) => unknown) =>
-      selector({ sessions: rec.sessions }),
-    useAppEvent: (type: string, handler: () => void) => {
-      rec.handlers.set(type, handler)
-    },
-    getChatApi: () => ({ session: { getById: (id: string) => rec.getById(id) } }),
-    getHostApi: () => ({ app: { openFolder: (dir: string) => rec.openFolder(dir) } })
-  }
-})
+vi.mock('@shuvix/chat-ui', () => ({
+  useChatStore: (selector: (s: { sessions: typeof rec.sessions }) => unknown) =>
+    selector({ sessions: rec.sessions }),
+  getChatApi: () => ({ session: { getById: (id: string) => rec.getById(id) } }),
+  getHostApi: () => ({ app: { openFolder: (dir: string) => rec.openFolder(dir) } })
+}))
 vi.mock('@shuvix/app-shell', () => ({
   useProjects: () => ({ projects: rec.projects, archivedProjects: rec.archivedProjects })
 }))
@@ -54,7 +46,6 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const S = en.sidebar
-const botList = vi.fn<() => Promise<{ bots: Array<{ name: string; displayName: string }> }>>()
 const getById = vi.fn<(id: string) => Promise<{ workingDirectory?: string } | undefined>>()
 const openFolder = vi.fn<(dir: string) => Promise<void>>()
 
@@ -87,13 +78,10 @@ beforeEach(() => {
   rec.sessions = []
   rec.projects = [{ id: 'p1', name: 'Proj' }]
   rec.archivedProjects = []
-  rec.handlers.clear()
-  botList.mockReset().mockResolvedValue({ bots: [{ name: 'scout', displayName: 'Scout' }] })
   getById.mockReset().mockResolvedValue({ workingDirectory: '/work/old-root' })
   openFolder.mockReset().mockResolvedValue(undefined)
   rec.getById = getById
   rec.openFolder = openFolder
-  ;(window as unknown as { api: unknown }).api = { bot: { list: botList } }
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -104,30 +92,20 @@ afterEach(() => {
   container.remove()
 })
 
-describe('CH-1 bot session header chips', () => {
+describe('CH-1 bot session header chip', () => {
   it('CH-1 not a bot session → renders nothing and asks for nothing', async () => {
     rec.sessions = [{ id: 's1', settings: { workProject: 'p1' } }]
     await mount('s1')
     expect(container.innerHTML).toBe('')
-    expect(botList).not.toHaveBeenCalled()
     expect(getById).not.toHaveBeenCalled()
   })
 
-  it('CH-1 identity: the registry display name; a name not in the registry is marked missing; bot.changed re-queries', async () => {
-    rec.sessions = [{ id: 's1', settings: { bot: 'scout' } }]
+  it('CH-1 bot session renders only the location chip and omits the bot identity pill', async () => {
+    rec.sessions = [{ id: 's1', settings: { bot: 'scout', workProject: 'p1' } }]
     await mount('s1')
-    const bound = $('[data-bot-bound="scout"]')!
-    expect(bound.textContent).toBe('Scout')
-    expect(bound.hasAttribute('data-bot-bound-missing')).toBe(false)
-
-    botList.mockResolvedValue({ bots: [] })
-    await act(async () => {
-      rec.handlers.get('bot.changed')!()
-    })
-    await flush()
-    expect(botList).toHaveBeenCalledTimes(2)
-    expect($('[data-bot-bound="scout"]')!.hasAttribute('data-bot-bound-missing')).toBe(true)
-    expect($('[data-bot-bound="scout"]')!.textContent).toBe('scout')
+    expect($('[data-bot-binding="scout"]')).not.toBeNull()
+    expect($('[data-bot-bound]')).toBeNull()
+    expect(locationChip().getAttribute('data-bot-location')).toBe('project')
   })
 
   it.each<[string, Record<string, unknown>, Array<{ id: string; name: string }>, string, string]>([
@@ -195,7 +173,7 @@ describe('CH-1 bot session header chips', () => {
     expect(openFolder).toHaveBeenCalledTimes(1)
   })
 
-  it('CH-1 the same mounted chip switching from a plain session to a bot session renders the chips', async () => {
+  it('CH-1 the same mounted chip switching from a plain session to a bot session renders the chip', async () => {
     // ChatView 对每条活动会话都挂这一枚胶囊（非 bot 会话自己画空），切会话只换 sessionId
     rec.sessions = [
       { id: 'plain', settings: {} },
@@ -204,7 +182,8 @@ describe('CH-1 bot session header chips', () => {
     await mount('plain')
     expect(container.innerHTML).toBe('')
     await mount('b1')
-    expect($('[data-bot-bound="scout"]')).not.toBeNull()
+    expect($('[data-bot-binding="scout"]')).not.toBeNull()
+    expect($('[data-bot-bound]')).toBeNull()
     expect(locationChip().getAttribute('data-bot-location')).toBe('gone')
     // 再切回去
     await mount('plain')

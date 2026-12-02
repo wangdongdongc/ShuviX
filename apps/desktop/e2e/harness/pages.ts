@@ -7066,25 +7066,17 @@ function rawSkillsSidebarPane(main: CdpClient): SkillsSidebarPane {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// bot 会话头部的身份胶囊（BotBindingChip）+ 工作位置胶囊 + 空 bot 会话的自我介绍（WelcomeView 的 BotEmptyState）
+// bot 会话头部的工作位置胶囊（BotBindingChip）+ 空 bot 会话的自我介绍（WelcomeView 的 BotEmptyState）
 //
-// 锚点：胶囊外层 `data-bot-binding=<bot>`、胶囊本体 `data-bot-bound=<bot>` + `data-bot-bound-missing="true"`
-// （不缺失时属性不存在）；旁边的工作位置胶囊 `data-bot-location` = project（引用的项目在，含归档的）/ gone（引用的
-// 项目已删除）/ temp（临时工作区）—— 点它会在访达里开文件夹，e2e 绝不点；空态根 `data-bot-empty`、自我介绍卡
-// `data-bot-empty-member=<bot>`。其余（胶囊上的名字、卡片里的名字 / 描述）没有锚点，按结构认。
-//
-// 「加载中」与「查无结果」渲染得一模一样：胶囊都顶身份键且不标缺失、空态都只留提示行不出卡片 —— 否定断言
-// 必须先等到一个已落定的信号（见各方法说明）。
+// 锚点：胶囊外层 `data-bot-binding=<bot>`、工作位置胶囊 `data-bot-location` = project（引用的项目在，含归档的）/
+// gone（引用的项目已删除）/ temp（临时工作区）—— 点它会在访达里开文件夹，e2e 绝不点；空态根 `data-bot-empty`、
+// 自我介绍卡 `data-bot-empty-member=<bot>`。
 
 export interface BotChipSnapshot {
   /** `[data-bot-binding]` 的个数（头部只该有一枚；普通会话为 0） */
   count: number
-  /** 胶囊绑定的 bot（`data-bot-bound`）；没有胶囊为空串 */
+  /** 胶囊绑定的 bot（`data-bot-binding`）；没有胶囊为空串 */
   bot: string
-  /** md 已删的标注（`data-bot-bound-missing="true"`）。查询回来之前同样是 false */
-  missing: boolean
-  /** 胶囊上的名字：查到了是 displayName；查询回来之前与 md 已删时是身份键 */
-  name: string
   /** 工作位置胶囊的 `data-bot-location`（project / gone / temp）；没有胶囊为空串 */
   location: string
   /** 工作位置胶囊上的文字（项目名，或本地化的「项目已删除 · <文件夹名>」/「临时」）；没有为空串 */
@@ -7095,19 +7087,15 @@ export interface BotChipPane {
   snapshot(): Promise<BotChipSnapshot>
 }
 
-/** bot 会话头部的身份胶囊（BotBindingChip） */
+/** bot 会话头部的工作位置胶囊（BotBindingChip） */
 export function botChip(main: CdpClient): BotChipPane {
   return {
     snapshot: () =>
       main.eval<BotChipSnapshot>(`(() => {
         const all = [...document.querySelectorAll('[data-bot-binding]')]
-        const pill = all[0]?.querySelector('[data-bot-bound]') ?? null
         return {
           count: all.length,
-          bot: pill?.getAttribute('data-bot-bound') ?? '',
-          missing: pill?.getAttribute('data-bot-bound-missing') === 'true',
-          // 名字是胶囊本体的直接子 span（头像组件排在它前面，别让它的内部结构掺进来）
-          name: (pill?.querySelector(':scope > span.truncate')?.textContent ?? '').trim(),
+          bot: all[0]?.getAttribute('data-bot-binding') ?? '',
           location: all[0]?.querySelector('[data-bot-location]')?.getAttribute('data-bot-location') ?? '',
           locationText: (all[0]?.querySelector('[data-bot-location]')?.textContent ?? '').trim()
         }

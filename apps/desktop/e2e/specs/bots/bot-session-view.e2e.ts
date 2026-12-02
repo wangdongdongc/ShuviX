@@ -68,23 +68,12 @@ const sids = { plain: '', scout: '', alpha: '', scoutProj: '', ghost: '' }
 const waitRow = (title: string): Promise<boolean> =>
   until(async () => (await sidebar.titles()).includes(title), `sidebar row "${title}"`)
 
-/** 等胶囊落定到 { bot, 显示名 } 这一对 —— 名字换成 displayName 才说明这一轮查询回来了 */
-const waitChip = (bot: string, name: string): Promise<BotChipSnapshot> =>
+/** 等头部工作位置胶囊落定到某个 bot */
+const waitChip = (bot: string): Promise<BotChipSnapshot> =>
   until(async () => {
     const shot = await chip.snapshot()
-    return shot.bot === bot && shot.name === name ? shot : null
-  }, `header chip settled on ${bot} / "${name}"`)
-
-/** 等胶囊标出「md 已删」（替这个 bot 查的那一轮 bot.list() 已回来的信号） */
-const waitChipMissing = (bot: string, timeoutMs?: number): Promise<BotChipSnapshot> =>
-  until(
-    async () => {
-      const shot = await chip.snapshot()
-      return shot.bot === bot && shot.missing ? shot : null
-    },
-    `header chip for ${bot} marked missing`,
-    timeoutMs
-  )
+    return shot.bot === bot ? shot : null
+  }, `header chip settled on ${bot}`)
 
 /** 等空态里出现某个 bot 的自我介绍卡（卡片只在查到这个 bot 之后才渲染） */
 const waitIntroCard = (bot: string): Promise<BotIntroSnapshot> =>
@@ -150,28 +139,26 @@ afterAll(async () => {
   await app?.stop()
 })
 
-describe('头部身份胶囊', () => {
-  it('BD-5 胶囊显示 displayName、跟着 bot 会话之间的切换走，普通会话上没有', async () => {
+describe('头部工作位置胶囊', () => {
+  it('BD-5 头部只显示工作位置胶囊、跟着 bot 会话之间的切换走，普通会话上没有', async () => {
     expect(await sidebar.openSession(PLAIN)).toBe(true)
     expect((await chip.snapshot()).count).toBe(0)
 
     expect(await sidebar.openSession(SCOUT)).toBe(true)
-    const scout = await waitChip('scout', 'Scout Prime')
-    // 「不缺失」只在名字落定之后才算数（加载中同样不标缺失）
-    expect(scout.missing).toBe(false)
+    const scout = await waitChip('scout')
     expect(scout.count).toBe(1)
+    expect(scout.location).toBe('temp')
 
-    // 直接从 scout 切到 alpha：上一个 bot 的查询结果不许串过来
     expect(await sidebar.openSession(ALPHA)).toBe(true)
-    const alpha = await waitChip('alpha', 'Alpha Prime')
-    expect(alpha.missing).toBe(false)
+    const alpha = await waitChip('alpha')
     expect(alpha.count).toBe(1)
+    expect(alpha.location).toBe('temp')
 
     expect(await sidebar.openSession(PLAIN)).toBe(true)
     await until(async () => (await chip.snapshot()).count === 0, 'chip gone on a plain session')
   })
 
-  it('BD-6 md 已删：胶囊照常在，标缺失，名字退回绑定的身份键', async () => {
+  it('BD-6 md 已删：头部工作位置胶囊照常在', async () => {
     const registry = await app.main.eval<{ bots: Array<{ name: string }> }>(`window.api.bot.list()`)
     expect(registry.bots.map((b) => b.name)).not.toContain('ghost')
     const ghost = await app.main.eval<{ settings: { bot?: string } } | null>(
@@ -180,9 +167,9 @@ describe('头部身份胶囊', () => {
     expect(ghost?.settings.bot).toBe('ghost')
 
     expect(await sidebar.openSession(GHOST)).toBe(true)
-    const shot = await waitChipMissing('ghost')
-    expect(shot.name).toBe('ghost')
+    const shot = await waitChip('ghost')
     expect(shot.count).toBe(1)
+    expect(shot.location).toBe('temp')
   })
 })
 
@@ -212,10 +199,8 @@ describe('空会话里的自我介绍', () => {
     )
 
     expect(await sidebar.openSession(GHOST)).toBe(true)
-    // 落定信号：胶囊标出缺失 = 替 ghost 查的那一轮 bot.list() 已经回来
-    await waitChipMissing('ghost')
-    expect((await intro.snapshot()).present).toBe(true)
-    // 空态的查询与胶囊各跑各的：再守一个时间窗，卡片始终不出现
+    await waitChip('ghost')
+    await until(async () => (await intro.snapshot()).present, 'ghost bot empty state present')
     await expectHolds(
       'no intro card for a deleted bot',
       500,
@@ -267,21 +252,19 @@ describe('侧栏行首的身份图标', () => {
 })
 
 describe('会话开着时注册表变了', () => {
-  it('BD-10 归档正开着的会话绑定的 bot：胶囊跟上标缺失，自我介绍卡也退场', async () => {
+  it('BD-10 归档正开着的会话绑定的 bot：自我介绍卡退场', async () => {
     writeBotMd(app, 'live', { displayName: 'Live One' })
     await createBotSession(app.main, { bot: 'live', title: LIVE })
     await waitRow(LIVE)
     expect(await sidebar.openSession(LIVE)).toBe(true)
-    await waitChip('live', 'Live One')
     await waitIntroCard('live')
 
-    // 归档广播 bot.changed —— 两个组件都得靠它重查，而不是等下次打开会话
+    // 归档广播 bot.changed —— 空态靠它重查，而不是等下次打开会话
     const archived = await app.main.eval<{ success: boolean }>(
       `window.api.bot.archive({ name: 'live' })`
     )
     expect(archived.success).toBe(true)
 
-    await waitChipMissing('live', 5_000)
     await until(
       async () => {
         const shot = await intro.snapshot()

@@ -12,7 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { sleep, until } from '../../harness/cdp'
+import { until } from '../../harness/cdp'
 import { launchApp, type E2EApp } from '../../harness/launch'
 import {
   createBotSession,
@@ -21,12 +21,9 @@ import {
   writeBotMd
 } from '../../harness/seed'
 import {
-  botChip,
   botsPane,
   confirmPane,
   sidebarPane,
-  type BotChipPane,
-  type BotChipSnapshot,
   type BotsPane,
   type SidebarPane
 } from '../../harness/pages'
@@ -53,35 +50,16 @@ interface BotListing {
 let app: E2EApp
 let bots: BotsPane
 let sidebar: SidebarPane
-let chip: BotChipPane
 let sid = ''
 
 const botPath = (fileName: string): string => join(app.botsDir, fileName)
 const listBots = (): Promise<BotListing> => app.main.eval<BotListing>('window.api.bot.list()')
-
-/** 等胶囊落定到 ace 的某个显示名 —— 名字换成它，才说明替这一版注册表查的那一轮回来了 */
-const waitChip = (name: string): Promise<BotChipSnapshot> =>
-  until(async () => {
-    const shot = await chip.snapshot()
-    return shot.bot === 'ace' && shot.name === name ? shot : null
-  }, `header chip settled on ace / "${name}"`)
-
-/** 在 ms 时间窗里反复取样，任何一次不成立即失败 ——「保持不变」类断言用 */
-async function expectHolds(what: string, ms: number, check: () => Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + ms
-  for (;;) {
-    if (!(await check())) throw new Error(`expected to hold for ${ms}ms, but broke: ${what}`)
-    if (Date.now() >= deadline) return
-    await sleep(100)
-  }
-}
 
 beforeAll(async () => {
   app = await launchApp()
   await waitRendererReady(app.main)
   bots = botsPane(app.main)
   sidebar = sidebarPane(app.main)
-  chip = botChip(app.main)
 
   writeBotMd(app, 'ace', { displayName: 'Ace Canon' })
   writeBotMd(app, 'ace', { displayName: 'Ace Short', fileName: 'a.md' })
@@ -128,11 +106,9 @@ describe('同名三份 bot 文件', () => {
     // 生效的那一组：新对话 / 编辑 bot / 归档；输掉的行只能按文件名删（按名操作会落到生效的那份上）
     expect(await bots.groupMenuIds('ace')).toEqual(['new-bot-chat', 'edit-bot', 'archive-bot'])
     expect(await bots.shadowedRowMenuIds('zed.md')).toEqual(['delete-bot-file'])
-
-    expect(await waitChip('Ace Canon')).toMatchObject({ bot: 'ace', missing: false })
   })
 
-  it('BS-2 删输掉的 zed.md 只动它自己，胶囊纹丝不动；归档 ace 挪走的是生效的 ace.md —— a.md 接班（组还在、会话还在里面），胶囊换成 Ace Short、不标缺失，会话绑定不迁', async () => {
+  it('BS-2 删输掉的 zed.md 只动它自己；归档 ace 挪走的是生效的 ace.md —— a.md 接班（组还在、会话还在里面），组名换成 Ace Short，会话绑定不迁', async () => {
     const confirm = confirmPane(app.main)
 
     await bots.pickShadowedRowMenu('zed.md', 'delete-bot-file')
@@ -147,11 +123,7 @@ describe('同名三份 bot 文件', () => {
       const rows = await bots.shadowedRows()
       return rows.length === 1 && rows[0].fileName === 'a.md'
     }, 'only a.md left shadowed')
-    // 删除立刻广播 bot.changed、胶囊随之重查 —— 胜者没变，查回来的还是 Ace Canon
-    await expectHolds('chip stays on Ace Canon, not missing', 500, async () => {
-      const shot = await chip.snapshot()
-      return shot.bot === 'ace' && shot.name === 'Ace Canon' && !shot.missing
-    })
+    expect(await bots.groupLabel('ace')).toBe('Ace Canon')
 
     // 归档不弹确认（删除在 设置 → 已归档 里）
     const aceText = readFileSync(botPath('ace.md'), 'utf8')
@@ -173,8 +145,6 @@ describe('同名三份 bot 文件', () => {
     )
     // 名字有主人（a.md）：它的会话照样在这一组里，不跟着归档的那份藏起来
     expect((await bots.groupSessions('ace')).map((r) => r.title)).toEqual([TITLE])
-    // 名字落定之后「不缺失」才算数（加载中同样不标缺失）
-    expect(await waitChip('Ace Short')).toMatchObject({ missing: false })
     // 名字没变、只是换了一份文件在用 —— 不是改名，会话绑定原样
     expect(await sessionsBoundTo(app.main, 'ace')).toEqual([sid])
   })

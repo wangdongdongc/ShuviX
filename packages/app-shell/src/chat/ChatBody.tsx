@@ -22,11 +22,11 @@ import { ChatHeader, type ChatHeaderCaps } from './ChatHeader'
  *   - conversationEmptyState —— 普通会话空态（可选）
  */
 export interface ChatBodyProps {
-  /** 顶栏能力开关（窗口拖拽 / 改名 / 工作目录 / 会话设置齿轮） */
+  /** 顶栏能力开关（窗口拖拽 / 标题点击打开会话设置 / macOS 交通灯留白） */
   headerCaps?: ChatHeaderCaps
   /** 顶栏高度类（桌面 macOS 为交通灯留高传 h-10；默认 h-8） */
   headerHeightClassName?: string
-  /** 点击会话设置齿轮（宿主据此打开自己的弹窗） */
+  /** 点击会话标题打开会话设置（宿主据此打开自己的弹窗） */
   onOpenSessionConfig?: () => void
   /** 顶栏右侧按钮簇（宿主专属：pin/悬浮/浏览器/侧栏开关 …） */
   rightActions?: ReactNode

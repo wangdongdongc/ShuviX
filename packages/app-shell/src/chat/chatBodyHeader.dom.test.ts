@@ -86,7 +86,7 @@ afterEach(() => {
 
 describe('ChatBody header slot', () => {
   it('CB-1 without a header the shared ChatHeader gets caps, height class, onOpenSessionConfig and rightActions', () => {
-    const caps = { windowDrag: true, editableTitle: true, sessionConfig: true }
+    const caps = { windowDrag: true, sessionConfig: true }
     const onOpenSessionConfig = vi.fn()
     const rightActions = createElement('span', { 'data-right': '' })
     render({ headerCaps: caps, headerHeightClassName: 'h-10', onOpenSessionConfig, rightActions })

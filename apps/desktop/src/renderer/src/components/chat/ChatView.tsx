@@ -146,7 +146,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
       </>
     ) : (
       <>
-        {/* bot 会话的身份胶囊（非 bot 会话自己渲染为空） */}
+        {/* bot 会话的工作位置胶囊（非 bot 会话自己渲染为空） */}
         {pinnedMode !== 'placeholder' && activeSessionId && (
           <BotBindingChip sessionId={activeSessionId} />
         )}
@@ -205,7 +205,6 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
     <ChatBody
       headerCaps={{
         windowDrag: true,
-        editableTitle: true,
         sessionConfig: true,
         // macOS 主窗为 hiddenInset：交通灯常驻窗口左上角。侧边栏展开时它落在侧边栏上（侧边栏的
         // pt-10 已为其留白），收起后顶栏顶到窗口左缘 → 标题会被交通灯压住，故此时改由顶栏留白。
