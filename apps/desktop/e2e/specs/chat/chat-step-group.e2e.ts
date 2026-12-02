@@ -234,8 +234,12 @@ describe('未落定的调用不进组', () => {
     // 询问在视图里（P3-08）
     const request = { request: await syncProbe(app.main).nextAsk(sids.ask) }
 
-    // 等审批的 write 未落定 → 不进组、把段切开：read 与 write 都是独立可见的行，没有合并行。
-    // read 的落定与询问出现谁先到不赌，等它收敛
+    // 等审批的 write 未落定 → 直接并入步骤组（size=2，折叠态），展开后可见 read(done) 与 write(running)
+    await until(async () => {
+      const gs = await chat.stepGroups()
+      return gs.length === 1 && gs[0].size === 2 ? gs : null
+    }, 'read settled, write awaiting approval in step group')
+    await chat.toggleStepGroup(0)
     const rows = await until(async () => {
       const r = await chat.toolRows()
       return r.length === 2 && r[0].status === 'done' ? r : null
@@ -244,9 +248,8 @@ describe('未落定的调用不进组', () => {
       { name: 'read', status: 'done' },
       { name: 'write', status: 'running' }
     ])
-    expect(await chat.stepGroups()).toEqual([])
 
-    // 放行 → write 落定：人答过的调用留在对话里，不进合并行（回答那一行要看得见），实时与重开一样
+    // 放行 → write 落定：仍留在同一个步骤组（保持展开），内联显示回答记录，实时与重开一致
     await app.main.eval(
       `window.api.agent.respondToInput(${JSON.stringify({
         sessionId: sids.ask,
@@ -263,16 +266,18 @@ describe('未落定的调用不进组', () => {
       { name: 'read', status: 'done' },
       { name: 'write', status: 'done' }
     ]
-    expect(await chat.stepGroups()).toEqual([])
+    expect(await chat.stepGroups()).toMatchObject([{ state: 'expanded', size: 2 }])
     expect(await chat.toolRows()).toEqual(settled)
     expect(await inlineAskPane(app.main).answers()).toMatchObject([
       { outcome: 'allowed', tool: 'write' }
     ])
 
     await reopen('F-ask')
+    await until(async () => (await chat.stepGroups()).length === 1, 'group reprojected')
+    expect(await chat.stepGroups()).toMatchObject([{ state: 'collapsed', size: 2 }])
+    await chat.toggleStepGroup(0)
     await until(async () => (await chat.toolRows()).length === 2, 'rows reprojected')
     expect(await chat.toolRows()).toEqual(settled)
-    expect(await chat.stepGroups()).toEqual([])
   })
 })
 

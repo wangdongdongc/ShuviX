@@ -257,19 +257,22 @@ describe('列表的一生', () => {
       [3, 'pending', STEPS[2]]
     ])
 
-    // TLE-3b 同一时刻：第一轮成功的列表调用和 ls 并成一个合并行（摘要里有列表那时进行中的一步），
-    // 第二轮正在生成的那次是一条 generating 的列表行
+    // TLE-3b 同一时刻：第一轮成功的列表调用、ls 与第二轮正在生成的列表调用直接并成一个步骤组（size=3），
+    // 展开后可见 p2 为 generating 状态
     const heldGroup = await until(async () => {
       const groups = await chat.stepGroupShots()
-      return groups.find((g) => g.size === 2) ?? null
-    }, 'first-turn step group on screen')
-    expect(heldGroup).toMatchObject({ state: 'collapsed', count: 2 })
-    expect(heldGroup.detail).toContain(STEPS[0])
+      return groups.find((g) => g.size === 3) ?? null
+    }, 'held step group with generating plan call')
+    expect(heldGroup).toMatchObject({ state: 'collapsed', count: 3 })
+    await chat.toggleStepGroup(0)
     const generating = await until(async () => {
-      const rows = (await chat.toolRows()).filter((r) => r.name === PLAN)
+      const rows = (await chat.toolRows()).filter(
+        (r) => r.name === PLAN && r.status === 'generating'
+      )
       return rows.length > 0 ? rows : null
     }, 'second-turn plan call on screen')
     expect(generating).toEqual([{ name: PLAN, status: 'generating' }])
+    await chat.toggleStepGroup(0)
 
     provider.release()
     await events.waitFor('agent_end', { sessionId: sids.on })

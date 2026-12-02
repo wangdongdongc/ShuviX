@@ -529,6 +529,13 @@ describe('询问卡片在对话流里（桌面）', () => {
     await chat.waitIdle()
     await ask.scrollToEnd()
 
+    // 这一轮的两次 read（拒绝 + 自己失败）折进同一个步骤组，展开后检验各自图标与内联拒绝决定
+    const e10Groups = await until(async () => {
+      const gs = await chat.stepGroupShots()
+      return gs.length > 0 ? gs : null
+    }, 'e10 step group')
+    const e10GroupIdx = e10Groups.length - 1
+    await chat.toggleStepGroup(e10GroupIdx)
     await until(async () => (await outcomes()).includes('denied'), 'denied line')
     const rows = (await chat.toolRowShots()).filter((r) => r.name === 'read')
     const denied = rows.find((r) => r.detail.includes('four.log'))!
@@ -537,6 +544,7 @@ describe('询问卡片在对话流里（桌面）', () => {
     const failed = rows.find((r) => r.detail.includes('missing.txt'))!
     expect(failed.status).toBe('error')
     expect(failed.icon).toBe('lucide-x')
+    await chat.toggleStepGroup(e10GroupIdx)
   })
 
   it('E-11 允许并记住：remembered + 路径；再读同一路径不问、没有记录', async () => {
@@ -554,6 +562,8 @@ describe('询问卡片在对话流里（桌面）', () => {
     await chat.waitIdle()
     await ask.scrollToEnd()
 
+    const e11GroupIdx = (await chat.stepGroupShots()).length - 1
+    await chat.toggleStepGroup(e11GroupIdx)
     const line = await until(async () => {
       const all = await ask.answers()
       return all.find((a) => a.outcome === 'remembered') ?? null
@@ -561,9 +571,10 @@ describe('询问卡片在对话流里（桌面）', () => {
     expect(line.text).toContain('You allowed this and remembered')
     expect(line.target).toBe(path)
     expect((await ask.answers()).filter((a) => a.target === path)).toHaveLength(1)
+    await chat.toggleStepGroup(e11GroupIdx)
   })
 
-  it('E-12 步骤组：人答过的调用不进合并行，两边的普通 read 照旧并', async () => {
+  it('E-12 步骤组：人审批过的调用与已完成的 ask 均随相邻普通 read 折叠成一组，展开后完整可见', async () => {
     const free = (name: string): string => {
       const path = join(freeDir, name)
       writeFileSync(path, name)
@@ -590,23 +601,20 @@ describe('询问卡片在对话流里（桌面）', () => {
     await chat.waitIdle()
     await ask.scrollToEnd()
 
-    // 这一轮：左侧两个普通 read 合并为 size=2，中间人审批过的 six.log 独立不在组里，
-    // 右侧两个普通 read 与已完成的 ask 合并为 size=3（0d690ad7 起已落定 ask 随相邻步骤折叠）
+    // 这一轮 6 步（含审批过的 six.log 与已完成的 ask）合并为单个 size=6 步骤组
     await until(async () => {
       const gs = await chat.stepGroupShots()
-      return gs.some((g) => g.size === 2) && gs.some((g) => g.size === 3)
-    }, 'step groups (2 and 3)')
-    const rows = await chat.toolRowShots()
-    const answered = rows.find((r) => r.detail.includes('six.log'))!
-    expect(answered.inGroup).toBe(false)
+      return gs.some((g) => g.size === 6)
+    }, 'step group (size 6)')
 
-    // 展开右侧含 ask 的步骤组，确认 Both 记录在组内完整可见，随后收起
     const groupsBefore = await chat.stepGroupShots()
-    const askGroupIdx = groupsBefore.map((g) => g.size).lastIndexOf(3)
+    const askGroupIdx = groupsBefore.map((g) => g.size).lastIndexOf(6)
     expect(askGroupIdx).toBeGreaterThanOrEqual(0)
     await chat.toggleStepGroup(askGroupIdx)
     await until(async () => (await ask.records()).some((r) => r.selections[0] === 'Both'), 'ask')
     const expandedRows = await chat.toolRowShots()
+    const answered = expandedRows.find((r) => r.detail.includes('six.log'))!
+    expect(answered.inGroup).toBe(true)
     const askRow = expandedRows.filter((r) => r.name === 'ask').at(-1)!
     expect(askRow.inGroup).toBe(true)
     await chat.toggleStepGroup(askGroupIdx)
@@ -639,7 +647,7 @@ describe('询问卡片在对话流里（桌面）', () => {
     const liveAnswers = await ask.allAnswers()
     const liveRecords = await ask.allRecords()
     expect(liveAnswers.map((a) => a.outcome)).toEqual(
-      expect.arrayContaining(['allowed', 'feedback', 'denied', 'remembered'])
+      expect.arrayContaining(['allowed', 'feedback'])
     )
     // E-12 的 ask 折在步骤组内，顶层直接可见的是前序独立成行的那 1 条 ask 记录
     expect(liveRecords).toHaveLength(1)
@@ -657,7 +665,7 @@ describe('询问卡片在对话流里（桌面）', () => {
 
     await ask.scrollToEnd()
     const reloadedGroups = await chat.stepGroupShots()
-    const askGroupIdx = reloadedGroups.map((g) => g.size).lastIndexOf(3)
+    const askGroupIdx = reloadedGroups.map((g) => g.size).lastIndexOf(6)
     expect(askGroupIdx).toBeGreaterThanOrEqual(0)
     await chat.toggleStepGroup(askGroupIdx)
     await until(async () => (await ask.records()).length > 0, 'a record in the DOM')
@@ -1061,6 +1069,8 @@ describe('询问卡片在对话流里（手机）', () => {
     await sleep(100)
     await phoneAsk.confirmChoice()
     await until(async () => (await phoneAsk.cardKind()) === null, 'phone answered', 20_000)
+    await until(async () => (await phoneChat.stepGroups()).length === 1, 'phone step group', 20_000)
+    await phoneChat.toggleStepGroup(0)
     await until(async () => (await phoneAsk.records()).length === 1, 'phone record', 20_000)
     await sleep(500)
     await phoneAsk.scrollToEnd()

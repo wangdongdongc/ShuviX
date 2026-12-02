@@ -581,10 +581,14 @@ export function chatPane(main: CdpClient): ChatPane {
   const STEP_ROW_PARTS = `(btn) => {
     const first = btn?.firstElementChild
     const svg = first && first.tagName === 'SPAN' ? first.querySelector(':scope > svg') : null
+    const detailBox = btn?.querySelector(':scope > span.flex-1')
+    const detailText = detailBox
+      ? (detailBox.querySelector(':scope > span.min-w-0.truncate')?.textContent ?? '')
+      : ''
     return {
       icon: svg ? ([...svg.classList].find((c) => c.startsWith('lucide-')) ?? '') : '',
       label: (btn?.querySelector(':scope > span.font-medium')?.textContent ?? '').trim(),
-      detail: (btn?.querySelector(':scope > span.flex-1')?.textContent ?? '').trim()
+      detail: detailText.trim()
     }
   }`
 
