@@ -53,6 +53,14 @@ import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
 interface ListContext {
   /** 量到真的贴底了（见 ConversationList） */
   landed: boolean
+  /**
+   * 列表此刻是否已对用户可见（见 ConversationList / ConversationFooter）：
+   * Virtuoso 在初始定位期间只把 List 藏着（visibility: hidden），Footer 挂在 List 外面不受它管，
+   * 会话加载还没落地时任务列表 / 流式指示 / 询问卡片会提前单独浮在空白区里。
+   * Footer 跟着它用 visibility: hidden 占位（不摘 DOM，Virtuoso 仍照常量出真实高度）
+   */
+  footerVisible: boolean
+  onListVisible: () => void
   afterListLayout: () => void
   onInputResponse: (requestId: string, response: InputResponse) => void | Promise<void>
 }
@@ -64,12 +72,15 @@ interface ListContext {
  */
 function ConversationFooter({ context }: ContextProp<ListContext>): React.JSX.Element {
   return (
-    <>
+    <div
+      data-conversation-footer=""
+      style={context.footerVisible ? undefined : { visibility: 'hidden' }}
+    >
       <StreamingFooter />
       <TaskListPanel />
       <PendingInputsCard onResponse={context.onInputResponse} />
       <div aria-hidden style={{ height: 'var(--chat-input-h, 0px)' }} />
-    </>
+    </div>
   )
 }
 
@@ -83,7 +94,11 @@ const ConversationList = forwardRef<
   HTMLDivElement,
   Omit<ListProps, 'ref'> & ContextProp<ListContext>
 >(function ConversationList({ context, style, ...rest }, ref) {
-  useLayoutEffect(() => context.afterListLayout())
+  const hidden = !context.landed && style?.visibility === 'hidden'
+  useLayoutEffect(() => {
+    context.afterListLayout()
+    if (!hidden && !context.footerVisible) context.onListVisible()
+  })
   return (
     <div ref={ref} {...rest} style={context.landed ? { ...style, visibility: 'visible' } : style} />
   )
@@ -375,6 +390,13 @@ function MessageList({
 
   /** 量到真的贴底了：揭开列表（见 ConversationList） */
   const [landed, setLanded] = useState(false)
+  /**
+   * 列表已由 Virtuoso 自己揭开（初始定位不在底部、无消息只有派生询问、或末项超高未触发 hasLanded）或过了宽限期：
+   * Footer 与列表同步可见，避免会话加载定位期间任务列表 / 询问卡片提前单独浮出
+   */
+  const [listVisible, setListVisible] = useState(() => items.length === 0)
+  const markListVisible = useCallback(() => setListVisible(true), [])
+  const footerVisible = landed || listVisible
   const checkLanded = useCallback(() => {
     const el = scrollerRef.current
     if (!el || hasLanded(el)) setLanded(true)
@@ -386,8 +408,14 @@ function MessageList({
   }, [landed, startsAtBottom, onLanded])
   const restoreAfterLayout = useRef<(() => void) | null>(null)
   const listContext = useMemo(
-    () => ({ landed, onInputResponse, afterListLayout: () => restoreAfterLayout.current?.() }),
-    [landed, onInputResponse]
+    () => ({
+      landed,
+      footerVisible,
+      onListVisible: markListVisible,
+      onInputResponse,
+      afterListLayout: () => restoreAfterLayout.current?.()
+    }),
+    [landed, footerVisible, markListVisible, onInputResponse]
   )
 
   const handleAtBottomChange = useCallback(
@@ -404,6 +432,7 @@ function MessageList({
   useEffect(() => {
     const settle = setTimeout(() => {
       setSettled(true)
+      setListVisible(true)
       // 窗口在后台之类量不到贴底：到点也算上屏
       onLanded()
     }, BOTTOM_STATE_GRACE_MS)
