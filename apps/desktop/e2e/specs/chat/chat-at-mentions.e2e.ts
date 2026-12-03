@@ -855,14 +855,14 @@ describe('H · @ 一条会话', () => {
     expect(sent).toContain(`[session: id ${targetSid} — "${TARGET}"]`)
     expect(sent).not.toContain(typed)
 
-    // 气泡胶囊：kind session，标签 Session，标题没有前缀
+    // 气泡胶囊：kind session，图标 + 标题（没有前缀与源标签）
     const user = await lastUserMessage(callerSid)
     const chip = `document.querySelector('[data-msg-id=${JSON.stringify(user.id)}] [data-token-kind="session"]')`
     const text = await until(
       () => app.main.eval<string | null>(`${chip}?.textContent ?? null`),
       'session chip in the bubble'
     )
-    expect(text).toBe(`${en.input.atSourceSession}·${TARGET}`)
+    expect(text).toBe(TARGET)
 
     // 悬停：预览卡的来源行是会话 id
     await app.main.eval(

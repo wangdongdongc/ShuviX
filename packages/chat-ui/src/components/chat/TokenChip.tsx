@@ -79,10 +79,11 @@ function chipBg(color: string, hovered: boolean, inline: boolean): string {
 }
 
 /**
- * TokenChip —— 可复用的内联 Token 胶囊。按类型分色 + 图标 + 本地化源标签（cmd 紫 / at 文件 蓝 /
- * at 知识 琥珀 / paste 灰 / 敏感信息 橙）；悬停 ~300ms 浮出预览卡（标题 + 源标签 + 来源路径 + payload 前三行），
- * 点击仍弹完整 TokenPayloadDialog。三处共用：用户气泡/子代理消息里的 token 段、输入框斜杠命令芯片、
- * 输入框 `@` 引用 / 粘贴镜像层。
+ * TokenChip —— 可复用的内联 Token 胶囊。按类型分色 + 图标（cmd 紫 / at 文件 蓝 / at 知识 琥珀 /
+ * paste 灰 / 敏感信息 橙）：用户输入的引用/命令/粘贴胶囊只画图标 + 标题，系统附注类（插话说明、目标、
+ * 定时器、来自会话、用户原话）保留本地化源标签；悬停 ~300ms 浮出预览卡（标题 + 源标签 + 来源路径 +
+ * payload 前三行），点击仍弹完整 TokenPayloadDialog。三处共用：用户气泡/子代理消息里的 token 段、
+ * 输入框斜杠命令芯片、输入框 `@` 引用 / 粘贴镜像层。
  *
  * `inline` 变体供覆于 textarea 之上的镜像层使用，须「零布局影响」（硬约束）：
  * - 不加图标/内边距、不改字体 → 字符步进与下方 textarea 完全一致，胶囊字形逐字压在原字形之上，
@@ -173,8 +174,10 @@ export function TokenChip({
   // 只有标签、没有标题的几种：插话说明、目标说明
   const isNote = kind === 'note' || kind === 'goal'
   const title = isNote ? (label ?? '') : tokenTitle(token)
-  // 系统写的几种都跟在文字后面：和前面的文字隔开一点
+  // 系统写的几种都跟在文字后面：和前面的文字隔开一点；也只有它们在胶囊上写文字标签
+  // （用户输入的 cmd/file/knowledge/session/paste 只画图标 + 标题，悬停卡再给完整类型标签）
   const trailing = isNote || kind === 'trigger' || kind === 'sender' || kind === 'userWords'
+  const showChipLabel = trailing && label !== null
   // 镜像层 at 知识 / 会话：前缀段（`@knowledge:` / `@session:`，含冒号）弱化、标题段着色；两段拼接 = displayText 逐字一致
   const prefixSplit =
     inline && (kind === 'knowledge' || kind === 'session')
@@ -222,8 +225,8 @@ export function TokenChip({
                 style={{ color }}
               />
             )}
-            {label && <span className="text-text-secondary">{label}</span>}
-            {label && !isNote && <span className="text-text-tertiary mx-0.5">·</span>}
+            {showChipLabel && <span className="text-text-secondary">{label}</span>}
+            {showChipLabel && !isNote && <span className="text-text-tertiary mx-0.5">·</span>}
             {/* 同一字号同一字体,只靠颜色分主次 —— 芯片内两种字号/字体混排不协调 */}
             {!isNote && <span className="text-text-primary">{title}</span>}
           </>
@@ -299,7 +302,7 @@ function TokenHoverCard({
       <div className="flex items-center gap-1.5 min-w-0">
         {meta && <meta.Icon size={12} className="flex-shrink-0" style={{ color: meta.color }} />}
         <span className="text-xs font-semibold text-text-primary truncate">{title}</span>
-        {label && !isNote && (
+        {label && !isNote && kind !== 'paste' && label !== title && (
           <span className="ml-auto flex-shrink-0 text-[10px] text-text-tertiary">{label}</span>
         )}
       </div>

@@ -108,24 +108,32 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-describe('气泡变体 —— 类型分色 + 图标 + 本地化源标签', () => {
-  it('cmd：图标 + 源标签「命令」+ `·` + 标题，锚点逐字等于 displayText', () => {
+describe('气泡变体 —— 类型分色 + 图标 + 紧凑标题', () => {
+  it('cmd：图标 + 标题（不带源标签前缀），锚点逐字等于 displayText', () => {
     const chip = renderChip(CMD_TOKEN)
     expect(chip.querySelector('svg')).toBeTruthy()
     expect(chip.dataset.tokenDisplay).toBe('/review')
-    expect(chip.textContent).toContain('命令')
-    expect(chip.textContent).toContain('·')
-    expect(chip.textContent).toContain('/review')
+    expect(chip.textContent).toBe('/review')
+    expect(chip.textContent).not.toContain('命令')
+    expect(chip.textContent).not.toContain('·')
     // 标题优先取 token.name 之外的 displayText 解析——cmd 标题即 displayText
     expect(chip.textContent).not.toContain('代码评审')
   })
 
-  it('at 知识：源标签「知识库」，标题去 knowledge: 前缀、消歧后缀保留', () => {
+  it('at 知识：图标 + 标题（去 knowledge: 前缀、消歧后缀保留，不带源标签前缀）', () => {
     const chip = renderChip(KNOWLEDGE_TOKEN)
+    expect(chip.querySelector('svg')).toBeTruthy()
     expect(chip.dataset.tokenDisplay).toBe('knowledge:Token 刷新 (kb-b)')
-    expect(chip.textContent).toContain('知识库')
-    expect(chip.textContent).toContain('Token 刷新 (kb-b)')
+    expect(chip.textContent).toBe('Token 刷新 (kb-b)')
+    expect(chip.textContent).not.toContain('知识库')
     expect(chip.textContent).not.toContain('knowledge:Token')
+  })
+
+  it('paste：图标 + 标题（不重复源标签「粘贴」）', () => {
+    const chip = renderChip(PASTE_TOKEN)
+    expect(chip.querySelector('svg')).toBeTruthy()
+    expect(chip.dataset.tokenDisplay).toBe(PASTE_TOKEN.displayText)
+    expect(chip.textContent).toBe(PASTE_TOKEN.displayText)
   })
 })
 
@@ -188,7 +196,7 @@ describe('悬停预览卡', () => {
     expect(card!.textContent).toContain('knowledge/kb-b/token-refresh.md') // 条目 id
   })
 
-  it('paste 无来源路径行', () => {
+  it('paste 无来源路径行，且右侧不重复显示「粘贴」标签', () => {
     const chip = renderChip(PASTE_TOKEN)
     enter(chip)
     act(() => {
@@ -197,7 +205,27 @@ describe('悬停预览卡', () => {
     const card = hoverCard()
     expect(card).toBeTruthy()
     expect(card!.textContent).toContain('粘贴文本 #1')
+    expect(card!.querySelector('span.ml-auto')).toBeNull()
     expect(card!.querySelector('.font-mono.text-\\[11px\\].text-text-tertiary')).toBeNull()
+  })
+
+  it('secret 类别为敏感信息时，悬停卡右侧不重复显示同名标签', () => {
+    const secretToken: InlineToken = {
+      type: 'secret',
+      id: 'SECRET',
+      displayText: '敏感信息 #1',
+      payload: zh.input.secretNote,
+      name: zh.input.atSourceSecret
+    }
+    const chip = renderChip(secretToken, true)
+    enter(chip)
+    act(() => {
+      vi.advanceTimersByTime(350)
+    })
+    const card = hoverCard()
+    expect(card).toBeTruthy()
+    expect(card!.querySelector('span.font-semibold')?.textContent).toBe(zh.input.atSourceSecret)
+    expect(card!.querySelector('span.ml-auto')).toBeNull()
   })
 
   it('鼠标移入卡上可驻留，移出卡片才关', () => {
@@ -418,15 +446,14 @@ describe('会话与发送方 Token', () => {
   const SESSION = buildAtToken({ kind: 'session', sessionId: 'sid-1', title: SID_TITLE })
 
   describe('CH-1 气泡里的会话引用', () => {
-    for (const [lng, bundle] of Object.entries({ zh, en, ja })) {
-      const label = bundle.input.atSourceSession
-      it(`${lng}：kind session，标签「${label}」，有图标，标题没有 session: 前缀`, async () => {
+    for (const [lng] of Object.entries({ zh, en, ja })) {
+      it(`${lng}：kind session，有图标，标题无 session: 前缀且不带源标签前缀`, async () => {
         await language(lng)
         const chip = renderChip(SESSION)
         expect(chip.dataset.tokenKind).toBe('session')
         expect(chip.dataset.tokenDisplay).toBe(`session:${SID_TITLE}`)
         expect(chip.querySelector('svg')).not.toBeNull()
-        expect(chip.textContent).toBe(`${label}·${SID_TITLE}`)
+        expect(chip.textContent).toBe(SID_TITLE)
         expect(chip.textContent).not.toContain('session:')
         expect(chip.classList.contains('ml-1.5')).toBe(false)
       })

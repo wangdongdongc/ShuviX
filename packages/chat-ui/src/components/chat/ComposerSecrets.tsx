@@ -298,7 +298,7 @@ export function RedactionHintBar({
             touch ? 'h-8' : 'h-5'
           } hover:bg-warning/25`}
         >
-          {label(item)} {previewOf(item.value)}
+          {items.length === 1 ? previewOf(item.value) : `${label(item)} ${previewOf(item.value)}`}
         </button>
       ))}
       <button

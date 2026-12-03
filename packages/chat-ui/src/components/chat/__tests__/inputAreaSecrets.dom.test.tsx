@@ -349,7 +349,7 @@ describe('提示', () => {
       texts: [`sudo password ${PASSWORD} please`]
     })
     const bar = q('[data-redaction-hints]')!
-    expect(bar.querySelector('[data-redaction-hint="PASSWORD"]')!.textContent).toBe('Password Xk9…')
+    expect(bar.querySelector('[data-redaction-hint="PASSWORD"]')!.textContent).toBe('Xk9…')
     expect(bar.textContent).not.toContain(PASSWORD)
     expect(container.querySelector('[data-redaction-hint-span]')!.textContent).toBe(PASSWORD)
 
