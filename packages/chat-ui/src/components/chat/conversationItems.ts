@@ -42,16 +42,20 @@ function isOrdinaryUserMessage(msg: ChatMessage): boolean {
   )
 }
 
-/** 是否为后台任务完成通知（自动续跑触发消息，区别于日期/空回复/目标通知） */
-export function isBackgroundNoticeMessage(msg: ChatMessage): msg is UserTextMessage {
-  return (
-    msg.role === 'user' &&
+function asBackgroundNotice(msg: ChatMessage): UserTextMessage | null {
+  return msg.role === 'user' &&
     msg.type === 'text' &&
     msg.metadata?.isSystemNotice === true &&
     msg.metadata.noticeKind !== DATE_NOTICE_KIND &&
     msg.metadata.noticeKind !== EMPTY_REPLY_NOTICE_KIND &&
     !isGoalNoticeKind(msg.metadata.noticeKind)
-  )
+    ? msg
+    : null
+}
+
+/** 是否为后台任务完成通知（自动续跑触发消息，区别于日期/空回复/目标通知） */
+export function isBackgroundNoticeMessage(msg: ChatMessage): msg is UserTextMessage {
+  return asBackgroundNotice(msg) !== null
 }
 
 const backgroundStepCache = new WeakMap<UserTextMessage, AssistantMessage>()
@@ -111,12 +115,29 @@ export function isFinalAnswer(msg: AssistantMessage): boolean {
  */
 const assistantItemCache = new WeakMap<ChatMessage, VisibleItem>()
 const singleItemCache = new WeakMap<ChatMessage, VisibleItem>()
+const backgroundGroupCache = new WeakMap<UserTextMessage, VisibleItem>()
 
-function sameMessages(
-  a: readonly AssistantMessage[] | undefined,
-  b: readonly AssistantMessage[]
+function sameMessages<T extends ChatMessage>(
+  a: readonly T[] | undefined,
+  b: readonly T[]
 ): boolean {
   return a !== undefined && a.length === b.length && a.every((m, i) => m === b[i])
+}
+
+/** 连续多条孤立后台完成通知的合并项：key 取首条 id，追加新通知时不重挂已展开的组 */
+function backgroundGroupItem(bgNotices: UserTextMessage[]): VisibleItem {
+  const first = bgNotices[0]
+  const cached = backgroundGroupCache.get(first)
+  if (cached && cached.key === first.id && sameMessages(cached.bgNotices, bgNotices)) {
+    return cached
+  }
+  const item: VisibleItem = {
+    key: first.id,
+    msg: bgNotices[bgNotices.length - 1],
+    bgNotices
+  }
+  backgroundGroupCache.set(first, item)
+  return item
 }
 
 /** 单条项（用户消息、压缩摘要、错误行 …）：key 就是消息 id，同一条消息与日期标注未变时交回同一个项 */
@@ -307,20 +328,43 @@ export function buildVisibleItems(
     }
 
     // 后台任务完成通知：若其后（跳过连续的后台通知与被忽略的 system_notify）紧跟真实助手回复或正在流式续跑，
-    // 则不劈开助手卡，而是作为合成步骤并入过程区随相邻工具调用一起折叠进 StepGroup。
-    if (isBackgroundNoticeMessage(msg)) {
+    // 则不劈开助手卡，而是作为合成步骤并入过程区随相邻工具调用一起折叠进 StepGroup；
+    // 否则（末尾或后跟用户消息/错误/压缩摘要等）连续 ≥2 条合并为同一折叠项，单条保持独立项。
+    const bgNotice = asBackgroundNotice(msg)
+    if (bgNotice) {
       let followedByAssistant = isStreaming && !pending
       for (let k = i + 1; k < messages.length; k++) {
         const next = messages[k]
         if (next.role === 'system_notify' && next.type !== 'error_event') continue
-        if (isBackgroundNoticeMessage(next)) continue
+        if (asBackgroundNotice(next)) continue
         followedByAssistant = isAssistantMessage(next) && !next.metadata?.isCompactionSummary
         break
       }
       if (followedByAssistant) {
-        group.push(wrapBackgroundNoticeStep(msg))
+        group.push(wrapBackgroundNoticeStep(bgNotice))
         continue
       }
+      flush()
+      userTurn()
+      const bgRun: UserTextMessage[] = [bgNotice]
+      let j = i + 1
+      while (j < messages.length) {
+        const next = messages[j]
+        if (next.role === 'system_notify' && next.type !== 'error_event') {
+          j++
+          continue
+        }
+        const nextBg = asBackgroundNotice(next)
+        if (nextBg) {
+          bgRun.push(nextBg)
+          j++
+          continue
+        }
+        break
+      }
+      i = j - 1
+      items.push(bgRun.length === 1 ? singleItem(bgRun[0]) : backgroundGroupItem(bgRun))
+      continue
     }
 
     flush()
@@ -364,11 +408,17 @@ export function buildVisibleItems(
  * 没有锚点、没有这样一项、或者它就是第一项（整条会话都是新的，画了也没有「之前」）→ -1
  */
 export function newContentIndex(
-  items: Array<{ msg: { createdAt: number }; msgs?: Array<{ createdAt: number }> }>,
+  items: Array<{
+    msg: { createdAt: number }
+    msgs?: Array<{ createdAt: number }>
+    bgNotices?: Array<{ createdAt: number }>
+  }>,
   at: number | null
 ): number {
   if (at === null) return -1
   // 助手卡的代表消息是末条（终答），一张卡从哪一刻开始要看它的第一条
-  const index = items.findIndex((item) => (item.msgs?.[0] ?? item.msg).createdAt >= at)
+  const index = items.findIndex(
+    (item) => (item.msgs?.[0] ?? item.bgNotices?.[0] ?? item.msg).createdAt >= at
+  )
   return index > 0 ? index : -1
 }

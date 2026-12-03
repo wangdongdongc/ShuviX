@@ -40,3 +40,35 @@ export function BackgroundNoticeRow({
     </SystemNoticeRow>
   )
 }
+
+/**
+ * 连续多条孤立后台任务完成通知的合并折叠行（后无助手续跑时使用）：
+ * 折叠态单行展示统一标题、汇总摘要与条数徽章；展开后逐条渲染紧凑的 BackgroundNoticeRow，
+ * 每条仍可单独点开查看原始通知正文。
+ */
+export function BackgroundNoticeGroup({ msgs }: { msgs: UserTextMessage[] }): React.JSX.Element {
+  const { t } = useTranslation()
+  const detail = useMemo(() => {
+    const seen = new Set<string>()
+    for (const msg of msgs) {
+      for (const notice of summarizeSystemNotice(msg.content)) {
+        if (notice.text) seen.add(notice.text)
+      }
+    }
+    return [...seen].join(' | ')
+  }, [msgs])
+  return (
+    <SystemNoticeRow
+      kind="background"
+      label={t('backgroundNotice.title')}
+      detail={detail}
+      trailing={<CountBadge count={msgs.length} />}
+    >
+      <div className="space-y-0.5">
+        {msgs.map((m) => (
+          <BackgroundNoticeRow key={m.id} msg={m} inline />
+        ))}
+      </div>
+    </SystemNoticeRow>
+  )
+}

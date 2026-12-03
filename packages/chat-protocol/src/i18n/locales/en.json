@@ -332,7 +332,7 @@
     "dividerLabel": "Earlier messages compacted into a summary"
   },
   "backgroundNotice": {
-    "title": "Background work finished"
+    "title": "Notice"
   },
   "dateNotice": {
     "title": "Date changed"

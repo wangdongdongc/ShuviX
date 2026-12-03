@@ -11,7 +11,7 @@ import { UserBubble } from './UserBubble'
 import { QueuedBubble } from './QueuedBubble'
 import type { QueuedInputView } from '@shuvix/chat-protocol/types/sessionView'
 import { AssistantBubble } from './AssistantBubble'
-import { BackgroundNoticeRow } from './BackgroundNoticeRow'
+import { BackgroundNoticeGroup, BackgroundNoticeRow } from './BackgroundNoticeRow'
 import { DateNoticeRow } from './DateNoticeRow'
 import { EmptyReplyNoticeRow } from './EmptyReplyNoticeRow'
 import { GoalNoticeRow } from './GoalNoticeRow'
@@ -50,6 +50,8 @@ export interface VisibleItem {
   queued?: QueuedInputView
   /** 紧贴在用户消息前的日期变更通知：与用户消息合成同一项，贴在气泡正上方右对齐展示 */
   dateNotice?: UserTextMessage
+  /** 连续多条孤立的后台任务完成通知（≥2 条合并为同一折叠行；单条时不设） */
+  bgNotices?: UserTextMessage[]
 }
 
 interface MessageRendererProps {
@@ -170,6 +172,9 @@ function MessageBody({
         return <EmptyReplyNoticeRow msg={msg} />
       }
       if (isGoalNoticeKind(msg.metadata.noticeKind)) return <GoalNoticeRow msg={msg} />
+      if (item.bgNotices && item.bgNotices.length > 1) {
+        return <BackgroundNoticeGroup msgs={item.bgNotices} />
+      }
       return <BackgroundNoticeRow msg={msg} />
     }
     // 乐观占位（还没落库）：按用户气泡画但压淡，不给回退 —— 树上还没有它

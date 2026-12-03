@@ -332,7 +332,7 @@
     "dividerLabel": "ここまでの内容は要約に圧縮済み"
   },
   "backgroundNotice": {
-    "title": "バックグラウンドの処理が完了しました"
+    "title": "通知"
   },
   "dateNotice": {
     "title": "日付の変更"
