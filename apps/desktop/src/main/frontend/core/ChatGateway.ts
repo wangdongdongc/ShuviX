@@ -14,7 +14,7 @@ import type {
   WithdrawQueuedResult
 } from '../../types'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
-import type { WithdrawnInput } from '@shuvix/chat-protocol/chatApi'
+import type { AgentCompactResult, WithdrawnInput } from '@shuvix/chat-protocol/chatApi'
 import type { RuntimeStatus } from '@shuvix/chat-protocol/events'
 import type {
   RedactionHint,
@@ -153,6 +153,8 @@ export interface ChatGateway {
   systemPromptStatus(sessionId: string): Promise<SystemPromptStatus>
   /** 重建系统提示词（会话在跑 → busy） */
   rebuildSystemPrompt(sessionId: string): Promise<RebuildSystemPromptResult>
+  /** 手动触发上下文压缩（仅空闲态可用） */
+  compact(sessionId: string, instructions?: string): Promise<AgentCompactResult>
 
   /** 每条打开着的会话此刻挂着几条询问（只列 > 0 的；新来的前端补侧栏徽标用） */
   pendingAskCounts(): Record<string, number>

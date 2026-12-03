@@ -899,6 +899,19 @@ describe('P3-02 · pure projector: run.retry and run.compacting', () => {
       expect(P([], { live, runState }).run.state).toBe(runState)
     }
   })
+
+  it('TC-07 manual compaction trigger projects run.compacting while busy and is omitted when idle or interrupted', () => {
+    const manual = { taskId: 9, trigger: 'manual', blocking: false, attempt: 1 }
+    expect(P([], { live: { compactions: [manual] }, runState: 'busy' }).run).toStrictEqual({
+      state: 'busy',
+      compacting: { reason: 'manual', blocking: false, attempt: 1 }
+    })
+    for (const runState of ['idle', 'interrupted'] as const) {
+      expect(P([], { live: { compactions: [manual] }, runState }).run).toStrictEqual({
+        state: runState
+      })
+    }
+  })
 })
 
 describe('P3-02 · pure projector: queue and asks', () => {

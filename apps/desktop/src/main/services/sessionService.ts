@@ -1,3 +1,4 @@
+import type { AgentCompactResult } from '@shuvix/chat-protocol/chatApi'
 import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
@@ -983,6 +984,19 @@ export class SessionService {
     }
     if (result.success) clearAgentScopedState(sessionId)
     log.info(`rebuildSystemPrompt session=${sessionId}: ${result.success ? 'ok' : result.reason}`)
+    return result
+  }
+
+  /**
+   * 手动触发上下文压缩（`/compact [重点]`）：仅在空闲态的 durable 会话可用。
+   * 旧格式或不存在的会话返回 `unsupported`；尚无对话存储的新会话返回 `nothing_to_compact`。
+   */
+  async compactSession(sessionId: string, instructions?: string): Promise<AgentCompactResult> {
+    if (!isDurableSession(sessionId)) return { ok: false, reason: 'unsupported' }
+    const durable = await this.peekDurableSession(sessionId)
+    if (!durable) return { ok: false, reason: 'nothing_to_compact' }
+    const result = await durable.compact({ instructions })
+    log.info(`compactSession session=${sessionId}: ${result.ok ? 'ok' : result.reason}`)
     return result
   }
 

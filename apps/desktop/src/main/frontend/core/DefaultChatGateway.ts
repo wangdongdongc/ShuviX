@@ -24,7 +24,7 @@ import type {
   WithdrawQueuedResult
 } from '../../types'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
-import type { WithdrawnInput } from '@shuvix/chat-protocol/chatApi'
+import type { AgentCompactResult, WithdrawnInput } from '@shuvix/chat-protocol/chatApi'
 import { sessionService } from '../../services/sessionService'
 import type { AgentSession, DriveOptions } from '../../services/agentSession'
 import { withDriverAttendance } from '../../services/driverAttendance'
@@ -449,6 +449,10 @@ export class DefaultChatGateway implements ChatGateway {
 
   async rebuildSystemPrompt(sessionId: string): Promise<RebuildSystemPromptResult> {
     return sessionService.rebuildSystemPrompt(sessionId)
+  }
+
+  async compact(sessionId: string, instructions?: string): Promise<AgentCompactResult> {
+    return sessionService.compactSession(sessionId, instructions)
   }
 
   async destroyAgent(sessionId: string): Promise<void> {

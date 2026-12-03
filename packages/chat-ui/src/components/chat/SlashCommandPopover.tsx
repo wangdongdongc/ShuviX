@@ -1,7 +1,8 @@
 import { useRef, useEffect, useMemo } from 'react'
-import { Terminal, BookOpen, Target } from 'lucide-react'
+import { Terminal, BookOpen, Target, Minimize2 } from 'lucide-react'
 import type { ExperimentalFeature } from '@shuvix/chat-protocol/experimentalFeatures'
 import type { SlashCommandKind } from '../../stores/chatStore'
+import { COMPACT_COMMAND_ID } from '../../utils/compactCommand'
 import { ExperimentalTag } from '../common/ExperimentalTag'
 
 interface SlashCommandItem {
@@ -73,7 +74,11 @@ export function SlashCommandPopover({
           {cmd.kind === 'skill' ? (
             <BookOpen size={12} className="flex-shrink-0 text-emerald-500" />
           ) : cmd.kind === 'builtin' ? (
-            <Target size={12} className="flex-shrink-0 text-accent" />
+            cmd.commandId === COMPACT_COMMAND_ID ? (
+              <Minimize2 size={12} className="flex-shrink-0 text-accent" />
+            ) : (
+              <Target size={12} className="flex-shrink-0 text-accent" />
+            )
           ) : (
             <Terminal size={12} className="flex-shrink-0 text-text-tertiary" />
           )}

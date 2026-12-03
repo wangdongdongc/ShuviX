@@ -101,7 +101,7 @@ import type {
 } from '@earendil-works/pi-durable'
 import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit'
 import type { ImageProcessor } from '@earendil-works/pi-durable/tools'
-import type { AgentRuntimeInfo } from '@shuvix/chat-protocol/chatApi'
+import type { AgentCompactResult, AgentRuntimeInfo } from '@shuvix/chat-protocol/chatApi'
 import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
@@ -151,7 +151,8 @@ import {
   type ReconfigureOutcome,
   type ReconfigurePreview
 } from './lock'
-import { compactedSegment } from './compactedHistory'
+import { compactedSegment, hasCompactableContext } from './compactedHistory'
+import { SHUVIX_KEEP_RECENT_TOKENS } from './settings'
 import { collectMonitorRows, type AgentMonitorRow } from './monitorSnapshot'
 import { newSessionProcessRecord, type SessionProcessRecord } from './processRecord'
 import { withMidRunNote } from './midRunNote'
@@ -545,6 +546,12 @@ export interface DurableSession {
    * 重新渲染。会话在跑 / 被中断 → `busy`，什么都不动（不中止别人的工作）。
    */
   rebuildSystemPrompt(): Promise<RebuildSystemPromptResult>
+  /**
+   * 手动触发上下文压缩（`/compact [重点]`）：仅在空闲态可用（运行中 / 中断 / 已在压缩均拒绝）；
+   * 沿用当前 `keepRecentTokens` 保留区预检是否有可压缩的较早历史，无则返回 `nothing_to_compact`，
+   * 有则确保模型与 agent 就绪后提交 `conversation.compact(instructions)`。
+   */
+  compact(options?: { instructions?: string }): Promise<AgentCompactResult>
   /**
    * 重配（2026-10-26）：会话设置里的模型 / 扩展勾选改了，就把它们作用到锁住的 agent —— 一个提交，从下一次请求
    * 起生效（运行中也是）。没锁 = `{ applied: false }`（下一次发送按设置创建）。模型被拒 / 被取消 / 宿主不支持 →
@@ -2543,6 +2550,62 @@ export class DurableSessionImpl implements DurableSession {
         return { success: true }
       })
     )
+  }
+
+  async compact(options?: { instructions?: string }): Promise<AgentCompactResult> {
+    if (this.closedFlag) return { ok: false, reason: 'closed' }
+    try {
+      return await this.op(() =>
+        this.section.exclusive(async (drain): Promise<AgentCompactResult> => {
+          this.assertOpen()
+          await drain()
+          const conversation = await this.currentConversation()
+          for (const [, task] of this.live) {
+            if (
+              task.kind === COMPACTION_TASK_KIND &&
+              !task.abortRequested &&
+              task.conversationId === conversation.id
+            ) {
+              return { ok: false, reason: 'already_compacting' }
+            }
+          }
+          const state = this.computeState()
+          if (state === 'interrupted') return { ok: false, reason: 'interrupted' }
+          if (state !== 'idle') return { ok: false, reason: 'busy' }
+
+          const view = await conversation.context(BG)
+          if (view.entries.length === 0) {
+            return { ok: false, reason: 'nothing_to_compact' }
+          }
+
+          const ensured = await this.ensureAgent()
+          if (ensured?.error !== undefined) {
+            return ensured.code === 'no_model'
+              ? { ok: false, reason: 'no_model', error: ensured.error }
+              : { ok: false, reason: 'error', error: ensured.error }
+          }
+          if (!this.lock) {
+            return { ok: false, reason: 'busy' }
+          }
+
+          const keepRecent =
+            this.effectiveSettings.compaction?.keepRecentTokens ?? SHUVIX_KEEP_RECENT_TOKENS
+          if (!hasCompactableContext(view, keepRecent)) {
+            return { ok: false, reason: 'nothing_to_compact' }
+          }
+
+          const instructions = options?.instructions?.trim() || undefined
+          await conversation.compact(instructions, BG)
+          return { ok: true }
+        })
+      )
+    } catch (error) {
+      if (this.closedFlag || error instanceof SessionClosedError || isClosedError(error)) {
+        return { ok: false, reason: 'closed' }
+      }
+      this.deps.logger.warn(`manual compact failed session=${this.sessionId}: ${errorText(error)}`)
+      return { ok: false, reason: 'error', error: errorText(error) }
+    }
   }
 
   /**

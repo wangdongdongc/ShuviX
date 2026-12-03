@@ -395,6 +395,26 @@ export interface AgentSteerParams {
  */
 export type AgentFollowUpParams = AgentSteerParams
 
+export interface AgentCompactParams {
+  sessionId: string
+  /** 可选：告诉摘要模型本次压缩需要重点保留什么 */
+  instructions?: string
+}
+
+export type AgentCompactReason =
+  | 'busy'
+  | 'interrupted'
+  | 'already_compacting'
+  | 'nothing_to_compact'
+  | 'no_model'
+  | 'unsupported'
+  | 'closed'
+  | 'error'
+
+export type AgentCompactResult =
+  | { ok: true }
+  | { ok: false; reason: AgentCompactReason; error?: string }
+
 /** 撤回一条排着的用户输入（P3-11）：`submissionId` = 视图 `queue[i].submissionId` */
 export interface AgentWithdrawQueuedParams {
   sessionId: string
@@ -918,6 +938,11 @@ export interface HostApi {
      * → `{ success: false, reason: 'busy' }`，什么都不动
      */
     rebuildSystemPrompt?: (sessionId: string) => Promise<RebuildSystemPromptResult>
+    /**
+     * 手动触发上下文压缩（`/compact [重点]`）：仅在空闲态可用，沿用现有 `keepRecentTokens` 保留区；
+     * 上下文不足切点时返回 `{ ok: false, reason: 'nothing_to_compact' }`，不静默无操作。
+     */
+    compact?: (params: AgentCompactParams) => Promise<AgentCompactResult>
     /**
      * 各会话此刻挂着几条询问（只列 > 0 的）。`ask_count` 是事件，窗口重建、客户端连上来之前发的都错过了，
      * 新来的前端靠这份补侧栏徽标。

@@ -17,11 +17,17 @@
  * 压缩用手动的 `conversation.compact`（自动压缩关着，keepRecentTokens 很小：只留最后一大段）；
  * 「伸过上一次压缩」的形状用 `appendEntries` 直接写一条压缩头（真压缩里切点由 pi 选，测试里摆不出来）。
  */
-import { CompactionEntry, type EntryId } from '@earendil-works/pi-durable'
+import type {
+  AssistantMessage,
+  Message,
+  ToolResultMessage,
+  UserMessage
+} from '@earendil-works/pi-ai'
+import { CompactionEntry, type ContextView, type EntryId } from '@earendil-works/pi-durable'
 import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import { describe, expect, it, vi } from 'vitest'
 import { backgroundContext as BG } from '../context'
-import { compactedSegment } from '../compactedHistory'
+import { compactedSegment, hasCompactableContext } from '../compactedHistory'
 import { SessionClosedError, type DurableSession } from '../durableSession'
 import { settleFrames } from '../projection/__tests__/projectorSupport'
 import { recordPublications } from './support/commits'
@@ -674,4 +680,118 @@ describe('compactedUserMessages · lightweight cross-segment user index', () => 
     },
     TIMEOUT
   )
+})
+
+describe('hasCompactableContext', () => {
+  const userMsg = (text: string): UserMessage => ({
+    role: 'user',
+    content: text,
+    timestamp: 0
+  })
+
+  const assistantMsg = (content: AssistantMessage['content']): AssistantMessage => ({
+    role: 'assistant',
+    content,
+    api: 'openai-completions',
+    provider: 'test',
+    model: 'test-model',
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    },
+    stopReason: 'stop',
+    timestamp: 0
+  })
+
+  const toolResultMsg = (toolCallId: string, text: string): ToolResultMessage => ({
+    role: 'toolResult',
+    toolCallId,
+    toolName: 'bash',
+    content: [{ type: 'text', text }],
+    isError: false,
+    timestamp: 0
+  })
+
+  const makeView = (contributions: readonly (readonly Message[])[], hasHead = false): ContextView =>
+    ({
+      entries: [],
+      messages: contributions.flat(),
+      contributions,
+      head: hasHead ? ({ id: 1 } as unknown as ContextView['head']) : undefined
+    }) as unknown as ContextView
+
+  it('TC-05 阈值与空上下文判定（含无 head 与已有 head）', () => {
+    // 空 contributions → false
+    expect(hasCompactableContext(makeView([]), 100)).toBe(false)
+
+    // 总估算 token < keepRecentTokens → false
+    expect(
+      hasCompactableContext(
+        makeView([[userMsg('short 1')], [assistantMsg([{ type: 'text', text: 'short reply' }])]]),
+        500
+      )
+    ).toBe(false)
+
+    // 总估算 token >= keepRecentTokens 且切点前存在非空贡献 → true
+    const longText = 'word '.repeat(200) // ~1000 chars ≈ 250 tokens
+    expect(
+      hasCompactableContext(
+        makeView([
+          [userMsg('earlier question')],
+          [assistantMsg([{ type: 'text', text: 'earlier answer' }])],
+          [userMsg(longText)]
+        ]),
+        100
+      )
+    ).toBe(true)
+
+    // 已有 view.head（曾压缩过）：从 index = 1 起算
+    // 仅 index=0（旧摘要）+ index=1（单条很长贡献），切点落到 index=1，[1..1) 无较早贡献 → false
+    expect(
+      hasCompactableContext(makeView([[userMsg(longText)], [userMsg(longText)]], true), 100)
+    ).toBe(false)
+
+    // 已有 view.head，且 index=1 之后还有足够形成新切点的后续贡献 → true
+    expect(
+      hasCompactableContext(
+        makeView(
+          [
+            [userMsg('prior compaction summary')],
+            [userMsg('turn after compaction')],
+            [assistantMsg([{ type: 'text', text: 'reply after compaction' }])],
+            [userMsg(longText)]
+          ],
+          true
+        ),
+        100
+      )
+    ).toBe(true)
+  })
+
+  it('TC-06 工具调用切点保护：候选 user 切点落在未配对完的 assistant(toolCall)...toolResult 之间不得作为切点', () => {
+    const longText = 'payload '.repeat(200)
+    // index 0: assistant(toolCall c1)
+    // index 1: user（落在 toolCall c1 与其 toolResult c1 之间，不可作为切点）
+    // index 2: toolResult(c1)（不是 user 也不是 assistant，本身也不是候选切点）
+    // 唯一候选切点是 index 0（assistant），[0..0) 无较早历史 → false
+    const unpairedView = makeView([
+      [assistantMsg([{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }])],
+      [userMsg('interleaved user message')],
+      [toolResultMsg('c1', longText)]
+    ])
+    expect(hasCompactableContext(unpairedView, 100)).toBe(false)
+
+    // 对照：若在 toolResult(c1) 之后出现新的配对完的 user 切点，则可以在其处切分 → true
+    const pairedView = makeView([
+      [assistantMsg([{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }])],
+      [userMsg('interleaved user message')],
+      [toolResultMsg('c1', 'done')],
+      [userMsg(longText)]
+    ])
+    expect(hasCompactableContext(pairedView, 100)).toBe(true)
+  })
 })

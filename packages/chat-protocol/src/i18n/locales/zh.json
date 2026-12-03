@@ -329,7 +329,17 @@
     "hintKeep": "照原样发"
   },
   "compact": {
-    "dividerLabel": "以上已压缩成摘要"
+    "dividerLabel": "以上已压缩成摘要",
+    "commandDescription": "压缩较早的对话上下文（可附保留重点）",
+    "placeholder": "可选：告诉模型摘要时重点保留什么，或直接回车压缩…",
+    "busy": "会话正在运行，请等待当前回复结束后再压缩上下文",
+    "interrupted": "会话处于中断状态，请先继续或发送新消息后再压缩",
+    "alreadyCompacting": "上下文正在压缩中",
+    "nothingToCompact": "当前对话上下文较短，暂无可压缩的较早历史",
+    "noModel": "请先选择一个可用模型再压缩上下文",
+    "unsupported": "当前会话不支持压缩上下文",
+    "closed": "会话已关闭，请稍后再试",
+    "failed": "压缩上下文失败：{{error}}"
   },
   "backgroundNotice": {
     "title": "通知"

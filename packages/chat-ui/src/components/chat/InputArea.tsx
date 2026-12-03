@@ -55,6 +55,12 @@ import {
   goalEligibleSession,
   withGoalCommand
 } from '../../utils/goalCommand'
+import {
+  COMPACT_COMMAND_ID,
+  compactCommandArgs,
+  withCompactCommand
+} from '../../utils/compactCommand'
+import type { AgentCompactReason } from '@shuvix/chat-protocol/chatApi'
 
 /** 输入框里的一条斜杠命令：后端给的（项目命令 / 技能）或输入框自己加的内置命令（带实验标签） */
 type ComposerCommand = ReturnType<typeof useChatStore.getState>['slashCommands'][number] & {
@@ -123,23 +129,7 @@ export function InputArea({
     s.activeSessionId ? s.sessions.find((row) => row.id === s.activeSessionId) : undefined
   )
   const goalAvailable = goalSupported && goalEligibleSession(activeRow)
-  const commands = useMemo(
-    () =>
-      withGoalCommand<ComposerCommand>(
-        slashCommands,
-        goalAvailable
-          ? {
-              commandId: GOAL_COMMAND_ID,
-              name: GOAL_COMMAND_ID,
-              description: t('goal.commandDescription'),
-              template: '',
-              kind: 'builtin',
-              experimental: 'goal'
-            }
-          : null
-      ),
-    [slashCommands, goalAvailable, t]
-  )
+  const compactSupported = !!getHostApi()?.agent?.compact
   /**
    * 运行时正在关停（回退/切档案/清空触发）。一个会话只允许一个 Agent，新的要等旧的
    * 彻底停下才出生 —— 这期间任何发送都无处可去，直接拦在输入框。
@@ -171,6 +161,36 @@ export function InputArea({
    */
   const canSendInSession = useChatStore((s) => selectSessionCapabilities(s).send)
   const sendBlocked = !!activeSessionId && !canSendInSession
+  /** 内置命令 `/compact`：宿主支持、且当前不是只读/旧格式会话（空会话允许触发以提示无可压缩；运行中由执行入口拦截） */
+  const compactAvailable =
+    compactSupported && !!activeSessionId && source !== 'legacy' && !sendBlocked
+  const commands = useMemo(() => {
+    const withGoal = withGoalCommand<ComposerCommand>(
+      slashCommands,
+      goalAvailable
+        ? {
+            commandId: GOAL_COMMAND_ID,
+            name: GOAL_COMMAND_ID,
+            description: t('goal.commandDescription'),
+            template: '',
+            kind: 'builtin',
+            experimental: 'goal'
+          }
+        : null
+    )
+    return withCompactCommand<ComposerCommand>(
+      withGoal,
+      compactAvailable
+        ? {
+            commandId: COMPACT_COMMAND_ID,
+            name: COMPACT_COMMAND_ID,
+            description: t('compact.commandDescription'),
+            template: '',
+            kind: 'builtin'
+          }
+        : null
+    )
+  }, [slashCommands, goalAvailable, compactAvailable, t])
   // 渠道端（无 HostApi）只读：禁用一切会话配置编辑（模型/工具等）
   const hasHost = getHostApi() !== null
   const canEdit = hasHost
@@ -900,11 +920,105 @@ export function InputArea({
   }
 
   /**
+   * 内置命令 `/compact [重点]`：不当普通消息发，交给宿主 `agent.compact`。
+   * 仅在空闲态可用；运行时触发（包括流式期间敲 `/compact` 回车）在这里拦截并提示，不作为 steer 发出。
+   */
+  const compactSendingRef = useRef(false)
+  const compactFailureText = (reason: AgentCompactReason, error?: string): string => {
+    switch (reason) {
+      case 'busy':
+        return t('compact.busy')
+      case 'interrupted':
+        return t('compact.interrupted')
+      case 'already_compacting':
+        return t('compact.alreadyCompacting')
+      case 'nothing_to_compact':
+        return t('compact.nothingToCompact')
+      case 'no_model':
+        return t('compact.noModel')
+      case 'unsupported':
+        return t('compact.unsupported')
+      case 'closed':
+        return t('compact.closed')
+      case 'error':
+        return t('compact.failed', { error: error || '' })
+    }
+  }
+  const runCompactCommand = async (args: string): Promise<void> => {
+    const sid = activeSessionId
+    if (compactSendingRef.current) return
+    clearSendError()
+    if (!sid) {
+      setSendError({
+        sessionId: sid,
+        text: t('compact.nothingToCompact'),
+        running: false,
+        notice: true
+      })
+      return
+    }
+    if (isStreaming || run.state === 'busy') {
+      setSendError({
+        sessionId: sid,
+        text: run.compacting ? t('compact.alreadyCompacting') : t('compact.busy'),
+        running: true,
+        notice: true
+      })
+      return
+    }
+    if (isInterrupted) {
+      setSendError({
+        sessionId: sid,
+        text: t('compact.interrupted'),
+        running: false,
+        notice: true
+      })
+      return
+    }
+    const host = getHostApi()
+    const compact = host?.agent?.compact
+    if (!compact) return
+    const instructions = paste.resolveInline(at.resolveInline(args)).trim() || undefined
+    compactSendingRef.current = true
+    try {
+      const result = await compact({ sessionId: sid, instructions })
+      if (result.ok) {
+        if (useChatStore.getState().activeSessionId === sid) resetComposer()
+        return
+      }
+      setSendError({
+        sessionId: sid,
+        text: compactFailureText(result.reason, result.error),
+        running: isSessionRunning(sid),
+        notice: true
+      })
+    } catch (err) {
+      setSendError({
+        sessionId: sid,
+        text: t('compact.failed', { error: sendErrorText(err) }),
+        running: isSessionRunning(sid),
+        notice: true
+      })
+    } finally {
+      compactSendingRef.current = false
+    }
+  }
+  /** 输入框里是 `/compact`（且内置命令可用）→ 交给 runCompactCommand，回 true；否则 false，照常发 */
+  const tryCompactCommand = (): boolean => {
+    if (!compactAvailable || isAgentClosing || sendBlocked) return false
+    const args = compactCommandArgs({ chip: slashChip, text: inputText })
+    if (args === null) return false
+    void runCompactCommand(args)
+    return true
+  }
+
+  /**
    * 发送消息（支持图片）。回车与发送按钮都走这里，两处都不 await —— 失败必须在这里接住：
    * 否则是一条没人处理的 rejection，用户眼里什么也没发生
    */
   const handleSend = async (): Promise<void> => {
     if (tryGoalCommand()) return
+    if (tryCompactCommand()) return
     const from = activeSessionId
     clearSendError()
     try {
@@ -978,8 +1092,9 @@ export function InputArea({
    * 待发的图片也随这两档走（排着的那条气泡标张数，落下之后就是带图的用户消息）；只有图片也能发。
    */
   const handleQueueSend = async (tier: 'steer' | 'followUp'): Promise<void> => {
-    // 运行中也一样：`/goal 条件` 交给宿主（会话在跑时宿主会拒，给一句说明）
+    // 运行中也一样：`/goal`、`/compact` 交给各自入口拦截提示，不当作 steer / followUp 发出
     if (tryGoalCommand()) return
+    if (tryCompactCommand()) return
     const raw = inputText.trim()
     const images = pendingImages
     if ((!raw && !slashChip && images.length === 0) || !activeSessionId) return
@@ -1134,8 +1249,9 @@ export function InputArea({
     // 触屏：回车就是换行，交给 textarea（发送只走发送键）；接了实体键盘的用 ⌘ / Ctrl + 回车发
     if (e.key === 'Enter' && !e.shiftKey && (!touch || e.metaKey || e.ctrlKey)) {
       e.preventDefault()
-      // `/goal`：交给宿主（运行中也是 —— 只写了 `/goal` 时输入框是空的，下面的 steer 分支不会走）
+      // `/goal`、`/compact`：交给宿主（运行中也是 —— `/compact` 在运行中直接拦截提示，不作为 steer 发出）
       if (tryGoalCommand()) return
+      if (tryCompactCommand()) return
       // streaming 时发送 steer 消息
       if (isStreaming) {
         if (inputText.trim() || pendingImages.length > 0) handleQueueSend('steer')
@@ -1145,12 +1261,14 @@ export function InputArea({
     }
   }
 
+  const isCompactDraft =
+    compactAvailable && compactCommandArgs({ chip: slashChip, text: inputText }) !== null
   const canSend =
     (inputText.trim().length > 0 || pendingImages.length > 0 || !!slashChip) &&
     !isStreaming &&
     !isAgentClosing &&
     !sendBlocked &&
-    !!activeModel
+    (!!activeModel || isCompactDraft)
 
   // ─── 上下文用量环形指示器（普通会话）──
   // 合并原「文本计数 + Agent 信息按钮」：环的填充 = 已用占比，hover 出精确数字，点击打开 Agent 信息弹窗
@@ -1597,7 +1715,10 @@ export function InputArea({
                               ? slashChip.kind === 'builtin' &&
                                 slashChip.commandId === GOAL_COMMAND_ID
                                 ? t('goal.placeholder')
-                                : t('input.placeholder')
+                                : slashChip.kind === 'builtin' &&
+                                    slashChip.commandId === COMPACT_COMMAND_ID
+                                  ? t('compact.placeholder')
+                                  : t('input.placeholder')
                               : pathOfFile
                                 ? t('input.placeholderFiles')
                                 : modelSupportsVision

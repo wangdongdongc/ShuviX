@@ -79,8 +79,9 @@ export function RunCompactingRow({
   const { t } = useTranslation()
   const now = useNow()
   const reason = t(COMPACTING_REASON_KEYS[compacting.reason] ?? 'run.compactingReasonUnknown')
+  const isForeground = compacting.blocking || compacting.reason === 'manual'
   const parts = [
-    t(compacting.blocking ? 'run.compactingBlocking' : 'run.compactingBackground', { reason })
+    t(isForeground ? 'run.compactingBlocking' : 'run.compactingBackground', { reason })
   ]
   if (compacting.attempt > 1)
     parts.push(t('run.compactingAttempt', { attempt: compacting.attempt }))
@@ -89,7 +90,7 @@ export function RunCompactingRow({
   }
   return (
     <div
-      data-run-compacting={compacting.blocking ? 'blocking' : 'background'}
+      data-run-compacting={isForeground ? 'blocking' : 'background'}
       className="flex items-center gap-1.5 min-w-0 text-[11px] text-text-tertiary"
     >
       <Loader2 size={12} className="flex-shrink-0 animate-spin" />

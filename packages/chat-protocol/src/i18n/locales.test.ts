@@ -564,4 +564,36 @@ describe('i18n 语言包', () => {
       }
     }
   })
+
+  /**
+   * TC-09：手动压缩（/compact）三语完整与插值对齐。
+   */
+  it('TC-09 compact.*（11 键）与 run.compactingReasonManual 三语齐全非空，compact.failed 恰含 {{error}}', () => {
+    const COMPACT_KEYS = [
+      'compact.dividerLabel',
+      'compact.commandDescription',
+      'compact.placeholder',
+      'compact.busy',
+      'compact.interrupted',
+      'compact.alreadyCompacting',
+      'compact.nothingToCompact',
+      'compact.noModel',
+      'compact.unsupported',
+      'compact.closed',
+      'compact.failed'
+    ]
+    const ALL_KEYS = [...COMPACT_KEYS, 'run.compactingReasonManual']
+    expect(COMPACT_KEYS).toHaveLength(11)
+    for (const [lang, bundle] of Object.entries({ en, zh, ja })) {
+      const compactSectionKeys = flatten(bundle).filter((k) => k.startsWith('compact.'))
+      expect(compactSectionKeys.sort(), lang).toEqual([...COMPACT_KEYS].sort())
+      for (const key of ALL_KEYS) {
+        const text = leaf(bundle, key)
+        expect(text?.trim(), `${lang} ${key}`).toBeTruthy()
+        expect(placeholders(text ?? ''), `${lang} ${key}`).toEqual(
+          key === 'compact.failed' ? ['error'] : []
+        )
+      }
+    }
+  })
 })

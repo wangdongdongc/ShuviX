@@ -67,7 +67,7 @@ import type {
   UserSendOptions
 } from '@shuvix/agent-runtime'
 import type { UserInput } from '@earendil-works/pi-durable'
-import type { AgentRuntimeInfo } from '@shuvix/chat-protocol/chatApi'
+import type { AgentCompactResult, AgentRuntimeInfo } from '@shuvix/chat-protocol/chatApi'
 import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import { emptySessionView, type SessionView } from '@shuvix/chat-protocol/types/sessionView'
@@ -508,6 +508,14 @@ export class FakeDurableSession implements DurableSession {
     this.calls.push(['rebuildSystemPrompt'])
     if (this.rebuildResult.success) this.lock = undefined
     return this.rebuildResult
+  }
+
+  /** 手动压缩的结果脚本；缺省 = 成功 */
+  compactResult: AgentCompactResult = { ok: true }
+
+  async compact(options?: { instructions?: string }): Promise<AgentCompactResult> {
+    this.calls.push(['compact', ...(options === undefined ? [] : [options])])
+    return this.compactResult
   }
 
   /** 回退 fork（P3-10a）的结果脚本；缺省 = 一个新对话 2 */

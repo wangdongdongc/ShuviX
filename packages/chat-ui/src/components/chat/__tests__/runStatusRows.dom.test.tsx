@@ -184,4 +184,21 @@ describe('P3-12-20 compaction notice', () => {
     apply({ state: 'busy' })
     expect(compactRow()).toBeNull()
   })
+
+  it('TC-26 manual compaction (blocking:false) renders blocking copy + compactingReasonManual, hides streaming dots; threshold blocking:false stays background', () => {
+    apply({ state: 'busy', compacting: { reason: 'manual', blocking: false, attempt: 1 } })
+    mount()
+    expect(compactRow()!.dataset.runCompacting).toBe('blocking')
+    expect(compactRow()!.textContent).toBe(
+      en.run.compactingBlocking.replace('{{reason}}', en.run.compactingReasonManual)
+    )
+    expect(dots()).toBeNull()
+
+    // 对照：threshold + blocking:false 仍渲染后台压缩文案
+    apply({ state: 'busy', compacting: { reason: 'threshold', blocking: false, attempt: 1 } })
+    expect(compactRow()!.dataset.runCompacting).toBe('background')
+    expect(compactRow()!.textContent).toBe(
+      en.run.compactingBackground.replace('{{reason}}', en.run.compactingReasonThreshold)
+    )
+  })
 })

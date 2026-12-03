@@ -34,7 +34,11 @@ export function StreamingFooter(): React.JSX.Element {
   })
 
   const showDots =
-    isStreaming && !hasLiveContent && !hasSettledCard && !retry && !compacting?.blocking
+    isStreaming &&
+    !hasLiveContent &&
+    !hasSettledCard &&
+    !retry &&
+    !(compacting?.blocking || compacting?.reason === 'manual')
 
   if (!showDots && !retry && !compacting) return <></>
 

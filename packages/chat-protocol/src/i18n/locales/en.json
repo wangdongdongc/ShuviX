@@ -329,7 +329,17 @@
     "hintKeep": "Send as written"
   },
   "compact": {
-    "dividerLabel": "Earlier messages compacted into a summary"
+    "dividerLabel": "Earlier messages compacted into a summary",
+    "commandDescription": "Compact earlier conversation context (optional focus instructions)",
+    "placeholder": "Optional: specify what to preserve in the summary, or press Enter to compact...",
+    "busy": "Session is running — wait until it finishes before compacting",
+    "interrupted": "Session is interrupted — resume or send a message before compacting",
+    "alreadyCompacting": "Context compaction is already in progress",
+    "nothingToCompact": "Conversation is too short — no earlier history to compact yet",
+    "noModel": "Select an available model before compacting",
+    "unsupported": "This session does not support context compaction",
+    "closed": "Session is closing — please try again",
+    "failed": "Failed to compact context: {{error}}"
   },
   "backgroundNotice": {
     "title": "Notice"

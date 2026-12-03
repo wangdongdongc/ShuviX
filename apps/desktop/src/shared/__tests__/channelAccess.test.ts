@@ -731,3 +731,22 @@ describe('压缩前的历史（message:listCompacted，2026-11-23）', () => {
     expect(Object.hasOwn(DESKTOP_ONLY_CHANNELS, 'message:listCompactedUserIndex')).toBe(false)
   })
 })
+
+describe('TC-08 手动触发上下文压缩（agent:compact）', () => {
+  it('TC-08 agent:compact 是 write、sessions scope，且不在 DESKTOP_ONLY_CHANNELS 中', () => {
+    expect(API_TABLE.agent.compact).toEqual({
+      kind: 'invoke',
+      channel: 'agent:compact',
+      args: 1
+    })
+    expect(REQUEST_CHANNELS.has('agent:compact')).toBe(true)
+    expect(CHANNEL_ACCESS['agent:compact']).toBe('write')
+    expect(channelAccessOf('agent:compact')).toBe('write')
+    expect(channelScopeOf('agent:compact')).toBe('sessions')
+    expect(channelCallFactsOf('agent:compact', [{ sessionId: 's1' }])).toEqual({
+      scope: 'sessions',
+      access: 'write'
+    })
+    expect(Object.hasOwn(DESKTOP_ONLY_CHANNELS, 'agent:compact')).toBe(false)
+  })
+})

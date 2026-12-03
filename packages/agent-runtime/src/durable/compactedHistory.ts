@@ -12,13 +12,73 @@
  * id < H.head 去掉的是 H 原样保留的那一截（它们已经在 H 之后的当前上下文里，不能出现两次）。
  * H' 是 `pi.reset`（清空 / 交接开出的新上下文）就到此为止：清空之前的东西不该再翻出来，H' 本身也不画。
  */
+import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
+import { estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
   CompactionEntry,
+  type ContextView,
   type Conversation,
   type EntryId,
   type EntryRecord
 } from '@earendil-works/pi-durable'
 import { backgroundContext as BG } from './context'
+
+function isCutCandidate(contributions: readonly (readonly Message[])[], index: number): boolean {
+  const first = contributions[index]?.[0]
+  if (first?.role === 'assistant') return true
+  if (first?.role !== 'user') return false
+  let calls = new Set<string>()
+  for (let before = index - 1; before >= 0; before--) {
+    let assistant: AssistantMessage | undefined
+    const entries = contributions[before]
+    for (let pos = entries.length - 1; pos >= 0; pos--) {
+      const candidate = entries[pos]
+      if (candidate?.role === 'assistant') {
+        assistant = candidate
+        break
+      }
+    }
+    if (assistant === undefined) continue
+    calls = new Set(
+      assistant.content.flatMap((content) => (content.type === 'toolCall' ? [content.id] : []))
+    )
+    break
+  }
+  if (calls.size === 0) return true
+  for (let after = index; after < contributions.length; after++) {
+    for (const [position, message] of contributions[after].entries()) {
+      if (message.role === 'assistant' && (after > index || position > 0)) return true
+      if (message.role === 'toolResult' && calls.has(message.toolCallId)) return false
+    }
+  }
+  return true
+}
+
+/**
+ * 与 pi-durable `selectCut(view, keepRecentTokens)` 同口径的只读预检：
+ * 判定当前活上下文在保留 `keepRecentTokens` 后是否还有可被压缩成摘要的较早条目。
+ */
+export function hasCompactableContext(view: ContextView, keepRecentTokens: number): boolean {
+  const { contributions } = view
+  const start = view.head === undefined ? 0 : 1
+  const candidates: number[] = []
+  for (let index = start; index < contributions.length; index++) {
+    if (isCutCandidate(contributions, index)) candidates.push(index)
+  }
+  let kept = 0
+  let cut: number | undefined
+  for (let index = contributions.length - 1; index >= start; index--) {
+    for (const message of contributions[index]) kept += estimateMessageTokens(message)
+    if (kept < keepRecentTokens) continue
+    cut = candidates.find((candidate) => candidate >= index) ?? candidates.at(-1)
+    break
+  }
+  if (cut === undefined) return false
+  for (let index = start; index < cut; index++) {
+    if (contributions[index].length > 0) return true
+  }
+  return false
+}
 
 /**
  * `compactionId` 那条压缩头标记压缩掉的一段条目（最旧在前，可直接交给投影）。认不出（不是当前对话可见的压缩

@@ -176,6 +176,13 @@ export function registerAgentHandlers(): void {
     )
   )
 
+  /** 手动触发上下文压缩（`/compact [重点]`）：仅空闲态可用，沿用当前保留区阈值 */
+  defineHandler('agent:compact', (ctx, params: { sessionId: string; instructions?: string }) =>
+    operationContext.run(createClientContext(ctx, params?.sessionId), () =>
+      chatGateway.compact(params?.sessionId, params?.instructions)
+    )
+  )
+
   /** 各会话挂着几条询问（只读）：窗口重建 / 客户端重连后补侧栏徽标 */
   defineHandler('agent:askCounts', () => chatGateway.pendingAskCounts())
 

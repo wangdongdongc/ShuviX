@@ -19,7 +19,11 @@ import type {
 } from '@shuvix/chat-protocol/utils/redactionPlaceholders'
 import type { BgTaskLogChunk } from '@shuvix/chat-protocol/types/bgTask'
 import type { TaskInfo } from '@shuvix/chat-protocol/types/task'
-import type { AgentContinueResult } from '@shuvix/chat-protocol/chatApi'
+import type {
+  AgentCompactParams,
+  AgentCompactResult,
+  AgentContinueResult
+} from '@shuvix/chat-protocol/chatApi'
 import type { SessionForkParams, SessionForkResult } from '@shuvix/chat-protocol/sessionFork'
 import type {
   AcceptSuggestionResult,
@@ -428,6 +432,8 @@ declare global {
       systemPromptStatus: (sessionId: string) => Promise<SystemPromptStatus>
       /** 重建系统提示词：删掉冻结的那份，下一条消息重新渲染（会话在跑 → busy） */
       rebuildSystemPrompt: (sessionId: string) => Promise<RebuildSystemPromptResult>
+      /** 手动触发上下文压缩（`/compact [重点]`）：仅空闲态可用 */
+      compact: (params: AgentCompactParams) => Promise<AgentCompactResult>
       /** 各会话此刻挂着几条询问（只列 > 0 的；窗口重建 / 客户端重连后补侧栏徽标） */
       askCounts: () => Promise<Record<string, number>>
       /** 此刻这一轮无人值守的会话（窗口重建 / 客户端重连后补头部图标） */

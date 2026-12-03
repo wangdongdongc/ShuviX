@@ -63,6 +63,7 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
   'agent:goalStart': 'write',
   'agent:systemPromptStatus': 'read', // 冻结的系统提示词与此刻的来源比一比：只读（可能把会话打开来读）
   'agent:rebuildSystemPrompt': 'write', // 删掉冻结的系统提示词，下一条消息重新渲染
+  'agent:compact': 'write', // 手动触发上下文压缩（仅空闲态）
   'agent:destroy': 'write',
   'agent:setThinkingLevel': 'write',
   'agent:getInfo': 'write', // 带 ensure 时会打开会话、创建 agent（锁配置、连 MCP）
