@@ -326,6 +326,27 @@ const CUSTOM_API_IMPLEMENTATIONS = {
  */
 const CUSTOM_COMPLETIONS_COMPAT = { supportsStore: false, supportsDeveloperRole: false }
 
+/**
+ * Third-party Anthropic-compatible gateways (e.g. serving DeepSeek / Qwen / Kimi / GLM over
+ * `anthropic-messages`) emit `thinking` blocks with empty `signature: ""`. With pi's default
+ * `allowEmptySignature: false`, every unsigned historical thinking block is downgraded to a
+ * plain `{ type: "text" }` block on subsequent turns — polluting the context with raw CoT and
+ * causing models to imitate it by emitting thinking directly as visible text.
+ *
+ * Official Anthropic endpoints (`api.anthropic.com`) always sign thinking blocks and reject
+ * empty signatures, so we only set this on non-Anthropic custom URLs.
+ */
+const CUSTOM_ANTHROPIC_COMPAT = { allowEmptySignature: true }
+
+function isOfficialAnthropicBaseUrl(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false
+  try {
+    return new URL(baseUrl).hostname.toLowerCase() === 'api.anthropic.com'
+  } catch {
+    return baseUrl.toLowerCase().includes('api.anthropic.com')
+  }
+}
+
 function isApiProtocol(value: string): value is ApiProtocol {
   return Object.hasOwn(CUSTOM_API_IMPLEMENTATIONS, value)
 }
@@ -370,6 +391,8 @@ function buildCustom(row: ProviderRow, models: readonly ProviderModelRow[]): Bui
     )
     if (protocol === 'openai-completions') {
       model.compat = { ...CUSTOM_COMPLETIONS_COMPAT } as Model<Api>['compat']
+    } else if (protocol === 'anthropic-messages' && !isOfficialAnthropicBaseUrl(row.baseUrl)) {
+      model.compat = { ...CUSTOM_ANTHROPIC_COMPAT } as Model<Api>['compat']
     }
     // M2: pi 1.0 applies model headers (Models.getAuth merges them) but never a provider's.
     if (headers) model.headers = { ...headers }

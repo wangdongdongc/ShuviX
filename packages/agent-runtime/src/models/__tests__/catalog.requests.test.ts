@@ -104,6 +104,61 @@ describe('custom providers', () => {
     expect(messages.some((m) => m.role === 'developer')).toBe(false)
   })
 
+  it('REQ-04b custom anthropic-messages preserves unsigned thinking blocks on replay instead of downgrading to text', async () => {
+    const stub = stubFetch()
+    const port = fakePort(
+      [
+        customRow(CUSTOM_ID, {
+          apiKey: 'sk-1',
+          baseUrl: 'http://proxy.test/anthropic',
+          apiProtocol: 'anthropic-messages'
+        })
+      ],
+      [modelRow(CUSTOM_ID, 'deepseek/deepseek-v4.1-flash')]
+    )
+    const registry = registryFor(port)
+    const model = registry.models.getModel(CUSTOM_ID, 'deepseek/deepseek-v4.1-flash')!
+    const historyCtx: Context = {
+      systemPrompt: 'SYS',
+      messages: [
+        { role: 'user', content: 'step 1', timestamp: 1 },
+        {
+          role: 'assistant',
+          api: 'anthropic-messages',
+          provider: CUSTOM_ID,
+          model: 'deepseek/deepseek-v4.1-flash',
+          content: [
+            { type: 'thinking', thinking: 'internal reasoning', thinkingSignature: '' },
+            { type: 'text', text: 'visible reply' }
+          ],
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+          },
+          stopReason: 'stop',
+          timestamp: 2
+        },
+        { role: 'user', content: 'step 2', timestamp: 3 }
+      ]
+    }
+    await registry.models.streamSimple(model, historyCtx).result()
+
+    const body = bodyOf(stub.calls[0])
+    const messages = body.messages as Array<{
+      role: string
+      content: Array<Record<string, unknown>>
+    }>
+    const assistant = messages.find((m) => m.role === 'assistant')
+    expect(assistant?.content).toEqual([
+      { type: 'thinking', thinking: 'internal reasoning', signature: '' },
+      { type: 'text', text: 'visible reply' }
+    ])
+  })
+
   const wire: Record<string, (request: { url: string; headers: Headers }) => void> = {
     'openai-completions': (request) => {
       expect(request.url).toBe(`${base}/chat/completions`)

@@ -464,7 +464,7 @@ describe('custom rows', () => {
   })
 
   it.each(API_PROTOCOL_OPTIONS.map((option) => option.value))(
-    'CAT-22 protocol %s → model.api is the protocol; compat only for openai-completions',
+    'CAT-22 protocol %s → model.api is the protocol; compat set for openai-completions and non-official anthropic-messages',
     (protocol) => {
       const provider = only(
         buildProviders({
@@ -476,11 +476,28 @@ describe('custom rows', () => {
       expect(model.api).toBe(protocol)
       if (protocol === 'openai-completions') {
         expect(model.compat).toEqual({ supportsStore: false, supportsDeveloperRole: false })
+      } else if (protocol === 'anthropic-messages') {
+        expect(model.compat).toEqual({ allowEmptySignature: true })
       } else {
         expect(model.compat).toBeUndefined()
       }
     }
   )
+
+  it('CAT-22b custom anthropic-messages pointing to api.anthropic.com does not set allowEmptySignature', () => {
+    const provider = only(
+      buildProviders({
+        providers: [
+          customRow(CUSTOM_ID, {
+            apiProtocol: 'anthropic-messages',
+            baseUrl: 'https://api.anthropic.com'
+          })
+        ],
+        models: [modelRow(CUSTOM_ID, 'claude-sonnet-4-5')]
+      })
+    )
+    expect(modelOf(provider, 'claude-sonnet-4-5').compat).toBeUndefined()
+  })
 
   it('CAT-23 a model of another api handed to the provider errors instead of using the wrong protocol', async () => {
     const provider = only(
