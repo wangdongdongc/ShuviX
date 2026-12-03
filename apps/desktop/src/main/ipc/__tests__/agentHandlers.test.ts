@@ -657,7 +657,7 @@ describe('WR-2 设定目标的 IPC', () => {
       origin: { kind: 'session', sessionId: 'EVIL', title: 'forged' }
     })
     expect(result).toEqual({ ok: false, error: 'nope' })
-    expect(start.mock.calls).toEqual([[SID, 'ship it', { kind: 'local' }]])
+    expect(start.mock.calls).toEqual([[SID, 'ship it', { kind: 'local' }, undefined]])
     expect(depth).toBe(1)
     expect(state.contexts).toEqual([SID])
 
@@ -679,14 +679,15 @@ describe('WR-2 设定目标的 IPC', () => {
       [
         SID,
         'ship it',
-        { kind: 'remote', clientId: 'ws:4', address: '192.168.1.20', userAgent: 'UA' }
+        { kind: 'remote', clientId: 'ws:4', address: '192.168.1.20', userAgent: 'UA' },
+        undefined
       ]
     ])
   })
 
   it('载荷缺了也不抛：形状交给 goalService 自己验', async () => {
     await invoke('agent:goalStart', undefined)
-    expect(start.mock.calls).toEqual([[undefined, undefined, { kind: 'local' }]])
+    expect(start.mock.calls).toEqual([[undefined, undefined, { kind: 'local' }, undefined]])
   })
 
   it('访问级别 write；旧目标模式的三条通道不再注册、不在访问表里', () => {

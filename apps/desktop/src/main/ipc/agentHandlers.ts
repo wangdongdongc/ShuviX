@@ -21,6 +21,7 @@ import type {
   AgentNewSessionDefaultsParams
 } from '../types'
 import type { InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
+import type { UserSecret } from '@shuvix/chat-protocol/utils/redactionPlaceholders'
 import { createLogger } from '../logger'
 import { recordAttachedPaths } from '../services/fileLibrary'
 
@@ -191,10 +192,17 @@ export function registerAgentHandlers(): void {
    * 设定目标（docs/goal-mode-design.md §16）：fork 这条会话作目标的管理员，把条件原文发给它。来源按这次操作的
    * 连接盖章（那条消息是人发的）。参数来自前端（含网络客户端）：形状由 goalService 自己验
    */
-  defineHandler('agent:goalStart', (ctx, params: { sessionId: string; objective: string }) =>
-    operationContext.run(createClientContext(ctx, params?.sessionId), () =>
-      goalService.start(params?.sessionId, params?.objective, inputOriginOfClient(ctx))
-    )
+  defineHandler(
+    'agent:goalStart',
+    (ctx, params: { sessionId: string; objective: string; secrets?: UserSecret[] }) =>
+      operationContext.run(createClientContext(ctx, params?.sessionId), () =>
+        goalService.start(
+          params?.sessionId,
+          params?.objective,
+          inputOriginOfClient(ctx),
+          params?.secrets
+        )
+      )
   )
 
   /**

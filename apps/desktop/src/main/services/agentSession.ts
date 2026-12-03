@@ -251,6 +251,25 @@ export class AgentSession {
     return await redaction.maskTexts(texts, model === undefined ? {} : { model })
   }
 
+  /**
+   * 输入框发来的几段文本按用户选好的 secrets 脱敏（docs/auto-redaction-design.md §14）：
+   * 只把这些值换成占位符，其余照原样并记成「照原样发」。fail-closed：会话没开脱敏但有要藏的值，
+   * 或加密/写表失败时抛错，绝不让明文流进对话记录。
+   */
+  async maskComposerTexts(
+    texts: readonly string[],
+    secrets: readonly UserSecret[]
+  ): Promise<string[]> {
+    const redaction = this.durable.redaction
+    if (redaction === undefined) {
+      if (secrets.length > 0) {
+        throw new Error('hiding values from the model is not available in this session')
+      }
+      return [...texts]
+    }
+    return await redaction.maskComposerTexts(texts, secrets)
+  }
+
   /** 运行中插话（空闲时起一轮）；`source` = 这条输入从哪来（网关盖的章）。被拒 → reject（调用方把文案报给界面） */
   /** `secrets`：输入框发来的（docs/auto-redaction-design.md §14）—— 只把这些换成占位符，其余照原样 */
   /** `display`：输入框的内联 Token（标记态原文 + tokens），同 `prompt` */

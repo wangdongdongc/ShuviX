@@ -254,7 +254,11 @@ describe('/goal 条件', () => {
 
     await pressEnter()
     expect(goalStart).toHaveBeenCalledTimes(1)
-    expect(goalStart).toHaveBeenCalledWith({ sessionId: A, objective: 'make tests pass' })
+    expect(goalStart).toHaveBeenCalledWith({
+      sessionId: A,
+      objective: 'make tests pass',
+      secrets: []
+    })
     expect(prompt).not.toHaveBeenCalled()
     // 等宿主回话期间话还在，什么都没打开
     expect(shot()).toMatchObject({ text: 'make tests pass', slash: '/goal' })
@@ -437,7 +441,8 @@ describe('别的发送不受影响', () => {
     await send('/goal keep going until green')
     expect(goalStart).toHaveBeenCalledWith({
       sessionId: A,
-      objective: 'keep going until green'
+      objective: 'keep going until green',
+      secrets: []
     })
     expect(steer).not.toHaveBeenCalled()
     expect(prompt).not.toHaveBeenCalled()
@@ -465,7 +470,8 @@ describe('欢迎页', () => {
     expect(createSession).toHaveBeenCalledTimes(1)
     expect(goalStart).toHaveBeenCalledWith({
       sessionId: 'new-session',
-      objective: 'write the report'
+      objective: 'write the report',
+      secrets: []
     })
     expect(store().activeSessionId).toBe('new-session')
     await settleGoal({ ok: true, sessionId: MANAGER })

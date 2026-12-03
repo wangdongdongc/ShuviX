@@ -14,7 +14,8 @@ import type { KnowledgeEntry, KnowledgeMentionEntry } from '@shuvix/chat-protoco
 import type { SessionMentionEntry } from '@shuvix/chat-protocol/sessionMention'
 import type {
   RedactionHint,
-  RedactionMarkInfo
+  RedactionMarkInfo,
+  UserSecret
 } from '@shuvix/chat-protocol/utils/redactionPlaceholders'
 import type { BgTaskLogChunk } from '@shuvix/chat-protocol/types/bgTask'
 import type { TaskInfo } from '@shuvix/chat-protocol/types/task'
@@ -437,7 +438,11 @@ declare global {
       pendingInputs: () => Promise<
         Record<string, import('@shuvix/chat-protocol/types/inputRequest').InputRequest[]>
       >
-      goalStart: (params: { sessionId: string; objective: string }) => Promise<GoalStartResult>
+      goalStart: (params: {
+        sessionId: string
+        objective: string
+        secrets?: UserSecret[]
+      }) => Promise<GoalStartResult>
       /** 销毁会话的根 Agent 运行时（会话与历史都在，下一条消息重建） */
       destroy: (sessionId: string) => Promise<{ success: boolean }>
       setThinkingLevel: (params: AgentSetThinkingLevelParams) => Promise<{ success: boolean }>

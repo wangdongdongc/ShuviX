@@ -24,6 +24,7 @@ import { goalSetMessage } from '@shuvix/chat-protocol/goalSet'
 import { chromeTabOf } from '@shuvix/chat-protocol/chromeTabSession'
 import { GOAL_OBJECTIVE_MAX_CHARS, type GoalStartResult } from '@shuvix/chat-protocol/types/goal'
 import type { InputOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
+import { cleanUserSecrets } from '@shuvix/chat-protocol/utils/redactionPlaceholders'
 import type { JsonObject } from '@earendil-works/pi-durable'
 import { randomUUID } from 'crypto'
 import type { Session } from '../dao/types/session'
@@ -96,12 +97,14 @@ export class GoalService {
   async start(
     sessionId: string,
     rawObjective: unknown,
-    origin?: InputOrigin
+    origin?: InputOrigin,
+    rawSecrets?: unknown
   ): Promise<GoalStartResult> {
     const objective = typeof rawObjective === 'string' ? rawObjective.trim() : ''
     if (objective.length === 0 || objective.length > GOAL_OBJECTIVE_MAX_CHARS) {
       return { ok: false, error: t('goal.errorObjectiveLength', { max: GOAL_OBJECTIVE_MAX_CHARS }) }
     }
+    const secrets = cleanUserSecrets(rawSecrets)
     const worker = typeof sessionId === 'string' ? sessionRecords.findById(sessionId) : undefined
     if (worker?.settings?.goalManagerOf) {
       return { ok: false, error: t('goal.errorManagerSession') }
@@ -123,11 +126,14 @@ export class GoalService {
     const managerId = forked.sessionId
     try {
       sessionRecords.updateSettings(managerId, { goalManagerOf: sessionId })
-      sessionService.updateTitle(managerId, managerTitle(worker, objective), 'user')
       sessionAcl.grantSession(managerId, sessionId, 'write')
       const agent = await sessionService.ensureAgentSession(managerId)
       if (agent === undefined) throw new Error(t('goal.errorForkFailed'))
-      const masked = (await agent.maskTexts([objective]))[0] ?? objective
+      const masked =
+        (secrets !== undefined
+          ? (await agent.maskComposerTexts([objective], secrets))[0]
+          : (await agent.maskTexts([objective]))[0]) ?? objective
+      sessionService.updateTitle(managerId, managerTitle(worker, masked), 'user')
       const message = goalSetMessage({
         objective: masked,
         goalId: `g_${randomUUID().slice(0, 8)}`,

@@ -939,7 +939,11 @@ export interface HostApi {
      * 设定目标（`/goal <条件>`，docs/goal-mode-design.md §16）：把 `sessionId` 这条会话 fork 一份作目标的管理员，
      * 替用户把条件原文发进管理员会话；成了交回管理员会话的 id（界面切过去），原会话接着干活
      */
-    goalStart: (params: { sessionId: string; objective: string }) => Promise<GoalStartResult>
+    goalStart: (params: {
+      sessionId: string
+      objective: string
+      secrets?: UserSecret[]
+    }) => Promise<GoalStartResult>
     /**
      * 销毁会话的根 Agent 运行时 —— 会话、历史与会话级资源都在，下一条消息按那时的设置重建（正在跑的 run
      * 会被中止）。换模型 / 扩展能力用不着它（那些当场重配）；它是重建运行时的出口：MCP 工具列表变了、沙箱开关

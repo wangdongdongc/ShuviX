@@ -822,8 +822,8 @@ export function InputArea({
    * 一句说明，如这条会话正在跑）或出错，话留在输入框里、原因写在卡片上。只写了 `/goal`：不发任何东西，提示用法。
    * 欢迎页带条件发出：先照常建会话，再设目标。
    *
-   * 条件里的 @ 引用、粘贴芯片就地展开成文字（目标只有文字）；要藏的值不展开 —— 宿主这条路没有收真值的口子，
-   * 输入框里那颗胶囊的文字原样进条件，真值不出本机。
+   * 条件里的 @ 引用、粘贴芯片就地展开成文字（目标只有文字）；要藏的值同普通发送：展开回真值、随 `secrets`
+   * 交给宿主，由宿主在管理员会话的脱敏对照表里换成占位符（fail-closed，真值绝不流向模型）。
    */
   const goalSendingRef = useRef(false)
   const runGoalCommand = async (args: string): Promise<void> => {
@@ -839,7 +839,8 @@ export function InputArea({
       })
       return
     }
-    const objective = paste.resolveInline(at.resolveInline(args))
+    const expanded = secrets.expand(args)
+    const objective = paste.resolveInline(at.resolveInline(expanded.text))
     const snapshot = takeComposerSnapshot()
     goalSendingRef.current = true
     let sid = from
@@ -851,7 +852,7 @@ export function InputArea({
       const host = getHostApi()
       const goalStart = host?.agent?.goalStart
       if (!host || !goalStart) return
-      const result = await goalStart({ sessionId: sid, objective })
+      const result = await goalStart({ sessionId: sid, objective, secrets: expanded.secrets })
       if (result.ok) {
         const store = useChatStore.getState()
         // 等的时候换到了别的会话：那边的输入框不是这一份，不动它，也不替用户切走
