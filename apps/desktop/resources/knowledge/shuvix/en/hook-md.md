@@ -64,7 +64,7 @@ the `project` knowledge base. Otherwise finish without submitting.
 | `shuvix-displayName`  | string          | no       | Label in the sidebar's Hooks group. Defaults to `name`.                                                                                                                              |
 | `description`         | string          | no       | One line for the settings list.                                                                                                                                             |
 | `shuvix-id`           | string          | no       | Object id — how ShuviX recognises this file wherever it moves. A UUID in files ShuviX creates, `<type>:builtin:<name>` in shipped ones; a copy shares its original's id. Written by ShuviX — leave it alone. A malformed value is ignored with a warning, never rejects the file. |
-| `shuvix-hook-agent`   | string          | **yes**  | The agent to dispatch, by `name`: any builtin agent or `~/.shuvix/agents/<name>.md`. **Never a base persona** (`work` / `chat` / `notebook` / `bot`) — rejected at parse.   |
+| `shuvix-hook-agent`   | string          | **yes**  | The agent to dispatch, by `name`: any builtin agent or `~/.shuvix/agents/<name>.md`. **Never a base persona** (`work` / `chat` / `notebook` / `bot` / `tab`) — rejected at parse. |
 | `shuvix-hook-on`      | list of bindings| **yes**  | At least one `{ trigger, when? }`. `trigger` is a trigger-point id; `when` is an optional CEL expression. A binding with any other key is rejected.                          |
 
 Strictness (whole file rejected, shown as an amber row in the sidebar's Hooks group with the
@@ -137,7 +137,7 @@ output:
 - `agent` — `profile` (agent name) and `kind` (`root` / `spawned`) of the agent asking.
 - `operation` — `tool` (with its operation, e.g. `session: create-sub-session`), `action`
   (`read` / `write` / `execute` / `navigate` / `enable`), `objectType` (`command` / `path` / `database` /
-  `gitTool` / `url` / `invocation` / `session` / `widget` / `extension`), `target` (the command, path, SQL or URL, clipped), and `facts`:
+  `gitTool` / `url` / `invocation` / `session` / `widget` / `library` / `extension` / `channel`), `target` (the command, path, SQL or URL, clipped), and `facts`:
   for a command `channel`, `host` (ssh), `sandboxed`, `unconfinedReason`, `background`; for a path
   `path`, `requestedPath`, `diff` (clipped) and `isNewFile`; for a database `connection`, `dbType`,
   `readonly`; for a url `scheme`, `host`, `browser`; always `workingDirectory` and `platform`.
@@ -194,7 +194,7 @@ warning) — a hook never fires by accident. Guard optional fields with `has(eve
 - **Decide triggers**: no dedupe — every ask is its own decision. Timeout: 60 seconds. The answer
   is read only from `next`; the agent's prose is never read.
 - Runs are visible in the owning session's sub-agent panel and in the main-process log
-  (`hook "<name>" run=… start / ok / failed`, `skipped …: busy | unknown-agent | no-model`).
+  (`hook "<name>" run=… start / ok / failed`, `skipped …: busy | unknown-agent | no-model | interrupted`).
   There is no journal file.
 - Deleting the session aborts its hook runs; stopping a tool call aborts the review it is waiting
   for.
@@ -207,8 +207,8 @@ event.textMessageCount >= 3`; the titler applies the title with the `session` to
 `set-title`.
 
 `auto-review` names the `permission-reviewer` agent on every `permission.request` except access to
-another session, using a widget and turning on an extension (its `when` excludes those three object
-types): they are left to you, so what is granted there is always your decision. That agent's
+another session, using a widget, turning on an extension, and `admin`-level `channel` setting
+changes (its `when` excludes those cases): they are left to you, so what is granted there is always your decision. That agent's
 only tool is `read`, to look at a script before judging it; its reads never ask you — it can read
 what the reviewed agent may read without asking, and anything else is refused. It declares `shuvix-thinking: low` (with thinking off, some models answer in prose instead of calling `next`); its file is the review rules. Only ShuviX
 dispatches it: the `agent` tool cannot, and a sub-session cannot be opened with it.

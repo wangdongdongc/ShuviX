@@ -207,7 +207,7 @@ export function getDefaultPoliciesDir(): string {
   return join(homedir(), '.shuvix', 'policies')
 }
 
-/** 全局 hook 目录：~/.shuvix/hooks/（不自动创建，由 hookService 管理；内置 hook 硬编码进 @shuvix/agent-runtime） */
+/** 全局 hook 目录：~/.shuvix/hooks/（不自动创建，由 hookService 管理；内置 hook 随包发布至 Resources/builtin-hooks/） */
 export function getDefaultHooksDir(): string {
   return join(homedir(), '.shuvix', 'hooks')
 }

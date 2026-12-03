@@ -304,6 +304,10 @@ export function createHookRunner(deps: HookRunnerDeps): HookRunner {
         skip('no-model', 'no model available for this session')
         return
       }
+      if (controller.signal.aborted) {
+        logger?.info(`hook "${file.name}" aborted before start (session ${sessionId})`)
+        return
+      }
       emit({ type: 'start', run: info })
       logger?.info(
         `hook "${file.name}" run=${info.runId} start trigger=${trigger} session=${sessionId} agent=${profile.name}`

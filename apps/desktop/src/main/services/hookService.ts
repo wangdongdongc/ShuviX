@@ -5,7 +5,7 @@
  *  - 注册表：内置（@shuvix/agent-runtime buildBuiltinHooks，随语言现算；md 随包发布到
  *    `Resources/builtin-hooks/`、运行时经 readBuiltinHookMd 现读 —— 与 agent/policy 同机制）+ 用户
  *    `~/.shuvix/hooks/<name>.md`（目录扫描，同名覆盖内置 —— 与 agentService 同口径）；
- *  - **纯 md 驱动**：文件存在且校验通过即生效，无启用开关、无旁路配置（同 agentService）；
+ *  - **纯 md 驱动**：自定义 hook 文件存在且校验通过即生效；内置 hook（及沿用内置 id 的覆盖副本）支持经 md 元数据停用；
  *  - `hookTriggers.fire(id, payload)`：业务埋点的唯一入口 —— **业务侧只声明
  *    「我在哪、上下文里有什么」**（payload 类型由 TriggerPayloadMap 收窄），订阅与
  *    否与它无关；runner 未初始化（启动早期）时静默丢弃。
@@ -285,7 +285,7 @@ class HookService {
     return resolveShadowing([
       ...buildBuiltinHooks({
         language: i18next.language,
-        readMd: this.readBuiltinHookMd
+        readMd: (fileName) => this.readBuiltinHookMd(fileName)
       }).map((file) => ({
         name: file.name,
         source: 'builtin' as const,

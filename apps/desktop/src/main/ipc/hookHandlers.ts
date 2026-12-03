@@ -9,13 +9,13 @@ import { openRegistryNote } from '../services/registryNotes'
  * 运行时现读）。用户 hook 的编辑就是它的笔记本会话（`hook:openNote`，自动保存）；内置 hook
  * 点行开随包那份 md 的只读笔记本（`hook:openBuiltinNote`）；结构不合法的文件进「无法解析」
  * 分组，既不触发也不遮蔽内置。runner 每次 fire 现算注册表，无需失效通知。
- * 与策略同形：没有启用开关，文件存在且校验通过即生效。
+ * 与策略同形：自定义 hook 存在且校验通过即生效，内置 hook 支持经 md 元数据停用。
  */
 export function registerHookHandlers(): void {
   /** 列出所有 hook（内置 + 用户 + 被覆盖内置的展示项） */
   defineHandler('hook:list', () => hookService.listForSettings())
 
-  /** 取 md 原文（用户读文件；内置回 bundle 原文，作只读查看与覆盖副本初值） */
+  /** 取 md 原文（用户读文件；内置读随包发布目录当前语言原文，作只读查看与覆盖副本初值） */
   defineHandler('hook:getSource', (_e, params: { name: string; source: 'builtin' | 'user' }) =>
     hookService.getSource(params.name, params.source)
   )
