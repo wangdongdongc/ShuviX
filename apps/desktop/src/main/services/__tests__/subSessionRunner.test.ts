@@ -825,9 +825,9 @@ describe('prompt —— 回执（§20：派活一律后台语义）', () => {
     expect('cascadeParentAbort' in runner).toBe(false)
   })
 
-  it('并发上限按**父会话**计（不是全局），到顶就拒绝', async () => {
+  it('不限制同一父会话同时运行的子会话数（超过 4 条仍可启动）', async () => {
     const busy = fakeAgent({ isStreaming: true })
-    const children = Array.from({ length: mod.MAX_RUNNING_SUB_SESSIONS + 1 }, (_, i) => `c${i}`)
+    const children = Array.from({ length: 5 }, (_, i) => `c${i}`)
     mocks.pick.mockImplementation((id: string) => {
       if (id === PARENT) return { settings: {}, parentId: null }
       if (children.includes(id)) return { settings: {}, parentId: PARENT, title: id }
@@ -842,24 +842,20 @@ describe('prompt —— 回执（§20：派活一律后台语义）', () => {
           releases.push(r)
         })
     )
-    // 起满 N 个；它们的状态由「活跃运行时在跑」表达
-    for (const id of children.slice(0, mod.MAX_RUNNING_SUB_SESSIONS)) {
+    for (const id of children.slice(0, 4)) {
       await runner.prompt({ parentId: PARENT, childId: id, message: 'go' })
     }
-    // 只有前 N 个在跑：第 N+1 个自己是**空闲**的，所以拒绝只可能来自并发上限
-    // （若它也 busy，忙拒绝会先命中，这条用例就测不到上限了）
-    const runningIds = new Set(children.slice(0, mod.MAX_RUNNING_SUB_SESSIONS))
+    const runningIds = new Set(children.slice(0, 4))
     mocks.getAgentSession.mockImplementation((id: string) =>
       runningIds.has(id) ? busy : undefined
     )
 
     const res = await runner.prompt({
       parentId: PARENT,
-      childId: children[mod.MAX_RUNNING_SUB_SESSIONS],
+      childId: children[4],
       message: 'go'
     })
-    expect(err(res)).toContain('Too many sessions running that you started')
-    expect(err(res)).toContain(`${mod.MAX_RUNNING_SUB_SESSIONS}/${mod.MAX_RUNNING_SUB_SESSIONS}`)
+    expect(res).toEqual({ kind: 'started', id: children[4] })
     for (const r of releases) r()
   })
 
@@ -3626,7 +3622,7 @@ describe('XS 跨会话 —— 驱动别的会话（授权、ownTurn、拒绝先�
       expect(registry.taskRegistry.get(R(1))).toBeUndefined()
     })
 
-    it('XS-45 调用方已驱动着 4 条（2 条子会话 + 2 条别的会话）⇒ 第 5 条（空闲的别的会话）被上限拒绝，不问人', async () => {
+    it('XS-45 调用方已驱动着 4 条（2 条子会话 + 2 条别的会话）⇒ 第 5 条（空闲的别的会话）不受运行中数量限制，照常走授权并发送', async () => {
       const child2 = addSession(CHILD2, {
         settings: {},
         parentId: PARENT,
@@ -3640,12 +3636,10 @@ describe('XS 跨会话 —— 驱动别的会话（授权、ownTurn、拒绝先�
       await drive(child2, 2)
       await drive(other, 3)
       await drive(other2, 4)
-      expect(err(await promptOther(OTHER_3, 5))).toBe(
-        'Too many sessions running that you started (4/4). Wait for one to finish before starting another.'
-      )
-      expect(authorize).not.toHaveBeenCalled()
-      expect(mocks.gatewayPrompt).toHaveBeenCalledTimes(4)
-      expect(mocks.gatewayPrompt.mock.calls.map((c) => c[0])).not.toContain(OTHER_3)
+      expect(await promptOther(OTHER_3, 5)).toEqual({ kind: 'started', id: OTHER_3 })
+      expect(authorize.mock.calls).toEqual([[otherTarget(OTHER_3, 'Other 3'), 'write', false]])
+      expect(mocks.gatewayPrompt).toHaveBeenCalledTimes(5)
+      expect(mocks.gatewayPrompt.mock.calls.map((c) => c[0])).toContain(OTHER_3)
     })
 
     it('XS-45 被中断的别的会话不拒：过 authorize(write, false) 之后照发', async () => {

@@ -88,8 +88,6 @@ export type { BackgroundTaskInfo, PendingAskInfo } from './subSessionText'
 
 const log = createLogger('SubSession')
 
-/** 一个父会话最多同时在跑的子会话数。bg 任务是 8，这里取一半 —— 一条 LLM 会话远贵于一个进程 */
-export const MAX_RUNNING_SUB_SESSIONS = 4
 /** 一个父会话最多拥有的子会话数（只数未删除的） */
 export const MAX_SUB_SESSIONS = 20
 
@@ -922,7 +920,7 @@ class SubSessionRunner {
    *
    * `requestId` 是这次发送的幂等键（工具给 `subsession:<父会话>:<工具任务 id>`）。子会话已经认得它 =
    * 这是崩溃之后的重跑（PIN-03）：已落定 → 不再发送，直接读答复；没落定 → 重新挂上那一条（跳过忙 /
-   * 等批准 / 并发上限的判定 —— 那都是它自己），被中断就续上。没给（没有工具任务的调用方）→ 一个
+   * 等批准的判定 —— 那都是它自己），被中断就续上。没给（没有工具任务的调用方）→ 一个
    * 从不重新挂上的临时键（PIN-18）。
    */
   async prompt(params: {
@@ -1178,16 +1176,6 @@ class SubSessionRunner {
             `Collect it with action "wait-for-sessions", or stop it with "stop-session".`
         : `Session "${child.title}" is busy with a turn you did not start (the user or another session is working ` +
             `in it). Send again when it is idle — "wait-for-sessions" with its \`session_id\` waits for that.`
-    }
-    // 上限数的是调用方驱动着的全部会话（子会话与别的会话一起）
-    const running = [...this.runs.entries()]
-      .filter(([id, r]) => r.parentId === parentId && this.statusOf(id) !== 'idle')
-      .map(([id]) => id)
-    if (running.length >= MAX_RUNNING_SUB_SESSIONS) {
-      return (
-        `Too many sessions running that you started (${running.length}/${MAX_RUNNING_SUB_SESSIONS}). ` +
-        `Wait for one to finish before starting another.`
-      )
     }
     return null
   }

@@ -83,7 +83,7 @@ const WARMUP_MS = 2000
  */
 const ANNOUNCE_SYNC_MS = 2000
 /** 每会话同时运行的后台任务上限 —— 防止在循环里起 dev server 的智能体把机器打挂 */
-export const MAX_RUNNING_PER_SESSION = 8
+export const MAX_RUNNING_PER_SESSION = 100
 /** 停止时 SIGINT 到 SIGKILL 的升级等待 */
 const KILL_ESCALATE_MS = 3000
 /** 日志体检间隔（仅对 running 任务） */

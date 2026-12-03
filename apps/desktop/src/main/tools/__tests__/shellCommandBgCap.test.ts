@@ -1,10 +1,10 @@
 /**
- * 后台任务并发上限的**原样回归**：模型一次并行起 10 条后台命令。
+ * 后台任务并发上限的**原样回归**：模型一次并行起超出上限的后台命令。
  *
  * 旧实现里计数读进程簿记、列表读枢纽的 `list()`（只给宣告过的），而这一批在预热窗口里都还没宣告，
- * 于是第 9、10 条拿到的是「(0/8) 先停掉下面这些：」后面一条也没有。这里用真的 bgTaskService
- * （真进程）走一遍 bash 工具，钉住：正好 8 条起来、正好 2 条被拒，被拒的那两条说 (8/8) 并逐条列出
- * 那 8 条的停止命令 —— pid 与起来的 8 张回执一一对得上。
+ * 于是超限的拿到的是「(0/N) 先停掉下面这些：」后面一条也没有。这里用真的 bgTaskService
+ * （真进程）走一遍 bash 工具，钉住：正好 MAX_RUNNING_PER_SESSION 条起来、正好 2 条被拒，
+ * 被拒的那两条说 (N/N) 并逐条列出那 N 条的停止命令 —— pid 与起来的 N 张回执一一对得上。
  *
  * 替身：toolContext（安全门放行、工作目录 = 系统临时目录）、i18n、electron、logger。
  * **bgTaskService 不桩**。沙箱设置读取器没注入 = 开关关着，命令不套沙箱（用例开头先确认这一点）。
@@ -44,7 +44,7 @@ import { cleanupSession, sandboxGloballyActive } from '../../services/sandbox'
 
 const SID = `sess-bgcap-${STAMP}`
 const CTX = { sessionId: SID } as ToolContext
-const BATCH = 10
+const BATCH = MAX_RUNNING_PER_SESSION + 2
 
 const RECEIPT = /^Background task started, pid (\d+)/
 const STOP_LINE = /^ {2}shuvix task stop (\d+) {3}# job \d+$/
@@ -60,11 +60,11 @@ afterAll(() => {
 })
 
 describe.skipIf(process.platform === 'win32')('bash 后台任务并发上限（真 bgTaskService）', () => {
-  it('并行起 10 条：8 条起来，2 条被拒 —— 被拒的说 (8/8) 并列出那 8 条的停止命令', async () => {
+  it(`并行起 ${BATCH} 条：${MAX_RUNNING_PER_SESSION} 条起来，2 条被拒 —— 被拒的说 (${MAX_RUNNING_PER_SESSION}/${MAX_RUNNING_PER_SESSION}) 并列出停止命令`, async () => {
     mocks.enforceCommand.mockResolvedValue({ status: 'allowed' })
     // 前提：命令不套沙箱（设置读取器没注入）
     expect(sandboxGloballyActive()).toBe(false)
-    expect(MAX_RUNNING_PER_SESSION).toBe(8)
+    expect(MAX_RUNNING_PER_SESSION).toBe(100)
 
     const tool = new BashTool(CTX)
     const results = await Promise.all(
@@ -87,9 +87,11 @@ describe.skipIf(process.platform === 'win32')('bash 后台任务并发上限（�
     expect(receiptPids.size).toBe(MAX_RUNNING_PER_SESSION)
 
     for (const text of refusals) {
-      expect(text).not.toContain('(0/8)')
+      expect(text).not.toContain(`(0/${MAX_RUNNING_PER_SESSION})`)
       const lines = text.split('\n')
-      expect(lines[0]).toBe('Too many background tasks in this session (8/8).')
+      expect(lines[0]).toBe(
+        `Too many background tasks in this session (${MAX_RUNNING_PER_SESSION}/${MAX_RUNNING_PER_SESSION}).`
+      )
       expect(lines[1]).toBe('Stop one before starting another:')
       const stopLines = lines.slice(2)
       expect(stopLines).toHaveLength(MAX_RUNNING_PER_SESSION)

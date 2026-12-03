@@ -519,9 +519,9 @@ describe('B. session tool idempotency', () => {
     createSpy.mockRestore()
   })
 
-  it('P2-10-10 / BG-33 prompt 重跑（被中断、键 pending）：跳过忙 / 等批准 / 上限，重新挂上一次（driven 恒为后台），不受理、不中止；回执 started、不带答复；落定时本进程记着 → 恰一次叫醒父会话', async () => {
+  it('P2-10-10 / BG-33 prompt 重跑（被中断、键 pending）：跳过忙 / 等批准，重新挂上一次（driven 恒为后台），不受理、不中止；回执 started、不带答复；落定时本进程记着 → 恰一次叫醒父会话', async () => {
     const parent = family('c1', 'b1', 'b2', 'b3', 'b4')
-    // 本进程里已有 4 条在跑（并发上限顶满）—— 重新挂上不看它
+    // 本进程里已有 4 条在跑 —— 重新挂上不受影响
     for (const id of ['b1', 'b2', 'b3', 'b4']) {
       fakeHost.put(id, { submitGate: gate() })
       await runner.prompt({ parentId: 'P', childId: id, message: 'x', requestId: R(`bg-${id}`) })
