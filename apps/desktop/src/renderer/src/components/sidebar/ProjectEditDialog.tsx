@@ -149,7 +149,7 @@ export function ProjectEditDialog({
   if (loading) return null
 
   const activeExtCount =
-    enabledTools.filter((item) => !item.startsWith('-')).length + knowledgeBases.length
+    mcpTools.filter((tool) => enabledTools.includes(tool.name)).length + knowledgeBases.length
   const activeEnvCount = envVars.filter((v) => v.key.trim()).length
 
   const tabs: ProjectConfigTab[] = [

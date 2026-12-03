@@ -52,6 +52,7 @@ import { widgetRegistry } from '../../services/widget/widgetRegistry'
 import { widgetIdOfServer } from '@shuvix/chat-protocol/widgetServers'
 import { sshDisconnectRuntime, sshRuntimeStatuses } from '../../services/builtinMcp/sshServer'
 import { mcpService } from '../../services/mcpService'
+import { isFixedBuiltinMcpToolEntry } from '../../services/builtinMcp/names'
 import type { ChatMessage, InlineToken } from '@shuvix/chat-protocol/types/chatMessage'
 import { resolveTokensForAgent } from '@shuvix/chat-protocol/utils/inlineTokens'
 import { withSessionSender } from '@shuvix/chat-protocol/sessionSender'
@@ -757,13 +758,12 @@ export class DefaultChatGateway implements ChatGateway {
     const merged = builtinTools
 
     /**
-     * MCP 工具。内置 `chrome`（用户真实的 Chrome）只出现在声明它的档案（Chrome 标签页会话的 `tab`）
-     * 那里 —— 别的会话选不到它：桌面自己的会话只用应用内的浏览器面板（tab 会话没有选择器，也取消不了它，
-     * 见 sessionService.resolveSessionAgentContext）
+     * MCP 工具。固定内置能力服务器（browser / ssh / database / chrome）由基座档案默认挂载并收拢进
+     * codemode，不再出现在项目与会话的配置选择器里；这里只列用户添加的第三方 MCP 与小组件（widget-*）。
      */
     const mcpTools = mcpService
       .getAllToolInfos()
-      .filter((info) => info.name !== 'mcp:chrome' || declared.has(info.name))
+      .filter((info) => !isFixedBuiltinMcpToolEntry(info.name))
       .map((info) => {
         // 组件也是一台服务器：显示它的名字和说明，不算内置（内置的记号和排序是给随产品发布的那几台的）
         const widgetId = widgetIdOfServer(info.name.slice('mcp:'.length))

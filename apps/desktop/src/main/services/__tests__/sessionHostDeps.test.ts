@@ -493,19 +493,24 @@ describe('D10-14 resolveAgentConfig 的档案矩阵', () => {
 })
 
 describe('D10-15 toolOverlay', () => {
-  it('D10-15 = filterAvailableTools(勾选去掉 mcp:chrome)（不再带项目路径：技能不在可用集里，项目级 skills 与勾选无关）；库里的原值不动', async () => {
+  it('D10-15 = filterAvailableTools(勾选去掉固定内置 MCP)（不再带项目路径：技能不在可用集里，项目级 skills 与勾选无关）；库里的原值不动', async () => {
     holder.projects.set('p1', { path: '/proj', settings: {} })
     sessionRecords.insert(
       row('s', {
         projectId: 'p1',
-        settings: { enabledTools: ['mcp:chrome', 'mcp:ssh', 'mcp:gone'] }
+        settings: { enabledTools: ['mcp:chrome', 'mcp:ssh', 'mcp:custom', 'mcp:gone'] }
       })
     )
     mocks.filterAvailableTools.mockImplementation((tools) => tools.filter((t) => t !== 'mcp:gone'))
     const config = await deps.resolveAgentConfig('s')
-    expect(mocks.filterAvailableTools.mock.calls).toEqual([[['mcp:ssh', 'mcp:gone']]])
-    expect(config.toolOverlay).toEqual(['mcp:ssh'])
-    expect(tableRow('s')?.settings.enabledTools).toEqual(['mcp:chrome', 'mcp:ssh', 'mcp:gone'])
+    expect(mocks.filterAvailableTools.mock.calls).toEqual([[['mcp:custom', 'mcp:gone']]])
+    expect(config.toolOverlay).toEqual(['mcp:custom'])
+    expect(tableRow('s')?.settings.enabledTools).toEqual([
+      'mcp:chrome',
+      'mcp:ssh',
+      'mcp:custom',
+      'mcp:gone'
+    ])
   })
 
   it('D10-15 缺键的旧行：补一次（按项目继承，项目里存着的旧 skill: 条目不补）并用补上的值', async () => {

@@ -96,37 +96,32 @@ describe('CodemodeSettings', () => {
     expect(m!.container.firstChild).not.toBeNull()
   })
 
+  it('CM2-UI-02 主开关关闭（"false"）时只渲染 enabled 行、不渲染 mcpOnly 行、主开关关闭且标题含实验标签', async () => {
+    stored[ENABLED_KEY] = 'false'
+    stored[MCP_ONLY_KEY] = 'false'
+
+    await mount()
+
+    expect(row('enabled')).not.toBeNull()
+    expect(row('mcpOnly')).toBeNull()
+    expect(isOn('enabled')).toBe(false)
+
+    const heading = m!.container.querySelector('h3')
+    expect(heading).not.toBeNull()
+    expect(heading!.textContent).toContain(en.settings.codemodeSection)
+    const tag = heading!.querySelector('[data-experimental="codemode"]')
+    expect(tag).not.toBeNull()
+    expect(tag!.textContent).toBe(en.experimental.tag)
+  })
+
   it.each([
-    ['undefined', undefined],
-    ['"false"', 'false']
+    [undefined, 'false', false],
+    ['true', 'false', false],
+    ['true', 'true', true]
   ] as const)(
-    'CM2-UI-02 主开关关闭（%s）时只渲染 enabled 行、不渲染 mcpOnly 行、主开关关闭且标题含实验标签',
-    async (_label, enabledVal) => {
+    'CM2-UI-03 主开关打开或未设（默认开启）时渲染两行并正确反映初始态 (%j, %j)',
+    async (enabledVal, mcpOnlyVal, expectedMcpOnly) => {
       stored[ENABLED_KEY] = enabledVal
-      stored[MCP_ONLY_KEY] = 'false'
-
-      await mount()
-
-      expect(row('enabled')).not.toBeNull()
-      expect(row('mcpOnly')).toBeNull()
-      expect(isOn('enabled')).toBe(false)
-
-      const heading = m!.container.querySelector('h3')
-      expect(heading).not.toBeNull()
-      expect(heading!.textContent).toContain(en.settings.codemodeSection)
-      const tag = heading!.querySelector('[data-experimental="codemode"]')
-      expect(tag).not.toBeNull()
-      expect(tag!.textContent).toBe(en.experimental.tag)
-    }
-  )
-
-  it.each([
-    ['false', false],
-    ['true', true]
-  ] as const)(
-    'CM2-UI-03 主开关打开时渲染两行并正确反映初始态 ("true", %j)',
-    async (mcpOnlyVal, expectedMcpOnly) => {
-      stored[ENABLED_KEY] = 'true'
       stored[MCP_ONLY_KEY] = mcpOnlyVal
 
       await mount()

@@ -1751,8 +1751,8 @@ describe('resolveAgentTools (spawned)', () => {
     expect(sessionOf).not.toHaveBeenCalled()
   })
 
-  it("P2-04-03 派生 agent 的技能货架同根：会话勾选（pickSettings，连同里面的 `skill:other`）一眼不看；coding 归一名单写了 `skill` → SkillTool 一次（'enabled'），货架是模型可调用的全部；没有 MCP", async () => {
-    mocks.pickSettings.mockReturnValue({ enabledTools: ['skill:other', 'mcp:ssh'] })
+  it("P2-04-03 派生 agent 的技能货架同根：会话勾选（pickSettings，连同里面的 `skill:other` / `mcp:custom`）一眼不看；coding 归一名单写了 `skill` → SkillTool 一次（'enabled'），货架是模型可调用的全部；仅带档案声明的三台桌面内置 MCP", async () => {
+    mocks.pickSettings.mockReturnValue({ enabledTools: ['skill:other', 'mcp:custom'] })
     const names = normalizeToolNames('spawned', profileOf('coding').tools, undefined)
     expect(names).toContain('skill')
     expect(names.filter((n) => n.startsWith('skill:'))).toEqual([])
@@ -1761,8 +1761,7 @@ describe('resolveAgentTools (spawned)', () => {
     expect(mocks.skillToolCalls[0].args[0]).toBe('enabled')
     // 架上 = findModelInvocable 的假数据（只许用户调用的 other 不在其中）
     expect(resolved.skills).toEqual(['builtin:drawing', 'pdf'])
-    expect(resolved.mcp).toEqual([])
-    expect(mocks.ensureServerByName).not.toHaveBeenCalled()
+    expect(resolved.mcp?.map((m) => m.server)).toEqual(['browser', 'ssh', 'database'])
     expect(mocks.pickSettings).not.toHaveBeenCalled()
   })
 
@@ -2478,4 +2477,232 @@ describe('reconfigureAgentTools（重配：只解析变了的那几样）', () =
     await flush(10)
     expect(mocks.declarationsOf).not.toHaveBeenCalled()
   })
+})
+
+describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
+  const ALL_SERVERS = ['browser', 'ssh', 'database', 'chrome', 'github', 'widget-expense'] as const
+  const ALL_MCP_NAMES = ALL_SERVERS.map((s) => `mcp:${s}`)
+  const ALL_MCP_DECLS: Record<string, McpToolDeclaration[]> = Object.fromEntries(
+    ALL_SERVERS.map((s) => [s, [decl('ping', false)]])
+  )
+
+  const callersByServer = (): Record<string, ToolRegistration['callers'] | undefined> => {
+    const map: Record<string, ToolRegistration['callers'] | undefined> = {}
+    for (const [server, , , opts] of mocks.registrationsFromDeclarations.mock.calls as Array<
+      [string, string, McpToolDeclaration[], McpRegistrationOptions | undefined]
+    >) {
+      map[server] = opts?.callers
+    }
+    return map
+  }
+
+  beforeEach(() => {
+    mocks.declarationsOf.mockImplementation((server: string) =>
+      (ALL_MCP_DECLS[server] ?? []).map((d) => ({ ...d }))
+    )
+  })
+
+  it('CM-02 resolveAgentTools 默认分流（codemodeActive: true, mcpCallers: undefined）：browser/ssh/database 收拢为 ["tools"]，chrome/第三方/widget 为 undefined', async () => {
+    await host.resolveAgentTools(
+      requestD({
+        names: ALL_MCP_NAMES,
+        codemodeActive: true,
+        mcpCallers: undefined
+      }),
+      { signal: signal() }
+    )
+
+    expect(callersByServer()).toEqual({
+      browser: ['tools'],
+      ssh: ['tools'],
+      database: ['tools'],
+      chrome: undefined,
+      github: undefined,
+      'widget-expense': undefined
+    })
+  })
+
+  it('CM-03 resolveAgentTools 全收拢（codemodeActive: true, mcpCallers: ["tools"]）：所有服务器均收到 ["tools"]', async () => {
+    await host.resolveAgentTools(
+      requestD({
+        names: ALL_MCP_NAMES,
+        codemodeActive: true,
+        mcpCallers: ['tools']
+      }),
+      { signal: signal() }
+    )
+
+    expect(callersByServer()).toEqual({
+      browser: ['tools'],
+      ssh: ['tools'],
+      database: ['tools'],
+      chrome: ['tools'],
+      github: ['tools'],
+      'widget-expense': ['tools']
+    })
+  })
+
+  it('CM-04 resolveAgentTools 关闭 codemode（false / undefined）与派生 agent（kind: spawned）：全部收到 undefined', async () => {
+    for (const req of [
+      requestD({ names: ALL_MCP_NAMES, codemodeActive: false, mcpCallers: undefined }),
+      requestD({ names: ALL_MCP_NAMES, codemodeActive: undefined, mcpCallers: undefined }),
+      SR_D({ names: ALL_MCP_NAMES })
+    ]) {
+      mocks.registrationsFromDeclarations.mockClear()
+      await host.resolveAgentTools(req, { signal: signal() })
+      expect(callersByServer()).toEqual({
+        browser: undefined,
+        ssh: undefined,
+        database: undefined,
+        chrome: undefined,
+        github: undefined,
+        'widget-expense': undefined
+      })
+    }
+  })
+
+  it('CM-05 rebuildAgentTools 按锁重建保持 callers 分流（root codemode / codemodeMcpOnly / 无 codemode / spawned）', async () => {
+    // ① root 锁含 codemode 且未设 codemodeMcpOnly → 仅 browser/ssh/database 为 ['tools']
+    await host.rebuildAgentTools(
+      lockD({
+        toolNames: ALL_MCP_NAMES,
+        mcp: ALL_MCP_DECLS,
+        extensions: ['codemode']
+      }),
+      { sessionId: 's1' }
+    )
+    expect(callersByServer()).toEqual({
+      browser: ['tools'],
+      ssh: ['tools'],
+      database: ['tools'],
+      chrome: undefined,
+      github: undefined,
+      'widget-expense': undefined
+    })
+
+    // ② root 锁含 codemode 且 codemodeMcpOnly: true → 全部为 ['tools']
+    mocks.registrationsFromDeclarations.mockClear()
+    await host.rebuildAgentTools(
+      lockD({
+        toolNames: ALL_MCP_NAMES,
+        mcp: ALL_MCP_DECLS,
+        extensions: ['codemode'],
+        codemodeMcpOnly: true
+      }),
+      { sessionId: 's1' }
+    )
+    expect(callersByServer()).toEqual({
+      browser: ['tools'],
+      ssh: ['tools'],
+      database: ['tools'],
+      chrome: ['tools'],
+      github: ['tools'],
+      'widget-expense': ['tools']
+    })
+
+    // ③ root 锁不含 codemode → 全部为 undefined
+    mocks.registrationsFromDeclarations.mockClear()
+    await host.rebuildAgentTools(
+      lockD({
+        toolNames: ALL_MCP_NAMES,
+        mcp: ALL_MCP_DECLS,
+        extensions: []
+      }),
+      { sessionId: 's1' }
+    )
+    expect(callersByServer()).toEqual({
+      browser: undefined,
+      ssh: undefined,
+      database: undefined,
+      chrome: undefined,
+      github: undefined,
+      'widget-expense': undefined
+    })
+
+    // ④ spawned 记录 → browser/ssh/database 为 undefined
+    mocks.registrationsFromDeclarations.mockClear()
+    const spawned = SP_D({
+      toolNames: ['mcp:browser', 'mcp:ssh', 'mcp:database'],
+      mcp: {
+        browser: ALL_MCP_DECLS.browser,
+        ssh: ALL_MCP_DECLS.ssh,
+        database: ALL_MCP_DECLS.database
+      }
+    })
+    await host.rebuildAgentTools(spawned, rctx(spawned))
+    expect(callersByServer()).toEqual({
+      browser: undefined,
+      ssh: undefined,
+      database: undefined
+    })
+  })
+
+  it.each([true, false])(
+    'CM-06 reconfigureAgentTools（connect: %s）保持 callers 分流',
+    async (connect) => {
+      if (!connect) mocks.statusByName.mockReturnValue('connected')
+
+      // 默认分流：codemodeActive: true + mcpCallers: undefined
+      await host.reconfigureAgentTools!(
+        {
+          sessionId: 's1',
+          names: ALL_MCP_NAMES,
+          servers: [...ALL_SERVERS],
+          codemodeActive: true,
+          mcpCallers: undefined
+        },
+        { signal: signal(), connect }
+      )
+      expect(callersByServer()).toEqual({
+        browser: ['tools'],
+        ssh: ['tools'],
+        database: ['tools'],
+        chrome: undefined,
+        github: undefined,
+        'widget-expense': undefined
+      })
+
+      // 全收拢：codemodeActive: true + mcpCallers: ['tools']
+      mocks.registrationsFromDeclarations.mockClear()
+      await host.reconfigureAgentTools!(
+        {
+          sessionId: 's1',
+          names: ALL_MCP_NAMES,
+          servers: [...ALL_SERVERS],
+          codemodeActive: true,
+          mcpCallers: ['tools']
+        },
+        { signal: signal(), connect }
+      )
+      expect(callersByServer()).toEqual({
+        browser: ['tools'],
+        ssh: ['tools'],
+        database: ['tools'],
+        chrome: ['tools'],
+        github: ['tools'],
+        'widget-expense': ['tools']
+      })
+
+      // 关闭 codemode：codemodeActive: false + mcpCallers: undefined
+      mocks.registrationsFromDeclarations.mockClear()
+      await host.reconfigureAgentTools!(
+        {
+          sessionId: 's1',
+          names: ALL_MCP_NAMES,
+          servers: [...ALL_SERVERS],
+          codemodeActive: false,
+          mcpCallers: undefined
+        },
+        { signal: signal(), connect }
+      )
+      expect(callersByServer()).toEqual({
+        browser: undefined,
+        ssh: undefined,
+        database: undefined,
+        chrome: undefined,
+        github: undefined,
+        'widget-expense': undefined
+      })
+    }
+  )
 })

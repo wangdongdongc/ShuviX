@@ -14,10 +14,8 @@ import type { McpServer } from '@shuvix/chat-protocol/types/mcp'
 import { widgetIdOfServer } from '@shuvix/chat-protocol/widgetServers'
 import i18next from 'i18next'
 import { mcpService } from './mcpService'
+import { isFixedBuiltinMcpServer } from './builtinMcp/names'
 import { widgetRegistry } from './widget/widgetRegistry'
-
-/** 不拿去问的内置服务器：chrome 只属于 Chrome 标签页会话 */
-const NOT_OFFERED = new Set(['chrome'])
 
 const BUILTIN_COPY_LANGUAGES = ['en', 'zh', 'ja'] as const
 
@@ -231,9 +229,11 @@ function documentOf(server: McpServer): ExtensionDocument {
   return { name: server.name, text: tools.join(' ') }
 }
 
-/** 拿得出来问的服务器：配置里启用、配齐了（缺 key 的连不上），不含只属于别处的内置服务器 */
+/** 拿得出来问的服务器：配置里启用、配齐了（缺 key 的连不上），不含固定内置能力服务器（已随基座档案默认挂载） */
 export function offeredServers(): McpServer[] {
-  return mcpService.configuredServers().filter((server) => !NOT_OFFERED.has(server.name))
+  return mcpService
+    .configuredServers()
+    .filter((server) => !(server.type === 'inproc' && isFixedBuiltinMcpServer(server.name)))
 }
 
 /** 这条查询找到的服务器：精确同名只回它，否则按相关度排 */

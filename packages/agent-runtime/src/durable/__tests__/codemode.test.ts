@@ -1276,3 +1276,105 @@ describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03
     TIMEOUT
   )
 })
+
+describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', () => {
+  it(
+    'CM-07 isEnabled() === true 时 create / preview / reconfigure 均向 ToolHost 透传 codemodeActive: true',
+    async () => {
+      const config = defaultAgentConfig()
+      config.toolOverlay = ['mcp:srv1']
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        toolHost: {
+          agentTools: [makeEchoTool()],
+          mcp: {
+            srv1: [mcpDecl('one', 'One')],
+            srv2: [mcpDecl('two', 'Two')]
+          }
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          mcpToolsOnly: () => false
+        }
+      })
+      const session = await t.open(SID)
+
+      // 1) create（首轮 submitUser 触发 resolveAgentTools）
+      t.kit.queue(answer('init'))
+      expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
+      expect(t.toolHost.resolveCalls).toHaveLength(1)
+      expect(t.toolHost.resolveCalls[0]?.codemodeActive).toBe(true)
+      expect(t.toolHost.resolveCalls[0]?.mcpCallers).toBeUndefined()
+
+      // 2) preview（新增 srv2 → reconfigureAgentTools connect: false）
+      const nextConfig = { ...config, toolOverlay: ['mcp:srv1', 'mcp:srv2'] }
+      await withTimeout(session.previewAgentChange(nextConfig), TIMEOUT, 'preview')
+      expect(t.toolHost.reconfigureCalls).toHaveLength(1)
+      expect(t.toolHost.reconfigureCalls[0]?.connect).toBe(false)
+      expect(t.toolHost.reconfigureCalls[0]?.request.codemodeActive).toBe(true)
+      expect(t.toolHost.reconfigureCalls[0]?.request.mcpCallers).toBeUndefined()
+
+      // 3) reconfigure（新增 srv2 → reconfigureAgentTools connect: true）
+      config.toolOverlay = ['mcp:srv1', 'mcp:srv2']
+      const reconfig = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig')
+      expect(reconfig.applied).toBe(true)
+      expect(t.toolHost.reconfigureCalls).toHaveLength(2)
+      expect(t.toolHost.reconfigureCalls[1]?.connect).toBe(true)
+      expect(t.toolHost.reconfigureCalls[1]?.request.codemodeActive).toBe(true)
+      expect(t.toolHost.reconfigureCalls[1]?.request.mcpCallers).toBeUndefined()
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-07 isEnabled() === false 时 create / preview / reconfigure 不传 codemodeActive，即使 mcpToolsOnly() === true 也不传 mcpCallers',
+    async () => {
+      const config = defaultAgentConfig()
+      config.toolOverlay = ['mcp:srv1']
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        toolHost: {
+          agentTools: [makeEchoTool()],
+          mcp: {
+            srv1: [mcpDecl('one', 'One')],
+            srv2: [mcpDecl('two', 'Two')]
+          }
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => false,
+          mcpToolsOnly: () => true
+        }
+      })
+      const session = await t.open(SID)
+
+      // 1) create
+      t.kit.queue(answer('init'))
+      expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
+      expect(t.toolHost.resolveCalls).toHaveLength(1)
+      expect(t.toolHost.resolveCalls[0]?.codemodeActive).toBeUndefined()
+      expect(t.toolHost.resolveCalls[0]?.mcpCallers).toBeUndefined()
+
+      // 2) preview
+      const nextConfig = { ...config, toolOverlay: ['mcp:srv1', 'mcp:srv2'] }
+      await withTimeout(session.previewAgentChange(nextConfig), TIMEOUT, 'preview')
+      expect(t.toolHost.reconfigureCalls).toHaveLength(1)
+      expect(t.toolHost.reconfigureCalls[0]?.connect).toBe(false)
+      expect(t.toolHost.reconfigureCalls[0]?.request.codemodeActive).toBeUndefined()
+      expect(t.toolHost.reconfigureCalls[0]?.request.mcpCallers).toBeUndefined()
+
+      // 3) reconfigure
+      config.toolOverlay = ['mcp:srv1', 'mcp:srv2']
+      const reconfig = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig')
+      expect(reconfig.applied).toBe(true)
+      expect(t.toolHost.reconfigureCalls).toHaveLength(2)
+      expect(t.toolHost.reconfigureCalls[1]?.connect).toBe(true)
+      expect(t.toolHost.reconfigureCalls[1]?.request.codemodeActive).toBeUndefined()
+      expect(t.toolHost.reconfigureCalls[1]?.request.mcpCallers).toBeUndefined()
+    },
+    TIMEOUT
+  )
+})

@@ -50,7 +50,7 @@ const CONNECT_TIMEOUT_MS = 30_000
 /** 描述固定不变：它变了就是一次工具重新声明，会打穿不支持中途改工具的模型的缓存 */
 export const TOOL_SEARCH_DESCRIPTION =
   'Find and turn on extensions (MCP servers) that are off in this session. ' +
-  'Some capabilities, such as a browser, SSH or databases, may not be available to you yet; search before working around a missing one. ' +
+  'Some capabilities, such as external MCP servers or user widgets, may not be available to you yet; search before working around a missing one. ' +
   "The user's widgets are extensions too: small apps with their own records, such as a reading list or an expense log.\n\n" +
   '`query` is a few keywords for what you need, or the exact name of an extension. ' +
   'With one match the user is asked to approve it, and if they do its tools are available from your next call. ' +

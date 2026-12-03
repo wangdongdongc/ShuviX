@@ -9,6 +9,7 @@ import { basename, resolve } from 'path'
 import { expandPath } from '../utils/toolUtils/pathUtils'
 import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
 import { agentService } from './agentService'
+import { isFixedBuiltinMcpToolEntry } from './builtinMcp/names'
 
 // ---------- 项目字段元数据注册表 ----------
 
@@ -31,7 +32,7 @@ export const KNOWN_PROJECT_FIELDS: Record<string, ProjectFieldMeta> = {
   },
   enabledTools: {
     labelKey: 'projectForm.wizardStepExtensions',
-    desc: 'List of enabled MCP servers, inherited by sessions created in this project afterwards — entries must be prefixed with mcp:; prefix one with - (e.g. -mcp:browser) to untick a server the agent profile declares. Skills are not listed here: every enabled skill is available to every session (string[])'
+    desc: 'List of enabled third-party MCP servers or widgets, inherited by sessions created in this project afterwards — entries must be prefixed with mcp:; prefix one with - (e.g. -mcp:github) to untick a server the agent profile declares. Built-in capability servers (browser, ssh, database, chrome) and skills are not configured here (string[])'
   },
   knowledgeBases: {
     labelKey: 'projectForm.knowledgeBases',
@@ -115,7 +116,11 @@ export class ProjectService {
       params.defaultAgent === undefined ? null : params.defaultAgent
     )
     if (defaultAgent) settings.defaultAgent = defaultAgent
-    if (params.enabledTools) settings.enabledTools = params.enabledTools
+    if (params.enabledTools) {
+      settings.enabledTools = params.enabledTools.filter(
+        (name) => !isFixedBuiltinMcpToolEntry(name)
+      )
+    }
     if (params.knowledgeBases) settings.knowledgeBases = params.knowledgeBases
     if (params.tool) settings.tool = params.tool
     const project: Project = {
@@ -157,7 +162,11 @@ export class ProjectService {
     ) {
       const existing = projectDao.pick(id, ['settings'])
       const current: ProjectSettings = { ...(existing?.settings || {}) }
-      if (params.enabledTools !== undefined) current.enabledTools = params.enabledTools
+      if (params.enabledTools !== undefined) {
+        current.enabledTools = params.enabledTools.filter(
+          (name) => !isFixedBuiltinMcpToolEntry(name)
+        )
+      }
       if (params.knowledgeBases !== undefined) current.knowledgeBases = params.knowledgeBases
       if (params.tool !== undefined) current.tool = { ...(current.tool || {}), ...params.tool }
       if (params.defaultAgent !== undefined) {

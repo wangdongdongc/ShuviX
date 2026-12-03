@@ -116,6 +116,26 @@ describe('buildBuiltinPolicies', () => {
     expect(new Set(policies.map((p) => p.name)).size).toBe(10)
   })
 
+  it('SP-01 出厂安全策略守卫：BUILTIN_POLICY_SPECS 仅含既有 10 份，不含任何针对 browser 或 database 的新增出厂策略', () => {
+    const names = BUILTIN_POLICY_SPECS.map((s) => s.name)
+    expect(names).toHaveLength(10)
+    for (const name of names) {
+      expect(name).not.toMatch(/browser|database/i)
+    }
+    const policies = buildBuiltinPolicies({ readMd: INLINE_POLICY_MD })
+    for (const policy of policies) {
+      for (const rule of policy.rules) {
+        const condValues = Object.values(rule.conditions ?? {}).flat()
+        for (const val of condValues) {
+          expect(val).not.toMatch(/browser|database/i)
+        }
+        if (rule.match) {
+          expect(rule.match).not.toMatch(/mcp__(browser|database)__/i)
+        }
+      }
+    }
+  })
+
   it('BP-1c 内联表恰是四份 × en / zh / ja；退役的十一份一个语言文件都不剩', () => {
     const files = [...inlinedPolicyMdFileNames()].sort()
     expect(files).toEqual(

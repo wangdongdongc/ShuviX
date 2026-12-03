@@ -28,6 +28,7 @@ import { settingsDao } from '../dao/settingsDao'
 import { t } from '../i18n'
 import { getTempWorkspace, getToolResultsBase, tempWorkspaceOwnerOf } from '../utils/paths'
 import { filterAvailableTools } from './toolAggregator'
+import { isFixedBuiltinMcpToolEntry } from './builtinMcp/names'
 import { mcpService } from './mcpService'
 import { sessionAcl } from './acl'
 import type {
@@ -147,12 +148,6 @@ function sessionThinkingLevel(
 }
 
 /**
- * 内置能力服务器 `chrome`（用户真实的 Chrome）在工具名单里的写法。它不是会话可勾选的扩展能力：
- * 只由 Chrome 标签页会话的基座档案 `tab` 声明（桌面自己的会话只用应用内的浏览器面板）。
- */
-const CHROME_TOOL_NAME = 'mcp:chrome'
-
-/**
  * 会话的工作目录：项目根 → 无项目会话自带的目录（settings.workingDirectory）→ 临时工作区。
  * 三处要这个答案（getById / resolveSessionAgentContext / toolContext 经 getById），口径只写在这里。
  */
@@ -193,7 +188,11 @@ function removeTempDirIfUnused(owner: string): void {
  * `skill:` / `-skill:` 条目在这里被滤掉：技能不再按会话勾选（2026-10-28）
  */
 function sessionScopedTools(names: readonly string[]): string[] {
-  return [...new Set(names.filter(isToolSelectionEntry))]
+  return [
+    ...new Set(
+      names.filter((name) => isToolSelectionEntry(name) && !isFixedBuiltinMcpToolEntry(name))
+    )
+  ]
 }
 
 /** 预判时套在会话配置上的「想改成的样子」（省略的项 = 照会话设置；模型的两项一起给才算） */
@@ -1347,12 +1346,10 @@ export class SessionService {
     const workingDirectory = workingDirectoryOf(sessionId, project?.path, session.settings)
     // 滤掉已不可用的 MCP（配置里已停用 / 已删）；设置里的原值不动。
     // 可用性**不看连接状态** —— MCP 惰性启动，没连上的那台正要在下一步（装配工具）被连起来。
-    // `mcp:chrome`（用户真实的 Chrome）不接受会话勾选，加或取消都不收：只由 Chrome 标签页会话的
-    // 基座档案声明，那是 tab 基座唯一的浏览能力 —— 经 IPC 写进去的取消记号也不能把它摘掉
+    // 固定内置能力服务器（browser / ssh / database / chrome）不接受项目或会话勾选，加或取消都不收：
+    // 它们由基座档案直接声明（desktop 基座带 browser/ssh/database，tab 基座带 chrome）
     const enabledTools = filterAvailableTools(
-      selectedTools.filter(
-        (name) => name !== CHROME_TOOL_NAME && name !== toolOptOut(CHROME_TOOL_NAME)
-      )
+      selectedTools.filter((name) => !isFixedBuiltinMcpToolEntry(name))
     )
     return {
       provider,

@@ -80,10 +80,10 @@ describe('BA bot 基座档案', () => {
     }
   } as const
   const TOOLS =
-    'bash, powershell, read, ls, grep, glob, ask, suggest, update_plan, show_image, web_search, write, edit, session, agent, knowledge, artifact, widget, tool_search, skill'
+    'bash, powershell, read, ls, grep, glob, ask, suggest, update_plan, show_image, web_search, write, edit, session, agent, knowledge, artifact, widget, tool_search, skill, mcp:browser, mcp:ssh, mcp:database'
 
   it.each(Object.keys(BOT) as Array<keyof typeof BOT>)(
-    'BA-3 %s：工具面不变（有 bash / powershell，没有 mcp:*）；description 与正文不再要求把活全交给子会话、不再禁止用 write/edit 干活、不再说没有 shell',
+    'BA-3 %s：工具面含 bash / powershell 与三台桌面内置能力服务器；description 与正文不再要求把活全交给子会话、不再禁止用 write/edit 干活、不再说没有 shell',
     (file) => {
       const text = readFileSync(join(MD_DIR, file), 'utf8')
       const field = (key: string): string =>
@@ -91,7 +91,6 @@ describe('BA bot 基座档案', () => {
       const tools = field('shuvix-tools')
       expect(tools).toBe(TOOLS)
       expect(tools.split(',').map((t) => t.trim())).toContain('bash')
-      expect(tools).not.toMatch(/mcp:/)
 
       const description = field('description')
       expect(description.length).toBeGreaterThan(0)

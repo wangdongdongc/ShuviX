@@ -113,7 +113,7 @@ describe('Codemode Phase 2 · 桌面宿主接线', () => {
     expect((wrapped as McpToolRegistration).mcpMeta).toEqual(reg.mcpMeta)
   })
 
-  it('CM2-HOST-02 buildSessionHostDeps 现读 session.codemode 与 session.codemodeMcpOnly，仅严格等于 "true" 时返回 true', () => {
+  it('CM2-HOST-02 buildSessionHostDeps 现读 session.codemode（默认开启，仅严格 "false" 关）与 session.codemodeMcpOnly（仅严格 "true" 开）', () => {
     const store = new Map<string, string | undefined>()
     mocks.settingsGet.mockImplementation((key) => store.get(key))
 
@@ -124,19 +124,20 @@ describe('Codemode Phase 2 · 桌面宿主接线', () => {
     expect(deps.codemode?.mcpToolsOnly).toBeTypeOf('function')
 
     const nonTrueValues: Array<string | undefined> = [undefined, 'false', '1', '', 'TRUE']
+    const nonFalseValues: Array<string | undefined> = [undefined, 'true', '1', '', 'FALSE']
 
-    // session.codemode
-    for (const val of nonTrueValues) {
+    // session.codemode：默认开启，仅严格等于 'false' 时关闭
+    for (const val of nonFalseValues) {
       store.set('session.codemode', val)
-      expect(deps.codemode!.isEnabled!(), `session.codemode=${String(val)}`).toBe(false)
+      expect(deps.codemode!.isEnabled!(), `session.codemode=${String(val)}`).toBe(true)
     }
-    store.set('session.codemode', 'true')
-    expect(deps.codemode!.isEnabled!()).toBe(true)
-    // 现读：再改回 false 立刻生效
     store.set('session.codemode', 'false')
     expect(deps.codemode!.isEnabled!()).toBe(false)
+    // 现读：再改回 true 立刻生效
+    store.set('session.codemode', 'true')
+    expect(deps.codemode!.isEnabled!()).toBe(true)
 
-    // session.codemodeMcpOnly
+    // session.codemodeMcpOnly：仅严格等于 'true' 时开启
     for (const val of nonTrueValues) {
       store.set('session.codemodeMcpOnly', val)
       expect(deps.codemode!.mcpToolsOnly!(), `session.codemodeMcpOnly=${String(val)}`).toBe(false)

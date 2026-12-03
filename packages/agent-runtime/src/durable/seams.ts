@@ -343,6 +343,8 @@ export interface AgentToolsRequest {
   cwd: string
   /** MCP 工具的 callers 限制（缺省 = 模型与脚本皆可；`['tools']` = 仅代码模式脚本可调） */
   mcpCallers?: ToolRegistration['callers']
+  /** 本次创建的 agent 是否启用了 `codemode`（开启时宿主可将内置 MCP 单独收拢为 `callers: ['tools']`） */
+  codemodeActive?: boolean
   /**
    * 已实例化的附加工具（派生 agent 的 `next`）：宿主包好放进 `ResolvedAgentTools.extraTools`
    * （排在宿主自己的附加工具之前）；root 的锁拒绝附加工具
@@ -433,6 +435,8 @@ export interface AgentToolsReconfigureRequest {
   servers: readonly string[]
   /** 锁定的 MCP callers 限制（`lock.codemodeMcpOnly` 为真时为 `['tools']`，保证新接 MCP 与已有 MCP 口径一致） */
   mcpCallers?: ToolRegistration['callers']
+  /** 锁定的 agent 是否启用了 `codemode` */
+  codemodeActive?: boolean
 }
 
 /** 重配时宿主解析出的那几样 */

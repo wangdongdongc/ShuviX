@@ -27,6 +27,7 @@
  */
 import { workProjectOf } from '@shuvix/chat-protocol/botSession'
 import type { ToolExecutionApi, ToolRegistration } from '@earendil-works/pi-durable'
+import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode'
 import {
   formatLanguageDisplay,
   LAZY_CONNECT_TIMEOUT_MS,
@@ -83,6 +84,7 @@ import { extensionPromptEntries } from '../services/extensionDiscovery'
 import { SkillTool } from '../services/skillTool'
 import { skillService } from '../services/skillService'
 import { mcpService } from '../services/mcpService'
+import { isCodemodeBuiltinMcpServer } from '../services/builtinMcp/names'
 import { botService } from '../services/botService'
 import { providerDao } from '../dao/providerDao'
 import { sessionRecords } from '../services/sessionRecords'
@@ -299,6 +301,21 @@ async function ensureMcpConnected(
 }
 
 /**
+ * 按服务器解析 MCP 工具的 callers 限制：
+ *  - 显式传了 `mcpCallers`（如 `codemodeMcpOnly` 下的 `['tools']`）→ 全部 MCP 按它来；
+ *  - 启用了 `codemode` 时，桌面内置 MCP（`browser` / `ssh` / `database`）默认收拢为 `['tools']`，不进模型顶层声明；
+ *  - 其余情况（未开 `codemode`、或 `tab` 专用的 `chrome`、或未开 `codemodeMcpOnly` 的第三方 MCP / 组件）→ 缺省直调。
+ */
+function resolveMcpCallers(
+  server: string,
+  opts: { codemodeActive?: boolean; mcpCallers?: ToolRegistration['callers'] }
+): ToolRegistration['callers'] | undefined {
+  if (opts.mcpCallers !== undefined) return opts.mcpCallers
+  if (opts.codemodeActive === true && isCodemodeBuiltinMcpServer(server)) return ['tools']
+  return undefined
+}
+
+/**
  * MCP 惰性启动：勾选的服务器到创建 agent 这一刻才连（上次失败的在这里自动再试一次）。连不上就少这台的
  * 工具、agent 照常创建（错误提示由 `ensureMcpConnected` 落）。创建被中止（signal）时当场放弃等待，不报错。
  *
@@ -371,7 +388,16 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
       // MCP：并发连（实例按根会话：派生 agent 与根 agent 共用一份）；连上的按名单序排
       const attempts = await Promise.all(
         mcpServersOf(req.names).map((server) =>
-          connectMcpServer(server, ctx, wrap, signal, req.mcpCallers)
+          connectMcpServer(
+            server,
+            ctx,
+            wrap,
+            signal,
+            resolveMcpCallers(server, {
+              codemodeActive: req.codemodeActive,
+              mcpCallers: req.mcpCallers
+            })
+          )
         )
       )
       const mcp = attempts.filter((entry): entry is ResolvedMcp => entry !== undefined)
@@ -396,7 +422,7 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
     },
 
     async reconfigureAgentTools(
-      { sessionId, servers, mcpCallers }: AgentToolsReconfigureRequest,
+      { sessionId, servers, mcpCallers, codemodeActive }: AgentToolsReconfigureRequest,
       { signal, connect }
     ): Promise<ReconfiguredAgentTools> {
       if (signal.aborted) throw signal.reason
@@ -407,7 +433,15 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
       const pending: string[] = []
       if (connect) {
         const attempts = await Promise.all(
-          servers.map((server) => connectMcpServer(server, ctx, wrap, signal, mcpCallers))
+          servers.map((server) =>
+            connectMcpServer(
+              server,
+              ctx,
+              wrap,
+              signal,
+              resolveMcpCallers(server, { codemodeActive, mcpCallers })
+            )
+          )
         )
         mcp.push(...attempts.filter((entry): entry is ResolvedMcp => entry !== undefined))
       } else {
@@ -422,7 +456,7 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
               server,
               sessionId,
               declarations,
-              mcpOptions(ctx, mcpCallers)
+              mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive, mcpCallers }))
             )
             .map(wrap)
           mcp.push({ server, declarations, tools })
@@ -446,7 +480,13 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
       }
       const ctx = sessionToolContext(deps, sessionId)
       const wrap = sessionWrapper(deps, sessionId, ctx)
-      const options = mcpOptions(ctx, lock.codemodeMcpOnly ? ['tools'] : undefined)
+      const codemodeActive =
+        lock.kind === 'root' &&
+        Array.isArray(lock.extensions) &&
+        lock.extensions.includes(CODEMODE_TOOL_NAME)
+      const mcpCallers: ToolRegistration['callers'] | undefined = lock.codemodeMcpOnly
+        ? ['tools']
+        : undefined
       const spawned = spawnedFieldsOf(lock)
       const offersAgent = offersDispatchTool({
         kind: lock.kind,
@@ -466,7 +506,12 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
         mcp: Object.entries(lock.mcp).map(([server, declarations]) => ({
           server,
           tools: mcpService
-            .registrationsFromDeclarations(server, sessionId, declarations, options)
+            .registrationsFromDeclarations(
+              server,
+              sessionId,
+              declarations,
+              mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive, mcpCallers }))
+            )
             .map(wrap)
         })),
         // 附加工具（派生 agent 的 next）：运行时按记录的结果契约造好交来（PIN-03 R），宿主只包装

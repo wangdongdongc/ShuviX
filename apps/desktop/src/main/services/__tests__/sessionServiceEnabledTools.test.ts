@@ -23,6 +23,7 @@
  * `pick(id, cols)` 按列返回。
  */
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { normalizeToolNames } from '@shuvix/agent-runtime'
 import { fakeHost, gate, lockRecord, resetFakeHost } from './support/fakeSessionHost'
 
 const mocks = vi.hoisted(() => ({
@@ -124,9 +125,11 @@ vi.mock('../../logger', () => ({
 }))
 
 let sessionService: (typeof import('../sessionService'))['sessionService']
+let agentService: (typeof import('../agentService'))['agentService']
 
 beforeAll(async () => {
   ;({ sessionService } = await import('../sessionService'))
+  ;({ agentService } = await import('../agentService'))
 })
 
 // ─── 内存行表（sessionDao / projectDao 的替身） ─────────────────────────────
@@ -280,24 +283,25 @@ describe('EXT-U-6 / 7 / 8 create 恒写键，项目会话继承项目保存过�
     ['bot 会话', { bot: 'scout' }],
     ['笔记本会话', { notebookPath: 'n.md' }]
   ])(
-    'EXT-U-8b %s：项目里取消档案声明项的记号原样继承（净化只丢内置名与畸形记号、去重保序）',
+    'EXT-U-8b %s：项目里取消档案声明项的记号原样继承（净化只丢内置名、固定内置 MCP 与畸形记号、去重保序）',
     (_label, extra) => {
-      // 项目上取消了档案声明的浏览器 → 这个项目里每一条新会话都不带它（bot / 笔记本会话也一样）；
-      // 旧的技能取消记号 `-skill:…` 不再是记号，与内置名一起丢掉
+      // 项目上取消了档案声明的第三方 MCP → 这个项目里每一条新会话都不带它（bot / 笔记本会话也一样）；
+      // 固定内置 MCP 与旧的技能取消记号 `-skill:…` 不再是记号，与内置名一起丢掉
       seedProject('p1', {
         enabledTools: [
+          '-mcp:custom',
           '-mcp:browser',
           'bash',
           '-read',
           'mcp:b',
-          '-mcp:browser',
+          '-mcp:custom',
           '--mcp:z',
           '-skill:builtin:drawing',
           'skill:b'
         ]
       })
       sessionService.create({ projectId: 'p1', ...extra })
-      expect(insertedSettings().enabledTools).toEqual(['-mcp:browser', 'mcp:b'])
+      expect(insertedSettings().enabledTools).toEqual(['-mcp:custom', 'mcp:b'])
     }
   )
 })
@@ -454,52 +458,45 @@ describe('EXT-U-12 勾选只在创建根 Agent 时读一次，此刻才按可用
     expect((await sessionService.resolveAgentConfig(SID)).toolOverlay).toEqual(['mcp:changed'])
   })
 
-  it('EXT-U-12c 勾选里的 mcp:chrome 与 -mcp:chrome 都不作数：过滤与创建都见不到它们；init 回原值；不写库', async () => {
-    // 内置 `chrome`（用户真实的 Chrome）不是会话可勾选的扩展能力 —— 只由 Chrome 标签页会话的
-    // 基座 `tab` 声明。桌面会话的勾选里就算有它（手改的库、旧数据），也不能借此碰到用户的 Chrome；
-    // 反过来，经 IPC 写进去的取消记号也不能把 tab 基座唯一的浏览能力摘掉
+  it('EXT-U-12c 勾选里的固定内置 MCP（含 mcp:chrome / mcp:ssh / mcp:browser / mcp:database 及其取消记号）都不作数：init、过滤与创建都见不到它们；不写库', async () => {
     seedProject('p1')
     seedSession({
       id: SID,
       projectId: 'p1',
-      settings: { enabledTools: ['mcp:chrome', '-mcp:chrome', 'mcp:ssh', 'mcp:x'] }
+      settings: { enabledTools: ['mcp:chrome', '-mcp:chrome', 'mcp:ssh', '-mcp:browser', 'mcp:x'] }
     })
 
-    expect((await sessionService.initAgent(SID)).enabledTools).toEqual([
-      'mcp:chrome',
-      '-mcp:chrome',
-      'mcp:ssh',
-      'mcp:x'
-    ])
+    expect((await sessionService.initAgent(SID)).enabledTools).toEqual(['mcp:x'])
     const config = await sessionService.resolveAgentConfig(SID)
     const filtered = mocks.filterAvailableTools.mock.calls.map(([tools]) => tools)
     expect(filtered.length).toBeGreaterThan(0)
-    for (const tools of filtered) expect(tools).toEqual(['mcp:ssh', 'mcp:x'])
-    expect(config.toolOverlay).toEqual(['mcp:ssh', 'mcp:x'])
+    for (const tools of filtered) expect(tools).toEqual(['mcp:x'])
+    expect(config.toolOverlay).toEqual(['mcp:x'])
     expect(mocks.daoUpdateSettings).not.toHaveBeenCalled()
     expect(sessions.get(SID)!.settings.enabledTools).toEqual([
       'mcp:chrome',
       '-mcp:chrome',
       'mcp:ssh',
+      '-mcp:browser',
       'mcp:x'
     ])
   })
 
-  it('EXT-U-12d 取消记号一路传到创建：init 回原值、过滤收到它、toolOverlay 带着它；不写库', async () => {
+  it('EXT-U-12d 第三方 MCP 取消记号一路传到创建：init 回原值、过滤收到它、toolOverlay 带着它；不写库', async () => {
     seedProject('p1')
     seedSession({
       id: SID,
       projectId: 'p1',
-      settings: { enabledTools: ['-mcp:browser', 'mcp:x'] }
+      settings: { enabledTools: ['-mcp:custom', 'mcp:x'] }
     })
 
-    expect((await sessionService.initAgent(SID)).enabledTools).toEqual(['-mcp:browser', 'mcp:x'])
+    expect((await sessionService.initAgent(SID)).enabledTools).toEqual(['-mcp:custom', 'mcp:x'])
     const config = await sessionService.resolveAgentConfig(SID)
     const filtered = mocks.filterAvailableTools.mock.calls.map(([tools]) => tools)
     expect(filtered.length).toBeGreaterThan(0)
-    for (const tools of filtered) expect(tools).toEqual(['-mcp:browser', 'mcp:x'])
-    expect(config.toolOverlay).toContain('-mcp:browser')
-    expect(config.toolOverlay).toEqual(['-mcp:browser', 'mcp:x'])
+    for (const tools of filtered) expect(tools).toEqual(['-mcp:custom', 'mcp:x'])
+    expect(config.toolOverlay).toContain('-mcp:custom')
+    expect(config.toolOverlay).toEqual(['-mcp:custom', 'mcp:x'])
     expect(mocks.daoUpdateSettings).not.toHaveBeenCalled()
   })
 
@@ -578,12 +575,13 @@ describe('EXT-U-13 / 14 / 15 写入口 updateEnabledTools', () => {
     expect(writesTo(SID)).toEqual([[SID, { enabledTools: ['-mcp:a', 'mcp:a', '-mcp:d'] }]])
     expect(mocks.broadcastSessionConfigChanged.mock.calls).toEqual([[SID]])
 
-    // 锁着（开着）：取消一项同样是改勾选 —— 写下、广播，再交给锁住的 agent 重配恰一次（在写入之后）
+    // 锁着（开着）：取消一项第三方 MCP 同样是改勾选 —— 写下、广播，再交给锁住的 agent 重配恰一次（在写入之后）
+    // 固定内置 MCP（如 -mcp:browser / mcp:ssh）则会被剔除
     const session = fakeHost.put(SID, { lock: lockRecord() })
     const reconfigure = vi.spyOn(session, 'reconfigureAgent')
-    expect(await sessionService.updateEnabledTools(SID, ['-mcp:browser'])).toBe(true)
+    expect(await sessionService.updateEnabledTools(SID, ['-mcp:custom', '-mcp:browser'])).toBe(true)
     expect(writesTo(SID)).toHaveLength(2)
-    expect(sessions.get(SID)!.settings.enabledTools).toEqual(['-mcp:browser'])
+    expect(sessions.get(SID)!.settings.enabledTools).toEqual(['-mcp:custom'])
     expect(mocks.broadcastSessionConfigChanged).toHaveBeenCalledTimes(2)
     expect(session.callsOf('reconfigureAgent')).toHaveLength(1)
     expect(reconfigure.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -892,13 +890,13 @@ describe('LA-D initAgent reports the locked agent, not the session settings (opt
  */
 describe('ET-B1 引用的工作项目同样是勾选的来源', () => {
   it('ET-B1 create({bot, workProject}) 继承那个项目保存过的勾选；只给 projectId 的旧入口同样', () => {
-    seedProject('p1', { enabledTools: ['mcp:a', 'skill:b', '-mcp:browser'] })
+    seedProject('p1', { enabledTools: ['mcp:a', 'skill:b', '-mcp:custom', '-mcp:browser'] })
     sessionService.create({ bot: 'scout', workProject: 'p1' })
     expect(insertedSettings().workProject).toBe('p1')
-    expect(insertedSettings().enabledTools).toEqual(['mcp:a', '-mcp:browser'])
+    expect(insertedSettings().enabledTools).toEqual(['mcp:a', '-mcp:custom'])
 
     sessionService.create({ bot: 'scout', projectId: 'p1' })
-    expect(insertedSettings().enabledTools).toEqual(['mcp:a', '-mcp:browser'])
+    expect(insertedSettings().enabledTools).toEqual(['mcp:a', '-mcp:custom'])
   })
 
   it('ET-B1 工作项目不在 → 临时会话，勾选为 []', () => {
@@ -948,5 +946,118 @@ describe('ET-B1 引用的工作项目同样是勾选的来源', () => {
     seedSession({ id: SID, projectId: null, settings: { bot: 'scout', workProject: 'p-gone' } })
     expect((await sessionService.initAgent(SID)).enabledTools).toEqual([])
     expect(writesTo(SID)).toEqual([[SID, { enabledTools: [] }]])
+  })
+})
+
+describe('固定内置 MCP 过滤与历史库残留兼容（CF-03 / CF-04）', () => {
+  it('CF-03 updateEnabledTools 剥离固定内置 MCP 与非法项并去重保序；rootToolState 与 inheritedSelection 同样剥离历史残留', async () => {
+    seedSession({ id: SID, settings: { enabledTools: [] } })
+
+    expect(
+      await sessionService.updateEnabledTools(SID, [
+        'mcp:browser',
+        '-mcp:ssh',
+        'mcp:github',
+        'mcp:database',
+        '-mcp:chrome',
+        'mcp:widget-expense',
+        'skill:x',
+        'mcp:github',
+        '-mcp:slack'
+      ])
+    ).toBe(true)
+
+    expect(writesTo(SID)).toEqual([
+      [SID, { enabledTools: ['mcp:github', 'mcp:widget-expense', '-mcp:slack'] }]
+    ])
+
+    // rootToolState 剥离历史库中残留的固定内置 MCP（不进入 selection 与 optedOut）
+    const legacyId = `${SID}-legacy`
+    seedSession({
+      id: legacyId,
+      settings: {
+        enabledTools: [
+          'mcp:browser',
+          '-mcp:ssh',
+          'mcp:database',
+          '-mcp:chrome',
+          'mcp:github',
+          '-mcp:slack'
+        ]
+      }
+    })
+    const state = sessionService.rootToolState(legacyId)
+    expect(state.selection).toEqual(['mcp:github', '-mcp:slack'])
+    expect([...state.optedOut]).toEqual(['mcp:slack'])
+
+    // inheritedSelection：项目与父会话历史残留的固定内置条目在新建会话时均被剥离
+    seedProject('p-legacy', {
+      enabledTools: ['mcp:browser', '-mcp:ssh', 'mcp:github', 'mcp:widget-expense']
+    })
+    sessionService.create({ projectId: 'p-legacy' })
+    expect(insertedSettings().enabledTools).toEqual(['mcp:github', 'mcp:widget-expense'])
+
+    sessionService.create({ parentId: legacyId })
+    expect(insertedSettings().enabledTools).toEqual(['mcp:github', '-mcp:slack'])
+  })
+
+  it('CF-04 历史库残留兼容：work 会话残留 -mcp:browser/-mcp:ssh 仍挂载三台内置 MCP；notebook 会话残留 mcp:browser 不挂载', async () => {
+    const workProfile = {
+      name: 'work',
+      tools: ['bash', 'read', 'mcp:browser', 'mcp:ssh', 'mcp:database'],
+      promptBlocks: []
+    }
+    const notebookProfile = {
+      name: 'notebook',
+      tools: ['read', 'doc_read'],
+      promptBlocks: []
+    }
+    vi.mocked(agentService.getProfile).mockImplementation((name: string) => {
+      if (name === 'work') return workProfile as never
+      if (name === 'notebook') return notebookProfile as never
+      return { name, tools: [], promptBlocks: [] } as never
+    })
+
+    try {
+      // ① 历史 work 会话残留 '-mcp:browser', '-mcp:ssh', 'mcp:database', 'mcp:github'
+      seedProject('p-work')
+      seedSession({
+        id: `${SID}-work`,
+        projectId: 'p-work',
+        settings: {
+          enabledTools: ['-mcp:browser', '-mcp:ssh', 'mcp:database', 'mcp:github']
+        }
+      })
+      const workConfig = await sessionService.resolveAgentConfig(`${SID}-work`)
+      expect(workConfig.toolOverlay).toEqual(['mcp:github'])
+      const workTools = normalizeToolNames('root', workConfig.profile.tools, workConfig.toolOverlay)
+      expect(workTools).toContain('mcp:browser')
+      expect(workTools).toContain('mcp:ssh')
+      expect(workTools).toContain('mcp:database')
+      expect(workTools).toContain('mcp:github')
+
+      // ② 历史 notebook 会话残留 ['mcp:browser']
+      seedSession({
+        id: `${SID}-nb`,
+        projectId: 'p-work',
+        settings: {
+          notebookPath: 'notes/a.md',
+          enabledTools: ['mcp:browser']
+        }
+      })
+      const nbConfig = await sessionService.resolveAgentConfig(`${SID}-nb`)
+      expect(nbConfig.toolOverlay).toEqual([])
+      const nbTools = normalizeToolNames('root', nbConfig.profile.tools, nbConfig.toolOverlay)
+      expect(nbTools).not.toContain('mcp:browser')
+    } finally {
+      vi.mocked(agentService.getProfile).mockImplementation(
+        (name: string) =>
+          ({
+            name,
+            tools: [],
+            promptBlocks: []
+          }) as never
+      )
+    }
   })
 })

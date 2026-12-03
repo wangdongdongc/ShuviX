@@ -96,7 +96,9 @@ beforeEach(async () => {
   state.widgets.clear()
 })
 
-describe('ED-1 内置服务器按工具名与三种语言的文案找得到', () => {
+describe('ED-1 内置服务器元数据索引（显式传入 servers 时仍可按工具名与三语文案匹配）', () => {
+  const DESKTOP_BUILTINS = BUILTINS.filter((s) => s.name !== 'chrome')
+
   it.each([
     ['浏览器', 'browser'],
     ['网页', 'browser'],
@@ -107,15 +109,15 @@ describe('ED-1 内置服务器按工具名与三种语言的文案找得到', ()
     ['データベース', 'database'],
     ['ssh', 'ssh']
   ])('ED-1 %s → 只有 %s', (query, expected) => {
-    expect(namesFound(query)).toEqual([expected])
+    expect(findExtensions(query, DESKTOP_BUILTINS).map((found) => found.name)).toEqual([expected])
   })
 
   it('ED-1 界面语言不影响匹配：三种语言的文案都在索引里', async () => {
     for (const language of ['zh', 'ja', 'en']) {
       await i18next.changeLanguage(language)
-      expect(namesFound('浏览器')).toEqual(['browser'])
-      expect(namesFound('ブラウザ')).toEqual(['browser'])
-      expect(namesFound('browser')).toEqual(['browser'])
+      expect(findExtensions('浏览器', BUILTINS).map((found) => found.name)).toEqual(['browser'])
+      expect(findExtensions('ブラウザ', BUILTINS).map((found) => found.name)).toEqual(['browser'])
+      expect(findExtensions('browser', BUILTINS).map((found) => found.name)).toEqual(['browser'])
     }
   })
 
@@ -145,8 +147,10 @@ describe('ED-2 不拿去问的、不算词的', () => {
     expect(namesFound(query)).toEqual([])
   })
 
-  it('ED-2 offeredServers 排除 chrome，其余照 configuredServers 的顺序', () => {
-    expect(offeredServers().map((found) => found.name)).toEqual(['browser', 'database', 'ssh'])
+  it('ED-2 offeredServers 排除所有固定内置服务器（chrome / browser / database / ssh），只留第三方与组件', () => {
+    const custom = server('github')
+    state.configured.mockReturnValue([...BUILTINS, custom])
+    expect(offeredServers().map((found) => found.name)).toEqual(['github'])
   })
 })
 
@@ -154,7 +158,7 @@ describe('ED-3 查询就是名字', () => {
   it.each(['Browser', 'BROWSER', 'mcp:browser', 'mcp__browser', 'MCP:Browser', '  browser  '])(
     'ED-3 %s → 只回 browser',
     (query) => {
-      expect(namesFound(query)).toEqual(['browser'])
+      expect(findExtensions(query, BUILTINS).map((found) => found.name)).toEqual(['browser'])
     }
   )
 
@@ -346,29 +350,29 @@ describe('ED-8 isExtensionOff 与提示词列表', () => {
     expect(isExtensionOff(server('other'), session)).toBe(true)
   })
 
-  it('ED-8 提示词只列没开的：内置带说明，第三方只有过滤后的名字，没有 hint 键', () => {
+  it('ED-8 提示词只列没开的第三方与组件：固定内置服务器不列，第三方只有过滤后的名字，没有 hint 键', () => {
     state.configured.mockReturnValue([
       server('ticked'),
       server('declared'),
       server('out'),
       builtin('chrome'),
       builtin('browser'),
+      builtin('ssh'),
+      builtin('database'),
       withTools('my tool', [{ name: 'x', description: 'SECRET_DESCRIPTION' }])
     ])
 
     const entries = extensionPromptEntries(session)
 
-    expect(entries).toEqual([{ name: 'browser', hint: en.tool.browserHint }, { name: 'mytool' }])
-    expect(Object.keys(entries[1])).toEqual(['name'])
+    expect(entries).toEqual([{ name: 'mytool' }])
+    expect(Object.keys(entries[0])).toEqual(['name'])
     expect(JSON.stringify(entries)).not.toContain('SECRET_DESCRIPTION')
   })
 
-  it('ED-8 内置的说明用当前界面语言', async () => {
-    state.configured.mockReturnValue([builtin('browser')])
+  it('ED-8 固定内置服务器不出现在提示词列表里', async () => {
+    state.configured.mockReturnValue([builtin('browser'), builtin('ssh'), builtin('database')])
     await i18next.changeLanguage('zh')
-    expect(extensionPromptEntries({ names: [], optedOut: new Set() })).toEqual([
-      { name: 'browser', hint: zh.tool.browserHint }
-    ])
+    expect(extensionPromptEntries({ names: [], optedOut: new Set() })).toEqual([])
   })
 
   it('ED-8 名字恰好是内置服务器的第三方：不算内置，不带内置说明', () => {
@@ -612,7 +616,7 @@ describe('ED-W 组件也是一台服务器', () => {
       })
     })
 
-    it('ED-W13 内置和第三方不占名额、也不被挤掉；开着的和被取消的不算数', () => {
+    it('ED-W13 第三方不占组件名额、也不被挤掉；固定内置服务器不列；开着的和被取消的不算数', () => {
       const ticked = widget('on-one', 'On')
       const out = widget('out-one', 'Out')
       state.configured.mockReturnValue([
@@ -627,10 +631,11 @@ describe('ED-W 组件也是一台服务器', () => {
         optedOut: new Set(['mcp:widget-out-one'])
       })
       const names = entries.map((entry) => entry.name)
-      expect(names.slice(0, 2)).toEqual(['browser', 'notes'])
+      expect(names[0]).toBe('notes')
+      expect(names).not.toContain('browser')
       expect(names).not.toContain('widget-on-one')
       expect(names).not.toContain('widget-out-one')
-      expect(entries).toHaveLength(2 + 20 + 1)
+      expect(entries).toHaveLength(1 + 20 + 1)
       expect(entries.at(-1)).toEqual({
         name: 'widget-…',
         hint: en.tool.extensionMoreWidgets.replace('{{count}}', '2')

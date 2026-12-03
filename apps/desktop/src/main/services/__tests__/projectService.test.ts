@@ -286,7 +286,7 @@ describe('projectService — 项目默认智能体（DA-01）', () => {
 
   it('create / update 写 name，省略保留设置，null 只清掉默认智能体', () => {
     const path = '/tmp/shuvix-unit/default-agent'
-    const otherSettings = { enabledTools: ['mcp:database'] }
+    const otherSettings = { enabledTools: ['mcp:github'] }
     const created = projectService.create({ path, defaultAgent: 'project-a', ...otherSettings })
     expect(created.settings).toEqual({ ...otherSettings, defaultAgent: 'project-a' })
     expect(projectDao.insert).toHaveBeenCalledWith(created)
@@ -321,5 +321,37 @@ describe('projectService — 项目默认智能体（DA-01）', () => {
     expect(projectDao.update).not.toHaveBeenCalled()
     expect(sessionRecords.findAll).not.toHaveBeenCalled()
     expect(settings).toEqual({ defaultAgent: 'project-a', enabledTools: ['mcp:database'] })
+  })
+})
+
+describe('projectService — 过滤固定内置 MCP 条目（CF-02）', () => {
+  it('CF-02 create / update 剥离固定内置 MCP（含取反项），仅保留第三方与小组件', () => {
+    const raw = [
+      'mcp:browser',
+      '-mcp:ssh',
+      'mcp:database',
+      '-mcp:chrome',
+      'mcp:github',
+      '-mcp:slack',
+      'mcp:widget-expense'
+    ]
+    const expected = ['mcp:github', '-mcp:slack', 'mcp:widget-expense']
+
+    const created = projectService.create({
+      path: '/tmp/shuvix-unit/p-cf02',
+      enabledTools: raw
+    })
+    expect(created.settings.enabledTools).toEqual(expected)
+    expect(projectDao.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        settings: expect.objectContaining({ enabledTools: expected })
+      })
+    )
+
+    vi.mocked(projectDao.pick).mockReturnValue({ settings: { knowledgeBases: ['notes'] } } as never)
+    projectService.update('p1', { enabledTools: raw })
+    expect(projectDao.update).toHaveBeenLastCalledWith('p1', {
+      settings: { knowledgeBases: ['notes'], enabledTools: expected }
+    })
   })
 })

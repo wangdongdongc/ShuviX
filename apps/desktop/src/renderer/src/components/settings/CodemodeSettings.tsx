@@ -1,8 +1,8 @@
 /**
- * 代码模式实验开关（设置 → 通用）：
- *  - `session.codemode`：为新创建的 root agent 启用持久化 QuickJS 代码模式（Phase 1，缺省关）
- *  - `session.codemodeMcpOnly`：启用代码模式时，将 MCP 工具标为 `callers: ['tools']`，仅在代码模式内通过
- *    `tools.*` 调用，不注入模型原生工具 Schema（Phase 2，缺省关）
+ * 代码模式开关（设置 → 通用）：
+ *  - `session.codemode`：为新创建的 root agent 启用持久化 QuickJS 代码模式（默认开启，仅 `'false'` 关）
+ *  - `session.codemodeMcpOnly`：启用代码模式时，将第三方 MCP 与小组件也标为 `callers: ['tools']`，仅在代码模式内通过
+ *    `tools.*` 调用，不注入模型原生工具 Schema（默认关闭）
  *
  * 两个开关均由主进程在创建 agent 时现读并钉进锁记录，改动对新建的对话或重建的智能体生效。
  */
@@ -29,12 +29,12 @@ export function CodemodeSettings({
       .then(([enabledRaw, mcpOnlyRaw]) => {
         if (!alive) return
         setState({
-          enabled: enabledRaw === 'true',
+          enabled: enabledRaw !== 'false',
           mcpOnly: mcpOnlyRaw === 'true'
         })
       })
       .catch(() => {
-        if (alive) setState({ enabled: false, mcpOnly: false })
+        if (alive) setState({ enabled: true, mcpOnly: false })
       })
     return () => {
       alive = false

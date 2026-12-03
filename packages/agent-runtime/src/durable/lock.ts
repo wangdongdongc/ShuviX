@@ -683,6 +683,7 @@ export class AgentLock {
         model: resolution.model,
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         cwd,
+        ...(codemodeActive ? { codemodeActive: true } : {}),
         ...(mcpCallers === undefined ? {} : { mcpCallers })
       },
       { signal }
@@ -1103,11 +1104,20 @@ export class AgentLock {
     const servers = desiredServers.filter(
       (server) => !lockServers.includes(server) && !requestedBefore.has(server)
     )
+    const codemodeActiveInLock =
+      this.deps.codemode !== undefined &&
+      lock.extensions.includes(this.deps.codemode.extension.name)
     const mcpCallers: ToolRegistration['callers'] | undefined = lock.codemodeMcpOnly
       ? ['tools']
       : undefined
     const resolved = await toolHost.reconfigureAgentTools!(
-      { sessionId, names, servers, ...(mcpCallers === undefined ? {} : { mcpCallers }) },
+      {
+        sessionId,
+        names,
+        servers,
+        ...(codemodeActiveInLock ? { codemodeActive: true } : {}),
+        ...(mcpCallers === undefined ? {} : { mcpCallers })
+      },
       { signal: options.signal, connect: options.connect }
     )
 
@@ -1143,9 +1153,6 @@ export class AgentLock {
     }
     for (const entry of resolved.mcp) mcp[entry.server] = [...entry.declarations]
 
-    const codemodeActiveInLock =
-      this.deps.codemode !== undefined &&
-      lock.extensions.includes(this.deps.codemode.extension.name)
     const mcpExtensions: Extension[] = []
     if (codemodeActiveInLock) {
       const activeToolSet = new Set(tools)

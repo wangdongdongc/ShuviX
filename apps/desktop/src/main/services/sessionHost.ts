@@ -189,7 +189,7 @@ export function buildSessionHostDeps(
       models: false,
       // 配合按 MCP 服务器划分的 Extension.namespace 轮询配额，避免核心长描述工具（如 mcp__ssh__exec）被挤出内联目录
       inlineBudget: 6000,
-      isEnabled: () => settingsService.get(CODEMODE_ENABLED_KEY) === 'true',
+      isEnabled: () => settingsService.get(CODEMODE_ENABLED_KEY) !== 'false',
       mcpToolsOnly: () => settingsService.get(CODEMODE_MCP_ONLY_KEY) === 'true'
     },
     // Prompt Cache 后台保活（pi-ai cache-warming）：实验开关开启时按成本模型续期长对话缓存

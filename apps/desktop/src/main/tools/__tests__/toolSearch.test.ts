@@ -207,7 +207,7 @@ beforeEach(() => {
     mock.mockReset()
   }
   state.isCodemodeMcpOnly.mockReturnValue(false)
-  state.configuredServers.mockReturnValue([builtin('browser'), builtin('ssh')])
+  state.configuredServers.mockReturnValue([server('browser'), server('ssh')])
   state.rootToolState.mockImplementation(() => toolState())
   state.previewAgentChange.mockImplementation(
     noted('preview', Promise.resolve({ locked: true, cache: 'kept', reasons: [], promptTokens: 0 }))
@@ -392,18 +392,19 @@ describe('TS-U5 允许之后', () => {
 describe('TS-U6 门与预判的入参', () => {
   it('TS-U6 门：客体、调用身份、signal、归属、带查询的说明', async () => {
     const controller = new AbortController()
+    state.configuredServers.mockReturnValue([builtin('custom-inproc')])
 
-    await search('mcp:browser', { signal: controller.signal, callId: 'call-7' })
+    await search('mcp:custom-inproc', { signal: controller.signal, callId: 'call-7' })
 
     expect(state.assertExtensionAccess).toHaveBeenCalledTimes(1)
     const [ctx, object, opts] = state.assertExtensionAccess.mock.calls[0]
     expect(ctx).toBe(CTX)
-    expect(object).toEqual({ server: 'browser', builtin: true })
+    expect(object).toEqual({ server: 'custom-inproc', builtin: true })
     expect(opts).toMatchObject({
       toolCallId: 'call-7',
       toolName: 'tool_search',
-      description: 'The agent searched for: mcp:browser',
-      preview: { kind: 'extension', server: 'browser', source: { type: 'builtin' } }
+      description: 'The agent searched for: mcp:custom-inproc',
+      preview: { kind: 'extension', server: 'custom-inproc', source: { type: 'builtin' } }
     })
     expect(opts.signal).toBeInstanceOf(AbortSignal)
     expect(opts.owner).toMatchObject({ taskId: 1, conversationId: expect.anything() })
@@ -913,5 +914,68 @@ describe('Codemode Phase 2 · tool_search 回复文案', () => {
     )
     expect(alreadyOn).not.toContain('for codemode')
     expect(alreadyOn).not.toContain('tools.mcp__')
+  })
+})
+
+describe('固定内置 MCP 不可被 tool_search 发现（TS-01 / TS-02）', () => {
+  it.each(['browser', '浏览器', 'ssh', 'database', 'chrome'])(
+    'TS-01 仅配置固定内置 inproc 服务器时，搜索 %s 返回 No matching tools found. 且不触发询问/连接',
+    async (query) => {
+      state.configuredServers.mockReturnValue([
+        builtin('browser'),
+        builtin('ssh'),
+        builtin('database'),
+        builtin('chrome')
+      ])
+
+      expect(await textOf(query)).toBe(NO_MATCH)
+      expectNothingHappened()
+    }
+  )
+
+  it('TS-02 存在固定内置服务器 + 第三方 stdio（github）+ 小组件（widget-expense）时，仍可发现并开启第三方与小组件', async () => {
+    state.widgets.set('expense', {
+      id: 'expense',
+      name: 'Expense Tracker',
+      description: 'Track daily expenses'
+    })
+    const expenseWidget = server('widget-expense', {
+      type: 'inproc',
+      isBuiltin: 1,
+      command: '',
+      args: '[]',
+      env: '{}',
+      cachedTools: JSON.stringify([{ name: 'addExpense', description: 'Add an expense record' }])
+    })
+    state.configuredServers.mockReturnValue([
+      builtin('browser'),
+      builtin('ssh'),
+      builtin('database'),
+      builtin('chrome'),
+      thirdParty('github'),
+      expenseWidget
+    ])
+
+    // 1) 发现并开启第三方 stdio 服务器 github
+    state.enableServer.mockResolvedValueOnce([decl('list_issues', 'List GitHub issues')])
+    const ghText = await textOf('github')
+    expect(ghText).toContain('mcp__github__list_issues')
+    expect(state.assertExtensionAccess).toHaveBeenCalledTimes(1)
+    expect(state.ensureServerByName).toHaveBeenCalledWith('github', {
+      sessionId: SID,
+      timeoutMs: 30_000
+    })
+    expect(state.enableServer).toHaveBeenCalledWith(SID, 'github')
+
+    // 2) 发现并开启小组件 widget-expense
+    state.enableServer.mockResolvedValueOnce([decl('addExpense', 'Add an expense record')])
+    const widgetText = await textOf('Expense Tracker')
+    expect(widgetText).toContain('mcp__widget-expense__addExpense')
+    expect(state.assertExtensionAccess).toHaveBeenCalledTimes(2)
+    expect(state.ensureServerByName).toHaveBeenCalledWith('widget-expense', {
+      sessionId: SID,
+      timeoutMs: 30_000
+    })
+    expect(state.enableServer).toHaveBeenCalledWith(SID, 'widget-expense')
   })
 })

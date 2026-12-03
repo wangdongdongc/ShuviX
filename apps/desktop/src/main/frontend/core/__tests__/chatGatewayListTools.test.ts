@@ -316,25 +316,19 @@ describe('DefaultChatGateway.listTools —— 内置 mcp:chrome 只给声明它�
     )
   })
 
-  it('LT-C1 work 档案的会话：没有 mcp:chrome 这一行；browser 与别的 MCP 照列', async () => {
+  it('LT-C1 work 档案的会话：固定内置 MCP（chrome / browser）均不列；第三方 MCP 照列', async () => {
     const rows = await chatGateway.listTools(SID)
     expect(rowOf(rows, 'mcp:chrome')).toBeUndefined()
-    expect(rowOf(rows, 'mcp:browser')).toBeDefined()
+    expect(rowOf(rows, 'mcp:browser')).toBeUndefined()
     expect(rowOf(rows, 'mcp:ctx')?.declaredBy).toBe('Work')
   })
 
-  it("LT-C2 tab 档案的会话：mcp:chrome 在，标成 'Chrome Tab' 声明的；mcp:browser 不标", async () => {
+  it('LT-C2 tab 档案的会话：固定内置 MCP（chrome / browser）同样不列在选择器清单中', async () => {
     mocks.resolveAgentProfileName.mockReturnValue('tab')
     const rows = await chatGateway.listTools(SID)
-    expect(rowOf(rows, 'mcp:chrome')).toMatchObject({
-      name: 'mcp:chrome',
-      label: 'chrome',
-      isBuiltin: true,
-      declaredBy: 'Chrome Tab'
-    })
-    expect(rowOf(rows, 'mcp:browser')).toBeDefined()
-    expect(rowOf(rows, 'mcp:browser')?.declaredBy).toBeUndefined()
-    expect(declaredOf(rows)).toEqual({ 'mcp:chrome': 'Chrome Tab' })
+    expect(rowOf(rows, 'mcp:chrome')).toBeUndefined()
+    expect(rowOf(rows, 'mcp:browser')).toBeUndefined()
+    expect(declaredOf(rows)).toEqual({})
   })
 
   it('LT-C3 没有会话（项目编辑页）→ 回落 work，没有 mcp:chrome', async () => {
@@ -496,7 +490,7 @@ describe('DefaultChatGateway.listTools —— 组件', () => {
     })
   })
 
-  it('LT-W3 别的条目：没有 isWidget，isBuiltin 照行；id 不合规的 `widget-foo` 不是组件；不去读组件表', async () => {
+  it('LT-W3 别的条目：没有 isWidget；固定内置 mcp:browser 被滤掉；id 不合规的 `widget-foo` 不是组件；不去读组件表', async () => {
     mocks.mcpInfos = [
       { name: 'mcp:browser', label: 'browser', group: 'mcp:browser', isBuiltin: true },
       { name: 'mcp:widget-foo', label: 'widget-foo', group: 'mcp:widget-foo', isBuiltin: false },
@@ -504,7 +498,7 @@ describe('DefaultChatGateway.listTools —— 组件', () => {
     ]
     const rows = await chatGateway.listTools(SID)
     for (const row of rows) expect(row, row.name).not.toHaveProperty('isWidget')
-    expect(rowOf(rows, 'mcp:browser')!.isBuiltin).toBe(true)
+    expect(rowOf(rows, 'mcp:browser')).toBeUndefined()
     expect(rowOf(rows, 'mcp:widget-foo')!.label).toBe('widget-foo')
     expect(mocks.widgetFindById).not.toHaveBeenCalled()
   })

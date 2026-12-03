@@ -281,9 +281,8 @@ bot セッションは**その bot だけに属し、プロジェクトには属
 場所で作業します）、バックグラウンドの自動再開はすべて通常どおり動きます。
 
 そのルート人格は組み込みの **`bot`** ベースで、ツールリストは：`bash, powershell, read, ls,
-grep, glob, ask, suggest, update_plan, show_image, web_search, write, edit, session, agent, knowledge, artifact, widget, tool_search, skill` —— `git`
-と `shuvix` はなく、組み込み機能サーバー `mcp:ssh` / `mcp:browser` / `mcp:database` も宣言していません（このセッションの
-拡張機能でユーザーがオンにしたり、bot の `tool_search` の申請を許可したりでき、それはユーザー自身の選択です）。bot は作業を自分で行い、コマンドも自分で実行します（プラットフォームのコマンドツール：macOS と Linux は `bash`、Windows は `powershell`）。人格はあなたとの話し方だけを形づくり、bot が書くファイル・メモ・コードは平易に書かれます。bot 自身のファイルはそのセッションの権限表の一行です（**Bot ファイル**、既定で読み書き可。セッション設定の「ファイルアクセス」で読み取り専用にできます）。そのため bot は確認なしで記憶を更新します。bot 自身のナレッジベースも読み書きできる一行なので、そこへの記録は定時実行でも確認なしで、変更はすべてそのベース自身の git にコミットされます。`~/.shuvix/bots/` 配下へのそれ以外の書き込みは権限表の外への普通の書き込みで、
+grep, glob, ask, suggest, update_plan, show_image, web_search, write, edit, session, agent, knowledge, artifact, widget, tool_search, skill, mcp:browser, mcp:ssh, mcp:database` —— `git`
+と `shuvix` はなく、組み込み機能サーバー `mcp:ssh` / `mcp:browser` / `mcp:database` は既定でマウントされ `codemode` 経由で呼び出されます。bot は作業を自分で行い、コマンドも自分で実行します（プラットフォームのコマンドツール：macOS と Linux は `bash`、Windows は `powershell`）。人格はあなたとの話し方だけを形づくり、bot が書くファイル・メモ・コードは平易に書かれます。bot 自身のファイルはそのセッションの権限表の一行です（**Bot ファイル**、既定で読み書き可。セッション設定の「ファイルアクセス」で読み取り専用にできます）。そのため bot は確認なしで記憶を更新します。bot 自身のナレッジベースも読み書きできる一行なので、そこへの記録は定時実行でも確認なしで、変更はすべてそのベース自身の git にコミットされます。`~/.shuvix/bots/` 配下へのそれ以外の書き込みは権限表の外への普通の書き込みで、
 組み込みポリシー **ask-on-external-path** の確認になり、自動レビューがオンならレビュアーが答えることも
 あります（そうした書き込みを —— bot 自身のファイルも含めて —— 必ずユーザーに届けたいなら、`vars.botsDir` に対する `force-ask` のポリシーを
 書きます —— `policy-md` を参照）。

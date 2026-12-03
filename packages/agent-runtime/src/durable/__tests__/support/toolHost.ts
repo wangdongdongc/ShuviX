@@ -357,6 +357,9 @@ export function makeTestToolHost(
           sessionId: request.sessionId,
           names: [...request.names],
           servers: [...request.servers],
+          ...(request.codemodeActive === undefined
+            ? {}
+            : { codemodeActive: request.codemodeActive }),
           ...(request.mcpCallers === undefined ? {} : { mcpCallers: [...request.mcpCallers] })
         },
         connect
