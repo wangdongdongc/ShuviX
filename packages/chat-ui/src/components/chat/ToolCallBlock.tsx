@@ -236,7 +236,11 @@ export function ToolCallBlock({
     if (presentation) {
       return buildPresentationSummary(toolName, presentation, args)
     }
-    return { icon: <Wrench size={12} className={ic} />, detail: '' }
+    const raw = buildToolSummary(toolName, args)
+    return {
+      icon: <Wrench size={12} className={ic} />,
+      detail: raw ? clipLine(raw.split('\n')[0], 60) : ''
+    }
   })()
 
   // done 不出图标：成功是常态，一列绿勾只会盖过真正需要注意的行（运行中 / 出错 / 待询问）

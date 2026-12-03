@@ -14,7 +14,11 @@ import { SettingsRow, SettingsSection, Toggle } from './SettingsPrimitives'
 const ENABLED_KEY = 'session.codemode'
 const MCP_ONLY_KEY = 'session.codemodeMcpOnly'
 
-export function CodemodeSettings(): React.JSX.Element | null {
+export function CodemodeSettings({
+  className = 'px-5 pb-5'
+}: {
+  className?: string
+} = {}): React.JSX.Element | null {
   const { t } = useTranslation()
   // 读到之前不画：避免开关先闪一下默认态再跳成真实值
   const [state, setState] = useState<{ enabled: boolean; mcpOnly: boolean } | null>(null)
@@ -52,7 +56,7 @@ export function CodemodeSettings(): React.JSX.Element | null {
   }
 
   return (
-    <div className="px-5 pb-5" data-codemode-settings>
+    <div className={className} data-codemode-settings>
       <SettingsSection
         title={
           <span className="inline-flex items-center gap-1.5">

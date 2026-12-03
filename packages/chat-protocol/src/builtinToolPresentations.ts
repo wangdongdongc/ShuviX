@@ -33,6 +33,19 @@ function firstLine(v: unknown): string | undefined {
   return line.length > 48 ? `${line.slice(0, 47)}…` : line
 }
 
+/** codemode 折叠行摘要：跳过可选的 `// @options:` 首行，取第一行有意义的代码或注释 */
+function codemodeFirstLine(v: unknown): string | undefined {
+  const text = asStr(v)
+  if (!text) return undefined
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  const line = lines.find((l) => !/^\/\/\s*@options\s*:/.test(l)) ?? lines[0]
+  if (!line) return undefined
+  return line.length > 48 ? `${line.slice(0, 47)}…` : line
+}
+
 /** 任务列表（`update_plan`）的图标 —— 旧名 `mcp__plan__update` 的历史呈现也用它 */
 export const TASK_LIST_PRESENTATION: Omit<ToolPresentation, 'label'> = {
   icon: 'ListChecks',
@@ -244,7 +257,7 @@ export const BUILTIN_TOOL_PRESENTATIONS: Record<string, BuiltinToolPresentationD
       iconColor: '#38bdf8',
       formItems: [{ field: 'code', renderer: { type: 'code', language: 'javascript' } }]
     },
-    buildSummary: (args) => firstLine(args.code)
+    buildSummary: (args) => codemodeFirstLine(args.code)
   },
   shuvix: {
     labelKey: 'tool.shuvixLabel',

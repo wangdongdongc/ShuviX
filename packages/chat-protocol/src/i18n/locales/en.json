@@ -1401,6 +1401,7 @@
     "webSearchAskDescription": "Search {{engine}} for: {{query}}",
     "toolSearchLabel": "Tool search",
     "codemodeLabel": "Code Mode",
+    "codemodeHint": "Run JavaScript in a local QuickJS sandbox to orchestrate multiple tool calls and filter intermediate results",
     "toolSearchHint": "Looks through the MCP servers and widgets that are off in this session and, once you confirm, turns on the one it needs",
     "extensionWidgetHint": "the widget “{{name}}”",
     "extensionMoreWidgets": "More widgets ({{count}}): find them by purpose with tool_search",

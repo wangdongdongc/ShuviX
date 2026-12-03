@@ -22,6 +22,8 @@ import './suggest'
 import './taskList'
 // tool_search：查找并申请开启这条会话没选的 MCP 服务器
 import './toolSearch'
+// codemode：元数据注册（执行体由 pi-durable/codemode 扩展按设置开关动态注入）
+import './codemode'
 // shuvix：agent 经设置 API 改 ShuviX 自己的设置（能调哪些通道见 services/agentChannels.ts 的注解）
 import './shuvix'
 // show_image：把本机的图片摆进对话给用户看（快照进会话目录；模型收不到图）

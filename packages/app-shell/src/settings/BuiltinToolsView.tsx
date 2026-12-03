@@ -24,6 +24,7 @@ import {
   Wrench,
   FolderInput,
   Trash2,
+  Code,
   type LucideIcon
 } from 'lucide-react'
 import type { BuiltinToolDefinition, ToolPlatform } from '@shuvix/chat-protocol/chatApi'
@@ -67,7 +68,8 @@ const TOOL_ICON_MAP: Record<string, LucideIcon> = {
   GitBranch,
   Globe,
   FolderInput,
-  Trash2
+  Trash2,
+  Code
 }
 
 function ToolTabIcon({ name }: { name?: string }): React.JSX.Element {

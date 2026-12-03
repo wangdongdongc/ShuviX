@@ -1401,6 +1401,7 @@
     "webSearchAskDescription": "{{engine}} で検索：{{query}}",
     "toolSearchLabel": "ツール検索",
     "codemodeLabel": "コードモード",
+    "codemodeHint": "ローカルの QuickJS サンドボックス内で JavaScript を実行し、複数のツール呼び出しや中間結果の絞り込みをまとめて行います",
     "toolSearchHint": "このセッションでオフの MCP サーバーとウィジェットから必要なツールを探し、あなたの確認後に有効にします",
     "extensionWidgetHint": "ウィジェット「{{name}}」",
     "extensionMoreWidgets": "ほかのウィジェット（{{count}} 個）：tool_search で用途から探せます",
