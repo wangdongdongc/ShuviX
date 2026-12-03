@@ -137,16 +137,35 @@ export async function approveExternalUrl(
 }
 
 /**
- * 是不是开发环境自己那份渲染端地址（`${ELECTRON_RENDERER_URL}#hash` 也算）。
- * 按源比较：前缀比较会把 `http://localhost:5173.evil.example/` 和 `http://localhost:51739/`
- * 一起放行，而这条路放行意味着窗口真的导航过去、preload 照样挂在那个页面上。
+ * 是不是开发环境渲染端同源地址（不管路径）。
+ * 同源但不是入口页的导航（例如漏网的相对链接落到 `http://localhost:5173/foo/bar.xlsx`）既不该
+ * 放行让窗口重载，也不该交给系统浏览器去开 dev 服务器。
+ */
+function isDevRendererOrigin(url: string): boolean {
+  const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+  if (!rendererUrl) return false
+  try {
+    return new URL(url).origin === new URL(rendererUrl).origin
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 是不是开发环境自己那份渲染端入口页（`${ELECTRON_RENDERER_URL}#hash`、`/index.html`、`/web.html`）。
+ * 按源且按入口路径比较：前缀比较会把 `http://localhost:5173.evil.example/` 和 `http://localhost:51739/`
+ * 一起放行，而只比源会把同源下的相对路径导航（`/foo/bar.xlsx`）也放过去导致整页重载。
  * 每次导航现读环境变量：装守卫的时机与 dev 服务器起来的时机没有固定先后。
  */
 function isDevRendererUrl(url: string): boolean {
   const rendererUrl = process.env['ELECTRON_RENDERER_URL']
   if (!rendererUrl) return false
   try {
-    return new URL(url).origin === new URL(rendererUrl).origin
+    const target = new URL(url)
+    const renderer = new URL(rendererUrl)
+    if (target.origin !== renderer.origin) return false
+    const p = target.pathname
+    return p === renderer.pathname || p === '/' || p === '/index.html' || p === '/web.html'
   } catch {
     return false
   }
@@ -185,6 +204,7 @@ export function guardAppWindow(
   win.webContents.on('will-navigate', (event, url) => {
     if (isDevRendererUrl(url)) return
     event.preventDefault()
+    if (isDevRendererOrigin(url)) return
     void routeExternalUrl(url, { parent: win, source })
   })
   win.webContents.on('will-frame-navigate', blockOpaqueFrameNavigation)

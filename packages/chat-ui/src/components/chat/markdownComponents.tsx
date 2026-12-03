@@ -152,10 +152,30 @@ function LinkChip({
     host = ''
   }
 
-  // 站内锚点 / 相对链接：没有来源可标，按原样渲染
-  if (!host || !/^https?:/i.test(url)) {
+  // 站内锚点：页内滚动（脚注 / 标题锚点），原样渲染
+  if (url.startsWith('#')) {
     return (
       <a href={url} {...props}>
+        {children}
+      </a>
+    )
+  }
+
+  // 非 http(s) 链接：无协议前缀的相对 / 本地文件路径走 PathChip（点击预览，不触发页面导航）；
+  // 其余（空 href、目录、非路径相对串等）一律阻止默认导航，避免 dev / web / 扩展宿主重载或跳离页面。
+  if (!host || !/^https?:/i.test(url)) {
+    const filePath = extractLocalFilePath(url)
+    if (filePath) {
+      return <PathChip path={filePath} label={children} />
+    }
+    return (
+      <a
+        href={url}
+        {...props}
+        onClick={(e) => {
+          e.preventDefault()
+        }}
+      >
         {children}
       </a>
     )
@@ -308,12 +328,38 @@ function resolveForPreview(p: string, projectPath: string | null): string | null
   return `${projectPath.replace(/[/\\]+$/, '')}${sep}${p.replace(/^[/\\]+/, '')}`
 }
 
+/** `%E6%95%B0` / `%20` 等 URL 转义还原成真实路径字符；非合法转义保留原样 */
+function decodePath(p: string): string {
+  return p.replace(/(?:%[0-9a-fA-F]{2})+/g, (escapes) => {
+    try {
+      return decodeURIComponent(escapes)
+    } catch {
+      return escapes
+    }
+  })
+}
+
+/**
+ * 从无协议前缀的链接 href 提取本地/相对文件路径（供 PathChip 预览或复制）。
+ * 排除空串、协议相对 `//…`、带 scheme 的 URL、目录、省略号路径与脱敏占位符。
+ */
+function extractLocalFilePath(url: string): string | null {
+  const s = url.trim()
+  if (!s || s.startsWith('#') || s.startsWith('//') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) {
+    return null
+  }
+  const clean = decodePath(s.split('#')[0].split('?')[0].trim())
+  if (!clean || clean.length > 400 || clean.includes('\n')) return null
+  if (hasPlaceholder(clean) || ELIDED.test(clean) || isDirPath(clean)) return null
+  return clean
+}
+
 /**
  * 文件路径 —— 与普通链接同形：前置文件类型图标 + accent 文件名，无容器底色。
  * 点击在独立窗口打开该文件（走 requestFilePreview，与 Files 面板点文件同一条信号）；
  * 无法解析的路径退回复制，⌘（Ctrl）+ 点击始终复制。完整路径留在 title 里。
  */
-function PathChip({ path }: { path: string }): React.JSX.Element {
+function PathChip({ path, label }: { path: string; label?: React.ReactNode }): React.JSX.Element {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
   const projectPath = useChatStore((s) => s.projectPath)
@@ -341,7 +387,7 @@ function PathChip({ path }: { path: string }): React.JSX.Element {
       }`}
     >
       {renderPathIcon(path)}
-      {pathBasename(path)}
+      {label ?? pathBasename(path)}
     </button>
   )
 }
