@@ -335,7 +335,7 @@ describe('AssistantBubble —— 流式思考与流式工具并入过程区（DO
     expect(standaloneTools2).toHaveLength(1)
   })
 
-  it('DOM-AB-06 流式态退出、空白思考过滤与二次收口保护', () => {
+  it('DOM-AB-06 流式态退出与空白思考过滤', () => {
     // ① isStreaming 切回 false 后不再渲染残留流式步骤
     setStream({
       content: '',
@@ -371,32 +371,5 @@ describe('AssistantBubble —— 流式思考与流式工具并入过程区（DO
     expect(
       container.querySelectorAll('[data-tool-name="read"][data-tool-status="done"]')
     ).toHaveLength(1)
-
-    // ③ isStreaming: true 时不触发 [data-process-summary]（即使满足 ≥3 行且 ≥6 步 + 有正文）
-    const longProcess = assistant(
-      'a3',
-      [
-        toolBlock('p1', 'read', { path: '1.ts' }, { result: '1' }),
-        toolBlock('p2', 'read', { path: '2.ts' }, { result: '2' }),
-        text('mid 1'),
-        toolBlock('p3', 'read', { path: '3.ts' }, { result: '3' }),
-        toolBlock('p4', 'read', { path: '4.ts' }, { result: '4' }),
-        text('mid 2'),
-        toolBlock('p5', 'read', { path: '5.ts' }, { result: '5' }),
-        toolBlock('p6', 'read', { path: '6.ts' }, { result: '6' })
-      ],
-      SID
-    )
-    setStream({ content: 'streaming final answer', thinking: '', streamingToolCall: null })
-    renderBubble([longProcess, streamingPlaceholder(SID)], { isStreaming: true })
-    expect(container.querySelector('[data-process-summary]')).toBeNull()
-
-    // 正对照：切回 isStreaming: false + 终答消息后，二次收口生效
-    renderBubble([longProcess, assistant('a4', [text('streaming final answer')], SID)], {
-      isStreaming: false
-    })
-    const summaryEl = container.querySelector('[data-process-summary]')
-    expect(summaryEl).not.toBeNull()
-    expect(summaryEl!.getAttribute('data-process-state')).toBe('collapsed')
   })
 })

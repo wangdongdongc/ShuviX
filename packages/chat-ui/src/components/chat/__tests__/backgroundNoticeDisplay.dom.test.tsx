@@ -6,7 +6,6 @@
  *   BG-D-02 混合步骤组（thinking + bgNotice + read）折叠态标签/摘要/计数与展开态紧凑行交互
  *   BG-D-03 纯后台通知步骤组折叠态无多余图标、标签/摘要/计数，展开态多条紧凑行各自可展开原文
  *   BG-D-04 助手卡片内单独成步的后台通知（AssistantBubble 与 StepGroupView）直接渲染为紧凑无图标行
- *   BG-D-05 长过程二次收口（processSummary）含后台通知时显示 backgroundNotice.title 而非合成工具名
  *   BG-D-06 i18n 多语言切换（zh / en / ja）下 BackgroundNoticeRow 与 StepGroup 标题与三语 locale 一致
  *   BG-D-07 其他系统通知行（date / empty-reply / goal-continue / instruction）经 MessageRenderer 分发回归
  */
@@ -280,45 +279,6 @@ describe('后台任务完成通知呈现与交互（BG-D-01…BG-D-07）', () =>
     expect(singleRow!.querySelector('button svg')).toBeNull()
     act(() => singleRow!.querySelector<HTMLButtonElement>('button')!.click())
     expect(singleRow!.querySelector('pre')?.textContent).toBe(SINGLE_BG_RAW)
-  })
-
-  it('BG-D-05 长过程二次收口（processSummary）含后台通知时显示本地化标题而非合成工具名', () => {
-    const bg1 = makeBgUserMsg('bg-d5-1', SINGLE_BG_RAW)
-    const bg2 = makeBgUserMsg('bg-d5-2', SECOND_BG_RAW)
-    const { wrappedMsg: wrapped1 } = wrapBgNotice(bg1)
-    const { wrappedMsg: wrapped2 } = wrapBgNotice(bg2)
-
-    // 构造 5 个 blockGroups（≥3）且总计 6 个步骤块（≥6），含 2 条后台通知 + 4 次 read 工具调用 + 终答
-    const m1 = assistant(
-      'bg-d5-m1',
-      [toolBlock('t1', 'read', { path: '1.ts' }, { result: 'ok' })],
-      SID
-    )
-    const m2 = assistant(
-      'bg-d5-m2',
-      [
-        text('checkpoint 1'),
-        toolBlock('t2', 'read', { path: '2.ts' }, { result: 'ok' }),
-        toolBlock('t3', 'read', { path: '3.ts' }, { result: 'ok' })
-      ],
-      SID
-    )
-    const m3 = assistant(
-      'bg-d5-m3',
-      [text('checkpoint 2'), toolBlock('t4', 'read', { path: '4.ts' }, { result: 'ok' })],
-      SID
-    )
-    const finalMsg = assistant('bg-d5-final', [text('Final summary ready.')], SID)
-
-    renderEl(createElement(AssistantBubble, { msgs: [m1, wrapped1, m2, m3, wrapped2, finalMsg] }))
-
-    const summary = container.querySelector<HTMLElement>('[data-process-summary]')
-    expect(summary).not.toBeNull()
-    expect(summary!.getAttribute('data-process-state')).toBe('collapsed')
-
-    const label = summary!.querySelector('[data-step-label]')?.textContent ?? ''
-    expect(label).toContain(en.backgroundNotice.title)
-    expect(label).not.toContain(BACKGROUND_NOTICE_TOOL_NAME)
   })
 
   it('BG-D-06 i18n 多语言切换（zh / en / ja）下标题与三语 locale 一致', async () => {

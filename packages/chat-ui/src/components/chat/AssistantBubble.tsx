@@ -3,8 +3,6 @@ import { useTranslation } from 'react-i18next'
 import {
   Copy,
   Check,
-  ChevronDown,
-  ChevronRight,
   Code,
   FileText,
   GitBranch,
@@ -32,19 +30,7 @@ import {
 } from './markdownStreaming'
 import { ToolCallBlock } from './ToolCallBlock'
 import { StepGroupView } from './StepGroupView'
-import { CountBadge, StepRow } from './StepRow'
-import { BACKGROUND_NOTICE_TOOL_NAME } from './conversationItems'
-import {
-  formatStepSequence,
-  groupConsecutiveSteps,
-  makeLiveThinkingBlock,
-  makeLiveToolBlock,
-  summarizeSteps,
-  type StepBlock
-} from './stepGrouping'
-import { fallbackToolPresentation } from '@shuvix/chat-protocol/builtinMcpPresentations'
-import { isSettledShowImageBlock } from '@shuvix/chat-protocol/shownImages'
-import { toolAnswersOf } from '@shuvix/chat-protocol/types/toolAnswer'
+import { groupConsecutiveSteps, makeLiveThinkingBlock, makeLiveToolBlock } from './stepGrouping'
 import { SuggestionCards } from './SuggestionCards'
 import { SUGGEST_TOOL_NAME, isSettledSuggestBlock } from '@shuvix/chat-protocol/suggestions'
 import {
@@ -120,8 +106,6 @@ export const AssistantBubble = memo(function AssistantBubble({
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
   const [showRaw, setShowRaw] = useState(false)
-  const [processExpanded, setProcessExpanded] = useState(false)
-  const toolPresentations = useChatStore((s) => s.toolPresentations)
   const anchor = msgs[msgs.length - 1]
   // 压缩摘要由 MessageRenderer 分流给 CompactionNoticeRow，走不到这张卡
   const { isPlaying, isLoading, playingMessageId, speak, stop } = useTtsPlayback()
@@ -271,39 +255,6 @@ export const AssistantBubble = memo(function AssistantBubble({
     [effectiveProcessBlocks]
   )
 
-  // 终答后二次收口：当本轮已落定且有终答正文、过程区经一级合并后仍有 ≥3 行且总步骤 ≥6（确属长过程），
-  // 且不含必须直出的内容（show_image、ask/人工审批、运行中调用、带 artifact/svg/interactive 的中间文本）时，
-  // 默认收成单行摘要，点击可一键展开全部过程
-  const processSummary = useMemo(() => {
-    if (blockGroups.length < 3) return null
-    for (const b of processBlocks) {
-      if (b.type === 'text') {
-        if (/```(?:artifact|svg|interactive)\b/i.test(b.text)) return null
-        continue
-      }
-      if (b.type !== 'tool') continue
-      if (b.result === undefined) return null
-      if (b.toolName === 'ask' || toolAnswersOf(b.details).length > 0) return null
-      if (isSettledShowImageBlock(b)) return null
-    }
-    const stepBlocks = processBlocks.filter(
-      (b): b is StepBlock => b.type === 'thinking' || b.type === 'tool'
-    )
-    const stepCount = stepBlocks.length
-    if (stepCount < 6) return null
-    const toolBlocks = stepBlocks.filter((b) => b.type === 'tool')
-    if (toolBlocks.length === 0) return null
-    const errorCount = toolBlocks.reduce((acc, b) => acc + (b.isError ? 1 : 0), 0)
-    const labelOf = (b: StepBlock): string => {
-      if (b.type === 'thinking') return t('steps.thinking')
-      if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) return t('backgroundNotice.title')
-      const pres = toolPresentations[b.toolName] ?? fallbackToolPresentation(b.toolName, t)
-      return pres?.label || b.toolName
-    }
-    const sequence = formatStepSequence(summarizeSteps(toolBlocks, labelOf))
-    return { stepCount, errorCount, sequence }
-  }, [blockGroups.length, processBlocks, toolPresentations, t])
-
   // 操作行的按钮：桌面悬浮才显形；触屏密度（手机）没有悬浮，常驻、点按区放大（与 Claude 的 App 一样，每条回复下面
   // 都有一排）
   const touch = useChatDensity() === 'touch'
@@ -334,64 +285,22 @@ export const AssistantBubble = memo(function AssistantBubble({
             <span>{t('chat.mcpConnecting', { names: mcpConnecting.join(', ') })}</span>
           </div>
         )}
-        {/* 过程区（步骤 + 思考）— 不画左侧竖线，靠字号/低对比度与终答正文拉开层级；终答出现后柔和降噪，悬停恢复；
-            多行过程在终答落定后自动二次收口为单行摘要，点击展开 */}
+        {/* 过程区（步骤 + 思考）— 不画左侧竖线，靠字号/低对比度与终答正文拉开层级；终答出现后柔和降噪，悬停恢复 */}
         {blockGroups.length > 0 &&
           (() => {
             const hasFinalAnswer = fullAnswer.trim().length > 0
-            const collapsible = !isStreaming && hasFinalAnswer && processSummary !== null
-            const collapsed = collapsible && !processExpanded
             return (
               <div
                 data-process-rail=""
-                {...(collapsible
-                  ? {
-                      'data-process-summary': '',
-                      'data-process-state': collapsed ? 'collapsed' : 'expanded'
-                    }
-                  : {})}
-                className={`transition-opacity ${
+                className={`space-y-0.5 transition-opacity ${
                   hasFinalAnswer
                     ? `mb-3.5${!isStreaming ? ' opacity-85 hover:opacity-100' : ''}`
                     : 'mb-1'
                 }`}
               >
-                {collapsible && processSummary && (
-                  <div data-process-toggle="">
-                    <StepRow
-                      icon={
-                        collapsed ? (
-                          <ChevronRight size={12} className="text-text-tertiary" />
-                        ) : (
-                          <ChevronDown size={12} className="text-text-tertiary" />
-                        )
-                      }
-                      label={processSummary.sequence}
-                      trailing={
-                        <>
-                          {collapsed && processSummary.errorCount > 0 && (
-                            <span
-                              data-process-errors={processSummary.errorCount}
-                              className="flex-shrink-0 rounded-full bg-error/10 px-1.5 text-[10px] leading-4 tabular-nums text-error/80"
-                            >
-                              {processSummary.errorCount}×
-                            </span>
-                          )}
-                          <CountBadge count={processSummary.stepCount} data-process-count="" />
-                        </>
-                      }
-                      expandable
-                      onClick={() => setProcessExpanded((v) => !v)}
-                    />
-                  </div>
-                )}
-                {!collapsed && blockGroups.length > 0 && (
-                  <div className={`space-y-0.5${collapsible ? ' mt-0.5' : ''}`}>
-                    {blockGroups.map((group) => (
-                      <StepGroupView key={group.key} group={group} />
-                    ))}
-                  </div>
-                )}
+                {blockGroups.map((group) => (
+                  <StepGroupView key={group.key} group={group} />
+                ))}
               </div>
             )
           })()}
