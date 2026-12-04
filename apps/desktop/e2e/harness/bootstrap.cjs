@@ -36,6 +36,107 @@ const userData = process.env.SHUVIX_VERIFY_USERDATA
 if (userData) app.setPath('userData', userData)
 
 /**
+ * 后台静默模式（默认开启；传 `SHUVIX_E2E_FOREGROUND=1` 可恢复前台弹出以便肉眼调试）：
+ *   1. macOS 隐藏 Dock 图标（Accessory 策略），进程启动时不激活、不跳 Dock、不抢焦点；
+ *   2. `BrowserWindow.prototype.show` 改为 `showInactive()`，`focus` / `moveTop` / `app.focus` 静默忽略，
+ *      窗口正常绘制（launch.ts 已带 `--disable-backgrounding-occluded-windows`）但绝不抢占 OS 焦点；
+ *   3. 维护进程内的虚拟焦点窗口供 `win.isFocused()` / `BrowserWindow.getFocusedWindow()` 查询，
+ *      确保依赖主进程焦点判定的逻辑（如浏览器前台判定、通知抑制）行为与前台一致。
+ */
+const e2eForeground = process.env.SHUVIX_E2E_FOREGROUND === '1'
+if (!e2eForeground) {
+  if (process.platform === 'darwin' && app.dock && typeof app.dock.hide === 'function') {
+    app.dock.hide()
+  }
+
+  const { BrowserWindow } = electron
+  const origShow = BrowserWindow.prototype.show
+  const origShowInactive = BrowserWindow.prototype.showInactive
+  const origIsFocused = BrowserWindow.prototype.isFocused
+  const origGetFocusedWindow = BrowserWindow.getFocusedWindow.bind(BrowserWindow)
+
+  /** @type {import('electron').BrowserWindow | null} */
+  let virtualFocusedWindow = null
+
+  // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- 纯 CommonJS，写不了类型标注
+  function setVirtualFocus(win) {
+    if (!win || win.isDestroyed()) return
+    try {
+      if (win.isFocusable()) virtualFocusedWindow = win
+    } catch {
+      /* 销毁竞态 */
+    }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- 同上
+  function clearVirtualFocus(win) {
+    if (virtualFocusedWindow === win) virtualFocusedWindow = null
+  }
+
+  app.on('browser-window-created', (_event, win) => {
+    // 后台模式下：取消置顶 + 窗口级全透明 + 鼠标事件穿透，窗口完全不可见且不拦鼠标，
+    // 同时保留 isVisible() / 几何布局 / Chromium 绘制与截图能力
+    try {
+      if (win.isAlwaysOnTop()) win.setAlwaysOnTop(false)
+      if (typeof win.setOpacity === 'function') win.setOpacity(0)
+      if (typeof win.setIgnoreMouseEvents === 'function') win.setIgnoreMouseEvents(true)
+    } catch {
+      /* 忽略 */
+    }
+    win.on('hide', () => clearVirtualFocus(win))
+    win.on('minimize', () => clearVirtualFocus(win))
+    win.on('closed', () => clearVirtualFocus(win))
+  })
+
+  BrowserWindow.prototype.show = function showInBackground() {
+    setVirtualFocus(this)
+    try {
+      if (typeof this.setOpacity === 'function') this.setOpacity(0)
+      if (typeof this.setIgnoreMouseEvents === 'function') this.setIgnoreMouseEvents(true)
+    } catch {
+      /* 忽略 */
+    }
+    if (typeof origShowInactive === 'function') {
+      return origShowInactive.call(this)
+    }
+    return origShow.call(this)
+  }
+
+  BrowserWindow.prototype.focus = function focusInBackground() {
+    if (!this.isDestroyed() && this.isVisible()) {
+      setVirtualFocus(this)
+    }
+  }
+
+  BrowserWindow.prototype.moveTop = function moveTopInBackground() {
+    // 后台模式不把窗口拉到最前
+  }
+
+  BrowserWindow.prototype.isFocused = function isFocusedInBackground() {
+    if (this.isDestroyed() || !this.isVisible() || this.isMinimized()) return false
+    return virtualFocusedWindow === this || origIsFocused.call(this)
+  }
+
+  BrowserWindow.getFocusedWindow = function getFocusedWindowInBackground() {
+    if (
+      virtualFocusedWindow &&
+      !virtualFocusedWindow.isDestroyed() &&
+      virtualFocusedWindow.isVisible() &&
+      !virtualFocusedWindow.isMinimized()
+    ) {
+      return virtualFocusedWindow
+    }
+    return origGetFocusedWindow()
+  }
+
+  if (typeof app.focus === 'function') {
+    app.focus = () => {
+      // 后台模式不激活 OS 级应用焦点
+    }
+  }
+}
+
+/**
  * 探针专用：按打包后的目录形状跑（`SHUVIX_E2E_STAGED_RESOURCES` = 摆好的 Resources 目录，见 live/packagedStage.ts）。
  * 手册、技能的绝对路径写在提示词里，agent 会顺着它往上走：开发态走到的是整份源码，测不出用户真实碰到的样子。
  * `app.isPackaged` 是不可重定义的 getter，所以交给产品代码的是一个说「已打包」的 `app` 视图。

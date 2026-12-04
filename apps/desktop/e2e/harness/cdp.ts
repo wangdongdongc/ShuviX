@@ -160,26 +160,34 @@ export function connect(wsUrl: string): Promise<CdpClient> {
     }
 
     ws.onopen = () => {
-      resolveClient({
-        send,
-        async eval<T>(expression: string): Promise<T> {
-          const result = await send('Runtime.evaluate', {
-            expression,
-            returnByValue: true,
-            awaitPromise: true
-          })
-          const r = result as {
-            exceptionDetails?: unknown
-            result?: { value?: unknown }
+      // 后台静默模式（默认）下窗口不抢占 OS 焦点：启用页面级焦点模拟，让 DOM focus()/activeElement
+      // 与键盘事件表现与前台一致，同时完全不打扰开发者当前工作窗口
+      const focusEmulation =
+        process.env.SHUVIX_E2E_FOREGROUND === '1'
+          ? Promise.resolve()
+          : send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
+      void focusEmulation.then(() => {
+        resolveClient({
+          send,
+          async eval<T>(expression: string): Promise<T> {
+            const result = await send('Runtime.evaluate', {
+              expression,
+              returnByValue: true,
+              awaitPromise: true
+            })
+            const r = result as {
+              exceptionDetails?: unknown
+              result?: { value?: unknown }
+            }
+            if (r.exceptionDetails) {
+              throw new Error('page exception: ' + JSON.stringify(r.exceptionDetails).slice(0, 800))
+            }
+            return r.result?.value as T
+          },
+          close() {
+            ws.close()
           }
-          if (r.exceptionDetails) {
-            throw new Error('page exception: ' + JSON.stringify(r.exceptionDetails).slice(0, 800))
-          }
-          return r.result?.value as T
-        },
-        close() {
-          ws.close()
-        }
+        })
       })
     }
     ws.onmessage = (event) => {
