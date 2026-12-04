@@ -287,7 +287,7 @@ describe.skipIf(process.platform === 'win32')('RT-1 贴进真 shell 跑一遍 [p
     ...(zsh
       ? ([
           ['zsh -f -c', zsh, ['-f', '-c'], 'arg'],
-          ['interactive zsh -f -i (stdin)', zsh, ['-f', '-i'], 'stdin']
+          ['interactive zsh -f -i (stdin)', zsh, ['-f', '-i', '+m', '-o', 'NO_ZLE'], 'stdin']
         ] as Array<[string, string, string[], 'arg' | 'stdin']>)
       : [])
   ]

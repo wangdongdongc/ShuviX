@@ -118,8 +118,8 @@ beforeEach(() => {
     const entry = { link, principal, reasons: [] as string[] }
     accepted.push(entry)
     link.onMessage(() => {})
-    link.onClose(() => {
-      entry.reasons.push('closed')
+    ;(link as unknown as { onClose: (cb: (reason?: string) => void) => void }).onClose((reason) => {
+      entry.reasons.push(reason ?? 'closed')
     })
   })
   links = createNetworkLinkHub({ accept })

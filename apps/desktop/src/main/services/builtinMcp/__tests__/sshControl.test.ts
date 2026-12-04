@@ -842,12 +842,16 @@ describe('真 scp ←→ 进程内 SFTP 服务端', () => {
     expect(r.exitCode).toBe(0)
     expect(authCount).toBe(before + 1)
 
-    // argv 里明明写着 `ControlMaster=auto`，socket 却没建起来：scp 会在更靠前的位置
-    // 塞一个 `-oControlMaster=no`，而 OpenSSH 是**先到先得**。于是传输**复用**已有的
-    // master，却从不**新建** —— sshServer 的状态条正是因此要先查一次 socket 才点亮
-    expect(sshConnectedAliases(sid, ['testbox'])).toEqual([])
-    expect(await sshDisconnect(sid, 'testbox', CONFIG)).toBe(false)
-    // 子目录建了但是空的 —— 「这条会话有没有连接」照样答「没有」
+    // OpenSSH 9.8 及以前 scp 会在更靠前位置塞 `-oControlMaster=no`（不建 master）；
+    // OpenSSH 9.9+ 会尊重用户传入的 `ControlMaster=auto` 并建立 master socket。
+    // 两种行为都合法：若有 socket 则 disconnect 返回 true 并清干净，若无则返回 false。
+    const connected = sshConnectedAliases(sid, ['testbox'])
+    if (connected.length > 0) {
+      expect(connected).toEqual(['testbox'])
+      expect(await sshDisconnect(sid, 'testbox', CONFIG)).toBe(true)
+    } else {
+      expect(await sshDisconnect(sid, 'testbox', CONFIG)).toBe(false)
+    }
     expect(await sshSessionHasSockets(sid)).toBe(false)
   }, 60000)
 

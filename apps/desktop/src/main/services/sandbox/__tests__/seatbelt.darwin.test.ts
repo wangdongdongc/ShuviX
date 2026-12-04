@@ -1003,12 +1003,13 @@ describe.skipIf(!SANDBOX_OK)('seatbelt (real sandbox-exec) [darwin]', () => {
         stdio: ['ignore', 'pipe', 'pipe']
       })
       spawned.push(child.pid!)
-      let out = ''
-      child.stdout.on('data', (d) => (out += d))
-      child.stderr.on('data', (d) => (out += d))
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => (stdout += d))
+      child.stderr.on('data', (d) => (stderr += d))
       const code = await new Promise((r) => child.on('close', r))
-      expect(code, out).toBe(0)
-      expect(out.trim().split('\n')).toEqual([String(child.pid), String(child.pid)])
+      expect(code, `${stdout}${stderr}`).toBe(0)
+      expect(stdout.trim().split('\n')).toEqual([String(child.pid), String(child.pid)])
     })
 
     // FU-10：每条命令是一个独立的 sandbox-exec 实例，`signal (target same-sandbox)` 只够到自己这一条 ——

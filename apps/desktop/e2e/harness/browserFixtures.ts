@@ -745,6 +745,8 @@ export function browserDriver(opts: {
     turns: Array<ScriptedCall | ScriptedCall[]>,
     prompt = 'go'
   ): Promise<number> => {
+    // browserDriver 直接脚本化调用 mcp__browser__* 顶层工具，需关闭 codemode 否则内置 MCP 仅限 codemode 内调用
+    await main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
     scriptRun(provider, turns)
     const since = await events.mark()
     const view = await probe.viewOf(sid)

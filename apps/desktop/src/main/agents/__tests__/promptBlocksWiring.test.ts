@@ -899,11 +899,11 @@ describe('desktopPromptBlocks —— 可以申请开启的扩展（PBW-E）', ()
     cachedTools: JSON.stringify([{ name: 'take', description: 'SECRET_DESCRIPTION' }])
   })
 
-  it('PBW-E1 持有 tool_search：列出没开的服务器（内置带说明、第三方只有名字），不带第三方的描述', async () => {
+  it('PBW-E1 持有 tool_search：列出没开的第三方服务器（内置 MCP 已折叠出选择器），不带第三方的描述', async () => {
     mocks.configuredServers.mockReturnValue([mcpServer('notes'), mcpServer('browser', 'inproc')])
     const { extensions } = await blocksFor({ toolNames: ['tool_search'] })
     expect(extensions).toContain('`notes`')
-    expect(extensions).toContain('`browser`: ')
+    expect(extensions).not.toContain('`browser`')
     expect(extensions).toContain('`tool_search`')
     expect(extensions).not.toContain('<<list>>')
     expect(extensions).not.toContain('SECRET_DESCRIPTION')

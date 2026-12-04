@@ -77,7 +77,12 @@ vi.mock('../../services/sessionRecords', () => ({
 }))
 vi.mock('../../dao/projectDao', () => ({ projectDao: { pick: mocks.projectPick } }))
 vi.mock('../../dao/providerDao', () => ({ providerDao: { findAllEnabledModels: () => [] } }))
-vi.mock('../../services/mcpService', () => ({ mcpService: {} }))
+vi.mock('../../services/mcpService', () => ({
+  mcpService: {
+    statusByName: () => 'connected',
+    ensureServerByName: async () => ({ tools: [], status: 'connected' })
+  }
+}))
 vi.mock('../../services/instruction', () => ({ resolveInstructionContent: vi.fn() }))
 vi.mock('../../frontend/core', () => ({ chatFrontendRegistry: { broadcast: vi.fn() } }))
 vi.mock('../../services/agentRuntimeAdapters', () => ({

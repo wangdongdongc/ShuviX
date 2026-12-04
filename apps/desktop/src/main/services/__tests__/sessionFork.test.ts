@@ -499,7 +499,7 @@ describe('SF-4/5/7 refusals before the copy', () => {
 
 describe('SF-6/8/9 successful forks', () => {
   it('SF-6 empty source without messageId → an empty sibling: same project / parent, fork title, current storage kind, no copy, no open, one broadcast after the insert', async () => {
-    seedRow({ settings: { enabledTools: ['mcp:browser'], thinkingLevel: 'high' } })
+    seedRow({ settings: { enabledTools: ['mcp:linear'], thinkingLevel: 'high' } })
     let rowAtBroadcast: Session | undefined
     let forkIdSeen: string | undefined
     mocks.listChanged.mockImplementation(() => {
@@ -518,7 +518,7 @@ describe('SF-6/8/9 successful forks', () => {
       parentId: null,
       title: 'Plan the trip · fork',
       storageKind: 'durable-sqlite-1',
-      settings: { enabledTools: ['mcp:browser'], thinkingLevel: 'high' }
+      settings: { enabledTools: ['mcp:linear'], thinkingLevel: 'high' }
     })
     expect(mocks.copy).not.toHaveBeenCalled()
     expect(mocks.openFile).not.toHaveBeenCalled()
@@ -632,7 +632,7 @@ describe('SF-11..13 the fork row', () => {
     seedRow({
       parentId: null,
       settings: {
-        enabledTools: ['mcp:browser', '-mcp:ssh'],
+        enabledTools: ['mcp:linear', '-mcp:github'],
         knowledgeBases: ['notes'],
         bot: 'alice',
         agentProfile: 'coding',
@@ -649,7 +649,7 @@ describe('SF-11..13 the fork row', () => {
     const fork = sessionRecords.findById(forkId)!
 
     expect(fork.settings).toEqual({
-      enabledTools: ['mcp:browser', '-mcp:ssh'],
+      enabledTools: ['mcp:linear', '-mcp:github'],
       knowledgeBases: ['notes'],
       bot: 'alice',
       agentProfile: 'coding',
@@ -726,13 +726,13 @@ describe('SF-11..13 the fork row', () => {
   it('SF-11 legacy skill entries in the source selection (skill: / -skill:) are not carried over; mcp: entries are; the source row keeps them', async () => {
     // 技能不再按会话勾选（2026-10-28）：旧会话存着的 skill: / -skill: 条目不再被认，分支不必再抄一份
     seedRow({
-      settings: { enabledTools: ['mcp:browser', '-skill:builtin:drawing', 'skill:x'] }
+      settings: { enabledTools: ['mcp:linear', '-skill:builtin:drawing', 'skill:x'] }
     })
     openSource()
     const forkId = forkIdOf(await forkSession({ sessionId: SRC }))
-    expect(sessionRecords.findById(forkId)!.settings.enabledTools).toEqual(['mcp:browser'])
+    expect(sessionRecords.findById(forkId)!.settings.enabledTools).toEqual(['mcp:linear'])
     expect(sessionRecords.findById(SRC)!.settings.enabledTools).toEqual([
-      'mcp:browser',
+      'mcp:linear',
       '-skill:builtin:drawing',
       'skill:x'
     ])
@@ -1062,7 +1062,7 @@ describe('SF-18 temp sources fork and share the source working folder', () => {
   ])(
     'SF-18 %s → success: projectId / parentId null, fork title, current storage kind, workingDirectory = the source temp folder, one broadcast',
     async (_label, mode) => {
-      seedRow({ projectId: null, settings: { enabledTools: ['mcp:ssh'], thinkingLevel: 'low' } })
+      seedRow({ projectId: null, settings: { enabledTools: ['mcp:linear'], thinkingLevel: 'low' } })
       if (mode !== 'empty') openSource()
 
       const result = await forkSession(
@@ -1076,7 +1076,7 @@ describe('SF-18 temp sources fork and share the source working folder', () => {
         title: 'Plan the trip · fork',
         storageKind: 'durable-sqlite-1',
         settings: {
-          enabledTools: ['mcp:ssh'],
+          enabledTools: ['mcp:linear'],
           thinkingLevel: 'low',
           workingDirectory: tempOf(SRC)
         }
@@ -1092,7 +1092,7 @@ describe('SF-18 temp sources fork and share the source working folder', () => {
       }
       // 源会话的行原样（没被写进 workingDirectory）
       expect(sessionRecords.findById(SRC)!.settings).toEqual({
-        enabledTools: ['mcp:ssh'],
+        enabledTools: ['mcp:linear'],
         thinkingLevel: 'low'
       })
     }

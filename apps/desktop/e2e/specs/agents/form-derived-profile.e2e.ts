@@ -274,7 +274,7 @@ describe('FD-9 tools.list 的 defaultEnabled 随推导档案', () => {
     expect(flag(rows, 'bash')).toBe(true)
   }
 
-  it('项目会话 work：两个探针都勾选、git 不进任何基座；数据库只剩没人声明的 mcp:database', async () => {
+  it('项目会话 work：两个探针都勾选、git 不进任何基座；内置 mcp:database 已折叠出扩展列表', async () => {
     const sid = await createSession({ title: 'fd-tools-proj', projectId })
     const rows = await toolsOf(sid)
     expectBothProbesOn(rows)
@@ -282,10 +282,7 @@ describe('FD-9 tools.list 的 defaultEnabled 随推导档案', () => {
     expect(flag(rows, 'git')).toBe(false)
     expect(defaultOn(rows).length).toBeGreaterThan(1)
     expect(rows.find((t) => t.name === 'database')).toBeUndefined()
-    const db = rows.find((t) => t.name === 'mcp:database')
-    expect(db).toMatchObject({ isBuiltin: true })
-    expect(db?.declaredBy).toBeUndefined()
-    expect(db && 'defaultEnabled' in db).toBe(false)
+    expect(rows.find((t) => t.name === 'mcp:database')).toBeUndefined()
   })
 
   it('笔记本会话 notebook：edit 与 bash 不勾选、doc_edit、ask 与 knowledge 勾选', async () => {

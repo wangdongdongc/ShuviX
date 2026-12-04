@@ -863,7 +863,12 @@ describe('CW-H01 SessionHost 生命周期自动 dispose 保活定时器', () => 
       config.model = { provider: 'faux', modelId: sonnetId }
 
       const kit = fauxKit({ models: [{ id: sonnetId }] })
-      // fauxProvider 会按真实 prompt 长度重算 usage.input；这里只在 stream.result() 上补足高 token 数以过保活净省门槛
+      // fauxProvider 会按真实 prompt 长度重算 usage.input；这里同时在 done 事件与 stream.result() 上补足高 token 数
+      // 以穿过 withToolCallPartialJson 的事件流包装并过保活净省门槛
+      const boostUsage = (reply: AssistantMessage): AssistantMessage => ({
+        ...reply,
+        usage: { ...reply.usage, input: 500_000, totalTokens: 500_010 }
+      })
       const boostedModels = new Proxy(kit.models, {
         get(target, prop, receiver) {
           if (prop === 'streamSimple') {
@@ -874,11 +879,19 @@ describe('CW-H01 SessionHost 生命周期自动 dispose 保活定时器', () => 
             ): AssistantMessageEventStream => {
               const stream = target.streamSimple(model, context, options)
               const origResult = stream.result.bind(stream)
-              stream.result = async () => {
-                const reply = await origResult()
-                return {
-                  ...reply,
-                  usage: { ...reply.usage, input: 500_000, totalTokens: 500_010 }
+              stream.result = async () => boostUsage(await origResult())
+              const origIter = stream[Symbol.asyncIterator].bind(stream)
+              stream[Symbol.asyncIterator] = async function* () {
+                const iter = origIter()
+                while (true) {
+                  const next = await iter.next()
+                  if (next.done) break
+                  const event = next.value
+                  if (event.type === 'done') {
+                    yield { ...event, message: boostUsage(event.message) }
+                  } else {
+                    yield event
+                  }
                 }
               }
               return stream
@@ -909,7 +922,7 @@ describe('CW-H01 SessionHost 生命周期自动 dispose 保活定时器', () => 
       const sClose = await t.open('cw-close')
       t.kit.queue(highUsageReply())
       expect(await withTimeout(sClose.submitUser('hi close'), TIMEOUT, 'submit close')).toEqual({})
-      expect(scheduledHandles).toHaveLength(1)
+      await vi.waitFor(() => expect(scheduledHandles).toHaveLength(1))
       const hClose = scheduledHandles[0]!
       expect(clearedHandles.has(hClose)).toBe(false)
 
@@ -922,7 +935,7 @@ describe('CW-H01 SessionHost 生命周期自动 dispose 保活定时器', () => 
       expect(await withTimeout(sDelete.submitUser('hi delete'), TIMEOUT, 'submit delete')).toEqual(
         {}
       )
-      expect(scheduledHandles).toHaveLength(2)
+      await vi.waitFor(() => expect(scheduledHandles).toHaveLength(2))
       const hDelete = scheduledHandles[1]!
       expect(clearedHandles.has(hDelete)).toBe(false)
 
@@ -933,7 +946,7 @@ describe('CW-H01 SessionHost 生命周期自动 dispose 保活定时器', () => 
       const sLru1 = await t.open('cw-lru-1')
       t.kit.queue(highUsageReply())
       expect(await withTimeout(sLru1.submitUser('hi lru1'), TIMEOUT, 'submit lru1')).toEqual({})
-      expect(scheduledHandles).toHaveLength(3)
+      await vi.waitFor(() => expect(scheduledHandles).toHaveLength(3))
       const hLru1 = scheduledHandles[2]!
       expect(clearedHandles.has(hLru1)).toBe(false)
 

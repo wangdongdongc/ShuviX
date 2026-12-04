@@ -218,13 +218,20 @@ describe('STS 按名加载', () => {
     expect(textOf(userOnly)).toContain('not found')
     expect(userOnly.details?.error).toBe(true)
 
-    // 按锁重建的货架同理：锁之外的启用着也拿不到
+    // 按锁重建的货架：锁之外的「启用且模型可调用」技能按名调用时会实时从磁盘查并加载，
+    // 但停用的与仅用户可调用的仍回 not found
     const known = new SkillTool({ known: ['foo'] })
-    const outside = (await executeTool(known, 'call-4', {
+    const liveHit = (await executeTool(known, 'call-4', {
       name: 'builtin:drawing'
     })) as ExecResult
-    expect(textOf(outside)).not.toContain('BUILTIN DRAWING BODY')
-    expect(textOf(outside)).toContain('not found')
-    expect(outside.details?.error).toBe(true)
+    expect(textOf(liveHit)).toContain('BUILTIN DRAWING BODY')
+    expect(liveHit.details?.error).toBeUndefined()
+
+    const knownDisabled = (await executeTool(known, 'call-5', {
+      name: 'bar'
+    })) as ExecResult
+    expect(textOf(knownDisabled)).not.toContain('USER BAR BODY')
+    expect(textOf(knownDisabled)).toContain('not found')
+    expect(knownDisabled.details?.error).toBe(true)
   })
 })

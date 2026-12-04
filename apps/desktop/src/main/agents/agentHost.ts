@@ -273,7 +273,10 @@ async function ensureMcpConnected(
 ): Promise<boolean> {
   const notify = (connecting: boolean): void =>
     chatFrontendRegistry.broadcast({ type: 'mcp_connecting', sessionId, server, connecting })
-  const announce = mcpService.statusByName(server, sessionId) !== 'connected'
+  // 内置 inproc MCP（browser / ssh / database）随每次建 agent 瞬间就绪且已折叠出选择器，不发连接中事件以免每轮闪一下
+  const announce =
+    !isCodemodeBuiltinMcpServer(server) &&
+    mcpService.statusByName(server, sessionId) !== 'connected'
   if (announce) notify(true)
   let result: Awaited<ReturnType<typeof mcpService.ensureServerByName>>
   try {

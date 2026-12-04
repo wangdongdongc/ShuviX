@@ -94,7 +94,9 @@ vi.mock('../agentRuntimeAdapters', () => ({
     broadcast: (event: Record<string, unknown>) => mocks.broadcast(event)
   }
 }))
-vi.mock('../settingsService', () => ({ settingsService: { get: () => undefined } }))
+vi.mock('../settingsService', () => ({
+  settingsService: { get: (key: string) => (key === 'session.codemode' ? 'false' : undefined) }
+}))
 vi.mock('../sessionDayPromptService', () => ({
   recordUserEntry: mocks.recordUserEntry
 }))

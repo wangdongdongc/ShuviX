@@ -2092,7 +2092,7 @@ describe('phone layout: the shell', () => {
     const layout = (): Promise<ComposerLayoutShot | null> => mobile().composerLayout(MODEL)
     const before = await enabledToolsOf(sids.composer)
     try {
-      expect(before ?? [], 'precondition: ssh is not ticked yet').not.toContain('mcp:ssh')
+      expect(before ?? [], 'precondition: tavily is not ticked yet').not.toContain('mcp:tavily')
       await openFromList('MOB-composer')
       await chatPane(page()).ready()
       const idle = await until(async () => {
@@ -2118,7 +2118,7 @@ describe('phone layout: the shell', () => {
       expect(
         toolRows.map((r) => r.id),
         what
-      ).toContain('mcp:ssh')
+      ).toContain('mcp:tavily')
       for (const r of toolRows) expect(r.height, `${r.id} ${what}`).toBeGreaterThanOrEqual(48)
       expect(sheet.checkboxes.length, what).toBeGreaterThanOrEqual(toolRows.length)
       for (const c of sheet.checkboxes) {
@@ -2126,10 +2126,10 @@ describe('phone layout: the shell', () => {
         expect(Math.abs(c.box.height - 20), `${c.id} checkbox ${what}`).toBeLessThanOrEqual(1)
       }
 
-      await mobile().tap({ touchSheetItem: 'mcp:ssh', checkbox: true })
+      await mobile().tap({ touchSheetItem: 'mcp:tavily', checkbox: true })
       await until(
-        async () => ((await enabledToolsOf(sids.composer)) ?? []).includes('mcp:ssh'),
-        'mcp:ssh ticked in the session'
+        async () => ((await enabledToolsOf(sids.composer)) ?? []).includes('mcp:tavily'),
+        'mcp:tavily ticked in the session'
       )
       expect(await mobile().touchSheet('extensions'), 'the sheet stays open').not.toBeNull()
       await until(

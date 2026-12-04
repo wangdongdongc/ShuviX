@@ -330,9 +330,11 @@ describe('DefaultChatGateway.listTools —— 内置 database server 那一行',
         ).toBe(true)
 
         const rows = await chatGateway.listTools(SID)
-        const row = rows.find((r) => r.name === 'mcp:database')
-        expect(row, form).toMatchObject({ name: 'mcp:database', isBuiltin: true })
-        expect(row?.declaredBy, form).toBeUndefined()
+        // 内置 MCP server（含 database）已折叠出扩展选择器，不再作为可勾选项出现
+        expect(
+          rows.find((r) => r.name === 'mcp:database'),
+          form
+        ).toBeUndefined()
         expect(rows.find((r) => r.name === 'database')?.defaultEnabled, form).toBe(false)
       }
     }

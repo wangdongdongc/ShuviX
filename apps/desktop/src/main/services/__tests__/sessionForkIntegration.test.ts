@@ -104,7 +104,9 @@ vi.mock('../agentRuntimeAdapters', () => ({
     broadcast: (event: Record<string, unknown>) => mocks.broadcast(event)
   }
 }))
-vi.mock('../settingsService', () => ({ settingsService: { get: () => undefined } }))
+vi.mock('../settingsService', () => ({
+  settingsService: { get: (key: string) => (key === 'session.codemode' ? 'false' : undefined) }
+}))
 vi.mock('../toolAggregator', () => ({ filterAvailableTools: (tools: string[]) => tools }))
 vi.mock('../mcpService', () => ({
   mcpService: { closeSession: async () => {}, getAllToolInfos: () => [] }
@@ -335,9 +337,9 @@ describe('SI session fork against a real host', () => {
       expect(forkLock!.toolNames).toEqual(openSession('s').lock!.toolNames)
       expect(mirrorLocked(forkId)).toBe(true)
       expect(sessionService.hasAgentRuntime(forkId)).toBe(true)
-      expect(await sessionService.updateEnabledTools(forkId, ['mcp:browser'])).toBe(true)
-      expect(sessionRecords.findById(forkId)!.settings.enabledTools).toEqual(['mcp:browser'])
-      expect(openSession(forkId).lock!.selection).toEqual(['mcp:browser'])
+      expect(await sessionService.updateEnabledTools(forkId, ['mcp:linear'])).toBe(true)
+      expect(sessionRecords.findById(forkId)!.settings.enabledTools).toEqual(['mcp:linear'])
+      expect(openSession(forkId).lock!.selection).toEqual(['mcp:linear'])
 
       // 源会话照旧锁着；改它的勾选同样被接受，并当场重配到它锁住的 agent 上（锁记下新的勾选；这台 ToolHost
       // 连不上新服务器，工具不变）
@@ -345,9 +347,9 @@ describe('SI session fork against a real host', () => {
       expect(mirrorLocked('s')).toBe(true)
       expect(sessionService.hasAgentRuntime('s')).toBe(true)
       expect(openSession('s').lock!.selection).toEqual([])
-      expect(await sessionService.updateEnabledTools('s', ['mcp:browser'])).toBe(true)
-      expect(sessionRecords.findById('s')!.settings.enabledTools).toEqual(['mcp:browser'])
-      expect(openSession('s').lock!.selection).toEqual(['mcp:browser'])
+      expect(await sessionService.updateEnabledTools('s', ['mcp:linear'])).toBe(true)
+      expect(sessionRecords.findById('s')!.settings.enabledTools).toEqual(['mcp:linear'])
+      expect(openSession('s').lock!.selection).toEqual(['mcp:linear'])
       expect(sessionService.hasAgentRuntime('s')).toBe(true)
     },
     TIMEOUT
