@@ -191,7 +191,13 @@ export function predictCacheImpact(input: CacheImpactInput): CacheImpact {
     const server = mcpServerOfTool(name)
     return server !== undefined && pending.has(server)
   }
-  const wanted = new Map(input.tools.map((tool) => [tool.name, tool]))
+  // 只比模型直调的工具（callers 含 'model' 或未限定）：codemode 专属工具（callers: ['tools']）不进入
+  // getCurrentTools(messages)，不应误判为新增工具导致每次预判都报缓存失效
+  const modelTools = input.tools.filter((tool) => {
+    const callers = (tool as { readonly callers?: readonly string[] }).callers
+    return callers === undefined || callers.includes('model')
+  })
+  const wanted = new Map(modelTools.map((tool) => [tool.name, tool]))
   const keptNames = new Set<string>()
   const removed: Tool[] = []
   for (const tool of offered) {
@@ -202,7 +208,7 @@ export function predictCacheImpact(input: CacheImpactInput): CacheImpact {
       removed.push(tool)
     }
   }
-  const added = input.tools.filter((tool) => !keptNames.has(tool.name))
+  const added = modelTools.filter((tool) => !keptNames.has(tool.name))
   const offeredServers = new Set(offered.map((tool) => mcpServerOfTool(tool.name)))
   const pendingAdded = [...pending].filter((server) => !offeredServers.has(server))
   const toolsChange = removed.length > 0 || added.length > 0 || pendingAdded.length > 0

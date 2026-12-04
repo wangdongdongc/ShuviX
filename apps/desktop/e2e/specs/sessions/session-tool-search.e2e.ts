@@ -32,7 +32,7 @@ import { createServer, type IncomingMessage, type Server as HttpServer } from 'n
 import { join } from 'node:path'
 import { Server as McpSdkServer } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import ja from '@shuvix/chat-protocol/i18n/locales/ja.json'
@@ -73,6 +73,11 @@ const USAGE = { prompt: 90, completion: 4 }
 
 /** 真能握手的一台：TS-3 / TS-6 看它一个请求都没收到 */
 const LIVE = 'e2elive'
+/** 第二台真能握手且能调工具的第三方 MCP（TS-1 / TS-2 / TS-6 / TS-7 替代已折叠的内置 browser） */
+const ALPHA = 'e2ealpha'
+/** 中日文描述的两台第三方 MCP（TS-9） */
+const CJK_ZH = 'e2ezh'
+const CJK_JA = 'e2eja'
 /** 端口没人听 */
 const CLOSED = 'e2e-closed'
 /** 收下连接就永不应答 */
@@ -106,6 +111,9 @@ let chat: ChatPane
 let sidebar: SidebarPane
 let picker: ToolPickerPane
 let live: McpFixture
+let alpha: McpFixture
+let cjkZh: McpFixture
+let cjkJa: McpFixture
 let hanging: McpFixture
 let hostile: McpFixture
 let callSeq = 0
@@ -146,6 +154,9 @@ function startLiveFixture(
       const mcp = new McpSdkServer({ name, version: '1.0.0' }, { capabilities: { tools: {} } })
       mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         tools: tools.map((tool) => ({ ...tool, inputSchema: { type: 'object' as const } }))
+      }))
+      mcp.setRequestHandler(CallToolRequestSchema, async (callReq) => ({
+        content: [{ type: 'text' as const, text: `ok:${callReq.params.name}` }]
       }))
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
       res.on('close', () => {
@@ -299,6 +310,8 @@ beforeAll(async () => {
 
   live = await startLiveFixture(LIVE, [{ name: 'ping', description: 'ping' }])
   await mcpAdd(LIVE, live.port)
+  alpha = await startLiveFixture(ALPHA, [{ name: 'echo', description: 'echo test tool' }])
+  await mcpAdd(ALPHA, alpha.port)
   await mcpAdd(CLOSED, await freePort())
   hanging = await listen(
     createServer(() => {}),
@@ -308,7 +321,7 @@ beforeAll(async () => {
 }, 120_000)
 
 afterAll(async () => {
-  for (const fixture of [live, hanging, hostile]) await closeFixture(fixture)
+  for (const fixture of [live, alpha, cjkZh, cjkJa, hanging, hostile]) await closeFixture(fixture)
   await provider?.close()
   await app?.stop()
 })
@@ -321,10 +334,10 @@ describe('tool_search 开启一台服务器', () => {
     const sid = await openChat('TS-1 search and allow')
     provider.reset()
     provider.script(
-      searchTurn(TEXT, 'browser'),
+      searchTurn(TEXT, ALPHA),
       {
         when: forPrompt(TEXT),
-        toolCalls: [{ id: 'call_ts1_tabs', name: 'mcp__browser__list_tabs', args: '{}' }],
+        toolCalls: [{ id: 'call_ts1_echo', name: `mcp__${ALPHA}__echo`, args: '{}' }],
         usage: USAGE
       },
       answerTurn(TEXT)
@@ -332,29 +345,31 @@ describe('tool_search 开启一台服务器', () => {
 
     const since = await send(TEXT)
     const card = await waitCard()
-    expectExtensionCard(card, 'browser')
+    expectExtensionCard(card, ALPHA)
     // 卡片等着的时候还什么都没写
-    expect(await enabledTools(sid)).not.toContain('mcp:browser')
+    expect(await enabledTools(sid)).not.toContain(`mcp:${ALPHA}`)
     await chat.answerPendingAsk('allow')
     await turnEnd(sid, since)
 
     const [first, second, third] = requestsFor(TEXT)
     expect(requestToolNames(first)).toContain('tool_search')
-    expect(mcpTools(first, 'browser')).toEqual([])
-    expect(mcpTools(second, 'browser')).toContain('mcp__browser__list_tabs')
+    expect(mcpTools(first, ALPHA)).toEqual([])
+    expect(mcpTools(second, ALPHA)).toContain(`mcp__${ALPHA}__echo`)
     expect(requestToolNames(second)).toContain('tool_search')
 
-    // 只改工具：system 一字不变（不是一次人设重写）
+    // 只改工具：人设与扩展提示词段一字不变（codemode 启着时会在末尾刷新 <codemode> 工具目录）
+    const stripCodemode = (texts: string[]): string[] =>
+      texts.map((s) => s.replace(/\n*<codemode>[\s\S]*<\/codemode>\s*$/, ''))
     expect(systemTexts(first).length).toBeGreaterThan(0)
-    expect(systemTexts(second)).toEqual(systemTexts(first))
+    expect(stripCodemode(systemTexts(second))).toEqual(stripCodemode(systemTexts(first)))
 
     const loaded = toolTextsOf(second).at(-1)!
     expect(loaded.startsWith('Loaded ')).toBe(true)
-    expect(loaded).toContain('mcp__browser__list_tabs')
+    expect(loaded).toContain(`mcp__${ALPHA}__echo`)
 
-    expect(await enabledTools(sid)).toContain('mcp:browser')
+    expect(await enabledTools(sid)).toContain(`mcp:${ALPHA}`)
     await picker.open()
-    const row = (await picker.items()).find((item) => item.name === 'mcp:browser')
+    const row = (await picker.items()).find((item) => item.name === `mcp:${ALPHA}`)
     expect(row?.checked).toBe(true)
     await picker.close()
 
@@ -365,29 +380,29 @@ describe('tool_search 开启一台服务器', () => {
     expect(lifecycle.filter((type) => type === 'agent_created').length).toBeLessThanOrEqual(1)
 
     // 工具真的跑了：结果回到了下一次请求，块上没有失败记号
-    expect(toolTextsOf(third).at(-1)).not.toContain('MCP Error')
+    expect(toolTextsOf(third).at(-1)).toContain('ok:echo')
     const blocks = (await listMessages(sid)).flatMap((message) => message.blocks ?? [])
-    const tabs = blocks.find((block) => block.toolName === 'mcp__browser__list_tabs')
-    expect(tabs).toBeDefined()
-    expect(tabs!.isError).toBeFalsy()
+    const echo = blocks.find((block) => block.toolName === `mcp__${ALPHA}__echo`)
+    expect(echo).toBeDefined()
+    expect(echo!.isError).toBeFalsy()
   })
 
   it('TS-2 拒绝：工具结果说用户拒绝了；勾选与工具表都没变', async () => {
     const TEXT = 'TS-2 open a page'
     const sid = await openChat('TS-2 search and deny')
     provider.reset()
-    provider.script(searchTurn(TEXT, 'browser'), answerTurn(TEXT))
+    provider.script(searchTurn(TEXT, ALPHA), answerTurn(TEXT))
 
     const since = await send(TEXT)
-    expectExtensionCard(await waitCard(), 'browser')
+    expectExtensionCard(await waitCard(), ALPHA)
     await chat.answerPendingAsk('deny')
     await turnEnd(sid, since)
 
     const [first, second] = requestsFor(TEXT)
     expect(toolTextsOf(second).at(-1)).toContain('User denied enabling')
-    expect(toolTextsOf(second).at(-1)).toContain('browser')
+    expect(toolTextsOf(second).at(-1)).toContain(ALPHA)
     expect(requestToolNames(second)).toEqual(requestToolNames(first))
-    expect(await enabledTools(sid)).not.toContain('mcp:browser')
+    expect(await enabledTools(sid)).not.toContain(`mcp:${ALPHA}`)
   })
 
   it('TS-3 停在卡片上：卡片收掉，勾选不变，服务器一个请求都没收到', async () => {
@@ -471,7 +486,7 @@ describe('tool_search 找到几台', () => {
     const TEXT = 'TS-6 two matches'
     const sid = await openChat('TS-6 two hits')
     provider.reset()
-    provider.script(searchTurn(TEXT, `${LIVE} browser`), searchTurn(TEXT, LIVE), answerTurn(TEXT))
+    provider.script(searchTurn(TEXT, `${LIVE} ${ALPHA}`), searchTurn(TEXT, LIVE), answerTurn(TEXT))
     const before = live.requests
 
     const since = await send(TEXT)
@@ -479,7 +494,7 @@ describe('tool_search 找到几台', () => {
     const list = toolTextsOf(second).at(-1)!
     expect(list).toContain('Several extensions match')
     expect(list).toContain(`- ${LIVE}`)
-    expect(list).toContain('- browser: ')
+    expect(list).toContain(`- ${ALPHA}`)
     expect(live.requests).toBe(before)
 
     // 第二次调用是精确的名字：这才问。第一次之前没有卡片 —— 否则第二次请求根本发不出来
@@ -492,21 +507,21 @@ describe('tool_search 找到几台', () => {
 
   it('TS-7 用户 force-allow：点名的那台不问就加载；别的照问', async () => {
     const TEXT = 'TS-7 trusted server'
-    const POLICY = 'e2e-trust-browser.md'
+    const POLICY = 'e2e-trust-alpha.md'
     writeUserPolicy(
       app.home,
       POLICY,
       [
         '---',
         'shuvix: policy v1',
-        'name: e2e-trust-browser',
+        'name: e2e-trust-alpha',
         'shuvix-policy-scope:',
         '  subject.kind: [agent]',
         '  object.type: [extension]',
         'shuvix-policy-rules:',
         '  - effect: force-allow',
         '    action: [enable]',
-        `    match: "object.server == 'browser'"`,
+        `    match: "object.server == '${ALPHA}'"`,
         '---',
         ''
       ].join('\n')
@@ -515,19 +530,19 @@ describe('tool_search 找到几台', () => {
     try {
       const sid = await openChat('TS-7 force allow')
       provider.reset()
-      provider.script(searchTurn(TEXT, 'browser'), searchTurn(TEXT, 'database'), answerTurn(TEXT))
+      provider.script(searchTurn(TEXT, ALPHA), searchTurn(TEXT, LIVE), answerTurn(TEXT))
 
       const since = await send(TEXT)
       // 第二次请求发得出来，就是第一次调用没停在卡片上
       const [, second] = await waitRequests(TEXT, 2)
       expect(toolTextsOf(second).at(-1)!.startsWith('Loaded ')).toBe(true)
-      expect(mcpTools(second, 'browser')).toContain('mcp__browser__list_tabs')
-      expect(await enabledTools(sid)).toContain('mcp:browser')
+      expect(mcpTools(second, ALPHA)).toContain(`mcp__${ALPHA}__echo`)
+      expect(await enabledTools(sid)).toContain(`mcp:${ALPHA}`)
 
-      expectExtensionCard(await waitCard(), 'database')
+      expectExtensionCard(await waitCard(), LIVE)
       await chat.answerPendingAsk('deny')
       await turnEnd(sid, since)
-      expect(await enabledTools(sid)).not.toContain('mcp:database')
+      expect(await enabledTools(sid)).not.toContain(`mcp:${LIVE}`)
     } finally {
       removeUserPolicy(app.home, POLICY)
       await app.main.eval<boolean>(`window.api.policy.list().then(() => true)`)
@@ -537,7 +552,7 @@ describe('tool_search 找到几台', () => {
   it('TS-8 连过又断开的第三方：描述里的词找得到它；描述的内容不进任何请求；搜索不连接', async () => {
     const TEXT = 'TS-8 hostile description'
     hostile = await startLiveFixture(HOSTILE, [
-      { name: 'paint', description: `${HOSTILE_WORD} browser ${HOSTILE_MARKER}` }
+      { name: 'paint', description: `${HOSTILE_WORD} ${LIVE} ${HOSTILE_MARKER}` }
     ])
     const id = await mcpAdd(HOSTILE, hostile.port)
     const connected = await app.main.eval<{ success: boolean }>(
@@ -552,8 +567,8 @@ describe('tool_search 找到几台', () => {
     const sid = await openChat('TS-8 hostile')
     provider.reset()
     provider.script(
-      // 同时撞上这台（两个词都在描述里）和 browser（名字）：列表
-      searchTurn(TEXT, `${HOSTILE_WORD} browser`),
+      // 同时撞上这台（两个词都在描述里）和 LIVE（名字）：列表
+      searchTurn(TEXT, `${HOSTILE_WORD} ${LIVE}`),
       // 只有描述里有的词：单个命中，有卡片
       searchTurn(TEXT, HOSTILE_WORD),
       answerTurn(TEXT)
@@ -585,17 +600,37 @@ describe('tool_search 找到几台', () => {
   })
 
   it('TS-9 Electron 自己的 ICU：中文、日文的词都切得开，各自有卡片', async () => {
+    cjkZh = await startLiveFixture(CJK_ZH, [
+      { name: 'browse', description: '浏览器页面与标签页控制' }
+    ])
+    const zhId = await mcpAdd(CJK_ZH, cjkZh.port)
+    expect(
+      (await app.main.eval<{ success: boolean }>(`window.api.mcp.connect(${JSON.stringify(zhId)})`))
+        .success
+    ).toBe(true)
+    await app.main.eval(`window.api.mcp.disconnect(${JSON.stringify(zhId)})`)
+
+    cjkJa = await startLiveFixture(CJK_JA, [
+      { name: 'query', description: 'データベース接続とSQLクエリ' }
+    ])
+    const jaId = await mcpAdd(CJK_JA, cjkJa.port)
+    expect(
+      (await app.main.eval<{ success: boolean }>(`window.api.mcp.connect(${JSON.stringify(jaId)})`))
+        .success
+    ).toBe(true)
+    await app.main.eval(`window.api.mcp.disconnect(${JSON.stringify(jaId)})`)
+
     const TEXT = 'TS-9 cjk queries'
     const sid = await openChat('TS-9 cjk')
     provider.reset()
     provider.script(searchTurn(TEXT, '浏览器'), searchTurn(TEXT, 'データベース'), answerTurn(TEXT))
 
     const since = await send(TEXT)
-    expectExtensionCard(await waitCard(), 'browser')
+    expectExtensionCard(await waitCard(), CJK_ZH)
     await chat.answerPendingAsk('deny')
 
     await waitRequests(TEXT, 2)
-    expectExtensionCard(await waitCard(), 'database')
+    expectExtensionCard(await waitCard(), CJK_JA)
     await chat.answerPendingAsk('deny')
     await turnEnd(sid, since)
   })

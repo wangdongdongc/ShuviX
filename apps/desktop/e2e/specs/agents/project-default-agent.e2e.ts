@@ -1,6 +1,10 @@
 /** 项目默认智能体：真实项目写入、IPC、durable lock；只向本地脚本化提供商发送一轮。 */
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http'
 import { join } from 'node:path'
+import { Server as McpSdkServer } from '@modelcontextprotocol/sdk/server/index.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AgentNewSessionDefaults, AgentRuntimeInfo } from '@shuvix/chat-protocol/chatApi'
 import type { RebuildSystemPromptResult } from '@shuvix/chat-protocol/systemPromptStatus'
@@ -27,13 +31,58 @@ const BODY_A = 'PROJECT AGENT A.'
 const BODY_B = 'PROJECT AGENT B.'
 const MODEL_GLOBAL = 'da-global-model'
 const MODEL_PROJECT = 'da-project-model'
-const DB = 'mcp:database'
-const BROWSER = 'mcp:browser'
+const DB = 'mcp:da-alpha'
+const BROWSER = 'mcp:da-beta'
 const SUCCESS = { success: true }
 
 let app: E2EApp
 let provider: FakeProvider
 let providerId: string
+const mcpServers: HttpServer[] = []
+
+function startStubMcp(
+  name: string,
+  toolName: string
+): Promise<{ server: HttpServer; port: number }> {
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      let body: unknown
+      try {
+        body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined
+      } catch {
+        body = undefined
+      }
+      const mcp = new McpSdkServer({ name, version: '1.0.0' }, { capabilities: { tools: {} } })
+      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [{ name: toolName, description: toolName, inputSchema: { type: 'object' as const } }]
+      }))
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+      res.on('close', () => {
+        void transport.close()
+        void mcp.close()
+      })
+      void mcp
+        .connect(transport)
+        .then(() => transport.handleRequest(req as IncomingMessage, res, body))
+        .catch(() => {
+          if (!res.headersSent) {
+            res.statusCode = 500
+            res.end()
+          }
+        })
+    })
+  })
+  return new Promise((resolve, reject) => {
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      port ? resolve({ server, port }) : reject(new Error('no port'))
+    })
+  })
+}
 
 const createSession = (params: SessionCreateParams): Promise<string> =>
   app.main.eval(`window.api.session.create(${JSON.stringify(params)}).then((s) => s.id)`)
@@ -115,6 +164,16 @@ beforeAll(async () => {
       })
     }
   })()`)
+  for (const [name, tool] of [
+    ['da-alpha', 'alpha_ping'],
+    ['da-beta', 'beta_ping']
+  ] as const) {
+    const { server, port } = await startStubMcp(name, tool)
+    mcpServers.push(server)
+    await app.main.eval(
+      `window.api.mcp.add(${JSON.stringify({ type: 'http', name, url: `http://127.0.0.1:${port}/mcp` })})`
+    )
+  }
   writeAgentMd(app, A, {
     description: 'Project default A',
     displayName: 'Project A',
@@ -134,6 +193,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.stop()
   await provider?.close()
+  for (const s of mcpServers) s.close()
 })
 
 describe('项目默认智能体', () => {

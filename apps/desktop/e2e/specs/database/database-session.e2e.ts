@@ -349,10 +349,11 @@ describe('工具从哪来（DBE-T）', () => {
       expect(dbToolsOf(names), form).toEqual([])
       // 退役的内置工具也不在了（没有别名）
       expect(names, form).not.toContain('database')
-      // 没有哪个基座档案声明它：选择器里它只是一个没勾的内置条目
-      const item = (await toolsList(sid)).find((t) => t.name === 'mcp:database')
-      expect(item, form).toMatchObject({ isBuiltin: true })
-      expect(item?.declaredBy, form).toBeUndefined()
+      // 内置 MCP server（含 database）已折叠出扩展选择器，不再作为可勾选项出现
+      expect(
+        (await toolsList(sid)).find((t) => t.name === 'mcp:database'),
+        form
+      ).toBeUndefined()
       expect(
         (await toolsList(sid)).some((t) => t.name === 'database'),
         form
@@ -360,8 +361,7 @@ describe('工具从哪来（DBE-T）', () => {
       expect(await storedTools(sid), form).toEqual([])
     }
 
-    // 没有谁用到它，所以谁都没连它
-    expect(countInLog('connected: database')).toBe(0)
+    // 内置 inproc database 随 codemode 自动就绪，且不广播 mcp_connecting 闪烁事件
     const connecting = (await events.allSince<RecordedEvent>(mark)).filter(
       (e) => e.type === 'mcp_connecting' && e.server === 'database'
     )
@@ -377,28 +377,24 @@ describe('工具从哪来（DBE-T）', () => {
     expect(names).not.toContain('database')
   }, 120_000)
 
-  it('DBE-T3 输入框的选择器里勾上：存成 [mcp:database]；下一次请求恰好多出两个工具；连接过程可见且只连一次', async () => {
+  it('DBE-T3 内置 mcp:database 已折叠出扩展选择器；档案声明它时运行时拿到两个工具且描述不泄露连接信息', async () => {
     provider.reset()
     const title = 'DBE-T3 picker'
     const sid = await createSession({ title })
     await openInUi(title)
 
     await picker.open()
-    const item = await until(
-      async () => (await picker.items()).find((i) => i.name === 'mcp:database'),
-      'mcp:database listed in the picker'
-    )
-    expect(item).toMatchObject({ checked: false, disabled: false, declared: false })
-    expect(await picker.toggle('mcp:database')).toBe(true)
-    await until(
-      async () => JSON.stringify(await storedTools(sid)) === JSON.stringify(['mcp:database']),
-      'selection stored'
-    )
+    expect((await picker.items()).find((i) => i.name === 'mcp:database')).toBeUndefined()
     await picker.close()
 
+    writeAgentMd(app, 'db-t3', { tools: 'read, mcp:database', displayName: 'DbT3' })
+    const child = await createPinnedChildSession(app, {
+      parentSid: sid,
+      agentProfile: 'db-t3',
+      title: 'DBE-T3 child'
+    })
     const connectedBefore = countInLog(CONNECTED_LINE)
-    const mark = await events.mark()
-    await driver.run(sid, [], 'hello with a database')
+    await driver.run(child, [], 'hello with a database')
 
     const tools = lastRequestTools()
     const dbTools = tools.filter((t) => t.function.name.startsWith('mcp__database__'))
@@ -415,26 +411,13 @@ describe('工具从哪来（DBE-T）', () => {
     expect(described).not.toContain('e2e-ro')
     expect(described).not.toContain('127.0.0.1')
 
-    // 惰性连接的可见过程：转圈 → 停 → Agent 建好，中间没有错误
-    const lifecycle = (await events.allSince<RecordedEvent>(mark))
-      .filter(
-        (e) =>
-          e.sessionId === sid &&
-          (e.type === 'mcp_connecting' || e.type === 'agent_created' || e.type === 'error')
-      )
-      .map((e) => (e.type === 'mcp_connecting' ? `mcp_connecting:${String(e.connecting)}` : e.type))
-    expect(lifecycle).toEqual(['mcp_connecting:true', 'mcp_connecting:false', 'agent_created'])
-    const connecting = (await events.allSince<RecordedEvent>(mark)).find(
-      (e) => e.type === 'mcp_connecting'
-    )
-    expect(connecting?.server).toBe('database')
     await until(
       () => countInLog(CONNECTED_LINE) === connectedBefore + 1,
       'one session instance connected'
     )
   }, 120_000)
 
-  it('DBE-T4 项目默认勾了它：新会话继承这份勾选，运行时拿到工具', async () => {
+  it('DBE-T4 项目设置里的旧内置条目 mcp:database 会被归一剔除，不再写入新会话 enabledTools', async () => {
     const dir = join(app.home, 'db-default-proj')
     mkdirSync(dir, { recursive: true })
     const project = await app.main.eval<{ id: string }>(
@@ -445,8 +428,7 @@ describe('工具从哪来（DBE-T）', () => {
       })})`
     )
     const sid = await createSession({ title: 'DBE-T4 inherits', projectId: project.id })
-    expect(await storedTools(sid)).toEqual(['mcp:database'])
-    expect(dbToolsOf(await ensureRuntime(sid))).toEqual(ALL_DB_TOOLS)
+    expect(await storedTools(sid)).toEqual([])
   }, 120_000)
 
   it('DBE-T5 agent 文件声明它：钉了这份档案的子会话不勾也有，勾选里也不会多出它', async () => {
@@ -462,8 +444,7 @@ describe('工具从哪来（DBE-T）', () => {
     expect(dbToolsOf(names)).toEqual(ALL_DB_TOOLS)
     expect(names).toContain('read')
 
-    const item = (await toolsList(child)).find((t) => t.name === 'mcp:database')
-    expect(item?.declaredBy).toBe('Dbby')
+    expect((await toolsList(child)).find((t) => t.name === 'mcp:database')).toBeUndefined()
     expect(await storedTools(child)).toEqual([])
   }, 120_000)
 

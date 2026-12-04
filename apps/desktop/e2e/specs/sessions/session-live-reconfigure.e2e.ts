@@ -25,6 +25,10 @@
  * 提供商是在实例启动之后才种的，欢迎页起初显示「选择模型」—— 用例在界面里显式选一次。
  * 五个用例共用一个实例、按顺序接力：RE-1 从欢迎页建出会话，之后的接着用它。
  */
+import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http'
+import { Server as McpSdkServer } from '@modelcontextprotocol/sdk/server/index.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import ja from '@shuvix/chat-protocol/i18n/locales/ja.json'
@@ -58,9 +62,54 @@ import {
 
 const MODEL_A = 'e2e-model-a'
 const MODEL_B = 'e2e-model-b'
-/** 勾选的样本：两台进程内的内置 MCP */
-const X = 'mcp:database'
-const Y = 'mcp:browser'
+/** 勾选的样本：两台进程内的第三方 HTTP MCP */
+const X = 'mcp:reconf-x'
+const Y = 'mcp:reconf-y'
+const mcpServers: HttpServer[] = []
+
+function startStubMcp(
+  name: string,
+  toolName: string
+): Promise<{ server: HttpServer; port: number }> {
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      let body: unknown
+      try {
+        body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined
+      } catch {
+        body = undefined
+      }
+      const mcp = new McpSdkServer({ name, version: '1.0.0' }, { capabilities: { tools: {} } })
+      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [{ name: toolName, description: toolName, inputSchema: { type: 'object' as const } }]
+      }))
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+      res.on('close', () => {
+        void transport.close()
+        void mcp.close()
+      })
+      void mcp
+        .connect(transport)
+        .then(() => transport.handleRequest(req as IncomingMessage, res, body))
+        .catch(() => {
+          if (!res.headersSent) {
+            res.statusCode = 500
+            res.end()
+          }
+        })
+    })
+  })
+  return new Promise((resolve, reject) => {
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      port ? resolve({ server, port }) : reject(new Error('no port'))
+    })
+  })
+}
 /** 内置作图技能的全局名：启用着就在 chat / work 的货架上（不按会话勾选，2026-10-28） */
 const DRAWING_SKILL = 'builtin:drawing'
 /** RE-1 那一轮报的用量：预判里的 promptTokens 就是它（openai-completions：prompt 含缓存部分） */
@@ -268,11 +317,22 @@ beforeAll(async () => {
     })
     return true
   })()`)
+  for (const [name, tool] of [
+    ['reconf-x', 'x_ping'],
+    ['reconf-y', 'y_ping']
+  ] as const) {
+    const { server, port } = await startStubMcp(name, tool)
+    mcpServers.push(server)
+    await app.main.eval(
+      `window.api.mcp.add(${JSON.stringify({ type: 'http', name, url: `http://127.0.0.1:${port}/mcp` })})`
+    )
+  }
 }, 120_000)
 
 afterAll(async () => {
   await app?.stop()
   await provider?.close()
+  for (const s of mcpServers) s.close()
 })
 
 describe('会话模型与扩展能力：欢迎页草稿 → 运行期当场重配 → 缓存确认 → 销毁', () => {
