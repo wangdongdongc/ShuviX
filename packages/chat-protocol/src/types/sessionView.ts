@@ -38,10 +38,27 @@ export interface RunCompactingView {
   retryAt?: number
 }
 
+/** 可由用户点击「继续」恢复的运行失败原因（对应 `pi.live.runFailure.reason`） */
+export type ResumableFailureReason =
+  | 'model_error'
+  | 'no_model'
+  | 'aborted'
+  | 'turn_limit'
+  | 'interrupted'
+  | 'restart_limit'
+  | 'faulted'
+
+/** 上一轮因中断/报错未给出回复的失败态（只在 idle 且可续跑时给出） */
+export interface RunFailureView {
+  reason: ResumableFailureReason
+  detail?: string
+}
+
 export interface RunView {
   state: RunViewState
   retry?: RunRetryView
   compacting?: RunCompactingView
+  failure?: RunFailureView
 }
 
 /** 一次嵌套工具调用的实时进度（codemode 等工具通过 `api.executeTool` 发起的子调用） */

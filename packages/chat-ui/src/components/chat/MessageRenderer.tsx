@@ -1,4 +1,4 @@
-import { AlertCircle, Trash2 } from 'lucide-react'
+import { AlertCircle, RotateCw, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type {
   AssistantMessage,
@@ -57,15 +57,29 @@ export interface VisibleItem {
 interface MessageRendererProps {
   item: VisibleItem
   lastAssistantId: string | null
+  /** 末尾可继续恢复执行的错误消息 id（非 null 且匹配当前 error_event 时显示「继续」按钮） */
+  lastContinuableErrorId?: string | null
   onRollback?: (messageId: string) => void
   onRegenerate?: (assistantMsgId: string) => void
+  /** 从末尾错误行点击「继续」恢复执行 */
+  onContinueError?: () => void
+  /** 点击「继续」后等待后端切入运行态（或关停中），按钮禁用 */
+  continuingError?: boolean
   /** 从某张卡分支出新会话（每张定稿的卡都给；不给 = 没有这个按钮） */
   onFork?: (assistantMsgId: string) => void
   /** 历史定位跳转后的短时脉冲高亮 */
   highlighted?: boolean
 }
 
-function ErrorEventBlock({ msg }: { msg: ErrorEventMessage }): React.JSX.Element {
+function ErrorEventBlock({
+  msg,
+  onContinue,
+  continuing
+}: {
+  msg: ErrorEventMessage
+  onContinue?: () => void
+  continuing?: boolean
+}): React.JSX.Element {
   const { t } = useTranslation()
   // 触屏密度（手机）没有悬浮：悬浮才显形的按钮常驻
   const touch = useChatDensity() === 'touch'
@@ -78,7 +92,28 @@ function ErrorEventBlock({ msg }: { msg: ErrorEventMessage }): React.JSX.Element
   const retried = msg.metadata?.retried
   return (
     <div className="group relative flex items-center gap-1.5 pl-4 pr-8 mr-4 my-1 text-[11px] text-error/90">
-      <AlertCircle size={12} className="flex-shrink-0" />
+      {onContinue ? (
+        <button
+          type="button"
+          data-error-continue=""
+          onClick={onContinue}
+          disabled={continuing}
+          title={t('run.interruptedContinue')}
+          aria-label={t('run.interruptedContinue')}
+          className="relative flex-shrink-0 w-4 h-4 -ml-0.5 flex items-center justify-center rounded hover:bg-error/10 text-error/90 hover:text-error disabled:opacity-60 disabled:cursor-default transition-colors cursor-pointer"
+        >
+          {continuing || touch ? (
+            <RotateCw size={12} className={continuing ? 'animate-spin' : undefined} />
+          ) : (
+            <>
+              <AlertCircle size={12} className="group-hover:hidden" />
+              <RotateCw size={12} className="hidden group-hover:block" />
+            </>
+          )}
+        </button>
+      ) : (
+        <AlertCircle size={12} className="flex-shrink-0" />
+      )}
       {/* min-w-0：错误原文里常有折不开的长串（请求地址、异常链），不让它把这一行撑出对话列 */}
       <span className="min-w-0 whitespace-pre-wrap break-words">{msg.content}</span>
       {/* 最终失败前折叠掉的重试（Q-P3-06 / PIN-21）：一行错误带上次数 */}
@@ -145,14 +180,27 @@ export function MessageRenderer(props: MessageRendererProps): React.JSX.Element 
 function MessageBody({
   item,
   lastAssistantId,
+  lastContinuableErrorId,
   onRollback,
   onRegenerate,
+  onContinueError,
+  continuingError,
   onFork,
   highlighted
 }: MessageRendererProps): React.JSX.Element | null {
   const { msg } = item
 
-  if (msg.type === 'error_event') return <ErrorEventBlock msg={msg} />
+  if (msg.type === 'error_event') {
+    return (
+      <ErrorEventBlock
+        msg={msg}
+        onContinue={
+          lastContinuableErrorId && msg.id === lastContinuableErrorId ? onContinueError : undefined
+        }
+        continuing={continuingError}
+      />
+    )
+  }
 
   // 压缩摘要：边界标记，自成一项（见 buildVisibleItems），不是任何一张助手卡的终答
   if (msg.role === 'assistant' && msg.type === 'message' && msg.metadata?.isCompactionSummary) {

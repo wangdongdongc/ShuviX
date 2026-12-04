@@ -163,6 +163,11 @@ export const AgentStateDoc = defineDoc<AgentStateRecord>({
 export type DisplayState = {
   /** requestId → 显示侧车（形状由宿主决定，JSON） */
   items: { [requestId: string]: JsonObject }
+  /**
+   * 已被用户点击「继续」后自动隐藏的错误条目 id（`String(entry.id)` → true）。
+   * 仅作用于投影展示，不改模型上下文（`pi-durable` 本身就跳过 error assistant 条目）。
+   */
+  dismissedErrors?: { [entryId: string]: true }
 }
 
 export const DisplayDoc = defineDoc<DisplayState>({

@@ -123,12 +123,14 @@ import {
   type ProjectorHost,
   type SessionProjector
 } from './projection/sessionProjector'
+import { isResumableFailureReason } from './projection/project'
 import { AgentDirectory } from './agentDirectory'
 import { rootAgentIdentity, type AgentIdentity, type SpawnedAgentRecord } from './agentRecord'
 import { backgroundContext as BG, errorText, isClosedError } from './context'
 import {
   AgentStateDoc,
   DisplayDoc,
+  NoticeEntry,
   SessionStateDoc,
   SourceDoc,
   noticeEntryDraft,
@@ -1849,12 +1851,27 @@ export class DurableSessionImpl implements DurableSession {
           async (): Promise<
             { conversation: Conversation } | { refused: SubmitResult } | { idle: true }
           > => {
-            // 空闲且没被中断：严格的无操作（不建 agent、不重开询问、不送达、不开启调度器 —— 与
-            // resumeInterrupted 同口径，P3-10a 裁定）。在区段里判定：回退之后 fork 上没有可续的工作
-            if (!this.isInterrupted() && this.state === 'idle') return { idle: true }
             const conversation = await this.currentConversation()
-            const refused = await this.resumeWork(conversation)
-            return refused === undefined ? { conversation } : { refused }
+            if (this.isInterrupted() || this.state !== 'idle') {
+              const refused = await this.resumeWork(conversation)
+              return refused === undefined ? { conversation } : { refused }
+            }
+            // 空闲且没被中断：只有存在可续跑的 runFailure 时才发起 `type: 'continue'`（否则严格无操作，
+            // 与 resumeInterrupted 同口径，P3-10a 裁定）
+            const live = await this.harness.snapshot(LiveDoc, conversation.id, BG)
+            const failure = live?.runFailure
+            if (!failure || !isResumableFailureReason(failure.reason)) return { idle: true }
+            const refused = await this.ensureAgent()
+            if (refused !== undefined) return { refused }
+            const trailingErrorIds = await this.collectTrailingErrorEntryIds(conversation)
+            this.reopenInputs()
+            await this.flushDeferred(conversation, 'place')
+            await conversation.submit({ type: 'continue' }, BG)
+            // 仅在 submit 成功后才把旧错误记入 DisplayDoc.dismissedErrors（在 resume 之前写入，
+            // 既避免启动前失败误隐藏旧错误，也不会影响本次续跑的新错误条目）
+            await this.dismissErrorEntries(conversation, trailingErrorIds)
+            this.harness.resume()
+            return { conversation }
           }
         )
         if ('idle' in resumed) return {}
@@ -1865,6 +1882,40 @@ export class DurableSessionImpl implements DurableSession {
     } catch (error) {
       return resultOfError(error)
     }
+  }
+
+  /** 扫描当前对话末尾（最近一条非错误条目之后）的错误 assistant 条目 id */
+  private async collectTrailingErrorEntryIds(conversation: Conversation): Promise<string[]> {
+    const errorIds: string[] = []
+    const page = await conversation.entries({}, SCAN_PAGE_SIZE, undefined, BG)
+    for (const entry of page.items) {
+      if (entry.kind === UserEntry.kind || entry.kind === NoticeEntry.kind) break
+      if (entry.kind !== AssistantEntry.kind) continue
+      const message = entry.model?.[0] as AssistantMessage | undefined
+      if (message?.stopReason === 'error' && message.errorMessage) {
+        errorIds.push(String(entry.id))
+        continue
+      }
+      break
+    }
+    return errorIds
+  }
+
+  /**
+   * 记下错误 assistant 条目 id 到 `DisplayDoc.dismissedErrors`，让点击「继续」后旧的
+   * 错误行从视图中消失（若后续续跑再次报错，新错误条目有新的 id 会正常显示）。
+   */
+  private async dismissErrorEntries(
+    conversation: Conversation,
+    errorIds: readonly string[]
+  ): Promise<void> {
+    if (errorIds.length === 0) return
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(DisplayDoc, conversation.id)
+      const next: { [entryId: string]: true } = { ...doc.dismissedErrors }
+      for (const id of errorIds) next[id] = true
+      doc.dismissedErrors = next
+    }, BG)
   }
 
   async resumeInterrupted(): Promise<SubmitResult> {

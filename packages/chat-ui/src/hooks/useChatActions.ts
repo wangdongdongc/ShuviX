@@ -1,8 +1,9 @@
 import { getSessionChannelApi, getHostApi } from '@shuvix/chat-ui'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   useChatStore,
   pendingPromptMessage,
+  selectIsAgentClosing,
   selectSessionViewOf,
   type PendingImage
 } from '../stores/chatStore'
@@ -39,6 +40,20 @@ export function selectRollbackCapable(state: ChatStoreState, sessionId: string |
   return selectSessionViewOf(sessionId)(state)?.capabilities.rollback === true
 }
 
+/**
+ * 这条会话能否在报错/中断后直接点击「继续」恢复执行：
+ * 仅在 durable 视图、具备 continue 能力、且当前 idle 并带有可续跑的 `run.failure` 时为 true。
+ */
+export function selectFailedRunContinuable(
+  state: ChatStoreState,
+  sessionId: string | null
+): boolean {
+  if (!sessionId) return false
+  const view = selectSessionViewOf(sessionId)(state)
+  if (!view || view.source !== 'durable' || !view.capabilities.continue) return false
+  return view.run.state === 'idle' && view.run.failure !== undefined
+}
+
 /** useChatActions 返回值类型 */
 export interface UseChatActionsReturn {
   /** 请求回退（弹出确认弹窗） */
@@ -56,6 +71,12 @@ export interface UseChatActionsReturn {
    * 这两个入口）。调用方据此决定传不传 onRollback / onRegenerate。
    */
   canRollback: boolean
+  /** 报错/中断后一键继续恢复执行（不写假用户消息，后端自动隐藏旧错误行） */
+  handleContinueFailedRun: () => Promise<void>
+  /** 当前会话是否允许从末尾错误行点击「继续」 */
+  canContinueFailedRun: boolean
+  /** 点击「继续」后等待后端切入运行态（或关停中），按钮置灰防连点 */
+  continuingFailedRun: boolean
   /**
    * 统一的"用户输入响应"入口。
    * 命令询问 / 选择题 / SSH 凭证 / 其它反馈都通过该方法路由。
@@ -226,6 +247,39 @@ export function useChatActions(activeSessionId: string | null): UseChatActionsRe
   }, [])
 
   const canRollback = useChatStore((s) => selectRollbackCapable(s, activeSessionId))
+  const canContinueFailedRun = useChatStore((s) => selectFailedRunContinuable(s, activeSessionId))
+  const isAgentClosing = useChatStore(selectIsAgentClosing)
+
+  const [continuingFor, setContinuingFor] = useState<string | null>(null)
+  const continuingRef = useRef<number>(0)
+  const nextContinueTokenRef = useRef<number>(0)
+  useEffect(() => {
+    if (continuingFor !== null && (continuingFor !== activeSessionId || !canContinueFailedRun)) {
+      continuingRef.current = 0
+      setContinuingFor(null)
+    }
+  }, [continuingFor, activeSessionId, canContinueFailedRun])
+
+  const handleContinueFailedRun = useCallback(async () => {
+    const sid = activeSessionId
+    if (!sid || continuingRef.current !== 0 || selectIsAgentClosing(useChatStore.getState())) return
+    const token = ++nextContinueTokenRef.current
+    continuingRef.current = token
+    setContinuingFor(sid)
+    try {
+      await getSessionChannelApi().agent.continue(sid)
+    } catch {
+      // 静默兜底：由 finally 恢复按钮可点（真实错误会经视图或发送错误呈现）
+    } finally {
+      if (continuingRef.current === token) {
+        continuingRef.current = 0
+        setContinuingFor((prev) => (prev === sid ? null : prev))
+      }
+    }
+  }, [activeSessionId])
+
+  const continuingFailedRun =
+    (activeSessionId !== null && continuingFor === activeSessionId) || isAgentClosing
 
   return {
     handleRollback,
@@ -234,6 +288,9 @@ export function useChatActions(activeSessionId: string | null): UseChatActionsRe
     cancelRollback,
     handleRegenerate,
     canRollback,
+    handleContinueFailedRun,
+    canContinueFailedRun,
+    continuingFailedRun,
     handleInputResponse,
     handleNewChat
   } satisfies UseChatActionsReturn

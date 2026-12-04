@@ -1062,11 +1062,15 @@ export function Conversation({
     cancelRollback,
     handleRegenerate,
     canRollback,
+    handleContinueFailedRun,
+    canContinueFailedRun,
+    continuingFailedRun,
     handleInputResponse
   } = useChatActions(sessionId)
   // PIN-07：会话不能回退（旧格式只读 / 没有存储）就不给回退与重新生成的入口
   const onRollback = canRollback ? handleRollback : undefined
   const onRegenerate = canRollback ? handleRegenerate : undefined
+  const onContinueError = canContinueFailedRun ? handleContinueFailedRun : undefined
   // 从某条回复分支出新会话：宿主能 fork、这个窗口能切去别的会话（悬浮窗 / md 窗口不能）、这条会话的形态给
   // 且此刻空闲 —— 在跑时不给（拷贝要等它停下，旧卡上的按钮点了也只会被拒）
   const {
@@ -1130,6 +1134,12 @@ export function Conversation({
     const last = messages[messages.length - 1]
     return last && isAssistantMessage(last) ? last.id : null
   }, [messages])
+  // 仅当末尾消息是 error_event 且会话处于可续跑的失败态时，在该错误行上给出「继续」按钮
+  const lastContinuableErrorId = useMemo(() => {
+    if (!canContinueFailedRun) return null
+    const last = messages[messages.length - 1]
+    return last && last.type === 'error_event' ? last.id : null
+  }, [canContinueFailedRun, messages])
 
   // 日历点进某天的跳转请求（只取本会话的）；执行在 MessageList 里，那里知道初始定位落地了没有
   const scrollRequest = useChatStore((s) =>
@@ -1145,14 +1155,25 @@ export function Conversation({
         <MessageRenderer
           item={item}
           lastAssistantId={lastAssistantId}
+          lastContinuableErrorId={lastContinuableErrorId}
           onRollback={onRollback}
           onRegenerate={onRegenerate}
+          onContinueError={onContinueError}
+          continuingError={continuingFailedRun}
           onFork={onFork}
           highlighted={highlighted}
         />
       )
     },
-    [lastAssistantId, onRollback, onRegenerate, onFork]
+    [
+      lastAssistantId,
+      lastContinuableErrorId,
+      onRollback,
+      onRegenerate,
+      onContinueError,
+      continuingFailedRun,
+      onFork
+    ]
   )
 
   return (

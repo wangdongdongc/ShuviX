@@ -71,6 +71,7 @@ import type {
   LiveCard,
   NestedToolRunView,
   QueuedInputView,
+  ResumableFailureReason,
   RunView,
   RunViewState,
   SessionContextView,
@@ -118,6 +119,26 @@ export type DisplayByEntry = ReadonlyMap<number, DisplayItem>
 export type OriginByEntry = ReadonlyMap<number, InputOrigin>
 
 const NO_ORIGINS: OriginByEntry = new Map()
+
+/** 已被用户点击「继续」后自动隐藏的错误条目 id 集合 */
+export type DismissedErrors = ReadonlySet<string>
+
+const NO_DISMISSED_ERRORS: DismissedErrors = new Set()
+
+const RESUMABLE_FAILURE_REASONS: ReadonlySet<string> = new Set<ResumableFailureReason>([
+  'model_error',
+  'no_model',
+  'aborted',
+  'turn_limit',
+  'interrupted',
+  'restart_limit',
+  'faulted'
+])
+
+/** 判定 `pi.live.runFailure.reason` 是否可通过点击「继续」恢复执行 */
+export function isResumableFailureReason(reason: unknown): reason is ResumableFailureReason {
+  return typeof reason === 'string' && RESUMABLE_FAILURE_REASONS.has(reason)
+}
 
 /** submission id → 这条排队输入的显示侧车（PIN-17；P3-03 提供） */
 export type QueueDisplay = ReadonlyMap<number, DisplayItem>
@@ -329,6 +350,7 @@ interface HistoryInputs {
   readonly runTask: number | undefined
   readonly display: DisplayByEntry
   readonly origins: OriginByEntry
+  readonly dismissedErrors: DismissedErrors
 }
 
 /** 最近一次投影的复用情况（测试 / 性能护栏用） */
@@ -449,7 +471,8 @@ export class ProjectionMemo {
       last.inputs.entries !== inputs.entries ||
       last.inputs.runTask !== inputs.runTask ||
       !sameDisplayMap(last.inputs.display, inputs.display) ||
-      !sameOriginMap(last.inputs.origins, inputs.origins)
+      !sameOriginMap(last.inputs.origins, inputs.origins) ||
+      !sameStringSet(last.inputs.dismissedErrors, inputs.dismissedErrors)
     ) {
       return undefined
     }
@@ -463,9 +486,14 @@ export class ProjectionMemo {
     result: HistoryResult,
     counts: { built: number; reused: number }
   ): void {
-    // 显示侧车与来源拷一份：调用方之后改它的 Map 不影响下次比较
+    // 显示侧车、来源与已隐藏错误拷一份：调用方之后原地改它的 Map/Set 不影响下次比较
     this.history = {
-      inputs: { ...inputs, display: new Map(inputs.display), origins: new Map(inputs.origins) },
+      inputs: {
+        ...inputs,
+        display: new Map(inputs.display),
+        origins: new Map(inputs.origins),
+        dismissedErrors: new Set(inputs.dismissedErrors)
+      },
       result
     }
     this.lastStats = { historyReused: false, built: counts.built, reused: counts.reused }
@@ -562,6 +590,15 @@ function sameOriginMap(a: OriginByEntry, b: OriginByEntry): boolean {
   return true
 }
 
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true
+  if (a.size !== b.size) return false
+  for (const item of a) {
+    if (!b.has(item)) return false
+  }
+  return true
+}
+
 function sameSlot(a: Slot, b: Slot): boolean {
   if (a.entry !== b.entry || a.kind !== b.kind) return false
   switch (b.kind) {
@@ -610,11 +647,20 @@ function projectCore(
   display: DisplayByEntry,
   origins: OriginByEntry,
   runState: RunViewState,
-  memo: ProjectionMemo
+  memo: ProjectionMemo,
+  dismissedErrors: DismissedErrors
 ): ProjectedCore {
   memo.bind(sessionId)
   const runTask = liveTaskOf(live)
-  const history = projectHistory(sessionId, entries, display, origins, runTask, memo)
+  const history = projectHistory(
+    sessionId,
+    entries,
+    display,
+    origins,
+    runTask,
+    memo,
+    dismissedErrors
+  )
   return {
     messages: history.messages,
     live: memo.liveCard(sessionId, live, runTask, history.liveHint),
@@ -634,9 +680,10 @@ function projectHistory(
   display: DisplayByEntry,
   origins: OriginByEntry,
   runTask: number | undefined,
-  memo: ProjectionMemo
+  memo: ProjectionMemo,
+  dismissedErrors: DismissedErrors
 ): HistoryResult {
-  const inputs: HistoryInputs = { entries, runTask, display, origins }
+  const inputs: HistoryInputs = { entries, runTask, display, origins, dismissedErrors }
   const cached = memo.cachedHistory(inputs)
   if (cached !== undefined) return cached
 
@@ -698,6 +745,11 @@ function projectHistory(
         if (facts.empty) return // 空卡：提示留给这个任务的下一张（PIN-18）
         const hint = task === undefined ? undefined : pendingRetries.get(task)
         if (facts.errorRow) {
+          // 已被用户点「继续」自动隐藏的错误条目：不再渲染（不改上下文）
+          if (dismissedErrors.has(String(entry.id))) {
+            if (hint !== undefined && task !== undefined) pendingRetries.delete(task)
+            return
+          }
           // 失败轮：整条塌成一行错误（它里面的工具调用不登记，结果成了孤儿）
           slots.push({ kind: 'error', entry, facts, hint })
         } else {
@@ -1006,8 +1058,22 @@ function toolRunsOf(live: LiveInput): Record<string, ToolRunView> {
 
 function runOf(live: LiveInput, runState: RunViewState): RunView {
   const run: RunView = { state: runState }
+  if (!isRecord(live)) return run
+  // 失败态只在 idle 且可续跑时给出：发新消息或继续之后 startRun 会清除 pi.live.runFailure
+  if (runState === 'idle') {
+    const failure = live.runFailure
+    if (isRecord(failure) && isResumableFailureReason(failure.reason)) {
+      run.failure = {
+        reason: failure.reason,
+        ...(typeof failure.detail === 'string' && failure.detail.length > 0
+          ? { detail: failure.detail }
+          : {})
+      }
+    }
+    return run
+  }
   // 倒计时一类的字段只在 busy 时给：停着的会话上的倒计时是假的（PIN-06 / PIN-C2）
-  if (runState !== 'busy' || !isRecord(live)) return run
+  if (runState !== 'busy') return run
   const generation = live.generation
   if (isRecord(generation) && isRecord(generation.retry)) {
     const { at, error } = generation.retry
@@ -1108,7 +1174,8 @@ export function projectSessionView(
   runState: RunViewState,
   queueDisplay?: QueueDisplay,
   memo?: ProjectionMemo,
-  origins: OriginByEntry = NO_ORIGINS
+  origins: OriginByEntry = NO_ORIGINS,
+  dismissedErrors: DismissedErrors = NO_DISMISSED_ERRORS
 ): SessionView {
   const core = projectCore(
     meta.sessionId,
@@ -1117,7 +1184,8 @@ export function projectSessionView(
     display,
     origins,
     runState,
-    memo ?? new ProjectionMemo()
+    memo ?? new ProjectionMemo(),
+    dismissedErrors
   )
   return {
     v: 1,
@@ -1146,7 +1214,8 @@ export function projectAgentView(
   display: DisplayByEntry,
   runState: RunViewState,
   memo?: ProjectionMemo,
-  origins: OriginByEntry = NO_ORIGINS
+  origins: OriginByEntry = NO_ORIGINS,
+  dismissedErrors: DismissedErrors = NO_DISMISSED_ERRORS
 ): AgentView {
   const core = projectCore(
     meta.sessionId,
@@ -1155,7 +1224,8 @@ export function projectAgentView(
     display,
     origins,
     runState,
-    memo ?? new ProjectionMemo()
+    memo ?? new ProjectionMemo(),
+    dismissedErrors
   )
   return {
     v: 1,

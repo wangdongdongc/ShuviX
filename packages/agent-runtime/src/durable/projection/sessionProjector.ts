@@ -149,6 +149,7 @@ export interface ProjectorHost {
 // ─────────────────────────── 共用的投影核心 ───────────────────────────
 
 const ROOT_REVISION_FAILED = 'projector revision failed'
+const EMPTY_DISMISSED_ERRORS: ReadonlySet<string> = new Set()
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -212,6 +213,8 @@ export abstract class ProjectorCore<V extends object> {
   private refreshScheduled = false
   /** 对话 → requestId → 显示侧车（DisplayDoc 的值；旁路与挂载时的快照合起来） */
   private readonly displayDocs = new Map<ConversationId, Map<string, DisplayItem>>()
+  /** 对话 → 已被「继续」自动隐藏的错误条目 id 集合（DisplayDoc.dismissedErrors；不可变引用，供 memo 按引用跳过） */
+  private readonly dismissedErrorDocs = new Map<ConversationId, ReadonlySet<string>>()
   /** 对话 → requestId → 输入的来源（SourceDoc 的值，认得的那些；同上） */
   private readonly sourceDocs = new Map<ConversationId, Map<string, InputOrigin>>()
   /** 对话 → requestId → 落下的条目（旁路的 submission 变化与挂载时的查询） */
@@ -412,6 +415,7 @@ export abstract class ProjectorCore<V extends object> {
         display.set(requestId, parsed)
       }
     }
+    this.mergeDismissedErrors(conversationId, displaySnapshot?.dismissedErrors, overwrite)
     const sources = this.sourcesOf(conversationId)
     for (const [requestId, item] of Object.entries(sourceSnapshot?.items ?? {})) {
       const parsed = inputOriginOf(item)
@@ -653,6 +657,35 @@ export abstract class ProjectorCore<V extends object> {
     return display
   }
 
+  private mergeDismissedErrors(
+    conversationId: ConversationId,
+    raw: unknown,
+    overwrite: boolean
+  ): boolean {
+    if (!isRecord(raw)) {
+      if (overwrite && this.dismissedErrorDocs.has(conversationId)) {
+        this.dismissedErrorDocs.delete(conversationId)
+        return true
+      }
+      return false
+    }
+    const prev = overwrite ? undefined : this.dismissedErrorDocs.get(conversationId)
+    let next: Set<string> | undefined
+    for (const [entryId, flag] of Object.entries(raw)) {
+      if (flag !== true) continue
+      if (prev?.has(entryId)) continue
+      if (next === undefined) next = new Set(prev)
+      next.add(entryId)
+    }
+    if (next === undefined) return false
+    this.dismissedErrorDocs.set(conversationId, next)
+    return true
+  }
+
+  protected dismissedErrorsOf(mount: MountFrame): ReadonlySet<string> {
+    return this.dismissedErrorDocs.get(mount.conversationId) ?? EMPTY_DISMISSED_ERRORS
+  }
+
   private sourcesOf(conversationId: ConversationId): Map<string, InputOrigin> {
     let sources = this.sourceDocs.get(conversationId)
     if (sources === undefined) {
@@ -754,6 +787,13 @@ export abstract class ProjectorCore<V extends object> {
                 const parsed = displayItemOf(item)
                 if (parsed !== undefined) display.set(requestId, parsed)
               }
+            }
+            const dismissed = isRecord(change.value) ? change.value.dismissedErrors : undefined
+            if (
+              this.mergeDismissedErrors(change.conversationId, dismissed, false) &&
+              change.conversationId === this.mount?.conversationId
+            ) {
+              this.scheduleRefresh()
             }
           } else if (kind === SourceDoc.definition.kind) {
             if (change.kind !== 'change') continue
@@ -1016,7 +1056,8 @@ export class SessionProjectorImpl extends ProjectorCore<SessionView> implements 
       runState,
       this.queueDisplay(mount, inbox),
       this.memo,
-      this.originByEntry(mount)
+      this.originByEntry(mount),
+      this.dismissedErrorsOf(mount)
     )
   }
 
