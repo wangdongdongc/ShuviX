@@ -300,7 +300,7 @@ describe('一轮对话走到浏览器再回来', () => {
     expect(reqs).toHaveLength(3)
     expect(reqs[0].lastUserText).toBe(`[Chrome tab 5: "E2E Inbox" — ${INBOX}] 总结一下这个页面`)
     expect(toolNamesOf(reqs[0]).sort()).toEqual(
-      [...CHROME_TOOL_NAMES.map(chromeTool), 'ask', 'skill'].sort()
+      [...CHROME_TOOL_NAMES.map(chromeTool), 'ask', 'codemode', 'skill'].sort()
     )
     expect(systemOf(reqs[0])).toContain('mcp__chrome__*')
     expect(toolTextsOf(reqs[1]).join('\n')).toContain(`(this conversation's tab, active) E2E Inbox`)

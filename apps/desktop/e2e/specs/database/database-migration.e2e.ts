@@ -199,27 +199,24 @@ describe('迁移 v28', () => {
     expect(rowById(BROWSER_ID)).toEqual(browserBefore)
     expect(credentialRows()).toEqual(credsBefore)
 
-    // 旧勾选原样留着，指向的是内置那台：运行时拿到的是内置的两个工具
+    // 内置 mcp:database 已折叠出 enabledTools（读出为空），但随 codemode 自动就绪
     const stored = await app!.main.eval(
       `window.api.session.getById(${JSON.stringify(sessionX)}).then((s) => s.settings.enabledTools)`
     )
-    expect(stored).toEqual(['mcp:database'])
-    const info = await app!.main.eval<{ tools: Array<{ name: string }> }>(
+    expect(stored).toEqual([])
+    const info = await app!.main.eval<{ systemPrompt: string }>(
       `window.api.agent.getInfo(${JSON.stringify(sessionX)}, { ensure: true })`
     )
-    expect(
-      info.tools
-        .map((t) => t.name)
-        .filter((n) => n.startsWith('mcp__database'))
-        .sort()
-    ).toEqual(ALL_DB_TOOLS)
+    for (const toolName of ALL_DB_TOOLS) {
+      expect(info.systemPrompt).toContain(toolName)
+    }
     // 改了名的那台还在，想用可以重新勾
     const names = (
       await app!.main.eval<Array<{ name: string }>>(
         `window.api.tools.list(${JSON.stringify(sessionX)})`
       )
     ).map((t) => t.name)
-    expect(names).toContain('mcp:database')
+    expect(names).not.toContain('mcp:database')
     expect(names).toContain('mcp:database-custom-2')
   }, 120_000)
 

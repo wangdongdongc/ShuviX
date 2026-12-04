@@ -31,6 +31,7 @@ import {
   sqlite,
   sqlLit,
   waitRendererReady,
+  writeAgentMd,
   type EventRecorder,
   type RecordedEvent,
   type SecurityDecisionEntry
@@ -172,6 +173,11 @@ beforeAll(async () => {
   rw = await startPgBridge('CREATE TABLE items (id serial PRIMARY KEY, label text NOT NULL);')
   flip = await startPgBridge('CREATE TABLE items (id serial PRIMARY KEY, label text NOT NULL);')
   const common = { dbType: 'postgresql' as const, host: '127.0.0.1', password: 'e2e-conn-pw' }
+  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
+  writeAgentMd(app, 'chat', {
+    description: 'Database E2E chat profile',
+    tools: 'read, bash, mcp:database'
+  })
   await addDbCredential(app.main, {
     ...common,
     name: 'e2e-ro',
@@ -323,7 +329,7 @@ describe('连接归谁（DBE-L）', () => {
       (await runQuery(parent, 'dbl6_parent', 'e2e-ro', 'SELECT 61 AS l6_parent')).isError
     ).toBe(false)
     const child = await createSession({ title: 'DBE-L6 child', parentId: parent })
-    expect(await storedTools(child)).toEqual(['mcp:database'])
+    expect(await storedTools(child)).toEqual([])
     expect(dbToolsOf(await ensureRuntime(child))).toEqual(ALL_DB_TOOLS)
 
     const conns = ro.connections()

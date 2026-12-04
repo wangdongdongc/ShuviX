@@ -201,7 +201,7 @@ describe('不用勾', () => {
     await picker.open()
     const items = await until(async () => {
       const all = await picker.items()
-      return all.some((i) => i.name === 'mcp:browser') ? all : null
+      return all.some((i) => i.name.startsWith('mcp:')) ? all : null
     }, 'tool picker lists its MCP rows')
     expect(items.some((i) => i.name === 'mcp:plan')).toBe(false)
     expect(items.filter((i) => i.experimental !== null)).toEqual([])

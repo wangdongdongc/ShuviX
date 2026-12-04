@@ -689,8 +689,10 @@ describe('widget API: built with the tool, used as an MCP server', () => {
 
       const after = requestsOf(step).at(-1)!
       expect(widgetTools(after).sort()).toEqual([tool('addNote'), tool('listNotes')])
-      // 只改工具：system 一字不变，agent 没重建
-      expect(systemTexts(after)).toEqual(systemTexts(before[0]))
+      // 只改工具：人设与扩展段一字不变（codemode 启着时会在末尾刷新 <codemode> 工具目录），agent 没重建
+      const stripCodemode = (texts: string[]): string[] =>
+        texts.map((s) => s.replace(/\n*<codemode>[\s\S]*<\/codemode>\s*$/, ''))
+      expect(stripCodemode(systemTexts(after))).toEqual(stripCodemode(systemTexts(before[0])))
       const lifecycle = (await events.allSince<RecordedEvent>(mark))
         .filter((event) => event.sessionId === bSid)
         .map((event) => event.type)
@@ -1229,13 +1231,13 @@ describe('widget API: built with the tool, used as an MCP server', () => {
       // 开着的界面没把旧的写回来：在选择器里再勾别的，整份写回里没有它
       await picker.open()
       expect((await picker.items()).some((item) => item.name === ENTRY)).toBe(false)
-      await picker.toggle('mcp:ssh')
+      await picker.toggle('mcp:tavily')
       await picker.close()
       await until(
-        async () => (await enabledTools(eSid)).includes('mcp:ssh') || null,
+        async () => (await enabledTools(eSid)).includes('mcp:tavily') || null,
         'E ticked another server'
       )
-      expect(await enabledTools(eSid)).toEqual(['mcp:ssh'])
+      expect(await enabledTools(eSid)).toEqual(['mcp:tavily'])
 
       // B 的 agent 不再有它的工具
       const B11 = 'WA-B11 after the delete'

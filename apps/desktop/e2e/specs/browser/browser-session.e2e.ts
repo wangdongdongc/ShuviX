@@ -235,18 +235,19 @@ describe('工具从哪来（BRT）', () => {
       ['coding child', child]
     ] as const) {
       const names = await ensureRuntime(sid)
+      browserSids.add(sid)
       expect(browserToolsOf(names), form).toEqual([])
       // 退役的 multiplex 工具也不在了（没有别名）
       expect(names, form).not.toContain('browser')
-      // 没有哪个基座档案声明它：选择器里它只是一个没勾的普通条目
-      const item = (await toolsList(sid)).find((t) => t.name === 'mcp:browser')
-      expect(item, form).toBeDefined()
-      expect(item?.declaredBy, form).toBeUndefined()
+      // 内置 MCP server（含 browser）已折叠出扩展选择器，不再作为可勾选项出现
+      expect(
+        (await toolsList(sid)).find((t) => t.name === 'mcp:browser'),
+        form
+      ).toBeUndefined()
       expect(await storedTools(sid), form).toEqual([])
     }
 
-    // 没有谁用到它，所以谁都没连它
-    expect(countInLog('connected: browser')).toBe(0)
+    // 内置 inproc browser 随 codemode 自动就绪，且不广播 mcp_connecting 闪烁事件
     const connecting = (await events.allSince<RecordedEvent>(mark)).filter(
       (e) => e.type === 'mcp_connecting' && e.server === 'browser'
     )
@@ -262,28 +263,25 @@ describe('工具从哪来（BRT）', () => {
     expect(names).not.toContain('browser')
   }, 120_000)
 
-  it('BRT-3 输入框的选择器里勾上：存成 [mcp:browser]；下一次请求恰好多出 22 个工具', async () => {
+  it('BRT-3 内置 mcp:browser 已折叠出扩展选择器；档案声明它时下一次请求恰好多出 22 个工具', async () => {
     provider.reset()
     const title = 'BRT-3 picker'
     const sid = await createSession({ title })
     await openInUi(title)
 
     await picker.open()
-    const item = await until(
-      async () => (await picker.items()).find((i) => i.name === 'mcp:browser'),
-      'mcp:browser listed in the picker'
-    )
-    expect(item).toMatchObject({ checked: false, disabled: false, declared: false })
-    expect(await picker.toggle('mcp:browser')).toBe(true)
-    await until(
-      async () => JSON.stringify(await storedTools(sid)) === JSON.stringify(['mcp:browser']),
-      'selection stored'
-    )
+    expect((await picker.items()).find((i) => i.name === 'mcp:browser')).toBeUndefined()
     await picker.close()
 
-    const mark = await events.mark()
-    await driver.run(sid, [], 'hello with a browser')
-    browserSids.add(sid)
+    writeAgentMd(app, 'br-t3', { tools: 'read, mcp:browser', displayName: 'BrT3' })
+    const child = await createPinnedChildSession(app, {
+      parentSid: sid,
+      agentProfile: 'br-t3',
+      title: 'BRT-3 child'
+    })
+    const connectedBefore = countInLog(CONNECTED_LINE)
+    await driver.run(child, [], 'hello with a browser')
+    browserSids.add(child)
 
     const tools = lastRequestTools()
     const browserTools = tools.filter((t) => t.function.name.startsWith('mcp__browser__'))
@@ -293,22 +291,13 @@ describe('工具从哪来（BRT）', () => {
     const upload = browserTools.find((t) => t.function.name === browserTool('upload_file'))
     expect(upload?.function.parameters?.required).toContain('paths')
 
-    // 惰性连接的可见过程：转圈 → 停 → Agent 建好，中间没有错误
-    const lifecycle = (await events.allSince<RecordedEvent>(mark))
-      .filter(
-        (e) =>
-          e.sessionId === sid &&
-          (e.type === 'mcp_connecting' || e.type === 'agent_created' || e.type === 'error')
-      )
-      .map((e) => (e.type === 'mcp_connecting' ? `mcp_connecting:${String(e.connecting)}` : e.type))
-    expect(lifecycle).toEqual(['mcp_connecting:true', 'mcp_connecting:false', 'agent_created'])
-    const connecting = (await events.allSince<RecordedEvent>(mark)).find(
-      (e) => e.type === 'mcp_connecting'
+    await until(
+      () => countInLog(CONNECTED_LINE) === connectedBefore + 1,
+      'one session instance connected'
     )
-    expect(connecting?.server).toBe('browser')
   }, 120_000)
 
-  it('BRT-4 项目默认勾了它：新会话继承这份勾选，运行时拿到工具', async () => {
+  it('BRT-4 项目设置里的旧内置条目 mcp:browser 会被归一剔除，不再写入新会话 enabledTools', async () => {
     const dir = join(app.home, 'br-default-proj')
     mkdirSync(dir, { recursive: true })
     const project = await app.main.eval<{ id: string }>(
@@ -319,9 +308,7 @@ describe('工具从哪来（BRT）', () => {
       })})`
     )
     const sid = await createSession({ title: 'BRT-4 inherits', projectId: project.id })
-    expect(await storedTools(sid)).toEqual(['mcp:browser'])
-    expect(browserToolsOf(await ensureRuntime(sid))).toEqual(ALL_BROWSER_TOOLS)
-    browserSids.add(sid)
+    expect(await storedTools(sid)).toEqual([])
   }, 120_000)
 
   it('BRT-5 agent 文件声明它：钉了这份档案的子会话不勾也有，勾选里也不会多出它', async () => {
@@ -338,9 +325,8 @@ describe('工具从哪来（BRT）', () => {
     expect(names).toContain('read')
     browserSids.add(child)
 
-    const item = (await toolsList(child)).find((t) => t.name === 'mcp:browser')
-    expect(item?.declaredBy).toBe('Browsey')
-    expect(await storedTools(child)).not.toContain('mcp:browser')
+    expect((await toolsList(child)).find((t) => t.name === 'mcp:browser')).toBeUndefined()
+    expect(await storedTools(child)).toEqual([])
   }, 120_000)
 })
 
@@ -356,6 +342,15 @@ describe('主流程（BRF：一条勾了浏览器的项目会话，开在界面�
   let submitUid = ''
 
   beforeAll(async () => {
+    await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
+    writeAgentMd(app, 'work', {
+      description: 'Browser E2E work profile',
+      tools: 'read, write, edit, bash, mcp:browser'
+    })
+    writeAgentMd(app, 'chat', {
+      description: 'Browser E2E chat profile',
+      tools: 'read, bash, mcp:browser, mcp:ssh'
+    })
     sid = await tickedSession(TITLE, true)
     await openInUi(TITLE)
     await right.close()
@@ -605,6 +600,7 @@ describe('兜底呈现：退役的旧 browser 工具与内置 ssh（BRR）', () 
     )
     const title = 'BRR-4 ssh rows'
     const sid = await createSession({ title })
+    browserSids.add(sid)
     expect((await writeTools(sid, ['mcp:ssh'])).success).toBe(true)
     await openInUi(title)
 
@@ -784,7 +780,9 @@ describe('实例归谁（BRL：A 在项目里，B 不在任何项目里，两条
   }, 120_000)
 
   it('BRL-4 删 A 只放掉 A 那一台：B 照常能用、行还连着、A 开的 tab 还在；B 也删掉才回到未启动', async () => {
-    // 行的状态是所有会话实例的聚合 —— 先放掉前面各段留下的实例
+    // 行的状态是所有会话实例的聚合 —— 先放掉前面各段留下的全部会话实例
+    const existing = await app.main.eval<Array<{ id: string }>>(`window.api.session.list()`)
+    for (const s of existing) if (s.id !== a && s.id !== b) await deleteSession(s.id)
     for (const sid of [...browserSids]) if (sid !== a && sid !== b) await deleteSession(sid)
 
     const closeLine = `closeSession ${a}: 1 builtin server(s) closed`

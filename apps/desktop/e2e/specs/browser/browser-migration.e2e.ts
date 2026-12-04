@@ -165,27 +165,26 @@ describe('迁移 v27', () => {
     expect(rowById('user-browser-custom')).toEqual(custom)
     expect(rowById(SSH_ID)).toEqual(sshBefore)
 
-    // 旧勾选原样留着，指向的是内置那台：运行时拿到的是内置的 22 个工具
+    // 内置 mcp:browser 已折叠出 enabledTools；运行时通过 codemode 拿到内置的 22 个工具
     const stored = await app!.main.eval(
       `window.api.session.getById(${JSON.stringify(sessionX)}).then((s) => s.settings.enabledTools)`
     )
-    expect(stored).toEqual(['mcp:browser'])
-    const info = await app!.main.eval<{ tools: Array<{ name: string }> }>(
+    expect(stored).toEqual([])
+    const info = await app!.main.eval<{ systemPrompt?: string }>(
       `window.api.agent.getInfo(${JSON.stringify(sessionX)}, { ensure: true })`
     )
-    expect(
-      info.tools
-        .map((t) => t.name)
-        .filter((n) => n.startsWith('mcp__browser__'))
-        .sort()
-    ).toEqual(ALL_BROWSER_TOOLS)
-    // 改了名的那台还在，想用可以重新勾
+    expect(info.systemPrompt ?? '').toContain('mcp__browser__')
+    const mcpTools = await app!.main.eval<Array<{ name: string }>>(
+      `window.api.mcp.getTools(${JSON.stringify(BROWSER_ID)})`
+    )
+    expect(mcpTools.map((t) => t.name).sort()).toEqual(ALL_BROWSER_TOOLS)
+    // 改了名的那台还在，想用可以重新勾；内置 browser 已折叠出 tools.list
     const names = (
       await app!.main.eval<Array<{ name: string }>>(
         `window.api.tools.list(${JSON.stringify(sessionX)})`
       )
     ).map((t) => t.name)
-    expect(names).toContain('mcp:browser')
+    expect(names).not.toContain('mcp:browser')
     expect(names).toContain('mcp:browser-custom-2')
   }, 120_000)
 

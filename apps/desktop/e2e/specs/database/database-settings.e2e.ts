@@ -436,10 +436,8 @@ describe('「LLM 工具」页上没有数据库了', () => {
       Array<{ name: string; isBuiltin?: boolean; declaredBy?: string }>
     >(`window.api.tools.list(${JSON.stringify(sid)})`)
     expect(list.find((t) => t.name === 'database')).toBeUndefined()
-    const item = list.find((t) => t.name === 'mcp:database')
-    expect(item).toMatchObject({ isBuiltin: true })
-    // 没有哪个基座档案声明它：默认关，要用户自己勾
-    expect(item?.declaredBy).toBeUndefined()
+    // 内置 MCP server（含 database）已折叠出扩展选择器，不再作为可勾选项出现
+    expect(list.find((t) => t.name === 'mcp:database')).toBeUndefined()
     await app.main.eval(`window.api.session.delete(${JSON.stringify(sid)})`)
   }, 120_000)
 })
@@ -449,18 +447,12 @@ describe('第一次用到才连（会话级实例）', () => {
     const sid = await app.main.eval<string>(
       `window.api.session.create(${JSON.stringify({ title: 'DBE-S7' })}).then((s) => s.id)`
     )
-    await app.main.eval(
-      `window.api.session.updateEnabledTools(${JSON.stringify({ id: sid, enabledTools: ['mcp:database'] })})`
-    )
-    const info = await app.main.eval<{ tools: Array<{ name: string }> }>(
+    const info = await app.main.eval<{ systemPrompt: string }>(
       `window.api.agent.getInfo(${JSON.stringify(sid)}, { ensure: true })`
     )
-    expect(
-      info.tools
-        .map((t) => t.name)
-        .filter((n) => n.startsWith('mcp__database__'))
-        .sort()
-    ).toEqual(ALL_DB_TOOLS)
+    for (const toolName of ALL_DB_TOOLS) {
+      expect(info.systemPrompt).toContain(toolName)
+    }
 
     const row = await until(async () => {
       const r = await rowOf(DATABASE_SERVER_ID)

@@ -31,8 +31,6 @@ import {
 } from '../../harness/chromeFixtures'
 
 const MODEL = 'e2e-model'
-/** 基座 `tab` 的显示名（`declaredBy`）的三语候选 */
-const TAB_PROFILE_LABELS = ['Chrome Tab', 'Chrome 标签页', 'Chrome タブ']
 const NOT_YOURS = 'This session does not belong to this Chrome tab.'
 
 interface SessionRow {
@@ -149,10 +147,10 @@ describe('开一条标签页会话', () => {
     expect(await listSessionIds(app.main)).not.toContain(sidA5)
     expect(await listSessionIds(app.main)).toContain(desktopSid)
 
-    // 根 Agent：工具就是 chrome 能力的 20 个 + ask + skill（没有 bash / 读写文件 / 应用内浏览器）
+    // 根 Agent：工具就是 chrome 能力的 20 个 + ask + codemode + skill（没有 bash / 读写文件 / 应用内浏览器）
     const info = await ensureRuntime(sidA5)
     const names = info.tools.map((t) => t.name).sort()
-    expect(names).toEqual([...CHROME_TOOL_NAMES.map(chromeTool), 'ask', 'skill'].sort())
+    expect(names).toEqual([...CHROME_TOOL_NAMES.map(chromeTool), 'ask', 'codemode', 'skill'].sort())
     // 接的是 `chrome` 这台（用户真实的 Chrome），不是应用内浏览器面板
     const listTabs = info.tools.find((t) => t.name === chromeTool('list_tabs'))
     expect(listTabs?.description).toContain("These are the user's real Chrome tabs")
@@ -166,7 +164,7 @@ describe('开一条标签页会话', () => {
       `window.api.tools.list(${JSON.stringify(desktopSid)})`
     )
     expect(listed.map((t) => t.name)).not.toContain('mcp:chrome')
-    expect(listed.map((t) => t.name)).toContain('mcp:browser')
+    expect(listed.map((t) => t.name)).not.toContain('mcp:browser')
 
     const other = await app.main.eval<string>(
       `window.api.session.create({ title: 'Desktop with chrome ticked' }).then((s) => s.id)`
@@ -306,11 +304,13 @@ describe('侧边栏能碰什么', () => {
     // 运行时状态条（id → 状态）：tab 会话没有数据库连接，一条都没有
     expect(await chromeA.channelCall('runtime.statuses', sidA5)).toEqual({})
     expect(await chromeA.channelCall('bgTask.list', { sessionId: sidA5 })).toEqual([])
-    // 扩展能力：mcp:chrome 由基座 tab 声明（锁定勾选，署档案名）
+    // 扩展能力：内置 mcp:chrome 已折叠出选择器，工具列表可正常读取
     const listed = await chromeA.channelCall<ListedTool[]>('tools.list', sidA5)
-    const chrome = listed.find((t) => t.name === 'mcp:chrome')
-    expect(chrome, JSON.stringify(listed)).toBeDefined()
-    expect(TAB_PROFILE_LABELS).toContain(chrome!.declaredBy)
+    expect(
+      listed.some((t) => t.name === 'ask'),
+      JSON.stringify(listed)
+    ).toBe(true)
+    expect(listed.find((t) => t.name === 'mcp:chrome')).toBeUndefined()
     // 另一个浏览器用自己的会话同样可以
     expect(await chromeB.channelCall('message.list', sidB5)).toEqual([])
 

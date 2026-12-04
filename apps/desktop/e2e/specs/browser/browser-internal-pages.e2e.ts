@@ -16,7 +16,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { until, type CdpClient } from '../../harness/cdp'
 import { launchApp, type E2EApp } from '../../harness/launch'
 import { startFakeProvider, type FakeProvider } from '../../harness/fakeProvider'
-import { eventRecorder, seedFakeProvider, waitRendererReady } from '../../harness/seed'
+import {
+  eventRecorder,
+  seedFakeProvider,
+  waitRendererReady,
+  writeAgentMd
+} from '../../harness/seed'
 import {
   browserSettingsPagePane,
   browserShellPane,
@@ -116,6 +121,11 @@ beforeAll(async () => {
   await events.install()
   fixture = await startFixtureServer()
   driver = browserDriver({ main: app.main, provider, events })
+  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
+  writeAgentMd(app, 'chat', {
+    description: 'Browser E2E chat profile',
+    tools: 'read, bash, mcp:browser'
+  })
 
   await app.main.eval('window.api.browserView.openWindow()')
   await until(

@@ -125,6 +125,7 @@ describe('md 窗口里的一轮对话', () => {
     expect([...tools].sort()).toEqual(
       [
         'ask',
+        'codemode',
         'doc_edit',
         'doc_insert',
         'doc_read',
