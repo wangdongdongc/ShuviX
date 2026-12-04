@@ -21,7 +21,11 @@
  *     用户之后在子会话里改档，新建的根运行时按会话的选择跑，档案不在重建时把它还原。
  */
 import { mkdirSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http'
 import { join } from 'node:path'
+import { Server as McpSdkServer } from '@modelcontextprotocol/sdk/server/index.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchApp, type E2EApp } from '../../harness/launch'
 import { startFakeProvider, type FakeProvider } from '../../harness/fakeProvider'
@@ -39,9 +43,11 @@ import {
 const MODEL = 'e2e-model'
 /** 用户档案声明的模型（openai 目录里种一个合成 id，避免与同步进来的真实模型重名） */
 const MODEL_A = 'e2e-model-a'
-/** 父会话勾选的 MCP / 档案声明的 MCP —— 两台不同的进程内内置服务器，「继承」与「声明」才分得开 */
-const PARENT_MCP = 'mcp:database'
-const PROFILE_MCP = 'mcp:browser'
+/** 父会话勾选的 MCP / 档案声明的 MCP —— 两台不同的第三方 HTTP MCP，「继承」与「声明」才分得开 */
+const PARENT_MCP_NAME = 'e2eparent'
+const PROFILE_MCP_NAME = 'e2eprofile'
+const PARENT_MCP = `mcp:${PARENT_MCP_NAME}`
+const PROFILE_MCP = `mcp:${PROFILE_MCP_NAME}`
 /** 一个启用着的全局 skill：档案写了 `skill` 就在它的货架上，谁都不用勾 */
 const SKILL_SEEDED = 'e2e-skill-seeded'
 const PARENT_TITLE = 'SP-parent'
@@ -141,11 +147,83 @@ async function createSub(
   return { id: row!.id, result: block!.result ?? '', isError: !!block!.isError }
 }
 
+interface McpFixture {
+  server: HttpServer
+  port: number
+}
+
+function startLiveMcp(name: string, toolName: string): Promise<McpFixture> {
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      let body: unknown
+      try {
+        body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined
+      } catch {
+        body = undefined
+      }
+      const mcp = new McpSdkServer({ name, version: '1.0.0' }, { capabilities: { tools: {} } })
+      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [
+          { name: toolName, description: `${name} tool`, inputSchema: { type: 'object' as const } }
+        ]
+      }))
+      mcp.setRequestHandler(CallToolRequestSchema, async (callReq) => ({
+        content: [{ type: 'text' as const, text: `ok:${callReq.params.name}` }]
+      }))
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+      res.on('close', () => {
+        void transport.close()
+        void mcp.close()
+      })
+      void mcp
+        .connect(transport)
+        .then(() => transport.handleRequest(req as IncomingMessage, res, body))
+        .catch(() => {
+          if (!res.headersSent) {
+            res.statusCode = 500
+            res.end()
+          }
+        })
+    })
+  })
+  return new Promise((resolve, reject) => {
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      port ? resolve({ server, port }) : reject(new Error('no port'))
+    })
+  })
+}
+
+async function closeMcp(fixture: McpFixture | undefined): Promise<void> {
+  if (!fixture) return
+  fixture.server.closeAllConnections()
+  await new Promise<void>((resolve) => fixture.server.close(() => resolve()))
+}
+
+let mcpParent: McpFixture | undefined
+let mcpProfile: McpFixture | undefined
+
 beforeAll(async () => {
   app = await launchApp()
   provider = await startFakeProvider()
   await seedFakeProvider(app.main, { baseUrl: provider.baseUrl, modelId: MODEL })
   await waitRendererReady(app.main)
+
+  mcpParent = await startLiveMcp(PARENT_MCP_NAME, 'parent_ping')
+  mcpProfile = await startLiveMcp(PROFILE_MCP_NAME, 'profile_ping')
+  for (const [name, f] of [
+    [PARENT_MCP_NAME, mcpParent],
+    [PROFILE_MCP_NAME, mcpProfile]
+  ] as const) {
+    const added = await app.main.eval<{ success: boolean }>(
+      `window.api.mcp.add(${JSON.stringify({ type: 'http', name, url: `http://127.0.0.1:${f.port}/mcp` })})`
+    )
+    expect(added.success, `mcp.add ${name}`).toBe(true)
+  }
 
   // 档案模型解析只取已启用提供商的已启用模型：内置 openai 的种子数据是 isEnabled=0
   await seedEnabledModel(app.main, { providerId: 'openai', modelId: MODEL_A })
@@ -194,6 +272,8 @@ beforeAll(async () => {
 }, 60_000)
 
 afterAll(async () => {
+  await closeMcp(mcpParent)
+  await closeMcp(mcpProfile)
   await provider.close()
   await app.stop()
 })
@@ -226,8 +306,8 @@ describe('create-sub-session 的 agent_profile 钉档案', () => {
     expect(info.systemPrompt.startsWith('SUB PROF BODY.')).toBe(true)
     // 两台都真的连上了：继承的来自勾选，档案的来自声明（名单归一缺省生效）
     const names = info.tools.map((t) => t.name)
-    expect(names.some((n) => n.startsWith('mcp__database__'))).toBe(true)
-    expect(names.some((n) => n.startsWith('mcp__browser__'))).toBe(true)
+    expect(names.some((n) => n.startsWith(`mcp__${PARENT_MCP_NAME}__`))).toBe(true)
+    expect(names.some((n) => n.startsWith(`mcp__${PROFILE_MCP_NAME}__`))).toBe(true)
     // 档案写了 `skill`：启用着的技能不用点名、不用勾就在架
     const skill = info.tools.find((t) => t.name === 'skill')?.description ?? ''
     expect(skill).toContain(`<name>${SKILL_SEEDED}</name>`)

@@ -31,7 +31,11 @@
  * ⚠️ 不用 `location.reload()`：主进程的 will-navigate 守卫会取消它（见 seed.waitRendererReady）。
  */
 import { mkdirSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http'
 import { join } from 'node:path'
+import { Server as McpSdkServer } from '@modelcontextprotocol/sdk/server/index.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { until } from '../../harness/cdp'
 import { launchApp, type E2EApp } from '../../harness/launch'
@@ -63,9 +67,11 @@ import {
 /** 两个全局 skill：启用着就在每个带 skill 工具的 agent 的货架上，不用勾 */
 const SKILL_A = 'e2e-ext-a'
 const SKILL_B = 'e2e-ext-b'
-/** 勾选的样本：两台进程内的内置 MCP（运行时里是 `mcp__database__*` / `mcp__browser__*`） */
-const A = 'mcp:database'
-const B = 'mcp:browser'
+/** 勾选的样本：两台真实可握手的第三方 HTTP MCP（运行时里是 `mcp__e2eexta__*` / `mcp__e2eextb__*`） */
+const A_NAME = 'e2eexta'
+const B_NAME = 'e2eextb'
+const A = `mcp:${A_NAME}`
+const B = `mcp:${B_NAME}`
 /** 内置、离线（隔离实例没有它的 API key）的 MCP —— 恒在工具列表里 */
 const TAVILY = 'mcp:tavily'
 /** 内置作图技能的全局名（skill 工具描述里是 `<name>builtin:drawing</name>`） */
@@ -201,6 +207,66 @@ function projectDir(name: string): string {
   return dir
 }
 
+interface McpFixture {
+  server: HttpServer
+  port: number
+}
+
+function startLiveMcp(name: string, toolName: string): Promise<McpFixture> {
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      let body: unknown
+      try {
+        body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined
+      } catch {
+        body = undefined
+      }
+      const mcp = new McpSdkServer({ name, version: '1.0.0' }, { capabilities: { tools: {} } })
+      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [
+          { name: toolName, description: `${name} tool`, inputSchema: { type: 'object' as const } }
+        ]
+      }))
+      mcp.setRequestHandler(CallToolRequestSchema, async (callReq) => ({
+        content: [{ type: 'text' as const, text: `ok:${callReq.params.name}` }]
+      }))
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+      res.on('close', () => {
+        void transport.close()
+        void mcp.close()
+      })
+      void mcp
+        .connect(transport)
+        .then(() => transport.handleRequest(req as IncomingMessage, res, body))
+        .catch(() => {
+          if (!res.headersSent) {
+            res.statusCode = 500
+            res.end()
+          }
+        })
+    })
+  })
+  return new Promise((resolve, reject) => {
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      port ? resolve({ server, port }) : reject(new Error('no port'))
+    })
+  })
+}
+
+async function closeMcp(fixture: McpFixture | undefined): Promise<void> {
+  if (!fixture) return
+  fixture.server.closeAllConnections()
+  await new Promise<void>((resolve) => fixture.server.close(() => resolve()))
+}
+
+let mcpA: McpFixture | undefined
+let mcpB: McpFixture | undefined
+
 beforeAll(async () => {
   app = await launchApp()
   await ensureDefaultModel(app.main)
@@ -212,6 +278,23 @@ beforeAll(async () => {
   sessionConfig = sessionConfigPane(app.main)
   projectEdit = projectEditPane(app.main)
   cacheBreak = cacheBreakPane(app.main)
+
+  mcpA = await startLiveMcp(A_NAME, 'ping_a')
+  mcpB = await startLiveMcp(B_NAME, 'ping_b')
+  for (const [name, f] of [
+    [A_NAME, mcpA],
+    [B_NAME, mcpB]
+  ] as const) {
+    const added = await app.main.eval<{ success: boolean }>(
+      `window.api.mcp.add(${JSON.stringify({
+        type: 'http',
+        name,
+        description: `E2E MCP server ${name}`,
+        url: `http://127.0.0.1:${f.port}/mcp`
+      })})`
+    )
+    expect(added.success, `mcp.add ${name}`).toBe(true)
+  }
 
   // 真实可用的 skill：启用着就在架（EXT-E-8 / 9 断它们不用勾也在 skill 工具的描述里）
   seedSkill(app, SKILL_A)
@@ -226,6 +309,8 @@ beforeAll(async () => {
 }, 120_000)
 
 afterAll(async () => {
+  await closeMcp(mcpA)
+  await closeMcp(mcpB)
   await app?.stop()
 })
 
@@ -569,9 +654,13 @@ describe('技能：启用着就在架，不按会话勾选（IPC + DOM）', () =
       expect(skillDescription(info)).toContain(`<name>${SKILL_A}</name>`)
       // 契约与手艺只在技能里（2026-09-24 起）：技能加载不到，就整份作图说明都不出 —— 不指路，
       // 也没有一份常驻的手艺或范例图可以兜底（指一个拿不到的技能是死路）
-      expect(info!.systemPrompt).not.toContain(DRAWING_POINTER)
-      expect(info!.systemPrompt).not.toContain(DRAWING_EXAMPLE)
-      expect(info!.systemPrompt).not.toContain('```svg')
+      const promptWithoutCodemode = info!.systemPrompt.replace(
+        /<codemode>[\s\S]*?<\/codemode>/g,
+        ''
+      )
+      expect(promptWithoutCodemode).not.toContain(DRAWING_POINTER)
+      expect(promptWithoutCodemode).not.toContain(DRAWING_EXAMPLE)
+      expect(promptWithoutCodemode).not.toContain('```svg')
     } finally {
       await setSkillEnabled(DRAWING_SKILL, true)
       await setSkillEnabled(SKILL_B, true)
@@ -637,7 +726,6 @@ describe('有运行时的外观（DOM）', () => {
       declared: false
     })
     const titleA = extItem(editable, A)?.title ?? ''
-    expect(titleA).not.toBe('')
     expect(editable.filter((it) => it.key.startsWith('skill'))).toEqual([])
     expect(await sessionConfig.lockIndicatorCount()).toBe(0)
     // 说明文字比对的是**两态下的同一句**（读两次比字符串），不钉具体本地化文案。

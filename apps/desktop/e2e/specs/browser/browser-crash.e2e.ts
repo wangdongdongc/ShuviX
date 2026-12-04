@@ -36,6 +36,7 @@ import {
   eventRecorder,
   seedFakeProvider,
   waitRendererReady,
+  writeAgentMd,
   type EventRecorder
 } from '../../harness/seed'
 import { browserWallPane, type BrowserWallPane } from '../../harness/pages'
@@ -262,6 +263,11 @@ beforeAll(async () => {
   await events.install()
   fixture = await startFixtureServer()
   driver = browserDriver({ main: app.main, provider, events })
+  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
+  writeAgentMd(app, 'chat', {
+    description: 'Browser E2E chat profile',
+    tools: 'read, bash, mcp:browser'
+  })
   sid = await tickedSession(TITLE)
 }, 120_000)
 
