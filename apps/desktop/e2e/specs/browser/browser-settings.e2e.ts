@@ -169,14 +169,14 @@ const writeTools = (sid: string, enabledTools: string[]): Promise<{ success: boo
   app.main.eval(
     `window.api.session.updateEnabledTools(${JSON.stringify({ id: sid, enabledTools })})`
   )
-/** 懒建运行时（不请求 LLM）并回 codemode 暴露出的浏览器工具名 */
+/** 懒建运行时（不请求 LLM）并检查 codemode 精简段落是否暴露了 browser 命名空间 */
 const runtimeBrowserTools = async (sid: string): Promise<string[]> => {
   const info = await app.main.eval<{
     tools: Array<{ name: string }>
     systemPrompt?: string
   } | null>(`window.api.agent.getInfo(${JSON.stringify(sid)}, { ensure: true })`)
   const prompt = info?.systemPrompt ?? ''
-  return ALL_BROWSER_TOOLS.filter((name) => prompt.includes(name))
+  return prompt.includes('## browser') ? ['browser'] : []
 }
 /** 建一条会话并让它的运行时起来，回会话 id 与它拿到的浏览器工具 */
 const tickedSession = async (title: string): Promise<{ sid: string; tools: string[] }> => {

@@ -173,7 +173,7 @@ describe('迁移 v27', () => {
     const info = await app!.main.eval<{ systemPrompt?: string }>(
       `window.api.agent.getInfo(${JSON.stringify(sessionX)}, { ensure: true })`
     )
-    expect(info.systemPrompt ?? '').toContain('mcp__browser__')
+    expect(info.systemPrompt ?? '').toContain('## browser')
     const mcpTools = await app!.main.eval<Array<{ name: string }>>(
       `window.api.mcp.getTools(${JSON.stringify(BROWSER_ID)})`
     )

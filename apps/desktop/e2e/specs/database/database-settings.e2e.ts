@@ -450,9 +450,7 @@ describe('第一次用到才连（会话级实例）', () => {
     const info = await app.main.eval<{ systemPrompt: string }>(
       `window.api.agent.getInfo(${JSON.stringify(sid)}, { ensure: true })`
     )
-    for (const toolName of ALL_DB_TOOLS) {
-      expect(info.systemPrompt).toContain(toolName)
-    }
+    expect(info.systemPrompt).toContain('## database')
 
     const row = await until(async () => {
       const r = await rowOf(DATABASE_SERVER_ID)

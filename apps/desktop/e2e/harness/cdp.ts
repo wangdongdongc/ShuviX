@@ -161,11 +161,16 @@ export function connect(wsUrl: string): Promise<CdpClient> {
 
     ws.onopen = () => {
       // 后台静默模式（默认）下窗口不抢占 OS 焦点：启用页面级焦点模拟，让 DOM focus()/activeElement
-      // 与键盘事件表现与前台一致，同时完全不打扰开发者当前工作窗口
+      // 与键盘事件表现与前台一致，同时完全不打扰开发者当前工作窗口。
+      // 限时兜底：若目标本身已卡死在死循环（如 chat-interactive E-6 的沙箱 iframe），CDP 命令永远不会回包，
+      // 不应因此卡死 connect()。
       const focusEmulation =
         process.env.SHUVIX_E2E_FOREGROUND === '1'
           ? Promise.resolve()
-          : send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
+          : Promise.race([
+              send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined),
+              sleep(1000)
+            ])
       void focusEmulation.then(() => {
         resolveClient({
           send,

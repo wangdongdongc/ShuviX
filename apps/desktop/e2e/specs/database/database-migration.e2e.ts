@@ -207,9 +207,11 @@ describe('迁移 v28', () => {
     const info = await app!.main.eval<{ systemPrompt: string }>(
       `window.api.agent.getInfo(${JSON.stringify(sessionX)}, { ensure: true })`
     )
-    for (const toolName of ALL_DB_TOOLS) {
-      expect(info.systemPrompt).toContain(toolName)
-    }
+    expect(info.systemPrompt).toContain('## database')
+    const dbTools = await app!.main.eval<Array<{ name: string }>>(
+      `window.api.mcp.getTools(${JSON.stringify(DATABASE_SERVER_ID)})`
+    )
+    expect(dbTools.map((t) => t.name).sort()).toEqual(ALL_DB_TOOLS)
     // 改了名的那台还在，想用可以重新勾
     const names = (
       await app!.main.eval<Array<{ name: string }>>(
