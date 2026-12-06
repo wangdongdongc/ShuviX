@@ -1,0 +1,108 @@
+/**
+ * 精简版 codemode 扩展：复用 `@earendil-works/pi-durable/codemode` 的工具执行体与沙箱协议，
+ * 仅替换系统提示词里的 `codemode` 段落，避免重复展开已在顶层 `tools` 中声明的内置工具，
+ * 也避免把 MCP 工具的完整 TypeScript 声明塞满上下文。
+ *
+ * 段落只输出：
+ * - 一句引导：顶层已声明工具（model-only 除外）均可在 `codemode` 内通过 `await tools.<name>(args)` 调用
+ * - 极少数未归属 namespace 且不在顶层声明的 tools-only 工具名列表（按需 `describeTool(name)` 查）
+ * - 各 MCP 命名空间概览（`## <name>` + 简短描述），具体工具与签名按需用
+ *   `describeNamespace(name)` / `describeTool(name)` / `searchTools(query, { namespace })` 查询
+ */
+import {
+  defineExtension,
+  section,
+  type Extension,
+  type ToolRegistration
+} from '@earendil-works/pi-durable'
+import {
+  createCodemodeExtension,
+  type CodemodeToolOptions
+} from '@earendil-works/pi-durable/codemode'
+
+type ExtensionNamespace = NonNullable<Extension['namespace']>
+
+const CODEMODE_INTERNAL_PREFIX = 'pi.codemode.'
+
+function isModelVisible(tool: ToolRegistration): boolean {
+  return tool.callers === undefined || tool.callers.includes('model')
+}
+
+function collectDeclaredNamespaces(extensions: readonly Extension[]): ExtensionNamespace[] {
+  const byName = new Map<string, ExtensionNamespace>()
+  for (const ext of extensions) {
+    if (ext.namespace !== undefined && !byName.has(ext.namespace.name)) {
+      byName.set(ext.namespace.name, ext.namespace)
+    }
+  }
+  return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
+function collectNamespacedToolNames(extensions: readonly Extension[]): Set<string> {
+  const seen = new Set<string>()
+  const namespaced = new Set<string>()
+  for (const ext of extensions) {
+    for (const tool of ext.tools ?? []) {
+      if (seen.has(tool.name)) continue
+      seen.add(tool.name)
+      if (ext.namespace !== undefined) namespaced.add(tool.name)
+    }
+  }
+  return namespaced
+}
+
+/**
+ * 渲染精简版 `codemode` 系统提示词段落：
+ * - 去重顶层工具（不展开 `read`/`bash`/`edit` 等已在顶层声明的工具）
+ * - 仅列 MCP 命名空间概览（不展开下属工具的描述与 TS 签名，按需在沙箱内发现）
+ */
+export function renderCompactCodemodeSection(
+  callableTools: readonly ToolRegistration[],
+  extensions: readonly Extension[]
+): string | undefined {
+  const tools = callableTools.filter(
+    (tool) => !tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) && tool.deferred !== true
+  )
+  const namespaces = collectDeclaredNamespaces(extensions)
+  if (tools.length === 0 && namespaces.length === 0) return undefined
+
+  const namespacedTools = collectNamespacedToolNames(extensions)
+  const ungroupedHiddenTools = tools.filter(
+    (tool) => !namespacedTools.has(tool.name) && !isModelVisible(tool)
+  )
+
+  const blocks: string[] = [
+    'All tools declared in your tool list (except model-only tools) can also be called inside `codemode` via `await tools.<name>(args)`. Use `await describeTool(name)` if you need a tool’s return type or full signature.'
+  ]
+
+  if (ungroupedHiddenTools.length > 0) {
+    const names = ungroupedHiddenTools.map((tool) => `\`${tool.name}\``).join(', ')
+    blocks.push(
+      `Additional codemode-only tools (call \`await describeTool(name)\` for parameters): ${names}`
+    )
+  }
+
+  if (namespaces.length > 0) {
+    blocks.push(
+      'MCP tool namespaces (call `await describeNamespace(name)` to list tools, `await describeTool(name)` for parameters, or `await searchTools(query, { namespace })` to search):'
+    )
+    for (const ns of namespaces) {
+      const desc = ns.description.trim()
+      blocks.push(desc ? `## ${ns.name}\n${desc}` : `## ${ns.name}`)
+    }
+  }
+
+  return blocks.join('\n\n')
+}
+
+export function createCompactCodemodeExtension(options: CodemodeToolOptions): Extension {
+  const base = createCodemodeExtension(options)
+  return defineExtension({
+    ...base,
+    sections: [
+      section('codemode', (input) =>
+        renderCompactCodemodeSection(input.agent.callable, input.agent.extensions)
+      )
+    ]
+  })
+}

@@ -21,10 +21,12 @@ import { backgroundContext as BG } from '../context'
 import { SessionStateDoc } from '../docs'
 import type { DurableSession } from '../durableSession'
 import { parseLockRecord, type LockRecord } from '../lock'
+import type { ToolHost } from '../seams'
 import { defaultAgentConfig } from './support/agentConfig'
 import { answer, callTool, fauxKit, requestTools } from './support/faux'
 import { makeHost, registerHostCleanup } from './support/host'
 import { mcpDecl } from './support/mcpFake'
+import { makeTestToolHost } from './support/toolHost'
 import { allEntries } from './support/transcript'
 import { withTimeout } from './support/wait'
 
@@ -124,7 +126,8 @@ describe('Codemode Phase 1 · A. Runtime 集成与配置生命周期', () => {
       const req0 = t.kit.requests[0]!
       expect(req0.tools.map((tool) => tool.name)).toContain('codemode')
       expect(req0.systemPrompt).toMatch(/codemode/i)
-      expect(req0.systemPrompt).toContain('echo')
+      // 精简段落不再重复展开已在顶层声明的内置工具
+      expect(req0.systemPrompt).not.toContain('### `echo`')
 
       const results = await toolResultEntries(session)
       expect(results).toHaveLength(1)
@@ -525,9 +528,10 @@ describe('Codemode Phase 1 · B. callers: ["model"] 工具隔离', () => {
 
       expect(await withTimeout(session.submitUser('probe tools'), TIMEOUT, 'submit')).toEqual({})
 
-      // 系统提示词里的 codemode 段落不应把 model-only 工具声明进 tools 命名空间
+      // 系统提示词里的 codemode 段落不应把 model-only 工具声明进 tools 命名空间，也不再重复展开顶层内置工具
       const sysPrompt = t.kit.requests[0]!.systemPrompt
-      expect(sysPrompt).toContain('ping')
+      expect(sysPrompt).toContain('<codemode>')
+      expect(sysPrompt).not.toContain('### `ping`')
       expect(sysPrompt).not.toMatch(/tools\.ask\b|\bask\s*\(/)
       expect(sysPrompt).not.toMatch(/tools\.suggest\b|\bsuggest\s*\(/)
       expect(sysPrompt).not.toMatch(/tools\.next\b|\bnext\s*\(/)
@@ -640,8 +644,9 @@ describe('Codemode Phase 2 · MCP 工具收拢进代码模式', () => {
       expect(nativeNames).toContain('echo')
       expect(nativeNames).toContain('codemode')
 
-      // ② systemPrompt 包含 mcp__srv__ping 声明
-      expect(req0.systemPrompt).toContain('mcp__srv__ping')
+      // ② systemPrompt 包含 srv 命名空间概览，不再展开单个工具签名
+      expect(req0.systemPrompt).toContain('## srv')
+      expect(req0.systemPrompt).not.toContain('### `mcp__srv__ping`')
 
       // ③ codemode 脚本调用成功且 details.calls 记录该调用
       const results = await toolResultEntries(session)
@@ -1033,7 +1038,7 @@ describe('Codemode Phase 2 · MCP 工具收拢进代码模式', () => {
 
 describe('Codemode · 结构化输出（SO-08..09）', () => {
   it(
-    'SO-08 带 structuredOutputSchema 的工具在沙箱内直接 resolve 为 JS 对象，普通 echo 仍为字符串，首轮 systemPrompt 渲染出对象返回类型签名',
+    'SO-08 带 structuredOutputSchema 的工具在沙箱内直接 resolve 为 JS 对象，普通 echo 仍为字符串，describeTool 仍返回对象返回类型签名',
     async () => {
       const listFiles = defineTool({
         name: 'list_files',
@@ -1057,9 +1062,11 @@ describe('Codemode · 结构化输出（SO-08..09）', () => {
       const session = await t.open(SID)
 
       const code = `
+        const sig = await describeTool('list_files');
         const listed = await tools.list_files({ dir: '.' });
         const echoed = await tools.echo({ text: 'hello' });
         return {
+          sig,
           listedType: typeof listed,
           isArray: Array.isArray(listed.files),
           files: listed.files,
@@ -1074,15 +1081,17 @@ describe('Codemode · 结构化输出（SO-08..09）', () => {
         {}
       )
 
-      // 首轮 systemPrompt 渲染出 TypeScript 对象返回类型签名（含 files / truncated）
+      // 精简段落不再在首轮 systemPrompt 重复展开顶层内置工具
       const sysPrompt = t.kit.requests[0]!.systemPrompt
-      expect(sysPrompt).toContain('list_files')
-      expect(sysPrompt).toMatch(/files\s*:\s*(?:Array<string>|string\[\])/)
-      expect(sysPrompt).toMatch(/truncated\s*:\s*boolean/)
+      expect(sysPrompt).toContain('<codemode>')
+      expect(sysPrompt).not.toContain('### `list_files`')
 
       const results = await toolResultEntries(session)
       expect(results).toHaveLength(1)
       const text = toolResultText(results[0]!)
+      // describeTool 返回完整 TypeScript 对象返回类型签名（含 files / truncated）
+      expect(text).toMatch(/files\s*:\s*(?:Array<string>|string\[\])/)
+      expect(text).toMatch(/truncated\s*:\s*boolean/)
       expect(text).toContain('"listedType":"object"')
       expect(text).toContain('"isArray":true')
       expect(text).toContain('"files":["a.ts","b.ts"]')
@@ -1148,7 +1157,7 @@ describe('Codemode · 结构化输出（SO-08..09）', () => {
 
 describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03）', () => {
   it(
-    'CM-NS-01 启用 codemode 时每台 MCP 服务器注册独立 namespace 扩展；轮询预算避免短描述多的服务器挤掉长描述核心工具',
+    'CM-NS-01 启用 codemode 时每台 MCP 服务器注册独立 namespace 扩展；systemPrompt 仅列命名空间概览、不展开冗长工具声明',
     async () => {
       const config = defaultAgentConfig()
       config.toolOverlay = ['mcp:browser', 'mcp:ssh']
@@ -1173,9 +1182,7 @@ describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
-          // 刻意给紧凑预算：若没有按 namespace 轮询，12 个短 browser 工具会先把预算吃光挤掉 ssh.exec
-          inlineBudget: 450
+          isEnabled: () => true
         }
       })
       const session = await t.open(SID)
@@ -1190,7 +1197,8 @@ describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03
       const sys = t.kit.requests[0]?.systemPrompt ?? ''
       expect(sys).toContain('## browser')
       expect(sys).toContain('## ssh')
-      expect(sys).toContain('### `mcp__ssh__exec`')
+      expect(sys).not.toContain('### `mcp__ssh__exec`')
+      expect(sys).not.toContain('### `mcp__browser__b0`')
     },
     TIMEOUT
   )
@@ -1374,6 +1382,155 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
       expect(t.toolHost.reconfigureCalls[1]?.connect).toBe(true)
       expect(t.toolHost.reconfigureCalls[1]?.request.codemodeActive).toBeUndefined()
       expect(t.toolHost.reconfigureCalls[1]?.request.mcpCallers).toBeUndefined()
+    },
+    TIMEOUT
+  )
+})
+
+describe('Codemode · 精简段落与命名空间描述集成（CC-10..CC-11）', () => {
+  it(
+    'CC-10 未归属 namespace 的 callers: ["tools"] 工具：模型顶层不可见、<codemode> 段落列出该工具名，且沙箱内 describeTool 与 tools.<name> 均可调用',
+    async () => {
+      const hiddenTool = defineTool({
+        name: 'secret_echo',
+        description: 'Hidden codemode-only echo',
+        parameters: obj({ text: str({ description: 'Text to echo' }) }),
+        callers: ['tools'],
+        execute: async (args) => ({
+          output: [{ type: 'text', text: `secret:${(args as { text: string }).text}` }]
+        })
+      })
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        tools: [makeEchoTool(), hiddenTool],
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true
+        }
+      })
+      const session = await t.open(SID)
+
+      const code = `
+        const info = await describeTool('secret_echo');
+        const out = await tools.secret_echo({ text: 'hello' });
+        return { info, out };
+      `
+      t.kit.queue(callTool('codemode', { code }, 'cc-10'), answer('done'))
+      expect(await withTimeout(session.submitUser('call hidden tool'), TIMEOUT, 'submit')).toEqual(
+        {}
+      )
+
+      const req0 = t.kit.requests[0]!
+      const topLevelNames = req0.tools.map((tool) => tool.name)
+      expect(topLevelNames).toContain('codemode')
+      expect(topLevelNames).toContain('echo')
+      expect(topLevelNames).not.toContain('secret_echo')
+
+      const codemodeBlock = req0.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+      expect(codemodeBlock).toContain('Additional codemode-only tools')
+      expect(codemodeBlock).toContain('`secret_echo`')
+      expect(codemodeBlock).not.toContain('`echo`')
+
+      const results = await toolResultEntries(session)
+      expect(results).toHaveLength(1)
+      const text = toolResultText(results[0]!)
+      expect(text).toContain('secret_echo')
+      expect(text).toContain('Hidden codemode-only echo')
+      expect(text).toContain('secret:hello')
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CC-11 MCP 命名空间描述在创建 → reconfigure → 同进程 reopen 间保持逐字一致（含无描述服务器默认回退）',
+    async () => {
+      const sid = 'cc-11-reopen'
+      const descriptions: Readonly<Record<string, string>> = {
+        srv1: 'Server 1 custom namespace description.',
+        srv2: 'Server 2 custom namespace description.'
+      }
+      const withDescriptions = <T extends { server: string }>(
+        entries: readonly T[] | undefined
+      ): Array<T & { description?: string }> | undefined =>
+        entries?.map((entry) => {
+          const description = descriptions[entry.server]
+          return description === undefined ? entry : { ...entry, description }
+        })
+
+      const config = defaultAgentConfig()
+      config.toolOverlay = ['mcp:srv1', 'mcp:srv3']
+
+      const t = await makeHost({
+        agentConfig: config,
+        makeToolHost: (): ToolHost => {
+          const base = makeTestToolHost(
+            {
+              mcp: {
+                srv1: [mcpDecl('one', 'One')],
+                srv2: [mcpDecl('two', 'Two')],
+                srv3: [mcpDecl('three', 'Three')]
+              }
+            },
+            () => {}
+          )
+          return {
+            buildBuiltinTools: (req) => base.buildBuiltinTools(req),
+            resolveAgentTools: async (req, ctx) => {
+              const resolved = await base.resolveAgentTools(req, ctx)
+              return { ...resolved, mcp: withDescriptions(resolved.mcp) }
+            },
+            reconfigureAgentTools: async (req, ctx) => {
+              const reconfigured = await base.reconfigureAgentTools!(req, ctx)
+              return { ...reconfigured, mcp: withDescriptions(reconfigured.mcp) ?? [] }
+            },
+            rebuildAgentTools: async (record, ctx) => {
+              const rebuilt = await base.rebuildAgentTools(record, ctx)
+              return { ...rebuilt, mcp: withDescriptions(rebuilt.mcp) }
+            }
+          }
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true
+        }
+      })
+
+      const expectedSrv1 = '## srv1\nServer 1 custom namespace description.'
+      const expectedSrv2 = '## srv2\nServer 2 custom namespace description.'
+      const expectedSrv3 = '## srv3\nTools provided by the "srv3" MCP server.'
+
+      // 1) 首次创建（srv1 + srv3）
+      const session = await t.open(sid)
+      t.kit.queue(answer('t1'))
+      expect(await withTimeout(session.submitUser('turn 1'), TIMEOUT, 't1')).toEqual({})
+      const sys1 = t.kit.requests[0]?.systemPrompt ?? ''
+      expect(sys1).toContain(expectedSrv1)
+      expect(sys1).toContain(expectedSrv3)
+      expect(sys1).not.toContain('## srv2')
+
+      // 2) reconfigure（保留 srv1、srv3，新增 srv2）
+      config.toolOverlay = ['mcp:srv1', 'mcp:srv2', 'mcp:srv3']
+      const reconfig = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig')
+      expect(reconfig.applied).toBe(true)
+
+      t.kit.queue(answer('t2'))
+      expect(await withTimeout(session.submitUser('turn 2'), TIMEOUT, 't2')).toEqual({})
+      const sys2 = t.kit.requests[1]?.systemPrompt ?? ''
+      expect(sys2).toContain(expectedSrv1)
+      expect(sys2).toContain(expectedSrv2)
+      expect(sys2).toContain(expectedSrv3)
+
+      // 3) 同进程 close + reopen 从锁重建
+      await withTimeout(t.host.close(sid), TIMEOUT, 'close')
+      const reopened = await t.open(sid)
+
+      t.kit.queue(answer('t3'))
+      expect(await withTimeout(reopened.submitUser('turn 3'), TIMEOUT, 't3')).toEqual({})
+      const sys3 = t.kit.requests[2]?.systemPrompt ?? ''
+      expect(sys3).toContain(expectedSrv1)
+      expect(sys3).toContain(expectedSrv2)
+      expect(sys3).toContain(expectedSrv3)
     },
     TIMEOUT
   )

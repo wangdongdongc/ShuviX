@@ -325,6 +325,19 @@ function resolveMcpCallers(
  * 连上了交回声明快照与按它建的注册项：工具与记进锁的声明是同一份，重开时按快照重建出来的也就
  * 一模一样（不会多出一次工具增量）。实例按根会话取（派生 agent 与根 agent 共用一份）。
  */
+const BUILTIN_MCP_NAMESPACE_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  browser:
+    'Built-in browser automation: open URLs, read pages, click, fill forms, and take screenshots.',
+  ssh: 'SSH access to remote hosts from SSH config: list hosts, run commands, transfer or sync files.',
+  database:
+    'Query and inspect configured SQL databases: list connections, inspect schema, and run SQL.',
+  chrome: "Control the user's real Chrome tabs: read pages, click, fill forms, and navigate."
+}
+
+function mcpNamespaceDescription(server: string): string | undefined {
+  return BUILTIN_MCP_NAMESPACE_DESCRIPTIONS[server]
+}
+
 async function connectMcpServer(
   server: string,
   ctx: ToolContext,
@@ -338,7 +351,8 @@ async function connectMcpServer(
   const tools = mcpService
     .registrationsFromDeclarations(server, sessionId, declarations, mcpOptions(ctx, callers))
     .map(wrap)
-  return { server, declarations, tools }
+  const description = mcpNamespaceDescription(server)
+  return { server, declarations, tools, ...(description === undefined ? {} : { description }) }
 }
 
 /**
@@ -462,7 +476,13 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
               mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive, mcpCallers }))
             )
             .map(wrap)
-          mcp.push({ server, declarations, tools })
+          const description = mcpNamespaceDescription(server)
+          mcp.push({
+            server,
+            declarations,
+            tools,
+            ...(description === undefined ? {} : { description })
+          })
         }
       }
       return { mcp, ...(pending.length > 0 ? { pending } : {}) }
@@ -506,17 +526,21 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
             }
           : {}),
         // 按声明快照建，不连服务器：第一次调用时经同一条「用到才连」的路原地连上
-        mcp: Object.entries(lock.mcp).map(([server, declarations]) => ({
-          server,
-          tools: mcpService
-            .registrationsFromDeclarations(
-              server,
-              sessionId,
-              declarations,
-              mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive, mcpCallers }))
-            )
-            .map(wrap)
-        })),
+        mcp: Object.entries(lock.mcp).map(([server, declarations]) => {
+          const description = mcpNamespaceDescription(server)
+          return {
+            server,
+            tools: mcpService
+              .registrationsFromDeclarations(
+                server,
+                sessionId,
+                declarations,
+                mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive, mcpCallers }))
+              )
+              .map(wrap),
+            ...(description === undefined ? {} : { description })
+          }
+        }),
         // 附加工具（派生 agent 的 next）：运行时按记录的结果契约造好交来（PIN-03 R），宿主只包装
         ...(extraTools?.length ? { extraTools: extraTools.map(wrap) } : {})
       }

@@ -286,8 +286,8 @@ export function agentExtension(
 
 /**
  * 代码模式下每台 MCP 服务器的独立扩展名（`shuvix.mcp.<对话>.<服务器>`）。
- * 挂上 `Extension.namespace` 后，`pi-durable/codemode` 会按服务器分组并轮询分配 `inlineBudget`，
- * 避免单个工具数多且描述短的服务器（如 browser）把长描述核心工具（如 `mcp__ssh__exec`）挤出内联目录。
+ * 挂上 `Extension.namespace` 后，`codemode` 精简段落只展示各服务器命名空间概览，
+ * 具体工具与签名在沙箱内按需通过 `describeNamespace(name)` / `searchTools(query, { namespace })` 查询。
  */
 export function mcpServerExtensionName(conversationId: ConversationId, server: string): string {
   return `shuvix.mcp.${conversationId}.${server}`

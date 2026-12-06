@@ -3,7 +3,7 @@
  * 扩展在会话运行时按 `session.codemode` 开关动态注入（见 agent-runtime `durable/sessionHost.ts`）。
  *
  * 这里只登记只读元数据（无 `factory`，且 `hidden: true` 不进入会话级工具选择器）：
- * - 向渲染层下发 `presentation`（本地化名称「代码模式」、Code 图标、JS 代码表单项）
+ * - 向渲染层下发 `presentation`（本地化名称「代码」、Code 图标、JS 代码表单项）
  * - 向「设置 → LLM 工具」页提供与发给 LLM 完全一致的 description 与 parameters schema
  */
 import { CODEMODE_TOOL_NAME, createCodemodeTool } from '@earendil-works/pi-durable/codemode'

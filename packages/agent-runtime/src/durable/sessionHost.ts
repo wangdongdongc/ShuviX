@@ -40,7 +40,7 @@ import {
   type Registry,
   type ToolRegistration
 } from '@earendil-works/pi-durable'
-import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
+import { createCompactCodemodeExtension } from './codemodeExtension'
 import { SessionManager } from '../sessionManager'
 import type { RuntimeLogger } from '../types'
 import { spawnExtension } from './anchor'
@@ -268,7 +268,7 @@ class SessionHostImpl implements SessionHost {
         // 宿主派发的锚任务（P2-08）：重开时 durable 要按名解析存储里残留的锚
         registry.install(spawnExtension)
         if (this.deps.codemode !== undefined) {
-          codemodeExt = createCodemodeExtension({
+          codemodeExt = createCompactCodemodeExtension({
             sandbox: this.deps.codemode.sandbox,
             models: this.deps.codemode.models ?? false,
             ...(this.deps.codemode.inlineBudget === undefined
