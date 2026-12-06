@@ -1,20 +1,21 @@
 // @vitest-environment jsdom
 /**
- * 会话横幅的 agent 胶囊（AgentProfileChip）。
+ * 会话横幅的 agent 胶囊（AgentProfileChip）与详情对话框（AgentDetailDialog）。
  *
- * 胶囊跟着**运行时**走，不跟着会话走：monitor 列表里有本会话的 root 条目才渲染。它是两个并排的
- * 按钮 —— 主体（相位灯 + 档案显示名）点开右栏 agents tab 并按本会话筛选；X 销毁这个运行时
- * （`agent.destroy`），是换模型 / 换扩展能力的唯一入口。这里钉的是：
- *   - 显示名取档案 md 的 displayName（空串回落档案名），档案名在 `data-agent-chip` 与悬停提示里；
- *   - X 只发一次销毁，落定之后才重拉监控（重拉先等在途的那一轮轮询），两者都落定之前 X 一直禁用；
- *   - 销毁失败只告警、照样重拉、X 恢复，不留未处理的 rejection；
- *   - 重拉回来没有 root 条目了 → 胶囊消失；
- *   - 无人值守的一轮（docs/unattended-run-design.md §6）：这一轮在跑（turn / compaction）**且** store 里这条会话记着
- *     无人值守时，整枚换成琥珀色、最前面多一个计时器按钮，点它 = `agent.attend`（「我在这儿」）；跑完就回到原样。
+ * 胶囊跟着**运行时**走，不跟着会话走：monitor 列表里有本会话的 root 条目才渲染。它是并排的按钮：
+ *   - 主体（相位灯 + 档案显示名）：弹出当前智能体详情对话框（Portal 挂 document.body），不触碰右侧面板；
+ *   - X：销毁这个运行时（`agent.destroy`），是换模型 / 换扩展能力的唯一入口；
+ *   - 无人值守态（turn / compaction 且 sessionUnattended[sid] = true）：最前面多一枚计时器按钮（`agent.attend`）。
  *
- * 桌面 vitest 对渲染层只收 `*.test.ts`（本文件自己切 jsdom），不带 react 插件 —— 一律 createElement。
- * `useBrowserStore` 用真的，只把它底下的 `@shuvix/app-shell`（共享面板 store）与布局持久化换成小替身；
- * `window.api` 只铺胶囊与面板开合会碰的几项。i18n 走真 zh 资源。
+ * 覆盖用例：
+ *   AD-01 点主体弹出 AgentDetailDialog（Portal 挂 document.body），拉取 monitorDetail，不销毁
+ *   AD-02 对话框头部相位灯、名称（含 displayName !== profileName 附带 profileName）、刷新与关闭按钮、role="dialog" / aria-modal="true"
+ *   AD-03 点击对话框刷新按钮同时重拉 monitorDetail 与 monitorList
+ *   AD-04 点关闭按钮、点遮罩、按 Escape 均关闭；点内容区或按非 Escape 键不关闭
+ *   AD-05 切换会话（A → B）关闭对话框，切回原会话（B → A）不会重新弹出
+ *   AD-06 点 X 销毁运行时并关闭对话框、禁用防重入、销毁后重拉列表（含等在途轮询）；失败时告警并恢复可点
+ *   AD-07 外部销毁（store 移除 entry）后对话框卸载，后续同会话重建（entry 再次出现）不会重新弹出
+ *   AD-08 无人值守态计时器按钮触发 agent.attend，不误开详情对话框
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -23,35 +24,10 @@ import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import zh from '@shuvix/chat-protocol/i18n/locales/zh.json'
 import type { AgentMonitorEntry } from '@shuvix/chat-protocol/types/agentMonitor'
-
-vi.mock('@shuvix/app-shell', async () => {
-  const { create } = await import('zustand')
-  return {
-    SESSION_PANEL_MIN_W: 280,
-    usePanelStore: create<{
-      isOpen: boolean
-      activeTab: string
-      width: number
-      setOpen: (open: boolean) => void
-      setActiveTab: (tab: string) => void
-      setWidth: (width: number) => void
-    }>((set) => ({
-      isOpen: false,
-      activeTab: 'files',
-      width: 320,
-      setOpen: (isOpen) => set({ isOpen }),
-      setActiveTab: (activeTab) => set({ activeTab }),
-      setWidth: (width) => set({ width })
-    }))
-  }
-})
-vi.mock('../../../stores/panelLayout', () => ({ persistPanelLayout: vi.fn() }))
-
-import { usePanelStore } from '@shuvix/app-shell'
+import type { AgentRuntimeInfo } from '@shuvix/chat-protocol/chatApi'
+import { useChatStore } from '@shuvix/chat-ui'
 import { AgentProfileChip } from '../AgentProfileChip'
 import { subscribeAgentMonitor, useAgentMonitorStore } from '../../../stores/agentMonitorStore'
-import { useBrowserStore } from '../../../stores/browserStore'
-import { useChatStore } from '@shuvix/chat-ui'
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
@@ -59,11 +35,13 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const SID = 'sess-chip'
+const SID_B = 'sess-chip-b'
 
 const api = {
   destroy: vi.fn<(sessionId: string) => Promise<{ success: boolean }>>(),
   attend: vi.fn<(sessionId: string) => Promise<{ success: boolean }>>(),
-  monitorList: vi.fn<() => Promise<AgentMonitorEntry[]>>()
+  monitorList: vi.fn<() => Promise<AgentMonitorEntry[]>>(),
+  monitorDetail: vi.fn<(agentId: string) => Promise<AgentRuntimeInfo | null>>()
 }
 /** destroy 与 monitorList 的到达顺序 */
 let order: string[] = []
@@ -77,7 +55,7 @@ function entry(over: Partial<AgentMonitorEntry> = {}): AgentMonitorEntry {
     profileName: 'chat',
     displayName: 'Chat Persona',
     phase: 'idle',
-    startedAt: 0,
+    startedAt: 1000,
     lastActivityAt: 0,
     queue: { steer: 0, followUp: 0 },
     model: { provider: 'p', id: 'm', contextWindow: 1000 },
@@ -87,6 +65,24 @@ function entry(over: Partial<AgentMonitorEntry> = {}): AgentMonitorEntry {
     cache: { input: 0, cacheRead: 0, cacheWrite: 0, reported: false },
     ...over
   }
+}
+
+const INFO: AgentRuntimeInfo = {
+  systemPrompt: 'System prompt for chip',
+  model: {
+    provider: 'p',
+    id: 'm',
+    name: 'm',
+    api: 'faux',
+    contextWindow: 1000,
+    maxTokens: 100,
+    reasoning: false,
+    input: ['text']
+  },
+  thinkingLevel: 'medium',
+  tools: [],
+  messageCount: 3,
+  isStreaming: false
 }
 
 /** 手动落定的 Promise */
@@ -114,21 +110,31 @@ async function flush(): Promise<void> {
 }
 
 function seed(entries: AgentMonitorEntry[]): void {
-  useAgentMonitorStore.setState({ entries, loading: false, sessionFilter: null })
+  useAgentMonitorStore.setState({ entries, loading: false })
 }
 
-async function mount(): Promise<void> {
+async function mount(sessionId = SID): Promise<void> {
   await act(async () => {
-    root.render(createElement(AgentProfileChip, { sessionId: SID }))
+    root.render(createElement(AgentProfileChip, { sessionId }))
   })
 }
 
 const chip = (): HTMLElement | null => container.querySelector<HTMLElement>('[data-agent-chip]')
 const mainButton = (): HTMLButtonElement =>
-  chip()!.querySelector<HTMLButtonElement>('button:not([data-agent-chip-destroy])')!
+  chip()!.querySelector<HTMLButtonElement>(
+    'button:not([data-agent-chip-destroy]):not([data-agent-chip-attend])'
+  )!
 const destroyButton = (): HTMLButtonElement =>
   chip()!.querySelector<HTMLButtonElement>('[data-agent-chip-destroy]')!
 const phaseDot = (): HTMLElement => chip()!.querySelector<HTMLElement>('[data-agent-chip-phase]')!
+const dialog = (): HTMLElement | null =>
+  document.body.querySelector<HTMLElement>('[data-agent-detail-dialog]')
+const dialogRefreshBtn = (): HTMLButtonElement =>
+  dialog()!.querySelector<HTMLButtonElement>('[data-agent-detail-refresh]')!
+const dialogCloseBtn = (): HTMLButtonElement =>
+  dialog()!.querySelector<HTMLButtonElement>('[data-agent-detail-close]')!
+const dialogPhaseDot = (): HTMLElement =>
+  dialog()!.querySelector<HTMLElement>('[data-agent-detail-phase]')!
 
 async function clickEl(el: HTMLElement): Promise<void> {
   await act(async () => {
@@ -149,12 +155,7 @@ beforeAll(async () => {
     showSupportNotice: false
   })
   ;(window as unknown as { api: unknown }).api = {
-    agent: api,
-    app: {
-      platform: 'darwin',
-      adjustWindowWidth: vi.fn(async () => {}),
-      setBrowserOffset: vi.fn()
-    }
+    agent: api
   }
 })
 
@@ -164,11 +165,13 @@ beforeEach(() => {
     order.push('destroy')
     return { success: true }
   })
+  api.attend.mockReset().mockResolvedValue({ success: true })
   api.monitorList.mockReset().mockImplementation(async () => {
     order.push('monitorList')
     return []
   })
-  usePanelStore.setState({ isOpen: false, activeTab: 'files' })
+  api.monitorDetail.mockReset().mockResolvedValue(INFO)
+  useChatStore.setState({ sessionUnattended: {} })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -246,27 +249,185 @@ describe('渲染：跟着本会话的 root 运行时走', () => {
   })
 })
 
-describe('主体：打开 agents tab 并按本会话筛选', () => {
-  it('AC-D-4 点主体 → 面板开、tab = agents、sessionFilter = 本会话；不销毁', async () => {
+describe('AD-01 ~ AD-05 & AD-07 AgentDetailDialog 弹出、内容、刷新与关闭生命周期', () => {
+  it('AD-01 点主体弹出 AgentDetailDialog（Portal 挂 document.body），拉取 monitorDetail，不销毁', async () => {
     seed([entry()])
     await mount()
-    expect(useBrowserStore.getState().isOpen).toBe(false)
+    expect(dialog()).toBeNull()
+
     await clickEl(mainButton())
-    expect(useBrowserStore.getState().isOpen).toBe(true)
-    expect(useBrowserStore.getState().activeTab).toBe('agents')
-    expect(useAgentMonitorStore.getState().sessionFilter).toBe(SID)
+    await flush()
+
+    const dlg = dialog()!
+    expect(dlg).not.toBeNull()
+    // Portal 直接挂在 document.body，不在 chip 所在容器内
+    expect(dlg.parentElement).toBe(document.body)
+    expect(container.contains(dlg)).toBe(false)
+    expect(api.monitorDetail).toHaveBeenCalledTimes(1)
+    expect(api.monitorDetail).toHaveBeenCalledWith(SID)
     expect(api.destroy).not.toHaveBeenCalled()
     expect(api.monitorList).not.toHaveBeenCalled()
   })
+
+  it('AD-02 头部相位灯、名称（displayName !== profileName 附带 profileName）、刷新与关闭按钮、ARIA 属性', async () => {
+    seed([entry({ phase: 'turn', profileName: 'chat', displayName: 'Chat Persona' })])
+    await mount()
+    await clickEl(mainButton())
+    await flush()
+
+    const dlg = dialog()!
+    expect(dlg.getAttribute('role')).toBe('dialog')
+    expect(dlg.getAttribute('aria-modal')).toBe('true')
+    expect(dlg.getAttribute('aria-label')).toBe('Chat Persona')
+    expect(dlg.getAttribute('data-agent-detail-dialog')).toBe('chat')
+
+    expect(dialogPhaseDot().getAttribute('data-agent-detail-phase')).toBe('turn')
+    expect(dialogPhaseDot().className).toContain('bg-emerald-500')
+    expect(dialogPhaseDot().className).toContain('animate-pulse')
+
+    const header = dialogPhaseDot().parentElement!
+    expect(header.textContent).toContain('Chat Persona')
+    expect(header.textContent).toContain('chat')
+    expect(dialogRefreshBtn().title).toBe(tr('common.refresh'))
+    expect(dialogRefreshBtn().getAttribute('aria-label')).toBe(tr('common.refresh'))
+    expect(dialogCloseBtn().title).toBe(tr('common.close'))
+    expect(dialogCloseBtn().getAttribute('aria-label')).toBe(tr('common.close'))
+
+    // displayName === profileName 时不重复显示 profileName
+    await act(async () => {
+      seed([entry({ phase: 'idle', profileName: 'work', displayName: 'work' })])
+    })
+    expect(dialogPhaseDot().getAttribute('data-agent-detail-phase')).toBe('idle')
+    expect(dialogPhaseDot().className).not.toContain('animate-pulse')
+    const headerSpans = [...dialogPhaseDot().parentElement!.querySelectorAll(':scope > span')]
+    // 只有相位灯 + 名称两个 span，没有第三个 profileName span
+    expect(headerSpans).toHaveLength(2)
+  })
+
+  it('AD-03 点击对话框刷新按钮同时重拉 monitorDetail 与 monitorList', async () => {
+    const current = entry()
+    seed([current])
+    api.monitorList.mockResolvedValue([current])
+    await mount()
+    await clickEl(mainButton())
+    await flush()
+    expect(api.monitorDetail).toHaveBeenCalledTimes(1)
+    expect(api.monitorList).toHaveBeenCalledTimes(0)
+
+    await clickEl(dialogRefreshBtn())
+    await flush()
+    expect(api.monitorDetail).toHaveBeenCalledTimes(2)
+    expect(api.monitorDetail).toHaveBeenLastCalledWith(SID)
+    expect(api.monitorList).toHaveBeenCalledTimes(1)
+  })
+
+  it('AD-04 点关闭按钮、点遮罩、按 Escape 均关闭；点内容区或按非 Escape 键不关闭', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    seed([entry()])
+    await mount()
+
+    // 1. 打开后点内容区 & 按非 Escape 键：不关闭
+    await clickEl(mainButton())
+    expect(dialog()).not.toBeNull()
+    const panel = dialog()!.querySelector<HTMLElement>('.dialog-panel')!
+    await clickEl(panel)
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(dialog()).not.toBeNull()
+
+    // 2. 点关闭按钮 → 120ms 退出动画后关闭
+    await clickEl(dialogCloseBtn())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(dialog()).toBeNull()
+
+    // 3. 重新打开，点遮罩层 → 关闭
+    await clickEl(mainButton())
+    expect(dialog()).not.toBeNull()
+    await clickEl(dialog()!)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(dialog()).toBeNull()
+
+    // 4. 重新打开，按 Escape → 关闭
+    await clickEl(mainButton())
+    expect(dialog()).not.toBeNull()
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(dialog()).toBeNull()
+  })
+
+  it('AD-05 切换会话（A → B）关闭对话框，切回原会话（B → A）不会重新弹出', async () => {
+    const entryA = entry({ agentId: SID, rootSessionId: SID, startedAt: 1000 })
+    const entryB = entry({
+      agentId: SID_B,
+      rootSessionId: SID_B,
+      displayName: 'Session B',
+      startedAt: 2000
+    })
+    seed([entryA, entryB])
+    await mount(SID)
+    await clickEl(mainButton())
+    await flush()
+    expect(dialog()).not.toBeNull()
+
+    // 切到会话 B：对话框关闭
+    await mount(SID_B)
+    expect(dialog()).toBeNull()
+
+    // 切回会话 A：不会重新弹出
+    await mount(SID)
+    expect(dialog()).toBeNull()
+  })
+
+  it('AD-07 外部销毁（store 移除 entry）后对话框卸载，后续同会话重建不会重新弹出', async () => {
+    seed([entry({ startedAt: 1000 })])
+    await mount(SID)
+    await clickEl(mainButton())
+    await flush()
+    expect(dialog()).not.toBeNull()
+
+    // 外部销毁：store 移除该 entry
+    await act(async () => {
+      seed([])
+    })
+    expect(chip()).toBeNull()
+    expect(dialog()).toBeNull()
+
+    // 同会话重新创建运行时（即使 startedAt 相同或更新）：不会自动重新弹出
+    await act(async () => {
+      seed([entry({ startedAt: 1000 })])
+    })
+    expect(chip()).not.toBeNull()
+    expect(dialog()).toBeNull()
+
+    await act(async () => {
+      seed([entry({ startedAt: 2000 })])
+    })
+    expect(chip()).not.toBeNull()
+    expect(dialog()).toBeNull()
+  })
 })
 
-describe('X：销毁运行时，落定后重拉监控', () => {
-  it('AC-D-5 点 X → destroy(sid) 恰一次，落定之后才 monitorList；不开面板、不改筛选；X 的悬停说明', async () => {
+describe('AD-06 X：销毁运行时并关闭对话框，落定后重拉监控', () => {
+  it('AD-06 / AC-D-5 点 X → destroy(sid) 恰一次，立即关闭已打开的对话框，落定之后才 monitorList', async () => {
     seed([entry()])
     await mount()
     const hint = tr('panel.agentChipDestroy')
     expect(destroyButton().title).toBe(hint)
     expect(destroyButton().getAttribute('aria-label')).toBe(hint)
+
+    // 先打开对话框
+    await clickEl(mainButton())
+    await flush()
+    expect(dialog()).not.toBeNull()
 
     const destroyed = deferred<{ success: boolean }>()
     api.destroy.mockImplementation(() => {
@@ -275,6 +436,7 @@ describe('X：销毁运行时，落定后重拉监控', () => {
     })
     await clickEl(destroyButton())
     await flush()
+    expect(dialog()).toBeNull()
     expect(api.destroy).toHaveBeenCalledTimes(1)
     expect(api.destroy).toHaveBeenCalledWith(SID)
     // 关停还没落定：此刻重拉只会看到旧运行时
@@ -283,11 +445,9 @@ describe('X：销毁运行时，落定后重拉监控', () => {
     destroyed.resolve({ success: true })
     await flush()
     expect(order).toEqual(['destroy', 'monitorList'])
-    expect(useBrowserStore.getState().isOpen).toBe(false)
-    expect(useAgentMonitorStore.getState().sessionFilter).toBeNull()
   })
 
-  it('AC-D-6 destroy 挂着时再点 X 只发一次；destroy 与随后的重拉都落定之前 X 一直禁用，之后恢复', async () => {
+  it('AD-06 / AC-D-6 destroy 挂着时再点 X 只发一次；destroy 与随后的重拉都落定之前 X 一直禁用，之后恢复', async () => {
     seed([entry()])
     await mount()
     const destroyed = deferred<{ success: boolean }>()
@@ -303,7 +463,7 @@ describe('X：销毁运行时，落定后重拉监控', () => {
 
     await clickEl(destroyButton())
     expect(destroyButton().disabled).toBe(true)
-    // 硬点第二下（摘掉 disabled、点、再装回 —— React 只在 prop 变化时才碰 disabled）：组件自己挡住
+    // 硬点第二下：组件自己挡住
     const btn = destroyButton()
     btn.disabled = false
     await clickEl(btn)
@@ -317,7 +477,7 @@ describe('X：销毁运行时，落定后重拉监控', () => {
     // 重拉还没回：仍禁用
     expect(destroyButton().disabled).toBe(true)
 
-    // 重拉回来：还有 root 条目（比如下一条消息已经把它重建了）—— 胶囊在，X 恢复
+    // 重拉回来：还有 root 条目 —— 胶囊在，X 恢复
     listed.resolve([entry()])
     await flush()
     expect(chip()).not.toBeNull()
@@ -325,7 +485,7 @@ describe('X：销毁运行时，落定后重拉监控', () => {
     expect(order).toEqual(['destroy', 'monitorList'])
   })
 
-  it('AC-D-7 销毁后重拉回来没有本会话的 root 条目 → 胶囊卸载', async () => {
+  it('AD-06 / AC-D-7 销毁后重拉回来没有本会话的 root 条目 → 胶囊卸载', async () => {
     seed([entry()])
     api.monitorList.mockImplementation(async () => {
       order.push('monitorList')
@@ -339,7 +499,7 @@ describe('X：销毁运行时，落定后重拉监控', () => {
     expect(chip()).toBeNull()
   })
 
-  it('AC-D-8 destroy reject → 只告警、不留未处理的 rejection；照样重拉；X 恢复可点', async () => {
+  it('AD-06 / AC-D-8 destroy reject → 只告警、不留未处理的 rejection；照样重拉；X 恢复可点', async () => {
     seed([entry()])
     await mount()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -374,8 +534,7 @@ describe('X：销毁运行时，落定后重拉监控', () => {
     }
   })
 
-  it('AC-D-9 重拉时有一轮轮询在途 → 先等它落定，再发一次 monitorList（拿到的是销毁之后的快照）', async () => {
-    // 只假掉轮询的 setInterval：订阅时立即发的那一轮由我们手动落定，其后不再有新的轮询插进来
+  it('AD-06 / AC-D-9 重拉时有一轮轮询在途 → 先等它落定，再发一次 monitorList（拿到的是销毁之后的快照）', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     seed([entry()])
     const firstPoll = deferred<AgentMonitorEntry[]>()
@@ -395,17 +554,14 @@ describe('X：销毁运行时，落定后重拉监控', () => {
       await clickEl(destroyButton())
       await flush()
       expect(api.destroy).toHaveBeenCalledTimes(1)
-      // 在途那一轮发在销毁之前：重拉不能并进它，得等它落定
       expect(api.monitorList).toHaveBeenCalledTimes(1)
       expect(destroyButton().disabled).toBe(true)
 
-      // 旧那一轮带回的是销毁前的快照（root 还在）
       firstPoll.resolve([entry()])
       await flush()
       await flush()
       expect(api.monitorList).toHaveBeenCalledTimes(2)
       expect(order).toEqual(['monitorList', 'destroy', 'monitorList'])
-      // 销毁之后的快照里没有它了
       expect(chip()).toBeNull()
     } finally {
       unsubscribe()
@@ -413,7 +569,7 @@ describe('X：销毁运行时，落定后重拉监控', () => {
   })
 })
 
-describe('无人值守的一轮：琥珀色 + 「我在这儿」', () => {
+describe('AD-08 无人值守的一轮：琥珀色 + 「我在这儿」', () => {
   const attendButton = (): HTMLButtonElement | null =>
     chip()!.querySelector<HTMLButtonElement>('[data-agent-chip-attend]')
   const nameButton = (): HTMLButtonElement =>
@@ -424,11 +580,6 @@ describe('无人值守的一轮：琥珀色 + 「我在这儿」', () => {
       useChatStore.getState().setUnattended(sessionId, value)
     })
   }
-
-  beforeEach(() => {
-    useChatStore.setState({ sessionUnattended: {} })
-    api.attend.mockReset().mockResolvedValue({ success: true })
-  })
 
   it('CH-1 在跑 + 无人值守：data-unattended、琥珀色、名字前多一个计时器按钮，说明只在悬停提示里', async () => {
     seed([entry({ phase: 'turn' })])
@@ -445,11 +596,9 @@ describe('无人值守的一轮：琥珀色 + 「我在这儿」', () => {
     expect(button.textContent).toBe('')
     expect(button.querySelector('svg')).not.toBeNull()
     expect(button.querySelector('svg')!.getAttribute('class')).toContain('animate-pulse')
-    // 在名字那个按钮之前
     expect(
       button.compareDocumentPosition(nameButton()) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
-    // 没有新增的可见文字：胶囊上还是只有显示名
     expect(chip()!.textContent).toBe('Chat Persona')
   })
 
@@ -461,7 +610,7 @@ describe('无人值守的一轮：琥珀色 + 「我在这儿」', () => {
     expect(chip()!.hasAttribute('data-unattended')).toBe(true)
   })
 
-  it('CH-2 点计时器 → agent.attend(本会话) 恰一次；不开面板、不改筛选、不销毁、不重拉监控', async () => {
+  it('AD-08 / CH-2 点计时器 → agent.attend(本会话) 恰一次；不误开详情对话框、不销毁、不重拉监控', async () => {
     seed([entry({ phase: 'turn' })])
     await setUnattended(SID, true)
     await mount()
@@ -469,15 +618,14 @@ describe('无人值守的一轮：琥珀色 + 「我在这儿」', () => {
     await flush()
     expect(api.attend).toHaveBeenCalledTimes(1)
     expect(api.attend).toHaveBeenCalledWith(SID)
-    expect(useBrowserStore.getState().isOpen).toBe(false)
-    expect(useAgentMonitorStore.getState().sessionFilter).toBeNull()
+    expect(dialog()).toBeNull()
+    expect(api.monitorDetail).not.toHaveBeenCalled()
     expect(api.destroy).not.toHaveBeenCalled()
     expect(api.monitorList).not.toHaveBeenCalled()
-    // 状态由后端的事件改，点了不自己先改
     expect(attendButton()).not.toBeNull()
   })
 
-  it('CH-2 attend 被拒：不留未处理的 rejection，胶囊还在', async () => {
+  it('CH-2 attend 被拒：不留未处理的 rejection，胶囊还在，不开详情对话框', async () => {
     const unhandled: unknown[] = []
     const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
     process.on('unhandledRejection', onUnhandled)
@@ -491,6 +639,7 @@ describe('无人值守的一轮：琥珀色 + 「我在这儿」', () => {
       await flush()
       expect(unhandled).toEqual([])
       expect(chip()).not.toBeNull()
+      expect(dialog()).toBeNull()
     } finally {
       process.off('unhandledRejection', onUnhandled)
     }
@@ -533,7 +682,7 @@ describe('无人值守的一轮：琥珀色 + 「我在这儿」', () => {
   })
 
   it.each(['idle', 'interrupted'] as const)(
-    'CH-6 这一轮没在跑（%s）：store 里还记着无人值守，胶囊也是原样（没有哪张卡会被拒）',
+    'CH-6 这一轮没在跑（%s）：store 里还记着无人值守，胶囊也是原样',
     async (phase) => {
       seed([entry({ phase })])
       await setUnattended(SID, true)

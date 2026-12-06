@@ -99,7 +99,6 @@ vi.mock('../../components/sidebar/Sidebar', async () => {
 })
 vi.mock('../../components/browser/CalendarPanel', () => ({ CalendarPanel: () => null }))
 vi.mock('../../components/browser/WidgetPanel', () => ({ WidgetPanel: () => null }))
-vi.mock('../../components/browser/AgentMonitorPanel', () => ({ AgentMonitorPanel: () => null }))
 vi.mock('../../components/settings/SettingsPanel', () => ({ SettingsPanel: () => null }))
 vi.mock('../MobileChatView', async () => {
   const { createElement: h } = await import('react')

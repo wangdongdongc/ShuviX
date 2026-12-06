@@ -45,11 +45,13 @@ import { startFakeProvider, type FakeProvider, type FakeRequest } from '../../ha
 import { launchApp, type E2EApp } from '../../harness/launch'
 import { PROVIDER_KEY_ENV } from '../../harness/providerEnv'
 import {
+  agentMonitorPane,
   chatPane,
   monitorSettingsPane,
   rightPanelPane,
   sidebarPane,
   statusBannerPane,
+  type AgentMonitorPane,
   type AgentMonitorRowShot,
   type RightPanelPane,
   type SidebarPane,
@@ -65,12 +67,6 @@ import {
 const MODEL = 'e2e-model'
 const TURN_COMPLETED = 'session.turn-completed'
 const ECHO_BODY = 'E2E monitor echo hook.'
-
-/**
- * AM-1 记下的通用空态原文（无任何运行时那条），供 AM-17 做「筛选空态文案不同」的比对 ——
- * 跨 describe（两个实例）共享，故挂在模块级；文案本身是 i18n 产物，只比不等、不钉内容。
- */
-let genericEmptyText = ''
 
 /** 三项缓存用量（pi 归一后互不重叠：input 已扣掉命中的部分） */
 interface CacheTriple {
@@ -162,24 +158,26 @@ describe('空实例：空态、tab 位置与设置页回落', () => {
     await app?.stop()
   })
 
-  it('AM-1 空态：新实例无活运行时 —— IPC 列表为空，DOM 空态非空且无列表行', async () => {
-    await pane.open()
-    await pane.activateAgentsTab()
+  it('AM-1 空态：新实例无活运行时 —— 设置 → 监视器默认落到智能体子页，IPC 列表为空，DOM 空态非空且无列表行', async () => {
+    settings = await app.openSettings('monitor')
+    const ms = await monitorSettingsPane(settings)
+    expect(await ms.page()).toBe('agents')
+    expect(await ms.activeSubTab()).toBe(0)
 
+    const mon = agentMonitorPane(settings)
     expect(await monitorList(app.main)).toEqual([])
     // 空态出现本身即证明首 tick 完成（loading 分支是另一块 DOM，不认它）
     const empty = await until(
-      async () => (await pane.emptyText()) || null,
+      async () => (await mon.emptyText()) || null,
       'agent monitor empty state'
     )
     expect(empty.length).toBeGreaterThan(0)
-    genericEmptyText = empty
-    expect(await pane.rows()).toEqual([])
+    expect(await mon.rows()).toEqual([])
   })
 
-  it('AM-2 agents tab 存在且是最后一个可见 tab；preview 默认隐藏（认图标 + DOM 序，不认文案）', async () => {
-    // 面板已在 AM-1 打开；可见集合 = widget / agents（收件箱与日历自 3a69300a 起是左侧栏的视图；浏览器是独立窗口）
-    expect(await pane.tabIcons()).toEqual(['lucide-wrench', 'lucide-activity', 'lucide-images'])
+  it('AM-2 右侧面板不再包含 agents tab，只剩 widget 与文件时间线（认图标 + DOM 序，不认文案）', async () => {
+    await pane.open()
+    expect(await pane.tabIcons()).toEqual(['lucide-wrench', 'lucide-images'])
   })
 
   it('AM-10 新会话未发消息：横幅整条不出现 —— chip 缺席且 banner 元素缺席（不是「banner 在但空」）；IPC 无该 sid entry', async () => {
@@ -221,54 +219,62 @@ describe('空实例：空态、tab 位置与设置页回落', () => {
     )
   }
 
-  it('AM-8 设置窗口监视器页恰三个子页（LLM 请求 / 分类器 / 应用日志），monitor/httpLogs 停在第一个；顶层导航无「智能体」项（旧 tab 的 lucide-bot 图标不再出现）', async () => {
+  it('AM-8 设置窗口监视器页恰四个子页（智能体 / LLM 请求 / 分类器 / 应用日志），monitor/httpLogs 停在第二个；顶层导航无独立「智能体」项（lucide-bot 不在顶层导航）', async () => {
+    await closeSettings()
     settings = await app.openSettings('monitor/httpLogs')
     // 构造器自带工具栏就绪等待
     const ms = await monitorSettingsPane(settings)
-    expect(await ms.subTabCount()).toBe(3)
+    expect(await ms.subTabCount()).toBe(4)
     expect(await ms.subTabIcons()).toEqual([
+      'lucide-bot',
       'lucide-file-text',
       'lucide-scan-search',
       'lucide-scroll-text'
     ])
-    expect(await ms.activeSubTab()).toBe(0)
+    expect(await ms.activeSubTab()).toBe(1)
     expect(await ms.page()).toBe('httpLogs')
     expect(await ms.navIcons()).not.toContain('lucide-bot')
   })
 
-  it('AM-9 旧 hash monitor/agents 回落到 LLM 请求（第一个子 tab 激活），hash 不被重写', async () => {
+  it('AM-9 hash monitor/agents 停在第一个子 tab（智能体页）；非法子段回落到智能体且不重写 hash', async () => {
     await closeSettings()
     settings = await app.openSettings('monitor/agents')
     const ms = await monitorSettingsPane(settings)
-    expect(await ms.subTabCount()).toBe(3)
+    expect(await ms.subTabCount()).toBe(4)
     expect(await ms.subTabActive()).toBe(true)
     expect(await ms.activeSubTab()).toBe(0)
-    expect(await ms.page()).toBe('httpLogs')
-    // 子段非法只影响回落到哪个子页，hash 原样保留（不重写成 monitor/httpLogs）
+    expect(await ms.page()).toBe('agents')
     expect(await ms.hash()).toBe('#settings/monitor/agents')
+
+    await closeSettings()
+    settings = await app.openSettings('monitor/unknown')
+    const fallback = await monitorSettingsPane(settings)
+    expect(await fallback.activeSubTab()).toBe(0)
+    expect(await fallback.page()).toBe('agents')
+    expect(await fallback.hash()).toBe('#settings/monitor/unknown')
   })
 
-  it('AM-9b monitor/classifierLogs 直接停在第二个子 tab（分类器日志页）；点第一个回到 LLM 请求', async () => {
+  it('AM-9b monitor/classifierLogs 直接停在第三个子 tab（分类器日志页）；点第二个回到 LLM 请求', async () => {
     await closeSettings()
     settings = await app.openSettings('monitor/classifierLogs')
     const ms = await monitorSettingsPane(settings)
-    expect(await ms.subTabCount()).toBe(3)
-    expect(await ms.activeSubTab()).toBe(1)
+    expect(await ms.subTabCount()).toBe(4)
+    expect(await ms.activeSubTab()).toBe(2)
     expect(await ms.page()).toBe('classifierLogs')
 
-    await ms.clickSubTab(0)
+    await ms.clickSubTab(1)
     await until(
       async () => (await ms.page()) === 'httpLogs' || null,
       'back on the LLM request page'
     )
-    expect(await ms.activeSubTab()).toBe(0)
+    expect(await ms.activeSubTab()).toBe(1)
   })
 
-  it('AM-9c monitor/appLog 停在第三个子 tab：说明行是本实例 main.log 的路径，条目来自那份文件；关于页写着同一路径，「查看」回到这一页', async () => {
+  it('AM-9c monitor/appLog 停在第四个子 tab：说明行是本实例 main.log 的路径，条目来自那份文件；关于页写着同一路径，「查看」回到这一页', async () => {
     await closeSettings()
     settings = await app.openSettings('monitor/appLog')
     const ms = await monitorSettingsPane(settings)
-    expect(await ms.activeSubTab()).toBe(2)
+    expect(await ms.activeSubTab()).toBe(3)
     expect(await ms.page()).toBe('appLog')
     const path = await until(async () => (await ms.appLogPath()) || null, 'app log path')
     expect(path.endsWith('main.log')).toBe(true)
@@ -296,7 +302,7 @@ describe('空实例：空态、tab 位置与设置页回落', () => {
     await about.eval(`document.querySelector('[data-about-log-view]').click()`)
     const back = await monitorSettingsPane(about)
     expect(await back.page()).toBe('appLog')
-    expect(await back.activeSubTab()).toBe(2)
+    expect(await back.activeSubTab()).toBe(3)
   })
 })
 
@@ -306,7 +312,9 @@ describe('空实例：空态、tab 位置与设置页回落', () => {
 describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
   let app: E2EApp
   let provider: FakeProvider
-  let pane: RightPanelPane
+  let settings: CdpClient
+  let pane: AgentMonitorPane
+  let right: RightPanelPane
   let banner: StatusBannerPane
   let sidebar: SidebarPane
   const sids: Record<string, string> = {}
@@ -316,13 +324,15 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
     provider = await startFakeProvider()
     await seedFakeProvider(app.main, { baseUrl: provider.baseUrl, modelId: MODEL })
     await waitRendererReady(app.main)
-    pane = rightPanelPane(app.main)
+    settings = await app.openSettings('monitor/agents')
+    await monitorSettingsPane(settings)
+    pane = agentMonitorPane(settings)
+    right = rightPanelPane(app.main)
     banner = statusBannerPane(app.main)
     sidebar = sidebarPane(app.main)
-    await pane.open()
-    await pane.activateAgentsTab()
   })
   afterAll(async () => {
+    settings?.close()
     await provider?.close()
     await app?.stop()
   })
@@ -563,6 +573,10 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
     const otherIdx = list.findIndex((e) => e.agentId !== sid)
     expect(rootIdx).toBeGreaterThanOrEqual(0)
     expect(otherIdx).toBeGreaterThanOrEqual(0)
+    await until(
+      async () => (await pane.rows()).length === list.length || null,
+      'monitor rows synced before accordion check'
+    )
 
     await pane.clickRow(rootIdx)
     await until(() => pane.detailOpen(rootIdx), 'root detail expanded')
@@ -604,44 +618,46 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
     expect(chip.text).toBe(entry.displayName)
   })
 
-  it('AM-13 点标记三联动（面板关着时）：面板开 + agents tab 激活 + 按本会话筛选（AM-3 根行被筛掉）', async () => {
+  it('AM-13 点标记打开当前智能体详情对话框（不打开右侧面板），展示当前会话根智能体的档案与模型；点关闭卸载', async () => {
     const sid = sids.banner
     // 活动会话换回 AM-11 的（AM-12 把活动会话切去了项目会话）
     expect(await sidebar.openSession('AM-11 banner lane')).toBe(true)
-    await pane.close()
-    expect(await pane.isOpen()).toBe(false)
+    await right.close()
+    expect(await right.isOpen()).toBe(false)
 
     await until(async () => (await banner.chip()) ?? null, 'chip back on screen')
     await banner.clickChip()
 
-    // agents tab 可见 ⟺ 面板开着且 tab 激活（一条判据证两件）
-    await until(() => pane.agentsActive(), 'agents tab activated by chip click')
-    const filter = await until(
-      async () => (await pane.filterChip()) ?? null,
-      'session filter chip on screen'
+    // 不再打开右侧面板，而是直接弹出当前智能体详情对话框
+    expect(await right.isOpen()).toBe(false)
+    const dlg = await until(
+      async () => (await banner.detailDialog()) ?? null,
+      'agent detail dialog on screen'
     )
-    expect(filter.label).toContain('AM-11 banner lane')
+    expect(dlg.profile).toBe('chat')
+    expect(dlg.text).toContain(MODEL)
+    expect(dlg.text).toContain(sid)
 
-    const expected = (await monitorList(app.main)).filter((e) => e.rootSessionId === sid).length
-    expect(expected).toBeGreaterThan(0)
-    const rows = await until(async () => {
-      const rs = await pane.rows()
-      return rs.length === expected ? rs : null
-    }, 'filtered rows match IPC count')
-    expect(rows.some((r) => r.text.includes('AM-3 monitor lane'))).toBe(false)
+    await banner.closeDetailDialog()
+    expect(await banner.detailDialog()).toBeNull()
   })
 
-  it('AM-14 面板已开但在 widget tab 时点标记：agents tab 重新激活，筛选仍是该 sid', async () => {
-    await pane.activateWidgetTab()
-    expect(await pane.agentsActive()).toBe(false)
-
+  it('AM-14 切换会话时已打开的详情对话框自动关闭，切回原会话不再误弹', async () => {
+    await until(async () => (await banner.chip()) ?? null, 'chip on screen')
     await banner.clickChip()
-    await until(() => pane.agentsActive(), 'agents tab re-activated')
-    const filter = await until(
-      async () => (await pane.filterChip()) ?? null,
-      'filter chip still on screen'
+    await until(async () => (await banner.detailDialog()) ?? null, 'agent detail dialog open')
+
+    // 切去 AM-12 项目会话：对话框关闭
+    expect(await sidebar.openSession('AM-12 work lane')).toBe(true)
+    await until(
+      async () => (await banner.detailDialog()) === null || null,
+      'dialog closed on session switch'
     )
-    expect(filter.label).toContain('AM-11 banner lane')
+
+    // 切回 AM-11 会话：对话框不会自动重新弹出
+    expect(await sidebar.openSession('AM-11 banner lane')).toBe(true)
+    await until(async () => (await banner.chip())?.profile === 'chat' || null, 'AM-11 chip back')
+    expect(await banner.detailDialog()).toBeNull()
   })
 
   it('AM-15 相位点：hold 中绿脉冲，放行回灰', async () => {
@@ -668,77 +684,9 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
     }, 'chip dot back to gray')
   })
 
-  it('AM-16 筛选含派生 entry（root + 干活中的 spawned，spawned 带血缘箭头）；点 X 清除后恢复全量', async () => {
-    const title = 'AM-16 lineage lane'
-    const sid = await createSession(title)
-    await until(async () => (await sidebar.openSession(title)) || null, `session "${title}" opened`)
-    // echo hook 已装：这轮自动派生 echo-agent。它跑完即卸（cfb221cf）—— 扣住它那一轮，筛选时才是稳定的 2 条
-    provider.script(
-      { text: 'r1', when: rootRequest('lin-2') },
-      { text: 'echo-r', holdMs: 20_000, when: echoRequest(sid) }
-    )
-    await promptTurn(sid, 'lin-2')
-    await heldEcho(sid, 'spawned echo agent working')
-
-    await until(async () => (await banner.chip()) ?? null, 'chip on screen')
-    await banner.clickChip()
-    await until(() => pane.agentsActive(), 'agents tab activated')
-
-    const filtered = (await monitorList(app.main)).filter((e) => e.rootSessionId === sid)
-    expect(filtered.length).toBe(2)
-    const rows = await until(async () => {
-      const rs = await pane.rows()
-      return rs.length === 2 ? rs : null
-    }, 'filtered rows = root + spawned')
-    expect(rows.filter((r) => r.arrow).length).toBe(1)
-
-    await pane.clearFilter()
-    expect(await pane.filterChip()).toBeNull()
-    // 只比数量不钉名单：全量里有 AM-3 根、各条会话的根与此刻扣着的这条 echo entry
-    const total = (await monitorList(app.main)).length
-    await until(
-      async () => (await pane.rows()).length === total || null,
-      'rows restored to full list'
-    )
-    provider.release()
-    await echoGone(sid, 'finished echo agent left the list')
-  })
-
-  it('AM-17 筛选空态（会话已删）+ chip 标签回落 id 截断；收尾清除筛选', async () => {
-    // 先摘掉 echo hook（指纹缓存现扫，下一轮即生效，与 AM-5 落盘生效同一机制）：之后的缓存段要
-    // 「无派生」的会话；F 删掉时它的行（根与派生）一起消失，不再有孤儿可滞留
+  it('AM-17 摘掉 echo hook 供后续缓存命中率用例使用', async () => {
+    // 摘掉 echo hook（指纹缓存现扫，下一轮即生效）：之后的缓存段要「无派生」的会话
     unlinkSync(join(app.hooksDir, 'echo.md'))
-
-    const sid = await openAndPrompt('AM-17 fade lane', 'fade-1')
-    await until(async () => (await banner.chip()) ?? null, 'chip on screen')
-    await banner.clickChip()
-    const filter = await until(
-      async () => (await pane.filterChip()) ?? null,
-      'filter chip on screen'
-    )
-    expect(filter.label).toContain('AM-17 fade lane')
-
-    // 切去别的会话（筛选不随会话切换复位 —— store 注释明示的设计），再删 F
-    expect(await sidebar.openSession('AM-11 banner lane')).toBe(true)
-    await app.main.eval(`window.api.session.delete(${JSON.stringify(sid)})`)
-    await until(
-      async () => !(await monitorList(app.main)).some((e) => e.rootSessionId === sid) || null,
-      'no monitor entry for the deleted session'
-    )
-
-    await until(async () => (await pane.rows()).length === 0 || null, 'filtered list empty')
-    const empty = await until(async () => (await pane.emptyText()) || null, 'filtered empty state')
-    // 筛选空态 ≠ AM-1 记下的通用空态（两条不同的 i18n 键；只比不等，不钉文案）
-    expect(genericEmptyText.length).toBeGreaterThan(0)
-    expect(empty).not.toBe(genericEmptyText)
-    // 条目已消失 → chip 标签从会话标题回落成 id 截断
-    const retained = await until(
-      async () => (await pane.filterChip()) ?? null,
-      'filter chip retained'
-    )
-    expect(retained.label).toBe(`${sid.slice(0, 8)}…`)
-
-    await pane.clearFilter()
   })
 
   // ── AM-18 ~ AM-22：提示词缓存命中率 ──
@@ -764,25 +712,36 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
       return e.phase === 'idle' && e.cache.input === input ? e : null
     }, `cache lane idle with cache.input ${input}`)
 
-  /** 筛选后唯一的那一行，等它的命中率格显示成 `text` */
+  /** 找到缓存会话所在行的下标（全量列表按会话标题匹配） */
+  const cacheRowIndex = async (): Promise<number> => {
+    const rows = await pane.rows()
+    return rows.findIndex((r) => r.text.includes('AM-18 cache lane'))
+  }
+
+  /** 缓存会话那一行，等它的命中率格显示成 `text` */
   const cacheRowShowing = (text: string): Promise<NonNullable<AgentMonitorRowShot['cache']>> =>
     until(async () => {
       const rows = await pane.rows()
-      return rows.length === 1 && rows[0].cache?.text === text ? rows[0].cache : null
+      const row = rows.find((r) => r.text.includes('AM-18 cache lane'))
+      return row?.cache?.text === text ? row.cache : null
     }, `cache cell shows "${text}"`)
 
-  /** 展开唯一的那一行，等详情两格满足 `ready`，读完收起 */
+  /** 展开缓存会话那一行，等详情两格满足 `ready`，读完收起 */
   const readCacheFields = async (
     ready: (f: { total: string; last: string }) => boolean
   ): Promise<{ total: string; last: string }> => {
-    await pane.clickRow(0)
-    await until(() => pane.detailOpen(0), 'cache lane detail expanded')
+    const { idx } = await until(async () => {
+      const i = await cacheRowIndex()
+      return i >= 0 ? { idx: i } : null
+    }, 'cache lane row mounted')
+    await pane.clickRow(idx)
+    await until(() => pane.detailOpen(idx), 'cache lane detail expanded')
     const fields = await until(async () => {
-      const f = await pane.detailCacheFields(0)
+      const f = await pane.detailCacheFields(idx)
       return f && ready(f) ? f : null
     }, 'cache fields in the detail')
-    await pane.clickRow(0)
-    await until(async () => !(await pane.detailOpen(0)) || null, 'cache lane detail collapsed')
+    await pane.clickRow(idx)
+    await until(async () => !(await pane.detailOpen(idx)) || null, 'cache lane detail collapsed')
     return fields
   }
 
@@ -809,18 +768,10 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
     expect(entry.cache).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, reported: false })
     expect('last' in entry.cache).toBe(false)
 
-    // 横幅 chip 按本会话筛选，列表只剩这一行
-    await until(async () => (await banner.chip()) ?? null, 'chip on screen')
-    await banner.clickChip()
-    await until(
-      async () => (await pane.filterChip())?.label.includes('AM-18 cache lane') || null,
-      'filter on the cache lane'
-    )
     const row = await until(async () => {
       const rows = await pane.rows()
-      return rows.length === 1 ? rows[0] : null
-    }, 'only the cache lane row')
-    expect(row.text).toContain('AM-18 cache lane')
+      return rows.find((r) => r.text.includes('AM-18 cache lane')) ?? null
+    }, 'the cache lane row on screen')
     expect(row.cache).toBeNull()
 
     const fields = await readCacheFields((f) => f.total !== '')
@@ -960,8 +911,6 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
 
     // 300 / 1550 ≈ 19%
     await cacheRowShowing('19%')
-
-    await pane.clearFilter()
   })
 
   it('AM-23 没有花费：IPC 条目里没有 cost / sessionCost；行里没有花费格、没有金额', async () => {
@@ -979,8 +928,8 @@ describe('fakeProvider：运行时的上屏、相位、血缘与详情', () => {
     expect(row!.text).not.toContain('$')
   })
 
-  it('AM-22 窄面板（320px）：全量列表收起与展开时都不横向溢出（行里多了命中率格）', async () => {
-    await pane.setPanelWidth(320)
+  it('AM-22 窄容器（320px）：全量列表收起与展开时都不横向溢出（行里多了命中率格）', async () => {
+    await pane.setWidth(320)
     // 全量列表：AM-3 的根、各条会话的根、带命中率格的缓存会话行（echo 派生行跑完即卸，不在其中）
     const total = (await monitorList(app.main)).length
     const rows = await until(async () => {

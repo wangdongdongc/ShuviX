@@ -1,15 +1,12 @@
 /**
- * agent 运行时监控的 renderer 共享 store —— monitor 列表、会话筛选与全局唯一轮询器。
+ * agent 运行时监控的 renderer 共享 store —— monitor 列表与全局唯一轮询器。
  *
- * 为什么收进 store：会话横幅上的 profile 标记（AgentProfileChip）与右栏 agents tab
+ * 为什么收进 store：会话横幅上的 profile 标记（AgentProfileChip）与设置 → 监视器里的智能体页
  * （AgentMonitorPanel）消费同一份 `monitorList()` 快照，各自起 1s 轮询就是双份 IPC。
  * 这里用引用计数保证全局同一时刻最多一个轮询器：第一个订阅者启动并立即拉一次，最后
  * 一个退订时停表。订阅方：ChatView（每个会话视图常驻，驱动横幅标记 —— 订阅放在
  * ChatView 而非 chip 内，是因为 chip 只在 root entry 出现后才有内容可渲染，若由它自持
  * 订阅，新会话永远等不到第一次拉取）与 AgentMonitorPanel（仅 active 时）。
- *
- * sessionFilter 是 agents tab 的会话筛选（按 rootSessionId 匹配，root 与派生 entry 都算），
- * 面板级状态，不持久化。
  */
 import { create } from 'zustand'
 import type { AgentMonitorEntry } from '@shuvix/chat-protocol/types/agentMonitor'
@@ -21,16 +18,11 @@ interface AgentMonitorState {
   entries: AgentMonitorEntry[]
   /** 首次拉取完成前为 true（面板用它显示加载态） */
   loading: boolean
-  /** agents tab 的会话筛选：非 null 时只显示 rootSessionId 匹配的条目 */
-  sessionFilter: string | null
-  setSessionFilter: (sessionId: string | null) => void
 }
 
-export const useAgentMonitorStore = create<AgentMonitorState>((set) => ({
+export const useAgentMonitorStore = create<AgentMonitorState>(() => ({
   entries: [],
-  loading: true,
-  sessionFilter: null,
-  setSessionFilter: (sessionFilter) => set({ sessionFilter })
+  loading: true
 }))
 
 let subscribers = 0

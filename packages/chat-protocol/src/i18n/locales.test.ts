@@ -596,4 +596,54 @@ describe('i18n 语言包', () => {
       }
     }
   })
+
+  /**
+   * I18N-01：智能体监视迁入设置 → 监视器后，胶囊提示 `panel.agentChipTitle` 不再指向右栏面板，
+   * 且 `panel.agentFilter*` 筛选栏旧键已在三语中清理。
+   */
+  it('I18N-01 panel.agentChipTitle 三语均恰含 {{name}}、{{profile}} 且不含旧右栏文案；panel.agentFilter* 已清理', () => {
+    const LEGACY_PHRASES = ['智能体面板', 'Agents panel', 'エージェントパネル']
+    for (const [lang, bundle] of Object.entries({ en, zh, ja })) {
+      const title = leaf(bundle, 'panel.agentChipTitle')
+      expect(title?.trim(), `${lang} panel.agentChipTitle`).toBeTruthy()
+      expect(placeholders(title!), `${lang} panel.agentChipTitle`).toEqual(['name', 'profile'])
+      for (const phrase of LEGACY_PHRASES) {
+        expect(title, `${lang} should not mention ${phrase}`).not.toContain(phrase)
+      }
+      const staleFilterKeys = flatten(bundle).filter((k) => k.startsWith('panel.agentFilter'))
+      expect(staleFilterKeys, `${lang} panel.agentFilter*`).toEqual([])
+    }
+  })
+
+  /**
+   * I18N-02：`panel.agents`、`settings.monitorSubTab*`、`settings.agentMonitor*` 三语键完整对齐、非空且插值一致。
+   */
+  it('I18N-02 panel.agents、settings.monitorSubTab*、settings.agentMonitor* 三语键完整对齐且非空', () => {
+    const pick = (bundle: unknown): string[] =>
+      flatten(bundle)
+        .filter(
+          (k) =>
+            k === 'panel.agents' ||
+            k.startsWith('settings.monitorSubTab') ||
+            k.startsWith('settings.agentMonitor')
+        )
+        .sort()
+
+    const enKeys = pick(en)
+    expect(enKeys).toContain('panel.agents')
+    expect(enKeys).toContain('settings.monitorSubTabLlm')
+    expect(enKeys).toContain('settings.monitorSubTabClassifier')
+    expect(enKeys).toContain('settings.monitorSubTabAppLog')
+    expect(enKeys.filter((k) => k.startsWith('settings.agentMonitor')).length).toBeGreaterThan(0)
+
+    for (const [lang, bundle] of Object.entries({ en, zh, ja })) {
+      expect(pick(bundle), lang).toEqual(enKeys)
+      for (const key of enKeys) {
+        expect(leaf(bundle, key)?.trim(), `${lang} ${key}`).toBeTruthy()
+        expect(placeholders(leaf(bundle, key)!), `${lang} ${key}`).toEqual(
+          placeholders(leaf(en, key)!)
+        )
+      }
+    }
+  })
 })

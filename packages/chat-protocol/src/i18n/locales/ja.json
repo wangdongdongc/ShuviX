@@ -1363,8 +1363,8 @@
     "toolAborted": "ユーザーにより中止されました。"
   },
   "tool": {
-    "bashLabel": "コマンド実行",
-    "powershellLabel": "コマンド実行",
+    "bashLabel": "コマンド",
+    "powershellLabel": "コマンド",
     "readLabel": "読む",
     "writeLabel": "ファイルを書き込む",
     "editLabel": "テキスト編集",
@@ -1410,7 +1410,7 @@
     "webSearchHint": "ウェブを検索し、結果をタイトル・アドレス・概要にまとめます。ShuviX のブラウザを使うか検索 API を使うかは下で選びます",
     "webSearchAskDescription": "{{engine}} で検索：{{query}}",
     "toolSearchLabel": "ツール検索",
-    "codemodeLabel": "コードモード",
+    "codemodeLabel": "コード",
     "codemodeHint": "ローカルの QuickJS サンドボックス内で JavaScript を実行し、複数のツール呼び出しや中間結果の絞り込みをまとめて行います",
     "toolSearchHint": "このセッションでオフの MCP サーバーとウィジェットから必要なツールを探し、あなたの確認後に有効にします",
     "extensionWidgetHint": "ウィジェット「{{name}}」",
@@ -1533,11 +1533,8 @@
   "panel": {
     "browser": "ブラウザ",
     "agents": "エージェント",
-    "agentChipTitle": "エージェント：{{name}}（{{profile}}）· エージェントパネルを開く",
+    "agentChipTitle": "エージェント：{{name}}（{{profile}}）· 現在のエージェントを表示",
     "agentChipDestroy": "このエージェントを削除：会話は残り、次のメッセージでその時点の設定から作り直されます（モデルや拡張機能の変更には不要です）",
-    "agentFilterPrefix": "セッション：",
-    "agentFilterClear": "セッション絞り込みを解除",
-    "agentFilterEmpty": "セッションで絞り込み中 — このセッションにエージェントはありません。",
     "agentCacheHitTitle": "プロンプトキャッシュのヒット率：この会話の累計（トークン加重）",
     "agentCacheUnreportedTitle": "プロバイダーはまだキャッシュ使用量を報告していません。まだヒットしていないか、そもそも報告しない可能性があります",
     "terminal": "ターミナル",

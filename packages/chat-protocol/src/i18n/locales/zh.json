@@ -1363,8 +1363,8 @@
     "toolAborted": "已被用户中止。"
   },
   "tool": {
-    "bashLabel": "执行命令",
-    "powershellLabel": "执行命令",
+    "bashLabel": "命令",
+    "powershellLabel": "命令",
     "readLabel": "阅读",
     "writeLabel": "写文件",
     "editLabel": "编辑",
@@ -1410,7 +1410,7 @@
     "webSearchHint": "搜索网络，把结果整理成标题、地址和摘要；用 ShuviX 的浏览器还是搜索 API，在下面选",
     "webSearchAskDescription": "在 {{engine}} 搜索：{{query}}",
     "toolSearchLabel": "工具搜索",
-    "codemodeLabel": "代码模式",
+    "codemodeLabel": "代码",
     "codemodeHint": "在本地 QuickJS 沙箱中编写 JavaScript，一次性编排多步工具调用并过滤中间结果",
     "toolSearchHint": "在这条会话没开启的 MCP 服务器和小组件里查找需要的工具，经你确认后开启",
     "extensionWidgetHint": "小组件「{{name}}」",
@@ -1533,11 +1533,8 @@
   "panel": {
     "browser": "浏览器",
     "agents": "智能体",
-    "agentChipTitle": "智能体：{{name}}（{{profile}}）· 点击查看智能体面板",
+    "agentChipTitle": "智能体：{{name}}（{{profile}}）· 点击查看当前智能体",
     "agentChipDestroy": "移除这个智能体：对话保留，下一条消息按那时的设置整个重建（换模型、改扩展能力用不着它）",
-    "agentFilterPrefix": "会话：",
-    "agentFilterClear": "清除会话筛选",
-    "agentFilterEmpty": "正按会话筛选 —— 这个会话没有智能体。",
     "agentCacheHitTitle": "提示词缓存命中率：这个对话累计，按 token 加权",
     "agentCacheUnreportedTitle": "服务商还没有上报过缓存用量 —— 可能是还没命中过，也可能根本不上报",
     "terminal": "终端",

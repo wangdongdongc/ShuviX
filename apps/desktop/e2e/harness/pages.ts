@@ -8841,59 +8841,22 @@ export function archivedSettingsPane(settings: CdpClient): ArchivedSettingsPane 
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// 主窗右侧面板（RightPanel）与它的「智能体」监视 tab（AgentMonitorPanel）。
+// 主窗右侧面板（RightPanel：小组件 / 文件时间线；智能体监视已迁入设置 → 监视器）。
 //
 // 锚点（全部按结构 / 图标认，空态与徽章文案是 i18n 产物，一律不钉）：
 //   - 面板开关 = 顶栏 `button[data-side="right"]`（PanelToggleButton）；面板关上时
-//     RightPanel 整体不在 DOM 里，agents tab 按钮的存在性即「面板开着」的判据；
-//   - agents tab = 标签栏里含 `.lucide-activity` 的按钮（主窗里 PanelTabBar 只有 RightPanel
-//     这一处）；标签栏 = 它的父 div（PanelTabBar 的按钮是直接子节点；屏外测量节点是 span，
-//     不会混进来）；
-//   - agents 面板 = RightPanel 根（标签栏的父级）里内容区（`:scope > div.relative`）的
-//     `[data-right-panel-pane="agents"]` 那一格（RightPanel 按 widget / agents / library 固定序铺开，
-//     全部常驻挂载、visibility 切换）—— 行 / 空态 / 详情都 scope 在它之内；
-//   - 行 = 列表区 `.divide-y > div > button.w-full`（详情里的工具行也有 w-full，但不在
-//     这一层父子关系上）；相位灯 = 行内 `span.rounded-full`；血缘箭头 = `.lucide-corner-down-right`；
-//     旧的花费格 = `[data-agent-cost]`（2026-11-09 删了：ShuviX 不算钱；`costCell` 只用来断它不在）；
-//     详情容器 = 行按钮父 div 的第二子节点（childElementCount > 1 即展开）；
-//   - 行内缓存命中率格 = `svg.lucide-database-zap` 的父 span（空占位不画图标）；详情里的
-//     两格命中率数值 = `[data-cache-hit="total" | "last"]`（产品侧的纯标记，不靠字段位置）；
-//   - 列表滚动区 = agents 面板里的 `.overflow-y-auto`（`@container` 那一层，行与详情都在它里面）。
-//
-// DOM 序恒等于 `monitorList()` 的数组序（面板就是 agents.map 出来的）—— spec 按 IPC
-// 快照里的下标定位行，不靠文案认行。
-
-/** 监视列表一行的快照 */
-export interface AgentMonitorRowShot {
-  /** 整行文本（标题 + 模型 id + 相对时间…），只用于「标题在不在」这类包含断言 */
-  text: string
-  /** 相位灯的 className（相位色与 animate-pulse 都在这串里） */
-  phaseClass: string
-  /** 相位灯在闪（animate-pulse）= 非 idle 相位 */
-  pulsing: boolean
-  /** 血缘箭头在屏（spawned 行） */
-  arrow: boolean
-  /**
-   * 缓存命中率格：`text` 是 `—`（未上报）或 `NN%`，`title` 是悬停说明（i18n 产物，只比非空 /
-   * 相等）；还没有计入的调用时格子是空占位（不画图标），此时为 null
-   */
-  cache: { text: string; title: string } | null
-  /** 旧的花费格（`[data-agent-cost]`）在不在屏 —— 2026-11-09 删了，应恒为 false */
-  costCell: boolean
-}
+//     RightPanel 整体不在 DOM 里，`[data-right-panel-pane="widget"]` 的存在性即「面板开着」的判据；
+//   - RightPanel 根 = `[data-right-panel-pane="widget"]` 的祖父；标签栏 = 根的第一个子节点
+//     （PanelTabBar，按钮是直接子节点；屏外测量节点是 span，不会混进来）。
 
 export interface RightPanelPane {
-  /** 打开右侧面板并等 agents tab 上屏（幂等：已开则不动） */
+  /** 打开右侧面板并等面板上屏（幂等：已开则不动） */
   open(): Promise<void>
   /** 关闭右侧面板（幂等：已关则不动） */
   close(): Promise<void>
-  /** 面板是否开着（agents tab 按钮在 DOM 里 = RightPanel 已挂载） */
+  /** 面板是否开着 */
   isOpen(): Promise<boolean>
-  /** 点 agents tab 并等面板内容区变为可见（轮询随之开闸，首 tick 异步） */
-  activateAgentsTab(): Promise<void>
-  /** agents tab 是否激活（activateAgentsTab 的 visibility 判据暴露成读数） */
-  agentsActive(): Promise<boolean>
-  /** 切到 widget tab 并等 agents 内容区不可见 —— 「面板开着但在别的 tab」的构造 */
+  /** 切到 widget tab 并等 widget 内容区可见 */
   activateWidgetTab(): Promise<void>
   /** widget tab 里的卡片（按 `data-widget-card` 认，DOM 序 = 列表顺序） */
   widgetCardIds(): Promise<string[]>
@@ -8906,30 +8869,6 @@ export interface RightPanelPane {
    * widget tab 是 `lucide-wrench`（浏览器已搬进独立窗口，面板里没有它）。
    */
   activeTabIcon(): Promise<string>
-  /** 监视列表的行快照（DOM 序 = monitorList 序） */
-  rows(): Promise<AgentMonitorRowShot[]>
-  /** 空态文案块文本；空态未上屏（含 loading 期）回空串 */
-  emptyText(): Promise<string>
-  /**
-   * 工具栏里的会话筛选 chip；无筛选回 null。`label` 是**去掉 i18n 前缀后**的筛选标签
-   * （会话标题，或条目消失后的 id 截断回落）—— 前缀与标签是两个相邻文本节点。
-   */
-  filterChip(): Promise<{ label: string } | null>
-  /** 点筛选 chip 的 X 清除筛选并等 chip 消失（幂等：无筛选则不动） */
-  clearFilter(): Promise<void>
-  /** 点第 i 行（手风琴：展开 / 收起 / 换一条都由它驱动） */
-  clickRow(index: number): Promise<void>
-  /** 第 i 行是否展开（行按钮的父 div 长出了第二子节点 = 详情容器） */
-  detailOpen(index: number): Promise<boolean>
-  /** 第 a 行与第 b 行在 DOM 上相邻（a 的行容器紧贴 b 的之前） */
-  rowsAdjacent(a: number, b: number): Promise<boolean>
-  /**
-   * 第 i 行展开后的两格缓存命中率（累计 / 最近一次）的数值文本；该行未展开回 null。
-   * 文案类取值（尚无调用 / 未上报）是 i18n 产物，spec 只比相等 / 不等 / 含不含 `%`
-   */
-  detailCacheFields(index: number): Promise<{ total: string; last: string } | null>
-  /** 列表滚动区是否横向溢出（scrollWidth > clientWidth）—— 窄面板里行 / 详情撑破了宽度 */
-  listOverflowsX(): Promise<boolean>
   /**
    * 把 RightPanel 根的宽度直接写成 `px`（inline style），并等布局量到这个宽度。
    * 不走拖拽：只要面板宽度 state 不变，React 就不会重写这条 inline style。
@@ -8947,52 +8886,42 @@ export interface RightPanelPane {
   clickCalendarSession(title: string): Promise<void>
 }
 
-/** 主窗右侧面板（侧栏开关在顶栏；agents tab 与监视列表都在这里） */
+/** 主窗右侧面板（侧栏开关在顶栏；小组件与文件时间线在这里） */
 export function rightPanelPane(main: CdpClient): RightPanelPane {
   const TOGGLE = `document.querySelector('button[data-side="right"]')`
-  const AGENTS_TAB = `[...document.querySelectorAll('button')].find((b) => b.querySelector('.lucide-activity'))`
-  // RightPanel 根 = 标签栏（agents tab 的父 div）的父级
-  const PANEL = `${AGENTS_TAB}?.parentElement?.parentElement`
-  // agents 面板 = 内容区里带 data-right-panel-pane="agents" 的那一格（它后面还有文件时间线，不再是最后一个）
-  const AGENTS = `${PANEL}?.querySelector('[data-right-panel-pane="agents"]')`
-  const ROWS = `[...(${AGENTS}?.querySelectorAll('.divide-y > div > button.w-full') ?? [])]`
-  // widget tab 里的卡片（WidgetPanel 的 `data-widget-card` = widget id，DOM 序 = 列表顺序）；第一个标签是收件箱
+  const WIDGET_PANE = `document.querySelector('[data-right-panel-pane="widget"]')`
+  // RightPanel 根 = widget pane 的祖父（pane → 内容区 div.relative → RightPanel 根）
+  const PANEL = `${WIDGET_PANE}?.parentElement?.parentElement`
+  // 标签栏 = RightPanel 根的第一个子节点（PanelTabBar）
+  const TAB_BAR = `${PANEL}?.firstElementChild`
+  // widget tab 里的卡片（WidgetPanel 的 `data-widget-card` = widget id，DOM 序 = 列表顺序）
   const WIDGET_CARDS = `[...(${PANEL}?.querySelector('[data-widget-panel]')?.querySelectorAll('[data-widget-card]') ?? [])]`
-  // 日历面板 = 内容区固定序的倒数第二个（见 activateCalendarTab）
   // 日历是左侧栏的一种视图（2026-11-16 起；原先是右侧面板的一个标签）
   const CALENDAR = `document.querySelector('[data-sidebar-view-pane="calendar"]')`
 
-  const tabPresent = (): Promise<boolean> => main.eval<boolean>(`${AGENTS_TAB} !== undefined`)
-  const agentsActive = (): Promise<boolean> =>
+  const panelPresent = (): Promise<boolean> => main.eval<boolean>(`${WIDGET_PANE} !== null`)
+  const widgetActive = (): Promise<boolean> =>
     main.eval<boolean>(
-      `(() => { const p = ${AGENTS}; return !!p && getComputedStyle(p).visibility === 'visible' })()`
+      `(() => { const p = ${WIDGET_PANE}; return !!p && getComputedStyle(p).visibility === 'visible' })()`
     )
 
   return {
     open: async () => {
-      if (await tabPresent()) return
+      if (await panelPresent()) return
       await main.eval(`${TOGGLE}?.click()`)
-      await until(tabPresent, 'right panel open (agents tab mounted)')
+      await until(panelPresent, 'right panel open (widget pane mounted)')
     },
     close: async () => {
-      if (!(await tabPresent())) return
+      if (!(await panelPresent())) return
       await main.eval(`${TOGGLE}?.click()`)
-      await until(async () => !(await tabPresent()) || null, 'right panel closed')
+      await until(async () => !(await panelPresent()) || null, 'right panel closed')
     },
-    isOpen: tabPresent,
-    activateAgentsTab: async () => {
-      await until(tabPresent, 'agents tab mounted')
-      await main.eval(`${AGENTS_TAB}.click()`)
-      await until(agentsActive, 'agents tab visible')
-    },
-    agentsActive,
+    isOpen: panelPresent,
     activateWidgetTab: async () => {
-      // 与 tabIcons 同一根标签栏，按图标点名 widget tab（常驻可见）
-      const WIDGET_TAB = `[...(${AGENTS_TAB}?.parentElement?.children ?? [])]
-        .find((b) => b.querySelector('.lucide-wrench'))`
+      const WIDGET_TAB = `[...(${TAB_BAR}?.children ?? [])].find((b) => b.querySelector('.lucide-wrench'))`
       await until(() => main.eval<boolean>(`!!${WIDGET_TAB}`), 'widget tab mounted')
       await main.eval(`${WIDGET_TAB}.click()`)
-      await until(async () => !(await agentsActive()) || null, 'widget tab active')
+      await until(widgetActive, 'widget tab active')
     },
     widgetCardIds: () =>
       main.eval<string[]>(`${WIDGET_CARDS}.map((c) => c.getAttribute('data-widget-card') ?? '')`),
@@ -9012,83 +8941,15 @@ export function rightPanelPane(main: CdpClient): RightPanelPane {
         return true
       })()`),
     tabIcons: () =>
-      main.eval<string[]>(`[...(${AGENTS_TAB}?.parentElement?.children ?? [])]
+      main.eval<string[]>(`[...(${TAB_BAR}?.children ?? [])]
         .filter((el) => el.tagName === 'BUTTON')
         .map((b) => [...(b.querySelector('svg')?.classList ?? [])].find((c) => c.startsWith('lucide-')) ?? '')`),
     // 选中态 = 按钮里那条 absolute bottom-0 的下划线（PanelTabBar 的 active 分支）
     activeTabIcon: () =>
       main.eval<string>(`(() => {
-        const active = [...(${AGENTS_TAB}?.parentElement?.children ?? [])]
+        const active = [...(${TAB_BAR}?.children ?? [])]
           .find((b) => b.tagName === 'BUTTON' && b.querySelector('span.absolute.bottom-0'))
         return [...(active?.querySelector('svg')?.classList ?? [])].find((c) => c.startsWith('lucide-')) ?? ''
-      })()`),
-    rows: () =>
-      main.eval<AgentMonitorRowShot[]>(`${ROWS}.map((row) => {
-        const dot = row.querySelector('span.rounded-full')
-        return {
-          text: (row.textContent ?? '').trim(),
-          phaseClass: dot?.className ?? '',
-          pulsing: (dot?.className ?? '').includes('animate-pulse'),
-          arrow: !!row.querySelector('.lucide-corner-down-right'),
-          cache: (() => {
-            const cell = row.querySelector('svg.lucide-database-zap')?.parentElement
-            return cell
-              ? { text: (cell.textContent ?? '').trim(), title: cell.getAttribute('title') ?? '' }
-              : null
-          })(),
-          costCell: !!row.querySelector('[data-agent-cost]')
-        }
-      })`),
-    emptyText: () =>
-      main.eval<string>(
-        `(${AGENTS}?.querySelector('.text-center.py-10')?.textContent ?? '').trim()`
-      ),
-    filterChip: () =>
-      main.eval<{ label: string } | null>(`(() => {
-        // 筛选 chip = agents 面板内唯一「内含带 lucide-x 按钮」的 span.rounded-full
-        // （相位灯也是 span.rounded-full，但它是纯圆点、不含按钮）
-        const chip = [...(${AGENTS}?.querySelectorAll('span.rounded-full') ?? [])]
-          .find((s) => s.querySelector('button .lucide-x'))
-        if (!chip) return null
-        // 内层截断 span 里 i18n 前缀与筛选标签是两个相邻文本节点（React 19 不再插
-        // 注释节点）—— label 取最后一个文本节点，恰好不含前缀
-        const inner = chip.querySelector('span.truncate')
-        const texts = [...(inner?.childNodes ?? [])].filter((n) => n.nodeType === 3)
-        return { label: (texts[texts.length - 1]?.textContent ?? '').trim() }
-      })()`),
-    clearFilter: async () => {
-      const CHIP = `[...(${AGENTS}?.querySelectorAll('span.rounded-full') ?? [])]
-        .find((s) => s.querySelector('button .lucide-x'))`
-      const present = (): Promise<boolean> => main.eval<boolean>(`!!${CHIP}`)
-      if (!(await present())) return
-      await main.eval(`${CHIP}.querySelector('button')?.click()`)
-      await until(async () => !(await present()) || null, 'session filter cleared')
-    },
-    clickRow: async (index) => {
-      await main.eval(`${ROWS}[${index}]?.click()`)
-      await sleep(300)
-    },
-    detailOpen: (index) =>
-      main.eval<boolean>(`(${ROWS}[${index}]?.parentElement?.childElementCount ?? 0) > 1`),
-    rowsAdjacent: (a, b) =>
-      main.eval<boolean>(`(() => {
-        const rows = ${ROWS}
-        return !!rows[${a}] && !!rows[${b}] &&
-          rows[${a}].parentElement?.nextElementSibling === rows[${b}].parentElement
-      })()`),
-    detailCacheFields: (index) =>
-      main.eval<{ total: string; last: string } | null>(`(() => {
-        const detail = ${ROWS}[${index}]?.parentElement?.children[1]
-        if (!detail) return null
-        const read = (key) =>
-          (detail.querySelector('[data-cache-hit="' + key + '"]')?.textContent ?? '').trim()
-        return { total: read('total'), last: read('last') }
-      })()`),
-    listOverflowsX: () =>
-      main.eval<boolean>(`(() => {
-        const list = ${AGENTS}?.querySelector('.overflow-y-auto')
-        if (!list) throw new Error('agent monitor list not mounted')
-        return list.scrollWidth > list.clientWidth
       })()`),
     setPanelWidth: async (px) => {
       await main.eval(`(() => {
@@ -9130,6 +8991,124 @@ export function rightPanelPane(main: CdpClient): RightPanelPane {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// 设置窗口「监视器 → 智能体」子页（AgentMonitorPanel）。
+//
+// 锚点：工具栏 `[data-agent-monitor-toolbar]` 的父容器即 AgentMonitorPanel 根；
+//   - 行 = 列表区 `.divide-y > div > button.w-full`；相位灯 = 行内 `span.rounded-full`；
+//     血缘箭头 = `.lucide-corner-down-right`；详情容器 = 行按钮父 div 的第二子节点；
+//   - 行内缓存命中率格 = `svg.lucide-database-zap` 的父 span；详情里的两格 = `[data-cache-hit="total" | "last"]`。
+
+/** 监视列表一行的快照 */
+export interface AgentMonitorRowShot {
+  /** 整行文本（标题 + 模型 id + 相对时间…），只用于「标题在不在」这类包含断言 */
+  text: string
+  /** 相位灯的 className（相位色与 animate-pulse 都在这串里） */
+  phaseClass: string
+  /** 相位灯在闪（animate-pulse）= 非 idle 相位 */
+  pulsing: boolean
+  /** 血缘箭头在屏（spawned 行） */
+  arrow: boolean
+  /**
+   * 缓存命中率格：`text` 是 `—`（未上报）或 `NN%`，`title` 是悬停说明（i18n 产物，只比非空 /
+   * 相等）；还没有计入的调用时格子是空占位（不画图标），此时为 null
+   */
+  cache: { text: string; title: string } | null
+  /** 旧的花费格（`[data-agent-cost]`）在不在屏 —— 2026-11-09 删了，应恒为 false */
+  costCell: boolean
+}
+
+export interface AgentMonitorPane {
+  /** 监视列表的行快照（DOM 序 = monitorList 序） */
+  rows(): Promise<AgentMonitorRowShot[]>
+  /** 空态文案块文本；空态未上屏（含 loading 期）回空串 */
+  emptyText(): Promise<string>
+  /** 点第 i 行（手风琴：展开 / 收起 / 换一条都由它驱动） */
+  clickRow(index: number): Promise<void>
+  /** 第 i 行是否展开（行按钮的父 div 长出了第二子节点 = 详情容器） */
+  detailOpen(index: number): Promise<boolean>
+  /** 第 a 行与第 b 行在 DOM 上相邻（a 的行容器紧贴 b 的之前） */
+  rowsAdjacent(a: number, b: number): Promise<boolean>
+  /**
+   * 第 i 行展开后的两格缓存命中率（累计 / 最近一次）的数值文本；该行未展开回 null。
+   * 文案类取值（尚无调用 / 未上报）是 i18n 产物，spec 只比相等 / 不等 / 含不含 `%`
+   */
+  detailCacheFields(index: number): Promise<{ total: string; last: string } | null>
+  /** 列表滚动区是否横向溢出（scrollWidth > clientWidth）—— 窄容器里行 / 详情撑破了宽度 */
+  listOverflowsX(): Promise<boolean>
+  /** 把 AgentMonitorPanel 根容器宽度设为 `px`，用于窄容器溢出断言 */
+  setWidth(px: number): Promise<void>
+}
+
+export function agentMonitorPane(settings: CdpClient): AgentMonitorPane {
+  const ROOT = `document.querySelector('[data-agent-monitor-toolbar]')?.parentElement`
+  const ROWS = `[...(${ROOT}?.querySelectorAll('.divide-y > div > button.w-full') ?? [])]`
+  return {
+    rows: () =>
+      settings.eval<AgentMonitorRowShot[]>(`${ROWS}.map((row) => {
+        const dot = row.querySelector('span.rounded-full')
+        return {
+          text: (row.textContent ?? '').trim(),
+          phaseClass: dot?.className ?? '',
+          pulsing: (dot?.className ?? '').includes('animate-pulse'),
+          arrow: !!row.querySelector('.lucide-corner-down-right'),
+          cache: (() => {
+            const cell = row.querySelector('svg.lucide-database-zap')?.parentElement
+            return cell
+              ? { text: (cell.textContent ?? '').trim(), title: cell.getAttribute('title') ?? '' }
+              : null
+          })(),
+          costCell: !!row.querySelector('[data-agent-cost]')
+        }
+      })`),
+    emptyText: () =>
+      settings.eval<string>(
+        `(${ROOT}?.querySelector('.text-center.py-10')?.textContent ?? '').trim()`
+      ),
+    clickRow: async (index) => {
+      await settings.eval(`${ROWS}[${index}]?.click()`)
+      await sleep(300)
+    },
+    detailOpen: (index) =>
+      settings.eval<boolean>(`(${ROWS}[${index}]?.parentElement?.childElementCount ?? 0) > 1`),
+    rowsAdjacent: (a, b) =>
+      settings.eval<boolean>(`(() => {
+        const rows = ${ROWS}
+        return !!rows[${a}] && !!rows[${b}] &&
+          rows[${a}].parentElement?.nextElementSibling === rows[${b}].parentElement
+      })()`),
+    detailCacheFields: (index) =>
+      settings.eval<{ total: string; last: string } | null>(`(() => {
+        const detail = ${ROWS}[${index}]?.parentElement?.children[1]
+        if (!detail) return null
+        const read = (key) =>
+          (detail.querySelector('[data-cache-hit="' + key + '"]')?.textContent ?? '').trim()
+        return { total: read('total'), last: read('last') }
+      })()`),
+    listOverflowsX: () =>
+      settings.eval<boolean>(`(() => {
+        const list = ${ROOT}?.querySelector('.overflow-y-auto')
+        if (!list) throw new Error('agent monitor list not mounted')
+        return list.scrollWidth > list.clientWidth
+      })()`),
+    setWidth: async (px) => {
+      await settings.eval(`(() => {
+        const el = ${ROOT}
+        if (!el) throw new Error('agent monitor panel not mounted')
+        el.style.width = '${px}px'
+        return true
+      })()`)
+      await until(
+        () =>
+          settings.eval<boolean>(
+            `Math.abs((${ROOT}?.getBoundingClientRect().width ?? 0) - ${px}) < 1`
+          ),
+        `agent monitor panel laid out at ${px}px`
+      )
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // 主窗对话区顶部的运行时状态横幅（StatusBanner）与最前面的 agent 标记
 // （AgentProfileChip）。
 //
@@ -9158,21 +9137,35 @@ export interface StatusBannerChipShot {
   destroyTitle: string
 }
 
+/** 当前智能体详情对话框（AgentDetailDialog）快照 */
+export interface AgentDetailDialogShot {
+  profile: string
+  phaseClass: string
+  pulsing: boolean
+  text: string
+  cache: { total: string; last: string } | null
+}
+
 export interface StatusBannerPane {
   /** 横幅整条在屏（无内容时组件返回 null，这里即 false） */
   bannerPresent(): Promise<boolean>
   /** agent 标记快照；不在屏回 null */
   chip(): Promise<StatusBannerChipShot | null>
-  /** 点标记主体（= 打开右栏 agents tab 并按本会话筛选） */
+  /** 点标记主体（= 打开当前智能体详情对话框） */
   clickChip(): Promise<void>
   /** 点标记上的 X（`[data-agent-chip-destroy]`，= 销毁这条会话的运行时）；标记不在屏回 false */
   clickChipDestroy(): Promise<boolean>
+  /** 当前智能体详情对话框快照；未打开回 null */
+  detailDialog(): Promise<AgentDetailDialogShot | null>
+  /** 关闭当前智能体详情对话框并等其卸载 */
+  closeDetailDialog(): Promise<void>
 }
 
 /** 主窗状态横幅（对话区顶部、顶栏之下） */
 export function statusBannerPane(main: CdpClient): StatusBannerPane {
   const BANNER = `document.querySelector('div[class*="bg-bg-secondary/60"][class*="border-b"]')`
   const CHIP = `document.querySelector('[data-agent-chip]')`
+  const DIALOG = `document.querySelector('[data-agent-detail-dialog]')`
   return {
     bannerPresent: () => main.eval<boolean>(`${BANNER} !== null`),
     chip: () =>
@@ -9199,7 +9192,26 @@ export function statusBannerPane(main: CdpClient): StatusBannerPane {
         if (!x) return false
         x.click()
         return true
-      })()`)
+      })()`),
+    detailDialog: () =>
+      main.eval<AgentDetailDialogShot | null>(`(() => {
+        const dlg = ${DIALOG}
+        if (!dlg) return null
+        const dot = dlg.querySelector('[data-agent-detail-phase]')
+        const total = dlg.querySelector('[data-cache-hit="total"]')?.textContent?.trim()
+        const last = dlg.querySelector('[data-cache-hit="last"]')?.textContent?.trim()
+        return {
+          profile: dlg.getAttribute('data-agent-detail-dialog') ?? '',
+          phaseClass: dot?.className ?? '',
+          pulsing: (dot?.className ?? '').includes('animate-pulse'),
+          text: (dlg.textContent ?? '').trim(),
+          cache: total !== undefined && last !== undefined ? { total, last } : null
+        }
+      })()`),
+    closeDetailDialog: async () => {
+      await main.eval(`${DIALOG}?.querySelector('[data-agent-detail-close]')?.click()`)
+      await until(() => main.eval<boolean>(`${DIALOG} === null`), 'agent detail dialog closed')
+    }
   }
 }
 
@@ -9217,7 +9229,7 @@ export function statusBannerPane(main: CdpClient): StatusBannerPane {
 // 它的图标（lucide-bot）。
 
 export interface MonitorSettingsPane {
-  /** 监视器子标签条的 tab 按钮数（请求日志 + 分类器 + 应用日志 = 3） */
+  /** 监视器子标签条的 tab 按钮数（智能体 + 请求日志 + 分类器 + 应用日志 = 4） */
   subTabCount(): Promise<number>
   /** 子标签条上有一个 tab 呈激活态（选中下划线在） */
   subTabActive(): Promise<boolean>
@@ -9226,25 +9238,25 @@ export interface MonitorSettingsPane {
   /** 子 tab 的图标类（DOM 序）—— 认是哪一页用，不认文案 */
   subTabIcons(): Promise<string[]>
   /** 此刻画着的是哪个子页（按工具栏认） */
-  page(): Promise<'httpLogs' | 'classifierLogs' | 'appLog' | null>
+  page(): Promise<'agents' | 'httpLogs' | 'classifierLogs' | 'appLog' | null>
   /** 应用日志页说明行里的路径（`[data-app-log-path]`；不在这一页 → ''） */
   appLogPath(): Promise<string>
   /** 应用日志页此刻显示的条数（`[data-app-log-entry]`） */
   appLogEntryCount(): Promise<number>
   /** 点第 index 个子 tab（DOM 序） */
   clickSubTab(index: number): Promise<void>
-  /** 顶层 tab 导航的图标类（DOM 序）—— 「没有智能体 tab」按没有 lucide-bot 断 */
+  /** 顶层 tab 导航的图标类（DOM 序）—— 「没有独立智能体 tab」按没有 lucide-bot 断 */
   navIcons(): Promise<string[]>
   /** 设置窗口当前 hash（`#settings/<tab>[/<sub>]`） */
   hash(): Promise<string>
 }
 
-/** 监视器三个子页的工具栏（只在当前子页那一个在 DOM 里） */
-const MONITOR_PAGE_TOOLBAR = `(document.querySelector('[data-monitor-toolbar]') ?? document.querySelector('[data-classifier-log-toolbar]') ?? document.querySelector('[data-app-log-toolbar]'))`
+/** 监视器四个子页的工具栏（只在当前子页那一个在 DOM 里） */
+const MONITOR_PAGE_TOOLBAR = `(document.querySelector('[data-agent-monitor-toolbar]') ?? document.querySelector('[data-monitor-toolbar]') ?? document.querySelector('[data-classifier-log-toolbar]') ?? document.querySelector('[data-app-log-toolbar]'))`
 
 /**
- * 设置窗口监视器页（`openSettings('monitor/...')` 之后调用；自带就绪等待：三个子页的工具栏
- * `[data-monitor-toolbar]` / `[data-classifier-log-toolbar]` / `[data-app-log-toolbar]` 任一上屏）
+ * 设置窗口监视器页（`openSettings('monitor/...')` 之后调用；自带就绪等待：四个子页的工具栏
+ * `[data-agent-monitor-toolbar]` / `[data-monitor-toolbar]` / `[data-classifier-log-toolbar]` / `[data-app-log-toolbar]` 任一上屏）
  */
 export async function monitorSettingsPane(settings: CdpClient): Promise<MonitorSettingsPane> {
   const SUB_BAR = `${MONITOR_PAGE_TOOLBAR}?.closest('.flex.flex-col.h-full.min-h-0')?.parentElement?.parentElement?.firstElementChild`
@@ -9267,7 +9279,8 @@ export async function monitorSettingsPane(settings: CdpClient): Promise<MonitorS
       settings.eval<string[]>(`${SUB_BUTTONS}
         .map((b) => [...(b.querySelector('svg')?.classList ?? [])].find((c) => c.startsWith('lucide-') && c !== 'lucide') ?? '')`),
     page: () =>
-      settings.eval<'httpLogs' | 'classifierLogs' | 'appLog' | null>(`(() => {
+      settings.eval<'agents' | 'httpLogs' | 'classifierLogs' | 'appLog' | null>(`(() => {
+        if (document.querySelector('[data-agent-monitor-toolbar]')) return 'agents'
         if (document.querySelector('[data-monitor-toolbar]')) return 'httpLogs'
         if (document.querySelector('[data-classifier-log-toolbar]')) return 'classifierLogs'
         if (document.querySelector('[data-app-log-toolbar]')) return 'appLog'

@@ -9,7 +9,7 @@
  * 那一摞不认。对话页开着时不画这几页（对话那一条压在上面），退回来还是原来那一摞。这几页开着时交给设置面板的
  * `stackedValuesEpoch` 是 1，否则 0（收起时行尾的「N 个标签页」重取一遍，见 settingsPanelStacked）。
  *
- *   SH-1 设置面板拿到的额外分区：browser 在前（after mcp、capabilities、「Browser」、onOpen），agents 在后
+ *   SH-1 设置面板拿到的额外分区只有 browser（after mcp、capabilities、「Browser」、onOpen），不再含 agents
  *   SH-2 / SH-3 点那一行：压一条 ['tabs']、画出那一层，设置没进分区（标签栏还在下面）；连点两下还是一条
  *   SH-4 / SH-5 / SH-6 onPush：再压一条、留着原有的记号；放不下的页不压；最深四层
  *   SH-7 / SH-8 / SH-9 返回键与返回手势都是一层一层退，退完回到设置的列表；没有带记号的条目时返回键直接收起
@@ -110,7 +110,6 @@ vi.mock('../../components/sidebar/Sidebar', async () => {
 })
 vi.mock('../../components/browser/CalendarPanel', () => ({ CalendarPanel: () => null }))
 vi.mock('../../components/browser/WidgetPanel', () => ({ WidgetPanel: () => null }))
-vi.mock('../../components/browser/AgentMonitorPanel', () => ({ AgentMonitorPanel: () => null }))
 vi.mock('../../components/settings/SettingsPanel', async () => {
   const { createElement: h } = await import('react')
   return {
@@ -275,11 +274,11 @@ afterEach(async () => {
 })
 
 describe('MobileShell: the Browser row in Settings', () => {
-  it('SH-1 the settings panel gets the browser tab first (after mcp, in the capabilities card, with onOpen), then agents', () => {
+  it('SH-1 / MB-01 the settings panel gets only the browser extra tab (after mcp, in the capabilities card, with onOpen), no agents', () => {
     mount()
     toSettings()
     const extra = lastSettings().extraTabs as Array<Record<string, unknown>>
-    expect(extra.map((tab) => tab.id)).toEqual(['browser', 'agents'])
+    expect(extra.map((tab) => tab.id)).toEqual(['browser'])
     expect(extra[0]).toMatchObject({
       after: 'mcp',
       group: 'capabilities',

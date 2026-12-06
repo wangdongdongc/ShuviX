@@ -1,22 +1,21 @@
 /**
- * RightPanel — 右侧面板容器（app 级工具栏：Widget / Agents / 文件时间线，终端在底部栏 BottomPanel；
- * 会话绑定的 Files / Sub-agent 在聊天区内的会话面板 SessionPanel；浏览器是独立窗口 BrowserWindowShell；
- * 文件预览是独立窗口，见 previewWindowService）
+ * RightPanel — 右侧面板容器（app 级工具栏：Widget / 文件时间线，终端在底部栏 BottomPanel；
+ * 会话绑定的 Files / Sub-agent 在聊天区内的会话面板 SessionPanel；智能体监视在设置 → 监视器；
+ * 浏览器是独立窗口 BrowserWindowShell；文件预览是独立窗口，见 previewWindowService）
  *
  * 各面板始终挂载，通过 visibility 切换，避免 iframe 重建
  *
  * 收件箱与日历原先也是这里的标签；2026-11-16 起它们是左侧栏的两种视图（见 Sidebar 的 SidebarViewSwitch），
- * 这里只剩小组件与智能体
+ * 智能体监视现已迁入设置 → 监视器，这里只剩小组件与文件时间线
  */
 
 import { useEffect } from 'react'
-import { Activity, Images, Wrench } from 'lucide-react'
+import { Images, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useBrowserStore, type PanelTab } from '../../stores/browserStore'
 import { LibraryTimeline, PanelTabBar, useFocusDim, type PanelTabItem } from '@shuvix/app-shell'
 import { useChatStore } from '@shuvix/chat-ui'
 import { WidgetPanel } from './WidgetPanel'
-import { AgentMonitorPanel } from './AgentMonitorPanel'
 import { useWidgetStore } from '../../stores/widgetStore'
 
 interface TabDef {
@@ -27,7 +26,6 @@ interface TabDef {
 
 const tabs: TabDef[] = [
   { key: 'widget', labelKey: 'panel.widget', Icon: Wrench },
-  { key: 'agents', labelKey: 'panel.agents', Icon: Activity },
   // 键是 library 而不是 files：共享 store 的旧默认值就叫 'files'，用它会让老用户一打开就落在这一页
   { key: 'library', labelKey: 'library.tab', Icon: Images }
 ]
@@ -43,7 +41,7 @@ export function RightPanel(): React.JSX.Element {
   const { dim } = useFocusDim()
   const activeSessionId = useChatStore((s) => s.activeSessionId)
   // activeTab 兜底：共享 store 默认 'files'（该 tab 已移至会话面板）、持久化里留着已移除的
-  // 'preview' / 'inbox' / 'calendar'（后两个搬去了左侧栏）→ 落到第一个（小组件）
+  // 'preview' / 'inbox' / 'calendar' / 'agents' → 落到第一个（小组件）
   useEffect(() => {
     if (!tabs.some((td) => td.key === activeTab)) setActiveTab('widget')
   }, [activeTab, setActiveTab])
@@ -77,16 +75,6 @@ export function RightPanel(): React.JSX.Element {
           }
         >
           <WidgetPanel />
-        </div>
-        <div
-          data-right-panel-pane="agents"
-          className="absolute inset-0"
-          style={
-            activeTab === 'agents' ? undefined : { visibility: 'hidden', pointerEvents: 'none' }
-          }
-        >
-          {/* 常驻挂载，故轮询由 active 门控：只有 tab 可见时才每秒取数 */}
-          <AgentMonitorPanel active={activeTab === 'agents'} />
         </div>
         <div
           data-right-panel-pane="library"

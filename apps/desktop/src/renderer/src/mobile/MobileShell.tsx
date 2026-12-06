@@ -31,7 +31,6 @@ import {
   Settings,
   FolderClosed,
   MessageSquare,
-  Bot,
   Compass
 } from 'lucide-react'
 import { ChatHostProvider, getChatApi, useChatHost, useChatStore } from '@shuvix/chat-ui'
@@ -49,7 +48,6 @@ import { useSidebarViewStore } from '../stores/sidebarViewStore'
 import { CalendarPanel } from '../components/browser/CalendarPanel'
 import { WidgetPanel } from '../components/browser/WidgetPanel'
 import { useWidgetStore } from '../stores/widgetStore'
-import { AgentMonitorPanel } from '../components/browser/AgentMonitorPanel'
 import { SettingsPanel } from '../components/settings/SettingsPanel'
 import { MobileChatView } from './MobileChatView'
 import { BottomSheet } from './BottomSheet'
@@ -682,6 +680,7 @@ function MobileShellBody(): React.JSX.Element {
             >
               <SettingsPanel
                 stacked
+                active={tab === 'settings' && !chatOpen}
                 onStackedDepthChange={setSettingsDepth}
                 // 「浏览器」那几页收起时重新取一遍行尾的数（里面可能开过、关过标签页）
                 stackedValuesEpoch={browserStack.length > 0 ? 1 : 0}
@@ -695,14 +694,6 @@ function MobileShellBody(): React.JSX.Element {
                     icon: <Compass size={14} />,
                     content: null,
                     onOpen: openBrowser
-                  },
-                  {
-                    id: 'agents',
-                    // 与监视器、已归档同一张卡片
-                    group: 'maintenance',
-                    label: t('panel.agents'),
-                    icon: <Bot size={14} />,
-                    content: <AgentMonitorPanel active={tab === 'settings' && !chatOpen} />
                   }
                 ]}
               />

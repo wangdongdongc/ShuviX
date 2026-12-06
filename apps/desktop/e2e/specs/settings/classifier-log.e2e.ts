@@ -189,9 +189,9 @@ describe('分类器日志：IPC → 页面 → 清空 → 重启', () => {
 
     const pane = await openClassifierPage()
     const ms = await monitorSettingsPane(settings!)
-    // LLM 请求 / 分类器 / 应用日志（f2251648 加了第三个）
-    expect(await ms.subTabCount()).toBe(3)
-    expect(await ms.activeSubTab()).toBe(1)
+    // 智能体 / LLM 请求 / 分类器 / 应用日志
+    expect(await ms.subTabCount()).toBe(4)
+    expect(await ms.activeSubTab()).toBe(2)
     expect(await ms.page()).toBe('classifierLogs')
 
     expect(await pane.rows()).toEqual([])

@@ -47,6 +47,7 @@ interface TabProps {
   group?: string
   experimental?: string
   value?: unknown
+  content?: unknown
 }
 interface StackedProps {
   showList: boolean
@@ -86,7 +87,7 @@ vi.mock('../ArchivedSettings', () => ({ ArchivedSettings: () => null }))
 vi.mock('../ProviderSettings', () => ({ ProviderSettings: () => null }))
 vi.mock('../MonitorSettings', () => ({
   MonitorSettings: () => null,
-  MONITOR_SUB_TABS: new Set(['httpLogs', 'classifierLogs', 'appLog'])
+  MONITOR_SUB_TABS: new Set(['agents', 'httpLogs', 'classifierLogs', 'appLog'])
 }))
 vi.mock('../AboutSettings', () => ({ AboutSettings: () => null }))
 vi.mock('../McpSettings', () => ({ McpSettings: () => null }))
@@ -605,5 +606,77 @@ describe('SettingsPanel stacked: stackedValuesEpoch', () => {
     expect(fetchCounts()).toEqual([1, 1, 1, 1])
     await backToList()
     expect(fetchCounts()).toEqual([2, 2, 2, 2])
+  })
+})
+
+describe('SettingsPanel: monitor sub-tab hash routing & About onViewLog', () => {
+  interface ReactElLike {
+    props: Record<string, unknown>
+  }
+  const monitorProps = (): {
+    subTab: string
+    onSubTabChange: (sub: string) => void
+    active: boolean
+  } =>
+    (tab('monitor').content as ReactElLike).props as {
+      subTab: string
+      onSubTabChange: (sub: string) => void
+      active: boolean
+    }
+
+  const aboutOnViewLog = (): (() => void) => {
+    const scrollEl = tab('about').content as ReactElLike
+    const aboutEl = scrollEl.props.children as ReactElLike
+    return aboutEl.props.onViewLog as () => void
+  }
+
+  it('MS-02 #settings/monitor defaults to the agents sub-tab', async () => {
+    window.location.hash = '#settings/monitor'
+    await render()
+    expect(last().activeTab).toBe('monitor')
+    expect(monitorProps().subTab).toBe('agents')
+    expect(monitorProps().active).toBe(true)
+  })
+
+  it('MS-03 #settings/monitor/agents routes to monitor → agents', async () => {
+    window.location.hash = '#settings/monitor/agents'
+    await render()
+    expect(last().activeTab).toBe('monitor')
+    expect(monitorProps().subTab).toBe('agents')
+  })
+
+  it.each(['httpLogs', 'classifierLogs', 'appLog'] as const)(
+    'MS-04 #settings/monitor/%s routes to that sub-tab',
+    async (sub) => {
+      window.location.hash = `#settings/monitor/${sub}`
+      await render()
+      expect(last().activeTab).toBe('monitor')
+      expect(monitorProps().subTab).toBe(sub)
+    }
+  )
+
+  it('MS-04 an invalid monitor sub-segment falls back to agents', async () => {
+    window.location.hash = '#settings/monitor/invalidSub'
+    await render()
+    expect(last().activeTab).toBe('monitor')
+    expect(monitorProps().subTab).toBe('agents')
+  })
+
+  it('MS-05 About onViewLog switches to monitor + appLog', async () => {
+    await render()
+    expect(last().activeTab).toBe('general')
+    expect(monitorProps().subTab).toBe('agents')
+
+    act(() => aboutOnViewLog()())
+    await flush()
+    expect(last().activeTab).toBe('monitor')
+    expect(monitorProps().subTab).toBe('appLog')
+  })
+
+  it('active prop is forwarded to MonitorSettings (defaults to true, respects false)', async () => {
+    await render({ active: false })
+    expect(monitorProps().active).toBe(false)
+    await render({ active: true })
+    expect(monitorProps().active).toBe(true)
   })
 })

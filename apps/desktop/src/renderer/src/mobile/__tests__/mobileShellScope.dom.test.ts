@@ -175,7 +175,6 @@ vi.mock('../../components/browser/WidgetPanel', async () => {
     }
   }
 })
-vi.mock('../../components/browser/AgentMonitorPanel', () => ({ AgentMonitorPanel: () => null }))
 vi.mock('../../components/settings/SettingsPanel', async () => {
   const { createElement: h } = await import('react')
   return {
@@ -1537,25 +1536,54 @@ describe('MobileShell: the settings tab', () => {
   const pushSettingsEntry = (depth: number): void =>
     window.history.pushState({ ...(state() ?? {}), [SETTINGS_DEPTH]: depth }, '')
 
-  it('MS-50 the settings panel is stacked, reports its depth, and gets the agents monitor as an extra tab in the maintenance card', () => {
+  it('MS-50 / MB-01 the settings panel is stacked, reports its depth, and extraTabs contains only browser (no agents)', () => {
     mount()
     expect(rec.settings).toHaveLength(0)
     toTab('settings')
     expect(q('[data-mobile-page="settings"] [data-stub-settings]')).not.toBeNull()
     const props = lastSettings()
     expect(props.stacked).toBe(true)
+    expect(props.active).toBe(true)
     expect(typeof props.onStackedDepthChange).toBe('function')
     const extra = props.extraTabs as Array<Record<string, unknown>>
-    // 两个额外分区：浏览器（排在 MCP 后面、点了整屏推入）在前，智能体监视在后
-    expect(extra.map((tab) => tab.id)).toEqual(['browser', 'agents'])
+    // 只有浏览器一个额外分区（智能体监视已迁入设置 → 监视器）
+    expect(extra.map((tab) => tab.id)).toEqual(['browser'])
     expect(extra[0].after).toBe('mcp')
     expect(extra[0].group).toBe('capabilities')
     expect(extra[0].label).toBe(i18n.t('browser.manager.title'))
     expect(typeof extra[0].onOpen).toBe('function')
-    expect(extra[1].group).toBe('maintenance')
-    expect(extra[1].label).toBe(i18n.t('panel.agents'))
-    expect(extra[1].after).toBeUndefined()
-    expect(extra[1].onOpen).toBeUndefined()
+  })
+
+  it('MB-02 switching away from the settings tab passes active=false; switching back passes active=true', () => {
+    mount()
+    toTab('settings')
+    expect(lastSettings().active).toBe(true)
+
+    toTab('sessions')
+    expect(lastSettings().active).toBe(false)
+
+    toTab('widgets')
+    expect(lastSettings().active).toBe(false)
+
+    toTab('library')
+    expect(lastSettings().active).toBe(false)
+
+    toTab('settings')
+    expect(lastSettings().active).toBe(true)
+  })
+
+  it('MB-03 opening a chat while on the settings tab passes active=false; closing the chat restores active=true', async () => {
+    mount()
+    toTab('settings')
+    expect(lastSettings().active).toBe(true)
+
+    act(() => rec.setActive('s1'))
+    expect(chatPage()).not.toBeNull()
+    expect(lastSettings().active).toBe(false)
+
+    await back()
+    expect(chatPage()).toBeNull()
+    expect(lastSettings().active).toBe(true)
   })
 
   it('MS-51 a depth above 0 hides the tab bar; 0 shows it again; neither toolbar slot is ever shown', () => {

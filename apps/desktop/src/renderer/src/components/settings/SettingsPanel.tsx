@@ -65,7 +65,9 @@ export interface SettingsPanelProps {
    * stacked）。缺省 = 桌面的左侧导航
    */
   stacked?: boolean
-  /** 排在最后的额外分区（手机布局：智能体监视 —— 桌面上它在右侧面板里） */
+  /** 设置面板当前是否可见（移动端设置页常驻 DOM，切走时传 false 停掉监视器里的轮询） */
+  active?: boolean
+  /** 排在最后的额外分区（手机布局：如浏览器管理） */
   extraTabs?: StackedExtraTab[]
   /** 叠放布局钻到了第几层（0 = 分区列表）：手机壳据此收起标签栏 */
   onStackedDepthChange?: (depth: number) => void
@@ -126,6 +128,7 @@ function useStackedTabValues(active: boolean, epoch: number): Record<string, Rea
 
 export function SettingsPanel({
   stacked = false,
+  active = true,
   extraTabs = [],
   onStackedDepthChange,
   stackedValuesEpoch = 0
@@ -139,7 +142,7 @@ export function SettingsPanel({
   // 子 tab 初值直接从 hash 取（惰性初始化，不走 effect）
   const [monitorSubTab, setMonitorSubTab] = useState<MonitorSubTab>(() => {
     const { sub } = parseSettingsHash()
-    return sub && MONITOR_SUB_TABS.has(sub) ? (sub as MonitorSubTab) : 'httpLogs'
+    return sub && MONITOR_SUB_TABS.has(sub) ? (sub as MonitorSubTab) : 'agents'
   })
 
   useEffect(() => {
@@ -236,7 +239,9 @@ export function SettingsPanel({
       group: 'maintenance',
       label: t('settings.tabMonitor'),
       icon: <Activity size={14} />,
-      content: <MonitorSettings subTab={monitorSubTab} onSubTabChange={setMonitorSubTab} />
+      content: (
+        <MonitorSettings subTab={monitorSubTab} onSubTabChange={setMonitorSubTab} active={active} />
+      )
     },
     {
       id: 'archived',

@@ -10,8 +10,7 @@
  * 计时器图标：点它 = 「我在这儿」（`agent.attend`），之后的询问照常问用户。没有新增文字，说明只在悬停提示里。
  *
  * 两个按钮并排（按钮不能套按钮）：
- *  - 主体：点开右栏 agents tab 并按本会话筛选（rootSessionId 匹配，root 与派生 entry 都入选），
- *    筛选可由面板工具栏的 chip 清除；
+ *  - 主体：打开当前智能体详情对话框（AgentDetailDialog），直接展示本会话根智能体的运行时详情；
  *  - X：销毁这个运行时（`agent.destroy`）。会话与历史都在，模型与扩展能力勾选随之解锁，下一条
  *    消息按那时的选择重建 —— 这是「换模型 / 换扩展能力」的唯一入口。正在跑的 run 会被中止，
  *    与回退、清空同一口径。
@@ -20,11 +19,12 @@
  * 自持订阅会让新会话等不到第一次拉取）。销毁后立即重拉一次，标记不必等下一个轮询周期才消失。
  */
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Timer, X } from 'lucide-react'
 import { useChatStore } from '@shuvix/chat-ui'
 import { refreshAgentMonitor, useAgentMonitorStore } from '../../stores/agentMonitorStore'
-import { useBrowserStore } from '../../stores/browserStore'
+import { AgentDetailDialog } from './AgentDetailDialog'
 
 export function AgentProfileChip({ sessionId }: { sessionId: string }): React.JSX.Element | null {
   const { t } = useTranslation()
@@ -33,18 +33,23 @@ export function AgentProfileChip({ sessionId }: { sessionId: string }): React.JS
   )
   const unattendedRun = useChatStore((s) => s.sessionUnattended?.[sessionId] === true)
   const [destroying, setDestroying] = useState(false)
+  const [detailOpen, setDetailOpen] = useState(false)
+  const currentKey = entry ? `${sessionId}:${entry.startedAt}` : null
+  const [prevKey, setPrevKey] = useState<string | null>(currentKey)
+  if (currentKey !== prevKey) {
+    setPrevKey(currentKey)
+    if (detailOpen) setDetailOpen(false)
+  }
   if (!entry) return null
 
-  const handleOpenPanel = (): void => {
-    const panel = useBrowserStore.getState()
-    panel.open()
-    panel.setActiveTab('agents')
-    useAgentMonitorStore.getState().setSessionFilter(sessionId)
+  const handleOpenDetail = (): void => {
+    setDetailOpen(true)
   }
 
   const handleDestroy = async (): Promise<void> => {
     if (destroying) return
     setDestroying(true)
+    setDetailOpen(false)
     try {
       await window.api.agent.destroy(sessionId)
     } catch (err) {
@@ -86,7 +91,7 @@ export function AgentProfileChip({ sessionId }: { sessionId: string }): React.JS
         </button>
       )}
       <button
-        onClick={handleOpenPanel}
+        onClick={handleOpenDetail}
         title={openTitle}
         aria-label={openTitle}
         className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-full transition-colors hover:brightness-110"
@@ -113,6 +118,11 @@ export function AgentProfileChip({ sessionId }: { sessionId: string }): React.JS
       >
         <X size={10} />
       </button>
+      {detailOpen &&
+        createPortal(
+          <AgentDetailDialog entry={entry} onClose={() => setDetailOpen(false)} />,
+          document.body
+        )}
     </span>
   )
 }
