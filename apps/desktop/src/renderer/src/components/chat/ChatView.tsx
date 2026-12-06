@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PictureInPicture2, Pin, PinOff, X } from 'lucide-react'
 import { useChatStore } from '@shuvix/chat-ui'
-import { useBrowserStore } from '../../stores/browserStore'
 import { useSidebarStore } from '../../stores/sidebarStore'
 import { useBottomPanelStore } from '../../stores/bottomPanelStore'
 import { useTerminalStore } from '../../stores/terminalStore'
@@ -47,8 +46,6 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   const { activeSessionId } = useChatStore()
   const [showSessionConfig, setShowSessionConfig] = useState(false)
 
-  const toggleBrowser = useBrowserStore((s) => s.toggle)
-  const isBrowserOpen = useBrowserStore((s) => s.isOpen)
   const toggleSidebar = useSidebarStore((s) => s.toggle)
   const isSidebarOpen = useSidebarStore((s) => s.isOpen)
   const isBottomOpen = useBottomPanelStore((s) => s.isOpen)
@@ -171,8 +168,6 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
           onClick={toggleBottomPanel}
           title={t('panel.terminal')}
         />
-        {/* 右侧面板（Widget / 日历 / Agents） */}
-        <PanelToggleButton side="right" open={isBrowserOpen} onClick={toggleBrowser} />
       </>
     )
 

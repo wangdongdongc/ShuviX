@@ -2238,6 +2238,7 @@
   },
   "library": {
     "tab": "Files",
+    "configTab": "Config",
     "today": "Today",
     "yesterday": "Yesterday",
     "empty": "Images you send, files you add to a chat or a note, and what agents show or make appear here.",

@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { useChatStore } from '@shuvix/chat-ui'
 import { useSettingsStore } from './stores/settingsStore'
-import { useBrowserStore, CHAT_CONTAINER_ATTR } from './stores/browserStore'
+import { CHAT_CONTAINER_ATTR } from './stores/browserStore'
 import { useSidebarStore } from './stores/sidebarStore'
 import { usePinChatStore } from './stores/pinChatStore'
 import { Sidebar } from './components/sidebar/Sidebar'
@@ -13,8 +13,6 @@ import { BrowserWindowShell } from './components/browser/BrowserWindowShell'
 import { BrowserManagerShell } from './components/browser/BrowserManagerShell'
 import { MarkdownWindowShell } from './components/notebook/MarkdownWindowShell'
 import { FilePreviewWindowShell } from './components/preview/FilePreviewWindowShell'
-import { RightPanel } from './components/browser/RightPanel'
-import { BrowserResizeHandle } from './components/browser/BrowserResizeHandle'
 import { BottomPanel } from './components/terminal/BottomPanel'
 import { useBottomPanelStore } from './stores/bottomPanelStore'
 import { SettingsPanel } from './components/settings/SettingsPanel'
@@ -108,8 +106,6 @@ function App(): React.JSX.Element {
 function MainOrSettings(): React.JSX.Element {
   const { activeSessionId } = useChatStore()
   const { theme, darkTheme, lightTheme, fontSize } = useSettingsStore()
-  const isBrowserOpen = useBrowserStore((s) => s.isOpen)
-  const lockedChatWidth = useBrowserStore((s) => s.lockedChatWidth)
   const isSidebarOpen = useSidebarStore((s) => s.isOpen)
   const sidebarWidth = useSidebarStore((s) => s.width)
   const isSidebarResizing = useSidebarStore((s) => s.isResizing)
@@ -177,21 +173,16 @@ function MainOrSettings(): React.JSX.Element {
         </div>
       </div>
       {isSidebarOpen && <SidebarResizeHandle />}
-      {/* 聊天区列：上为聊天区，下为底部栏（终端）——不占右侧面板空间 */}
+      {/* 聊天区列：上为聊天区，下为底部栏（终端） */}
       <div
         {...{ [CHAT_CONTAINER_ATTR]: true }}
-        className="flex flex-col min-w-[400px] bg-bg-primary"
-        style={
-          lockedChatWidth != null ? { width: lockedChatWidth, flexShrink: 0 } : { flex: '1 1 0%' }
-        }
+        className="flex flex-1 flex-col min-w-[400px] bg-bg-primary"
       >
         <div className="flex-1 min-h-0">
           <ChatView pinnedMode={pinnedMode} />
         </div>
         {isBottomOpen && <BottomPanel />}
       </div>
-      {(isBrowserOpen || lockedChatWidth != null) && <BrowserResizeHandle />}
-      {(isBrowserOpen || lockedChatWidth != null) && <RightPanel />}
     </div>
   )
 

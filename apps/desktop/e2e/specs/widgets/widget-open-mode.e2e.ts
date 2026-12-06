@@ -72,16 +72,6 @@ const windowCount = async (id: string): Promise<number> =>
     (t) => t.type === 'page' && t.url.includes(`#widget-window?widgetId=${encodeURIComponent(id)}`)
   ).length
 
-async function foregroundIs(id: string | null): Promise<void> {
-  const home = widgetPanelPane(app.main)
-  await until(async () => (await home.foregroundApp()) === id || null, `foreground = ${id}`)
-}
-
-async function goBack(): Promise<void> {
-  await widgetPanelPane(app.main).back()
-  await foregroundIs(null)
-}
-
 async function windowCountIs(id: string, n: number): Promise<void> {
   await until(async () => (await windowCount(id)) === n || null, `${n} window(s) of ${id}`)
 }
@@ -90,13 +80,12 @@ beforeAll(async () => {
   app = await launchApp()
   ALL.forEach((id, i) => seedWidget(app.home, id, i))
   await until(
-    () => app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`),
-    'the right panel toggle'
+    () => app.main.eval<boolean>(`!!document.querySelector('[data-sidebar-view-switch]')`),
+    'the sidebar view switch'
   )
   const panel = rightPanelPane(app.main)
   await panel.open()
   await panel.activateWidgetTab()
-  await panel.setPanelWidth(360)
   const home = widgetPanelPane(app.main)
   await home.reload()
   // 都没打开过：按创建时间倒序
@@ -108,17 +97,14 @@ afterAll(async () => {
   await app?.stop()
 })
 
-describe('where a widget opens: panel or window', () => {
-  it('OM-1 ↗ moves the app from the panel into its own window and remembers the choice', async () => {
+describe('desktop widgets open in standalone windows', () => {
+  it('OM-1 clicking a card opens its standalone window with wrench + title', async () => {
     const home = widgetPanelPane(app.main)
     await home.clickCard(A)
-    await foregroundIs(A)
-    await until(() => home.frameReady(A), 'A iframe')
-    await home.popout()
-    await until(async () => !(await home.panelApps()).includes(A) || null, 'A left the panel')
-    expect(await home.foregroundApp()).toBeNull()
     await windowCountIs(A, 1)
-    expect(await status([A])).toStrictEqual({ open: [A], preferWindow: [A] })
+    expect(await home.foregroundApp()).toBeNull()
+    expect(await home.panelApps()).toEqual([])
+    expect((await status([A])).open).toEqual([A])
 
     // 窗口的标题栏：扳手 + 名字，没有 v0.2.16 的图标
     const target = (await listTargets(app.port)).find(
@@ -135,96 +121,39 @@ describe('where a widget opens: panel or window', () => {
     }
   })
 
-  it('OM-2 clicking A while its window is open focuses that window instead of the panel', async () => {
+  it('OM-2 clicking A while its window is open focuses that window without duplicating', async () => {
     const home = widgetPanelPane(app.main)
     await home.clickCard(A)
     await sleep(600)
     expect(await home.panelApps()).toEqual([])
     expect(await home.foregroundApp()).toBeNull()
     expect(await windowCount(A)).toBe(1)
-    expect(await status([A])).toStrictEqual({ open: [A], preferWindow: [A] })
   })
 
-  it('OM-3 the preference outlives the window: closed, a click opens a window again', async () => {
+  it('OM-3 closing the window and clicking A again reopens the window', async () => {
     const home = widgetPanelPane(app.main)
     await app.main.eval(`window.api.widgetWindow.close(${JSON.stringify(A)}).then(() => true)`)
     await until(async () => (await status([A])).open.length === 0 || null, 'A window closed')
-    expect(await status([A])).toStrictEqual({ open: [], preferWindow: [A] })
     await windowCountIs(A, 0)
 
     await home.clickCard(A)
     await windowCountIs(A, 1)
     expect(await home.panelApps()).toEqual([])
-    expect(await status([A])).toStrictEqual({ open: [A], preferWindow: [A] })
+    expect((await status([A])).open).toEqual([A])
   })
 
-  it('OM-4 "Open in panel" closes the window, forgets the preference and keeps the app registered', async () => {
-    const home = widgetPanelPane(app.main)
-    await home.pickMenu(A, 'openPanel')
-    await foregroundIs(A)
-    await windowCountIs(A, 0)
-    expect(await status([A])).toStrictEqual({ open: [], preferWindow: [] })
-    await until(() => home.frameReady(A), 'A iframe in the panel')
-    // 关窗的注销是异步的：晚到的那一下不能把面板刚注册的撤掉
-    await sleep(2000)
-    expect(await registered()).toContain(A)
-    expect(await home.frameReady(A)).toBe(true)
-  })
-
-  it('OM-5 clicking A again opens it in the panel', async () => {
-    const home = widgetPanelPane(app.main)
-    await goBack()
-    await home.clickCard(A)
-    await foregroundIs(A)
-    expect(await windowCount(A)).toBe(0)
-    await goBack()
-    expect(await home.panelApps()).toEqual([A])
-  })
-
-  it('OM-6 "Open in window" from the menu opens B in a window and remembers it', async () => {
+  it('OM-6 "Open in window" from the menu opens B in a window', async () => {
     const home = widgetPanelPane(app.main)
     await home.pickMenu(B, 'openWindow')
     await windowCountIs(B, 1)
     expect((await status()).preferWindow).toEqual([B])
-    expect(await home.panelApps()).toEqual([A])
   })
 
-  it('OM-7 a window opened over IPC (the widget tool’s open path) takes the app out of the panel without becoming the preference', async () => {
+  it('OM-8 Stop from the menu closes the window and unregisters the widget', async () => {
     const home = widgetPanelPane(app.main)
-    await home.clickCard(C)
-    await foregroundIs(C)
-    await until(() => home.frameReady(C), 'C iframe')
-
-    await app.main.eval(`window.api.widgetWindow.open(${JSON.stringify(C)}).then(() => true)`)
-    await windowCountIs(C, 1)
-    await until(async () => !(await home.panelApps()).includes(C) || null, 'C left the panel')
-    expect(await home.foregroundApp()).toBeNull()
-    expect((await status([C])).preferWindow).toEqual([])
-
-    await home.clickCard(C)
-    await sleep(600)
-    expect(await windowCount(C)).toBe(1)
-    expect(await home.panelApps()).not.toContain(C)
-    expect((await status([C])).preferWindow).toEqual([])
-
-    await until(() => home.running(C), 'C running (in its window)')
-    await app.main.eval(`window.api.widgetWindow.close(${JSON.stringify(C)}).then(() => true)`)
-    await windowCountIs(C, 0)
-    // 关窗 → 注销 → widget.changed → 面板重取（运行中的点与「开着的窗口」是同一次重取）
-    await until(async () => !(await home.running(C)) || null, 'the panel saw the window close')
-    await home.clickCard(C)
-    await foregroundIs(C)
-    expect(await windowCount(C)).toBe(0)
-    expect((await status([C])).preferWindow).toEqual([])
-    await goBack()
-  })
-
-  it('OM-8 Stop from the menu takes the app out of the panel and unregisters it', async () => {
-    const home = widgetPanelPane(app.main)
-    expect(await home.panelApps()).toContain(A)
     await until(() => home.running(A), 'A running')
     await home.pickMenu(A, 'stop')
-    await until(async () => !(await home.panelApps()).includes(A) || null, 'A left the panel')
+    await windowCountIs(A, 0)
     await until(async () => !(await home.running(A)) || null, 'no running dot')
     expect(await registered()).not.toContain(A)
   })
@@ -232,19 +161,17 @@ describe('where a widget opens: panel or window', () => {
   it('OM-9 Archive and Delete from the menu', async () => {
     const home = widgetPanelPane(app.main)
     await home.clickCard(A)
-    await foregroundIs(A)
-    await goBack()
+    await windowCountIs(A, 1)
     await home.pickMenu(A, 'archive')
     await until(async () => !(await home.cardIds()).includes(A) || null, 'A card gone')
-    expect(await home.panelApps()).not.toContain(A)
+    await windowCountIs(A, 0)
     expect(
       await app.main.eval<string[]>(
         'window.api.widget.listArchived().then((l) => l.map((w) => w.id))'
       )
     ).toEqual([A])
 
-    // 删除：C 在面板后台
-    expect(await home.panelApps()).toContain(C)
+    // 删除 C
     const confirm = confirmPane(app.main)
     await home.pickMenu(C, 'delete')
     await confirm.waitOpen()
@@ -252,35 +179,20 @@ describe('where a widget opens: panel or window', () => {
     await confirm.cancel()
     await confirm.waitClosed()
     expect(await listIds()).toContain(C)
-    expect(await home.panelApps()).toContain(C)
 
     await home.pickMenu(C, 'delete')
     await confirm.waitOpen()
     await confirm.confirm()
     await confirm.waitClosed()
     await until(async () => !(await listIds()).includes(C) || null, 'C deleted')
-    await until(async () => !(await home.panelApps()).includes(C) || null, 'C left the panel')
     expect(await home.cardIds()).not.toContain(C)
     expect(existsSync(join(app.home, '.shuvix', 'widgets', C))).toBe(false)
   })
 
-  it('OM-10 deleting a backgrounded panel app over IPC removes its layer', async () => {
-    const home = widgetPanelPane(app.main)
-    await home.pickMenu(B, 'openPanel')
-    await foregroundIs(B)
-    await windowCountIs(B, 0)
-    await goBack()
-    expect(await home.panelApps()).toEqual([B])
-    await app.main.eval(`window.api.widget.delete(${JSON.stringify(B)}).then(() => true)`)
-    await until(async () => (await home.panelApps()).length === 0 || null, 'B layer gone')
-    expect(await home.cardIds()).toEqual([D])
-  })
-
-  it('OM-11 the menu items, with Stop only while the widget runs', async () => {
+  it('OM-11 the menu items have no openPanel, with Stop only while the widget runs', async () => {
     const home = widgetPanelPane(app.main)
     expect(await home.running(D)).toBe(false)
     expect(await home.menuItemIds(D)).toEqual([
-      'openPanel',
       'openWindow',
       'sep1',
       'export',
@@ -289,11 +201,9 @@ describe('where a widget opens: panel or window', () => {
       'delete'
     ])
     await home.clickCard(D)
-    await foregroundIs(D)
-    await goBack()
+    await windowCountIs(D, 1)
     await until(() => home.running(D), 'D running')
     expect(await home.menuItemIds(D)).toEqual([
-      'openPanel',
       'openWindow',
       'stop',
       'sep1',

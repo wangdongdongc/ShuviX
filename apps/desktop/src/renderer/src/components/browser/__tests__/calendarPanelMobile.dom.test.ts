@@ -156,8 +156,8 @@ vi.mock('../../sidebar/ProjectEditDialog', () => ({
   ProjectEditDialog: () => null
 }))
 
-vi.mock('../../../stores/browserStore', () => ({
-  useBrowserStore: (selector: (s: { width: number }) => unknown) => selector({ width: 360 })
+vi.mock('../../../stores/sidebarStore', () => ({
+  useSidebarStore: (selector: (s: { width: number }) => unknown) => selector({ width: 360 })
 }))
 
 import { CalendarPanel, type CalendarPanelProps } from '../CalendarPanel'

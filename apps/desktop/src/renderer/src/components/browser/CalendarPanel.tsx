@@ -28,7 +28,7 @@ import {
   localDayKey as dayKey,
   sessionLink
 } from '@shuvix/chat-protocol/dailyNotes'
-import { useBrowserStore } from '../../stores/browserStore'
+import { useSidebarStore } from '../../stores/sidebarStore'
 import { usePinChatStore } from '../../stores/pinChatStore'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { ProjectEditDialog } from '../sidebar/ProjectEditDialog'
@@ -80,7 +80,7 @@ export function CalendarPanel({
 }: CalendarPanelProps = {}): React.JSX.Element {
   const { t } = useTranslation()
   const { projects, archivedProjects } = useProjects()
-  const width = useBrowserStore((s) => s.width)
+  const width = useSidebarStore((s) => s.width)
   const pinnedSessionIds = usePinChatStore((s) => s.pinnedSessionIds)
   const setActiveSessionId = useChatStore((s) => s.setActiveSessionId)
   const requestScrollToMessage = useChatStore((s) => s.requestScrollToMessage)

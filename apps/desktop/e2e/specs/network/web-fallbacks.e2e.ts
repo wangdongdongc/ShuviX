@@ -763,8 +763,7 @@ describe('network access phase D: what the web client does instead of the deskto
       const labels = menu.map((item) => item.label)
       expect(labels).toContain(en.widgets.exportAsVite)
       expect(labels).toContain(en.widgets.openInWindow)
-      // 两种打开方式都在：面板里与独立窗口（web 客户端里是新标签页）
-      expect(labels).toContain(en.widgets.openInPanel)
+      expect(labels).not.toContain(en.widgets.openInPanel)
       await pane.pickDomMenu(en.widgets.exportAsVite)
       const clicks = await until(async () => {
         const list = await anchorClicks()
@@ -827,7 +826,7 @@ describe('network access phase D: what the web client does instead of the deskto
     await exportAndDownload()
   }, 120_000)
 
-  it('WF-9 the web panel ignores the desktop window preference: a tap opens in the web panel, ↗ opens a tab, the desktop choice stays', async () => {
+  it('WF-9 tapping a widget card in the web desktop sidebar opens a #widget-window tab and leaves the desktop preference alone', async () => {
     const tabUrl = `http://127.0.0.1:${P}/#widget-window?widgetId=${WIDGET_ID}`
     const desktopStatus = (): Promise<{ open: string[]; preferWindow: string[] }> =>
       app.main.eval(`window.api.widgetWindow.status(${JSON.stringify([WIDGET_ID])})`)
@@ -852,26 +851,13 @@ describe('network access phase D: what the web client does instead of the deskto
       await panel.activateWidgetTab()
       await until(
         async () => (await home.cardIds()).includes(WIDGET_ID) || null,
-        'the widget card in the web panel'
+        'the widget card in the web sidebar'
       )
-      const tabsBefore = (await browserTabs(app)).map((t) => t.id).sort()
 
-      // 页面里点卡片：在页面的面板里打开，不开新标签页
+      // Web 桌面侧栏点卡片：开一个 #widget-window 新标签页，不在侧栏内嵌面板
       await home.clickCard(WIDGET_ID)
-      await until(
-        async () => (await home.foregroundApp()) === WIDGET_ID || null,
-        'the widget in the web panel'
-      )
-      await until(() => home.frameReady(WIDGET_ID), 'the web panel iframe', 60_000)
-      expect((await browserTabs(app)).map((t) => t.id).sort()).toEqual(tabsBefore)
-
-      // ↗：一个 #widget-window 标签页（web 客户端的「独立窗口」），面板里收走
-      await home.popout()
-      const tab = await openedTab((u) => u === tabUrl, 'the #widget-window tab from ↗')
-      await until(
-        async () => !(await home.panelApps()).includes(WIDGET_ID) || null,
-        'the widget left the web panel'
-      )
+      const tab = await openedTab((u) => u === tabUrl, 'the #widget-window tab from card click')
+      expect(await home.foregroundApp()).toBeNull()
       await closeTab(tab.id)
 
       // 浏览器里的选择不往回记：桌面的偏好不变
@@ -1029,7 +1015,7 @@ describe('network access phase D: what the web client does instead of the deskto
         placeholder: false,
         focusFloating: false,
         pinButton: false,
-        rightToggle: true
+        rightToggle: false
       })
       expect(await sidebar.rowIcon('WF-chat')).not.toBe('pinned')
     } finally {

@@ -169,8 +169,6 @@ const card = (id: string): HTMLElement => {
 }
 const list = (): HTMLElement => q('[data-widget-list]')!
 const app = (id: string): HTMLElement | null => q(`[data-panel-app="${id}"]`)
-const nonce = (id: string): string | null =>
-  q(`[data-stub-frame="${id}"]`)?.getAttribute('data-reload-nonce') ?? null
 const confirm = (): HTMLElement | null => q('[data-stub-confirm]')
 const state = (): ReturnType<typeof useWidgetStore.getState> => useWidgetStore.getState()
 
@@ -319,11 +317,10 @@ describe('WidgetPanel 桌面：没被手机布局带走', () => {
     expect(q('[data-widget-running]')).toBeNull()
   })
 
-  it('WD-6 右键菜单以「在面板中打开」开头；选它 → 写偏好 false，再在面板里打开', async () => {
+  it('WD-6 桌面右键菜单以「在独立窗口打开」开头（不再有「在面板中打开」）', async () => {
     await mount([widget('a')])
     const items = await rightClick(card('a'))
     expect(items.map((i) => i.id)).toEqual([
-      'openPanel',
       'openWindow',
       'sep1',
       'export',
@@ -331,53 +328,19 @@ describe('WidgetPanel 桌面：没被手机布局带走', () => {
       'sep2',
       'delete'
     ])
-    expect(items[0].label).toBe(en.widgets.openInPanel)
+    expect(items[0].label).toBe(en.widgets.openInWindow)
     expect(state().foregroundApp).toBeNull()
 
-    await rightClick(card('a'), 'openPanel')
-    expect(api.widgetWindow.setPreferWindow).toHaveBeenCalledTimes(1)
-    expect(api.widgetWindow.setPreferWindow).toHaveBeenCalledWith({ id: 'a', value: false })
-    expect(state().foregroundApp).toBe('a')
-    expect(app('a')!.hasAttribute('data-foreground')).toBe(true)
-    expect(api.widgetWindow.open).not.toHaveBeenCalled()
-  })
-
-  it('WD-7 桌面顶栏：返回里带名字，重新加载 / 独立窗口两颗，没有「⋯」与下拉菜单', async () => {
-    await mount([widget('a')])
-    click(card('a'))
-    await settle()
-    const panelApp = app('a')!
-    expect(panelApp.hasAttribute('data-foreground')).toBe(true)
-
-    const back = panelApp.querySelector<HTMLElement>('[data-app-back]')!
-    expect(back.textContent).toBe('Alpha board')
-    const reload = panelApp.querySelector<HTMLElement>('[data-app-reload]')!
-    const popout = panelApp.querySelector<HTMLElement>('[data-app-popout]')!
-    expect(reload.title).toBe(en.widgets.windowReload)
-    expect(popout.title).toBe(en.widgets.openInWindow)
-    expect(q('[data-app-menu]')).toBeNull()
-    expect(q('[data-app-name]')).toBeNull()
-    expect(q('[data-app-bar]')).toBeNull()
-
-    expect(nonce('a')).toBe('0')
-    click(reload)
-    expect(nonce('a')).toBe('1')
-    expect(document.body.querySelector('[data-mobile-pulldown]')).toBeNull()
-
-    click(popout)
-    await settle()
+    await rightClick(card('a'), 'openWindow')
     expect(api.widgetWindow.setPreferWindow).toHaveBeenCalledTimes(1)
     expect(api.widgetWindow.setPreferWindow).toHaveBeenCalledWith({ id: 'a', value: true })
     expect(api.widgetWindow.open).toHaveBeenCalledTimes(1)
     expect(api.widgetWindow.open).toHaveBeenCalledWith('a')
+    expect(state().foregroundApp).toBeNull()
     expect(app('a')).toBeNull()
-    expect(state().panelApps).toEqual([])
-    expect(list().style.visibility).toBe('')
-    expect(document.body.querySelector('[data-mobile-pulldown]')).toBeNull()
   })
 
-  it('WD-8 记住的「独立窗口」选择：点卡片开窗口，不在面板里打开，也不改偏好', async () => {
-    api.widgetWindow.status.mockResolvedValue({ open: [], preferWindow: ['a'] })
+  it('WD-7/WD-8 桌面点击任意卡片统一打开独立窗口，不在侧栏内嵌面板应用', async () => {
     await mount([widget('a'), widget('b')])
     click(card('a'))
     await settle()
@@ -386,12 +349,14 @@ describe('WidgetPanel 桌面：没被手机布局带走', () => {
     expect(api.widgetWindow.setPreferWindow).not.toHaveBeenCalled()
     expect(state().foregroundApp).toBeNull()
     expect(app('a')).toBeNull()
+    expect(list().style.visibility).toBe('')
 
-    // 没记过的那张照旧在面板里打开
     click(card('b'))
     await settle()
-    expect(state().foregroundApp).toBe('b')
-    expect(api.widgetWindow.open).toHaveBeenCalledTimes(1)
+    expect(api.widgetWindow.open).toHaveBeenCalledTimes(2)
+    expect(api.widgetWindow.open).toHaveBeenLastCalledWith('b')
+    expect(state().foregroundApp).toBeNull()
+    expect(app('b')).toBeNull()
   })
 
   it('WD-9 mobile: false 明着给 = 不给', async () => {
@@ -400,10 +365,11 @@ describe('WidgetPanel 桌面：没被手机布局带走', () => {
     expectCardGrid(['a', 'b'])
     expect(card('a').querySelector('[data-card-stop]')).not.toBeNull()
     const items = await rightClick(card('b'))
-    expect(items[0].id).toBe('openPanel')
+    expect(items[0].id).toBe('openWindow')
     click(card('b'))
     await settle()
-    expect(app('b')!.querySelector('[data-app-reload]')).not.toBeNull()
+    expect(api.widgetWindow.open).toHaveBeenCalledWith('b')
+    expect(app('b')).toBeNull()
     expect(q('[data-app-menu]')).toBeNull()
   })
 

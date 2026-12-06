@@ -85,8 +85,8 @@ beforeAll(async () => {
   ids.forEach((id, i) => seedWidget(app.home, id, i))
   await waitRendererReady(app.main)
   await until(
-    () => app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`),
-    'the right panel toggle'
+    () => app.main.eval<boolean>(`!!document.querySelector('[data-sidebar-view-switch]')`),
+    'the sidebar view switch'
   )
   const panel = rightPanelPane(app.main)
   await panel.open()

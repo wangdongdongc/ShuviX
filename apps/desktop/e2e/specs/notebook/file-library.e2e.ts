@@ -978,6 +978,7 @@ describe('file library L1', () => {
   )
 
   it('TLE-2 deleting the session keeps its file on the timeline, without a session name', async () => {
+    await timeline.open()
     const dayBefore = (await rowOf(p3Id, dSid, "D's row before the delete")).day
     expect(await timeline.active()).toBe(true)
 
@@ -1068,6 +1069,7 @@ describe('file library L1', () => {
       expect(before.entries.find((e) => e.item.id === artId && e.sessionId === eSid)).toMatchObject(
         { relation: 'produced', item: { storage: 'linked', source: 'artifact' } }
       )
+      await timeline.open()
       const eRow = await rowOf(artId, eSid, "E's row with the artifact")
       expect(eRow).toMatchObject({
         sessionTitle: E_TITLE,

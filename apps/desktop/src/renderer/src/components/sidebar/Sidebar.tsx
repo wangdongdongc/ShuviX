@@ -21,20 +21,24 @@ import {
   type DrillNav,
   type LibraryDrill,
   LIBRARY_KNOWLEDGE_BASE_PREFIX,
+  LibraryTimeline,
   KnowledgeGroup,
   type KnowledgeGroupAdapter,
   SkillGroup,
   type SkillGroupAdapter,
   type SkillGroupFolder,
+  useFocusDim,
   useProjects,
   useSessionDelete,
   SessionConfigDialog
 } from '@shuvix/app-shell'
 import { useUpdateStore } from '../../stores/updateStore'
 import { usePinChatStore } from '../../stores/pinChatStore'
-import { useSidebarViewStore } from '../../stores/sidebarViewStore'
+import { useSidebarViewStore, type SidebarLibraryTab } from '../../stores/sidebarViewStore'
+import { useWidgetStore } from '../../stores/widgetStore'
 import { useTrackingAdapter } from '../../host/useTrackingAdapter'
 import { CalendarPanel } from '../browser/CalendarPanel'
+import { WidgetPanel } from '../browser/WidgetPanel'
 import { ProjectEditDialog } from './ProjectEditDialog'
 import { newAgentTemplate } from './agentTemplate'
 import { newHookTemplate } from './hookTemplate'
@@ -94,18 +98,138 @@ export interface SidebarProps {
   onEditProject?: (projectId: string) => void
 }
 
+const LIBRARY_TABS: readonly { key: SidebarLibraryTab; labelKey: string }[] = [
+  { key: 'config', labelKey: 'library.configTab' },
+  { key: 'files', labelKey: 'library.tab' },
+  { key: 'widgets', labelKey: 'panel.widget' }
+]
+
+/**
+ * 桌面侧栏「资料库」视图 —— 顶部极简下划线二级 Tab（配置 / 文件 / 小组件），避免与顶栏胶囊撞车：
+ *   - 配置（config）：智能体 / 安全策略 / Hooks / 技能 / 知识库；
+ *   - 文件（files）：全局文件时间线（LibraryTimeline）；
+ *   - 小组件（widgets）：小组件列表（WidgetPanel，点击统一在独立窗口打开）。
+ * 三个子面板均首次切到才挂载，之后保活并用 display:none 切换，保留各自的滚动与展开态。
+ */
+function SidebarLibraryPane({
+  active,
+  library,
+  onSelectSession
+}: {
+  active: boolean
+  library: React.ReactNode
+  onSelectSession: (id: string) => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const libraryTab = useSidebarViewStore((st) => st.libraryTab)
+  const setLibraryTab = useSidebarViewStore((st) => st.setLibraryTab)
+  const hasRunningWidget = useWidgetStore(
+    (st) => !!st.serverStatus?.running && (st.serverStatus.registeredIds?.length ?? 0) > 0
+  )
+  const { dim } = useFocusDim()
+  const activeSessionId = useChatStore((s) => s.activeSessionId)
+  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<SidebarLibraryTab>>(
+    () => new Set([libraryTab])
+  )
+  if (!mountedTabs.has(libraryTab)) setMountedTabs(new Set([...mountedTabs, libraryTab]))
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <div
+        role="tablist"
+        data-library-tabs=""
+        className="flex h-8 flex-shrink-0 items-stretch gap-4 border-b border-border-secondary/30 px-3"
+      >
+        {LIBRARY_TABS.map(({ key, labelKey }) => {
+          const isCurrent = libraryTab === key
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={isCurrent}
+              data-library-tab={key}
+              data-active={isCurrent ? '' : undefined}
+              onClick={() => {
+                if (!isCurrent) setLibraryTab(key)
+              }}
+              className={`relative flex items-center gap-1 text-xs font-medium transition-all duration-200 ${
+                isCurrent
+                  ? 'text-text-primary'
+                  : `text-text-tertiary hover:text-text-secondary ${dim ? 'opacity-30 hover:opacity-100' : ''}`
+              }`}
+            >
+              <span>{t(labelKey)}</span>
+              {key === 'widgets' && hasRunningWidget && (
+                <span
+                  data-library-tab-running=""
+                  className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                  aria-hidden="true"
+                />
+              )}
+              {isCurrent && (
+                <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-t bg-accent" />
+              )}
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {mountedTabs.has('config') && (
+          <div
+            data-sidebar-library=""
+            className="h-full overflow-y-auto no-scrollbar px-2.5 pb-3"
+            style={{
+              paddingTop: 'var(--sb-section-space)',
+              ...(libraryTab === 'config' ? {} : { display: 'none' })
+            }}
+          >
+            {library}
+          </div>
+        )}
+        {mountedTabs.has('files') && (
+          <div
+            data-sidebar-library-files=""
+            className="h-full"
+            style={libraryTab === 'files' ? undefined : { display: 'none' }}
+          >
+            <LibraryTimeline
+              active={active && libraryTab === 'files'}
+              onOpenSession={onSelectSession}
+              onRevealPath={(p) => void window.api.app.revealPath(p)}
+              focusSessionId={dim ? activeSessionId : null}
+            />
+          </div>
+        )}
+        {mountedTabs.has('widgets') && (
+          <div
+            data-sidebar-library-widgets=""
+            className="h-full"
+            style={libraryTab === 'widgets' ? undefined : { display: 'none' }}
+          >
+            <WidgetPanel />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
  * 侧栏的另几种视图（收件箱、日历、资料库）：收件箱与日历原先是右侧面板里的两个标签，组件与里面的交互一点没变，只是
- * 换到了侧栏里（2026-11-16）；资料库那几组原先是会话那棵树最上面的一节，2026-11-22 起是第四种视图（组件也没变，
- * 由调用方递进来 —— 各组的 adapter 都在 Sidebar 里）。头一次切到哪一种才挂哪一种，之后一直挂着、只切显示 ——
- * 切回来时滚动位置、展开的询问卡片与分组都还在。
+ * 换到了侧栏里（2026-11-16）；资料库那几组原先是会话那棵树最上面的一节，2026-11-22 起是第四种视图，文件时间线
+ * 也并入资料库作为二级子标签。头一次切到哪一种才挂哪一种，之后一直挂着、只切显示 —— 切回来时滚动位置、展开的
+ * 询问卡片与分组都还在。
  */
 function SidebarExtraViews({
   view,
-  library
+  library,
+  onSelectSession
 }: {
   view: SidebarView
   library: React.ReactNode
+  onSelectSession: (id: string) => void
 }): React.JSX.Element {
   const selectSession = useChatStore((s) => s.setActiveSessionId)
   const trackingAdapter = useTrackingAdapter(selectSession)
@@ -127,14 +251,11 @@ function SidebarExtraViews({
       {pane('calendar', <CalendarPanel />)}
       {pane(
         'library',
-        // 与会话列表同一副滚动容器（左右留白、无滚动条）；最上面留一个分节的空，与会话视图第一节对齐
-        <div
-          data-sidebar-library=""
-          className="h-full overflow-y-auto no-scrollbar px-2.5 pb-3"
-          style={{ paddingTop: 'var(--sb-section-space)' }}
-        >
-          {library}
-        </div>
+        <SidebarLibraryPane
+          active={view === 'library'}
+          library={library}
+          onSelectSession={onSelectSession}
+        />
       )}
     </>
   )
@@ -945,7 +1066,11 @@ export function Sidebar({
         ) : undefined
       }
       hideList={full && view !== 'sessions'}
-      extraViews={full ? <SidebarExtraViews view={view} library={groups} /> : undefined}
+      extraViews={
+        full ? (
+          <SidebarExtraViews view={view} library={groups} onSelectSession={handleSelectSession} />
+        ) : undefined
+      }
       drill={full ? undefined : drill}
       overlays={overlays}
     />

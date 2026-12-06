@@ -2922,6 +2922,19 @@ export async function showSidebarView(main: CdpClient, view: MainSidebarView): P
       ),
     `sidebar ${view} view shown`
   )
+  // 资料库视图里默认子标签是「配置」；若之前停在「文件」，切回「配置」以保证注册表分组可见
+  if (view === 'library') {
+    await main.eval(
+      `document.querySelector('[data-sidebar-view-pane="library"] [data-library-tab="config"]')?.click()`
+    )
+    await until(
+      () =>
+        main.eval<boolean>(
+          `(() => { const el = document.querySelector('[data-sidebar-library]'); return !!el && el.style.display !== 'none' })()`
+        ),
+      'sidebar library config tab shown'
+    )
+  }
 }
 
 /** 资料库那几组的组键（`data-group`）：经 sidebarPane 拿它们的组时要先在资料库视图里 */
@@ -8886,43 +8899,41 @@ export interface RightPanelPane {
   clickCalendarSession(title: string): Promise<void>
 }
 
-/** 主窗右侧面板（侧栏开关在顶栏；小组件与文件时间线在这里） */
+/**
+ * 历史遗留名：右侧面板已退役（小组件、文件时间线、收件箱、日历均已迁入左侧栏）。
+ * 这里的 open / activateWidgetTab / widgetCardIds / contextMenuWidgetCard 统一指向左侧栏「资料库 → 小组件」。
+ */
 export function rightPanelPane(main: CdpClient): RightPanelPane {
-  const TOGGLE = `document.querySelector('button[data-side="right"]')`
-  const WIDGET_PANE = `document.querySelector('[data-right-panel-pane="widget"]')`
-  // RightPanel 根 = widget pane 的祖父（pane → 内容区 div.relative → RightPanel 根）
-  const PANEL = `${WIDGET_PANE}?.parentElement?.parentElement`
-  // 标签栏 = RightPanel 根的第一个子节点（PanelTabBar）
-  const TAB_BAR = `${PANEL}?.firstElementChild`
+  const WIDGET_PANE = `document.querySelector('[data-sidebar-library-widgets]')`
+  const WIDGET_TAB = `document.querySelector('[data-sidebar-view-pane="library"] [data-library-tab="widgets"]')`
   // widget tab 里的卡片（WidgetPanel 的 `data-widget-card` = widget id，DOM 序 = 列表顺序）
-  const WIDGET_CARDS = `[...(${PANEL}?.querySelector('[data-widget-panel]')?.querySelectorAll('[data-widget-card]') ?? [])]`
+  const WIDGET_CARDS = `[...(${WIDGET_PANE}?.querySelector('[data-widget-panel]')?.querySelectorAll('[data-widget-card]') ?? [])]`
   // 日历是左侧栏的一种视图（2026-11-16 起；原先是右侧面板的一个标签）
   const CALENDAR = `document.querySelector('[data-sidebar-view-pane="calendar"]')`
 
-  const panelPresent = (): Promise<boolean> => main.eval<boolean>(`${WIDGET_PANE} !== null`)
   const widgetActive = (): Promise<boolean> =>
     main.eval<boolean>(
-      `(() => { const p = ${WIDGET_PANE}; return !!p && getComputedStyle(p).visibility === 'visible' })()`
+      `(() => {
+        const view = document.querySelector('[data-sidebar-view-pane="library"]')
+        const p = ${WIDGET_PANE}
+        return !!view && view.style.display !== 'none' && !!p && p.style.display !== 'none'
+      })()`
     )
 
+  const openWidgets = async (): Promise<void> => {
+    await showSidebarView(main, 'library')
+    await until(() => main.eval<boolean>(`!!${WIDGET_TAB}`), 'widgets sub-tab mounted')
+    await main.eval(`${WIDGET_TAB}.click()`)
+    await until(widgetActive, 'widgets sub-tab active')
+  }
+
   return {
-    open: async () => {
-      if (await panelPresent()) return
-      await main.eval(`${TOGGLE}?.click()`)
-      await until(panelPresent, 'right panel open (widget pane mounted)')
-    },
+    open: openWidgets,
     close: async () => {
-      if (!(await panelPresent())) return
-      await main.eval(`${TOGGLE}?.click()`)
-      await until(async () => !(await panelPresent()) || null, 'right panel closed')
+      await showSidebarView(main, 'sessions')
     },
-    isOpen: panelPresent,
-    activateWidgetTab: async () => {
-      const WIDGET_TAB = `[...(${TAB_BAR}?.children ?? [])].find((b) => b.querySelector('.lucide-wrench'))`
-      await until(() => main.eval<boolean>(`!!${WIDGET_TAB}`), 'widget tab mounted')
-      await main.eval(`${WIDGET_TAB}.click()`)
-      await until(widgetActive, 'widget tab active')
-    },
+    isOpen: widgetActive,
+    activateWidgetTab: openWidgets,
     widgetCardIds: () =>
       main.eval<string[]>(`${WIDGET_CARDS}.map((c) => c.getAttribute('data-widget-card') ?? '')`),
     contextMenuWidgetCard: (widgetId) =>
@@ -8940,30 +8951,22 @@ export function rightPanelPane(main: CdpClient): RightPanelPane {
         }))
         return true
       })()`),
-    tabIcons: () =>
-      main.eval<string[]>(`[...(${TAB_BAR}?.children ?? [])]
-        .filter((el) => el.tagName === 'BUTTON')
-        .map((b) => [...(b.querySelector('svg')?.classList ?? [])].find((c) => c.startsWith('lucide-')) ?? '')`),
-    // 选中态 = 按钮里那条 absolute bottom-0 的下划线（PanelTabBar 的 active 分支）
-    activeTabIcon: () =>
-      main.eval<string>(`(() => {
-        const active = [...(${TAB_BAR}?.children ?? [])]
-          .find((b) => b.tagName === 'BUTTON' && b.querySelector('span.absolute.bottom-0'))
-        return [...(active?.querySelector('svg')?.classList ?? [])].find((c) => c.startsWith('lucide-')) ?? ''
-      })()`),
+    tabIcons: () => Promise.resolve([]),
+    activeTabIcon: () => Promise.resolve(''),
     setPanelWidth: async (px) => {
+      const SIDEBAR = `document.querySelector('[data-sidebar-density]')?.parentElement`
       await main.eval(`(() => {
-        const panel = ${PANEL}
-        if (!panel) throw new Error('right panel not mounted')
+        const panel = ${SIDEBAR}
+        if (!panel) throw new Error('sidebar not mounted')
         panel.style.width = '${px}px'
         return true
       })()`)
       await until(
         () =>
           main.eval<boolean>(
-            `Math.abs((${PANEL}?.getBoundingClientRect().width ?? 0) - ${px}) < 1`
+            `Math.abs((${SIDEBAR}?.getBoundingClientRect().width ?? 0) - ${px}) < 1`
           ),
-        `right panel laid out at ${px}px`
+        `sidebar laid out at ${px}px`
       )
     },
     activateCalendarTab: async () => {
@@ -17381,12 +17384,16 @@ export interface LibraryTimelinePane {
 }
 
 export function libraryTimelinePane(main: CdpClient): LibraryTimelinePane {
-  const PANE = `document.querySelector('[data-right-panel-pane="library"]')`
+  const PANE = `document.querySelector('[data-sidebar-library-files]')`
   const ROOT = `${PANE}?.querySelector('[data-library-timeline]')`
-  const TAB = `[...document.querySelectorAll('button')].find((b) => b.querySelector('.lucide-images'))`
+  const TAB = `document.querySelector('[data-sidebar-view-pane="library"] [data-library-tab="files"]')`
   const active = (): Promise<boolean> =>
     main.eval<boolean>(
-      `(() => { const p = ${PANE}; return !!p && getComputedStyle(p).visibility === 'visible' && !!${ROOT} })()`
+      `(() => {
+        const view = document.querySelector('[data-sidebar-view-pane="library"]')
+        const p = ${PANE}
+        return !!view && view.style.display !== 'none' && !!p && p.style.display !== 'none' && !!${ROOT}
+      })()`
     )
   const clickIn = async (target: string, what: string): Promise<void> => {
     const ok = await main.eval<boolean>(
@@ -17397,8 +17404,8 @@ export function libraryTimelinePane(main: CdpClient): LibraryTimelinePane {
 
   return {
     open: async () => {
-      await rightPanelPane(main).open()
-      await until(() => main.eval<boolean>(`!!${TAB}`), 'files tab mounted')
+      await showSidebarView(main, 'library')
+      await until(() => main.eval<boolean>(`!!${TAB}`), 'files sub-tab mounted')
       await main.eval(`${TAB}.click()`)
       await until(active, 'file timeline visible')
     },

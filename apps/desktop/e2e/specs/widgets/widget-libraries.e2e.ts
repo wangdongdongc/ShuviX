@@ -375,8 +375,8 @@ beforeAll(async () => {
   seedModel(app.home)
 
   await until(
-    () => app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`),
-    'the right panel toggle'
+    () => app.main.eval<boolean>(`!!document.querySelector('[data-sidebar-view-switch]')`),
+    'the sidebar view switch'
   )
   const right = rightPanelPane(app.main)
   await right.open()
@@ -404,8 +404,6 @@ describe('widget libraries', () => {
   it('E-1 bundled libraries and the served three load from the vendor and run in the panel', async () => {
     const panel = widgetPanelPane(app.main)
     await panel.clickCard(WIDGET)
-    await until(async () => (await panel.foregroundApp()) === WIDGET || null, 'opened in panel')
-    await until(() => panel.frameReady(WIDGET), 'the widget iframe')
     const target = await until(
       async () =>
         (await listTargets(app.port)).find(
@@ -492,8 +490,8 @@ describe('widget libraries', () => {
     const page = web.page
 
     await until(
-      () => page.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`),
-      'the right panel toggle in the web client'
+      () => page.eval<boolean>(`!!document.querySelector('[data-sidebar-view-switch]')`),
+      'the sidebar view switch in the web client'
     )
     const right = rightPanelPane(page)
     await right.open()
@@ -501,7 +499,6 @@ describe('widget libraries', () => {
     const panel = widgetPanelPane(page)
     await until(async () => (await panel.cardIds()).includes(WIDGET) || null, 'the widget card')
     await panel.clickCard(WIDGET)
-    await until(async () => (await panel.foregroundApp()) === WIDGET || null, 'opened in panel')
     const frameUrl = `http://127.0.0.1:${port}/w/${WIDGET}/`
     const target = await until(
       async () =>
@@ -537,15 +534,10 @@ describe('widget libraries', () => {
     expect(bundle).not.toContain('Three.js Authors')
   }, 120_000)
 
-  it('E-3 decoders with no decoder path and a model read through fs/path, in the desktop panel', async () => {
+  it('E-3 decoders with no decoder path and a model read through fs/path, in the desktop window', async () => {
     const panel = widgetPanelPane(app.main)
-    await panel.back()
     await until(async () => (await panel.cardIds()).includes(MODEL_WIDGET) || null, 'the card')
     await panel.clickCard(MODEL_WIDGET)
-    await until(
-      async () => (await panel.foregroundApp()) === MODEL_WIDGET || null,
-      'the model widget opened in the panel'
-    )
     const target = await until(
       async () =>
         (await listTargets(app.port)).find(
@@ -604,13 +596,8 @@ describe('widget libraries', () => {
     expect(web, 'E-2 opened the web client').not.toBeNull()
     const page = web!.page
     const panel = widgetPanelPane(page)
-    await panel.back()
     await until(async () => (await panel.cardIds()).includes(MODEL_WIDGET) || null, 'the card')
     await panel.clickCard(MODEL_WIDGET)
-    await until(
-      async () => (await panel.foregroundApp()) === MODEL_WIDGET || null,
-      'the model widget opened in the web client panel'
-    )
     const frameUrl = `http://127.0.0.1:${webPort}/w/${MODEL_WIDGET}/`
     const target = await until(
       async () =>

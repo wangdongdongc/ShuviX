@@ -57,6 +57,8 @@ vi.mock('@shuvix/app-shell', async () => {
     HookGroup: group(),
     SkillGroup: group(),
     KnowledgeGroup: group(),
+    LibraryTimeline: () => null,
+    useFocusDim: () => ({ focusMode: false, dim: false }),
     useProjects: () => ({ projects: [] }),
     useSessionDelete: () => ({ requestDelete: () => undefined, deleteDialog: null }),
     SessionConfigDialog: () => null
@@ -96,10 +98,20 @@ vi.mock('@shuvix/chat-ui', async () => {
 // 视图 store 牵着 app-shell 的 toSidebarView（这里整份换成了替身）；日历面板与跟踪项 adapter 这里用不到
 vi.mock('../../../stores/sidebarViewStore', () => ({
   useSidebarViewStore: (selector: (st: Props) => unknown) =>
-    selector({ view: 'sessions', setView: () => {} })
+    selector({
+      view: 'sessions',
+      setView: () => {},
+      libraryTab: 'config',
+      setLibraryTab: () => {}
+    })
+}))
+vi.mock('../../../stores/widgetStore', () => ({
+  useWidgetStore: (selector: (st: { serverStatus: null }) => unknown) =>
+    selector({ serverStatus: null })
 }))
 vi.mock('../../../host/useTrackingAdapter', () => ({ useTrackingAdapter: () => ({}) }))
 vi.mock('../../browser/CalendarPanel', () => ({ CalendarPanel: () => null }))
+vi.mock('../../browser/WidgetPanel', () => ({ WidgetPanel: () => null }))
 vi.mock('../ProjectEditDialog', () => ({ ProjectEditDialog: () => null }))
 vi.mock('../SkillDirDialog', () => ({ SkillDirDialog: () => null }))
 

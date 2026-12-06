@@ -421,8 +421,8 @@ describe('一行里的东西', () => {
     expect($$('[data-timeline-row]').map((r) => r.tagName)).toEqual(['DIV', 'DIV', 'DIV'])
     const img = $<HTMLImageElement>('img', rowEl(1))
     expect(img.getAttribute('src')).toBe(`media://library:${ID(1)}`)
-    expect(img.parentElement?.style.width).toBe('32px')
-    expect(img.parentElement?.style.height).toBe('32px')
+    expect(img.parentElement?.style.width).toBe('28px')
+    expect(img.parentElement?.style.height).toBe('28px')
     for (const [n, name, hint, relation] of [
       [1, 'img-1.png', 'img-1.png · Sent', 'sent'],
       [4, 'Report.pdf', 'Report.pdf · Sent', 'sent'],

@@ -70,17 +70,26 @@ const rec = vi.hoisted(() => ({
   chatApi: null as unknown as Record<string, Record<string, (...args: never[]) => unknown>>,
   /** 视图切换的替身每次渲染收到的 props */
   viewSwitch: [] as Array<Record<string, unknown>>,
-  /** 收件箱面板 / 日历面板的替身每次渲染收到的 props，与各自挂上了几次 */
+  /** 收件箱面板 / 日历面板 / 文件时间线 / 小组件的替身每次渲染收到的 props，与各自挂上了几次 */
   inboxPanel: [] as Array<Record<string, unknown>>,
   calendarPanel: [] as Array<Record<string, unknown>>,
+  libraryTimeline: [] as Array<Record<string, unknown>>,
+  widgetPanel: [] as Array<Record<string, unknown>>,
   inboxMounts: 0,
   calendarMounts: 0,
+  timelineMounts: 0,
+  widgetMounts: 0,
+  widgetRunningIds: [] as string[],
   /** useInboxSections 的替身交回的三节，与每次调用收到的参数 */
   sections: { waiting: [] as unknown[], unread: [] as unknown[], running: [] as unknown[] },
   sectionsArgs: [] as unknown[][],
   /** 视图 store 的替身 */
   view: 'sessions' as string,
   setView: null as unknown as Mock<(view: string) => void>,
+  libraryTab: 'config' as string,
+  setLibraryTab: null as unknown as Mock<(tab: string) => void>,
+  /** useFocusDim 替身 */
+  focusDim: { focusMode: false, dim: false },
   /** useTrackingAdapter 的替身：收到的 select 与交回的那一份 */
   trackingSelects: [] as unknown[],
   trackingAdapter: { tracking: 'adapter' } as Record<string, unknown>
@@ -135,6 +144,14 @@ vi.mock('@shuvix/app-shell', async () => {
     KnowledgeGroup: group('Knowledge'),
     // 侧栏按它认「知识库某个库的那一页」比「知识库那一页」深一层（滚动位置）
     LIBRARY_KNOWLEDGE_BASE_PREFIX: 'knowledge:',
+    LibraryTimeline: (props: Record<string, unknown>) => {
+      rec.libraryTimeline.push(props)
+      useEffect(() => {
+        rec.timelineMounts++
+      }, [])
+      return h('div', { 'data-stub-library-timeline': '' })
+    },
+    useFocusDim: () => rec.focusDim,
     // 与真 hook 一样给稳定的引用（它的两张表都是 state）
     useProjects: () => projectsStub,
     useSessionDelete: () => ({ requestDelete: () => undefined, deleteDialog: null }),
@@ -175,9 +192,17 @@ vi.mock('../../../stores/sidebarViewStore', async () => {
   rec.setView = v.fn((view: string) => {
     rec.view = view
   })
+  rec.setLibraryTab = v.fn((tab: string) => {
+    rec.libraryTab = tab
+  })
   return {
     useSidebarViewStore: (selector: (st: Props) => unknown) =>
-      selector({ view: rec.view, setView: rec.setView })
+      selector({
+        view: rec.view,
+        setView: rec.setView,
+        libraryTab: rec.libraryTab,
+        setLibraryTab: rec.setLibraryTab
+      })
   }
 })
 vi.mock('../../../host/useTrackingAdapter', () => ({
@@ -186,6 +211,31 @@ vi.mock('../../../host/useTrackingAdapter', () => ({
     return rec.trackingAdapter
   }
 }))
+vi.mock('../../../stores/widgetStore', () => ({
+  useWidgetStore: (
+    selector: (st: {
+      serverStatus: { running: boolean; registeredIds: string[] } | null
+    }) => unknown
+  ) =>
+    selector({
+      serverStatus:
+        rec.widgetRunningIds.length > 0
+          ? { running: true, registeredIds: rec.widgetRunningIds }
+          : null
+    })
+}))
+vi.mock('../../browser/WidgetPanel', async () => {
+  const { createElement: h, useEffect } = await import('react')
+  return {
+    WidgetPanel: (props: Record<string, unknown>) => {
+      rec.widgetPanel.push(props)
+      useEffect(() => {
+        rec.widgetMounts++
+      }, [])
+      return h('div', { 'data-stub-widget-panel': '' })
+    }
+  }
+})
 vi.mock('../../browser/CalendarPanel', async () => {
   const { createElement: h, useEffect } = await import('react')
   return {
@@ -231,7 +281,10 @@ const api = {
     list: vi.fn(async () => ({ bots: [], invalid: [] })),
     openFolder: vi.fn()
   },
-  app: { openDirectoryDialog: vi.fn<() => Promise<string | null>>() },
+  app: {
+    openDirectoryDialog: vi.fn<() => Promise<string | null>>(),
+    revealPath: vi.fn<() => Promise<{ success: boolean }>>()
+  },
   pinChat: { focus: vi.fn() }
 }
 
@@ -302,18 +355,27 @@ beforeEach(() => {
   rec.viewSwitch.length = 0
   rec.inboxPanel.length = 0
   rec.calendarPanel.length = 0
+  rec.libraryTimeline.length = 0
+  rec.widgetPanel.length = 0
   rec.inboxMounts = 0
   rec.calendarMounts = 0
+  rec.timelineMounts = 0
+  rec.widgetMounts = 0
+  rec.widgetRunningIds = []
   rec.sections = { waiting: [], unread: [], running: [] }
   rec.sectionsArgs.length = 0
   rec.view = 'sessions'
   rec.setView.mockClear()
+  rec.libraryTab = 'config'
+  rec.setLibraryTab.mockClear()
+  rec.focusDim = { focusMode: false, dim: false }
   rec.trackingSelects.length = 0
   api.bot.openNote.mockReset()
   api.bot.deleteByFile.mockReset()
   api.bot.archive.mockReset().mockResolvedValue({ success: true })
   api.bot.deleteSessions.mockReset().mockResolvedValue({ success: true, deletedSessions: 0 })
   api.app.openDirectoryDialog.mockReset()
+  api.app.revealPath.mockReset().mockResolvedValue({ success: true })
   chat = freshChatApi()
   rec.chatApi = chat as unknown as typeof rec.chatApi
   ;(window as unknown as { api: unknown }).api = api
@@ -1096,5 +1158,107 @@ describe('desktop Sidebar: how "edit project" opens', () => {
     expect(onEditProject).toHaveBeenCalledTimes(1)
     expect(onEditProject).toHaveBeenCalledWith('p1')
     expect(rec.projectDialogs).toHaveLength(0)
+  })
+})
+
+describe('desktop Sidebar: library sub-tabs (config / files)', () => {
+  it('defaults to config tab, lazily mounts LibraryTimeline on files tab, and preserves both mounted', () => {
+    rec.view = 'library'
+    render()
+
+    const configTab = container.querySelector<HTMLButtonElement>('[data-library-tab="config"]')!
+    const filesTab = container.querySelector<HTMLButtonElement>('[data-library-tab="files"]')!
+    expect(configTab.getAttribute('aria-selected')).toBe('true')
+    expect(filesTab.getAttribute('aria-selected')).toBe('false')
+    expect(rec.timelineMounts).toBe(0)
+    expect(container.querySelector('[data-sidebar-library]')).not.toBeNull()
+    expect(container.querySelector('[data-sidebar-library-files]')).toBeNull()
+
+    // 切到「文件」子标签 → 写 store，重渲染后挂载 LibraryTimeline（active=true），配置区隐藏但保活
+    act(() => filesTab.click())
+    expect(rec.setLibraryTab.mock.calls).toEqual([['files']])
+    rec.libraryTab = 'files'
+    render()
+
+    expect(rec.timelineMounts).toBe(1)
+    expect(rec.libraryTimeline.at(-1)!.active).toBe(true)
+    expect(container.querySelector<HTMLElement>('[data-sidebar-library]')?.style.display).toBe(
+      'none'
+    )
+    expect(
+      container.querySelector<HTMLElement>('[data-sidebar-library-files]')?.style.display
+    ).toBe('')
+
+    // 切回「配置」→ LibraryTimeline 仍保活（不重挂），active=false
+    act(() => configTab.click())
+    expect(rec.setLibraryTab.mock.calls).toEqual([['files'], ['config']])
+    rec.libraryTab = 'config'
+    render()
+    expect(rec.timelineMounts).toBe(1)
+    expect(rec.libraryTimeline.at(-1)!.active).toBe(false)
+    expect(
+      container.querySelector<HTMLElement>('[data-sidebar-library-files]')?.style.display
+    ).toBe('none')
+
+    // 离开 library 视图（即使 libraryTab 停在 files）→ active=false
+    rec.libraryTab = 'files'
+    rec.view = 'sessions'
+    render()
+    expect(rec.libraryTimeline.at(-1)!.active).toBe(false)
+  })
+
+  it('wires onOpenSession, onRevealPath, and focusSessionId into LibraryTimeline', () => {
+    rec.view = 'library'
+    rec.libraryTab = 'files'
+    rec.state.activeSessionId = 'S1'
+    rec.focusDim = { focusMode: true, dim: true }
+    render()
+
+    const props = rec.libraryTimeline.at(-1)!
+    expect(props.focusSessionId).toBe('S1')
+    act(() => (props.onOpenSession as (id: string) => void)('S2'))
+    expect(rec.storeSet.mock.calls).toEqual([['S2']])
+    act(() => (props.onRevealPath as (path: string) => void)('/a/b.png'))
+    expect(api.app.revealPath.mock.calls).toEqual([['/a/b.png']])
+
+    // 专注模式关闭时 focusSessionId 为 null
+    rec.focusDim = { focusMode: false, dim: false }
+    render()
+    expect(rec.libraryTimeline.at(-1)!.focusSessionId).toBeNull()
+  })
+
+  it('lazily mounts WidgetPanel on widgets tab, preserves it mounted, and shows running dot when active', () => {
+    rec.view = 'library'
+    render()
+
+    const widgetsTab = container.querySelector<HTMLButtonElement>('[data-library-tab="widgets"]')!
+    expect(widgetsTab.getAttribute('aria-selected')).toBe('false')
+    expect(widgetsTab.querySelector('[data-library-tab-running]')).toBeNull()
+    expect(rec.widgetMounts).toBe(0)
+    expect(container.querySelector('[data-sidebar-library-widgets]')).toBeNull()
+
+    // 有运行中的小组件 → 显示小绿点
+    rec.widgetRunningIds = ['w1']
+    render()
+    expect(widgetsTab.querySelector('[data-library-tab-running]')).not.toBeNull()
+
+    // 切到「小组件」→ 挂载 WidgetPanel（不传 mobile），配置区隐藏但保活
+    act(() => widgetsTab.click())
+    expect(rec.setLibraryTab.mock.calls).toEqual([['widgets']])
+    rec.libraryTab = 'widgets'
+    render()
+    expect(rec.widgetMounts).toBe(1)
+    expect('mobile' in rec.widgetPanel.at(-1)!).toBe(false)
+    expect(
+      container.querySelector<HTMLElement>('[data-sidebar-library-widgets]')?.style.display
+    ).toBe('')
+
+    // 切回「配置」→ WidgetPanel 保持挂载不重挂
+    rec.libraryTab = 'config'
+    render()
+    expect(rec.widgetMounts).toBe(1)
+    expect(
+      container.querySelector<HTMLElement>('[data-sidebar-library-widgets]')?.style.display
+    ).toBe('none')
   })
 })

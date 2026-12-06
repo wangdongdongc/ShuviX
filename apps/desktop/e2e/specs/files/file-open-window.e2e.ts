@@ -31,7 +31,6 @@ import {
   filePreviewWindowImages,
   filePreviewWindowShot,
   notebookEditorPane,
-  rightPanelPane,
   sessionToolKeys,
   sidebarPane
 } from '../../harness/pages'
@@ -267,16 +266,10 @@ describe('files.open → 独立窗口', () => {
     expect(tools).toContain('files')
     expect(tools).not.toContain('preview')
 
-    const panel = rightPanelPane(app.main)
-    await panel.open()
-    try {
-      const icons = await panel.tabIcons()
-      // 右侧面板是 widget 与文件时间线（收件箱与日历在左侧栏，智能体监视在设置 → 监视器）
-      expect(icons).toEqual(['lucide-wrench', 'lucide-images'])
-      expect(icons).not.toContain('lucide-eye')
-    } finally {
-      await panel.close()
-    }
+    // 右侧面板已彻底退役（小组件与文件时间线均已迁入左侧栏资料库）
+    expect(
+      await app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`)
+    ).toBe(false)
   })
 
   it('E-8 笔记本里点 [[a.txt]] → 预览窗口；点 [[doc]] → md 窗口', async () => {

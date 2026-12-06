@@ -31,7 +31,7 @@ import ja from '@shuvix/chat-protocol/i18n/locales/ja.json'
 import zh from '@shuvix/chat-protocol/i18n/locales/zh.json'
 import { launchApp, type E2EApp } from '../../harness/launch'
 import { confirmPane, rightPanelPane, widgetPanelPane } from '../../harness/pages'
-import { sleep, until } from '../../harness/cdp'
+import { listTargets, sleep, until } from '../../harness/cdp'
 
 const L = [en, zh, ja]
 const EMPTY_HINTS = L.map((l) => l.widgets.panelEmptyHint)
@@ -113,29 +113,27 @@ async function cardsAre(expected: string[], what: string): Promise<void> {
   await until(async () => (await panel.cardIds()).join() === expected.join() || null, what)
 }
 
+const windowCount = async (id: string): Promise<number> =>
+  (await listTargets(app.port)).filter(
+    (t) => t.type === 'page' && t.url.includes(`#widget-window?widgetId=${encodeURIComponent(id)}`)
+  ).length
+
 async function openApp(id: string): Promise<void> {
   const panel = widgetPanelPane(app.main)
   await panel.clickCard(id)
-  await until(async () => (await panel.foregroundApp()) === id || null, `${id} in the foreground`)
-}
-
-async function goBack(): Promise<void> {
-  const panel = widgetPanelPane(app.main)
-  await panel.back()
-  await until(async () => (await panel.foregroundApp()) === null || null, 'back on the cards')
+  await until(async () => (await windowCount(id)) === 1 || null, `${id} window opened`)
 }
 
 beforeAll(async () => {
   app = await launchApp()
-  // 顶栏的右侧面板开关晚于 window.api 就绪才上屏：点之前先等它在
   await until(
-    () => app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`),
-    'the right panel toggle'
+    () => app.main.eval<boolean>(`!!document.querySelector('[data-sidebar-view-switch]')`),
+    'the sidebar view switch'
   )
   const panel = rightPanelPane(app.main)
   await panel.open()
   await panel.activateWidgetTab()
-  await panel.setPanelWidth(360)
+  await panel.setPanelWidth(260)
 }, 120_000)
 
 afterAll(async () => {
@@ -198,35 +196,13 @@ describe('widget cards', () => {
     await shot('01-cards')
   })
 
-  it('WC-3 a click opens the app in the panel with no animation; back returns to the cards leaving it alive', async () => {
+  it('WC-3 a click opens the app in its own window while the sidebar list stays visible', async () => {
     const panel = widgetPanelPane(app.main)
-    await panel.clickCard('wc-02')
-    await until(async () => (await panel.foregroundApp()) === 'wc-02' || null, 'wc-02 in front')
-    // 一出现就是整块：没有展开 / 缩放的动效，面板也不因动效锁住指针
-    expect(await panel.motion('wc-02')).toStrictEqual({
-      appAnimations: 0,
-      listAnimations: 0,
-      panelPointerEvents: ''
-    })
-    await until(() => panel.frameReady('wc-02'), 'the wc-02 iframe')
-    expect(await panel.listVisible()).toBe(false)
-    expect(await panel.appTopBar('wc-02')).toStrictEqual({
-      title: 'Card 2',
-      backGlyph: 'lucide-chevron-left',
-      hasReload: true,
-      hasPopout: true
-    })
-    await shot('02-open')
-
-    await panel.back()
-    await until(async () => (await panel.foregroundApp()) === null || null, 'back on the cards')
+    await openApp('wc-02')
+    expect(await panel.foregroundApp()).toBeNull()
     expect(await panel.listVisible()).toBe(true)
-    expect(await panel.panelApps()).toEqual(['wc-02'])
-    expect(await panel.motion('wc-02')).toStrictEqual({
-      appAnimations: 0,
-      listAnimations: 0,
-      panelPointerEvents: ''
-    })
+    expect(await panel.panelApps()).toEqual([])
+    await shot('02-open')
   })
 
   it('WC-4 an opened widget moves to the top and reads "just now"; the first host write dropped homeOrder', async () => {
@@ -238,65 +214,7 @@ describe('widget cards', () => {
     expect(config.state['wc-02']?.lastOpenedAt ?? 0).toBeGreaterThan(0)
 
     await openApp('wc-05')
-    await goBack()
     await cardsAre(['wc-05', 'wc-02', 'wc-06', 'wc-04', 'wc-03', 'wc-01'], 'wc-05 on top')
-  })
-
-  it('WC-5 clicking the same card again returns to the same app instance', async () => {
-    const panel = widgetPanelPane(app.main)
-    const before = await panel.frameStamp('wc-02')
-    expect(before).not.toBeNull()
-    await openApp('wc-02')
-    expect(await panel.frameStamp('wc-02')).toBe(before)
-    await goBack()
-  })
-
-  it('WC-6 several apps stay alive in the panel, only the foreground one visible, each reopening its own iframe', async () => {
-    const panel = widgetPanelPane(app.main)
-    expect(await panel.panelApps()).toEqual(['wc-02', 'wc-05'])
-    expect(await panel.frameReady('wc-02')).toBe(true)
-    expect(await panel.frameReady('wc-05')).toBe(true)
-    expect(await panel.appVisible('wc-02')).toBe(false)
-    expect(await panel.appVisible('wc-05')).toBe(false)
-    const stampA = await panel.frameStamp('wc-02')
-    const stampB = await panel.frameStamp('wc-05')
-
-    await openApp('wc-02')
-    expect(await panel.appVisible('wc-02')).toBe(true)
-    expect(await panel.appVisible('wc-05')).toBe(false)
-    expect(await panel.frameStamp('wc-02')).toBe(stampA)
-    expect(await panel.frameStamp('wc-05')).toBe(stampB)
-    await goBack()
-  })
-
-  it('WC-7 Reload remounts the iframe in the foreground; neither it nor clicking a background app counts as an open', async () => {
-    const panel = widgetPanelPane(app.main)
-    const opened = async (): Promise<Record<string, number>> =>
-      Object.fromEntries((await listWidgets()).map((w) => [w.id, w.lastOpenedAt]))
-    const before = await opened()
-    const order = await panel.cardIds()
-    expect(before['wc-02']).toBeGreaterThan(0)
-    expect(before['wc-05']).toBeGreaterThan(0)
-
-    await openApp('wc-02')
-    const stamp = await panel.frameStamp('wc-02')
-    expect(stamp).not.toBeNull()
-    await panel.reloadApp()
-    await until(
-      async () => {
-        const s = await panel.frameStamp('wc-02')
-        return s !== null && s !== stamp ? s : null
-      },
-      'a new iframe after Reload',
-      30_000
-    )
-    expect(await panel.foregroundApp()).toBe('wc-02')
-    await goBack()
-    await openApp('wc-05')
-    await goBack()
-
-    expect(await opened()).toEqual(before)
-    expect(await panel.cardIds()).toEqual(order)
   })
 
   it('WC-8 running dots and the hover buttons: Stop on a card stops it without opening it; Stop in the menu too', async () => {
@@ -326,16 +244,15 @@ describe('widget cards', () => {
     )
 
     await panel.clickCardButton('wc-05', 'stop')
-    await until(async () => !(await panel.panelApps()).includes('wc-05') || null, 'wc-05 stopped')
+    await until(async () => (await windowCount('wc-05')) === 0 || null, 'wc-05 window closed')
     await until(async () => !(await panel.running('wc-05')) || null, 'wc-05 dot gone')
     await sleep(300)
     expect(await panel.foregroundApp()).toBeNull()
-    expect(await panel.panelApps()).toEqual(['wc-02'])
     expect(await registered()).not.toContain('wc-05')
     expect((await panel.card('wc-05'))!.buttons).toEqual(['archive', 'delete'])
 
     await panel.pickMenu('wc-02', 'stop')
-    await until(async () => (await panel.panelApps()).length === 0 || null, 'wc-02 stopped')
+    await until(async () => (await windowCount('wc-02')) === 0 || null, 'wc-02 window closed')
     await until(async () => !(await panel.running('wc-02')) || null, 'wc-02 dot gone')
     expect(await panel.foregroundApp()).toBeNull()
     expect(await registered()).not.toContain('wc-02')
@@ -346,16 +263,13 @@ describe('widget cards', () => {
     const panel = widgetPanelPane(app.main)
     const confirm = confirmPane(app.main)
     await openApp('wc-06')
-    await goBack()
     await until(async () => (await panel.cardIds())[0] === 'wc-06' || null, 'wc-06 on top')
-    expect(await panel.panelApps()).toEqual(['wc-06'])
     const order = await panel.cardIds()
 
     await panel.clickCardButton('wc-06', 'archive')
     await until(async () => !(await panel.cardIds()).includes('wc-06') || null, 'wc-06 card gone')
     expect((await confirm.snapshot()).open).toBe(false)
     expect(await panel.foregroundApp()).toBeNull()
-    expect(await panel.panelApps()).toEqual([])
     expect(await archivedIds()).toContain('wc-06')
 
     await app.main.eval(

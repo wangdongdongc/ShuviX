@@ -56,7 +56,7 @@ const EMPTY: LibraryTimelineResult = { entries: [], sessions: {} }
 export const LOCATE_TIMEOUT_MS = 1500
 
 /** 一行左端小图（或文件图标）的边长（CSS px） */
-export const TIMELINE_THUMB_PX = 32
+export const TIMELINE_THUMB_PX = 28
 
 function sizeLabel(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -302,8 +302,8 @@ export function LibraryTimeline({
   }
 
   return (
-    <div data-library-timeline className="flex h-full flex-col overflow-hidden bg-bg-primary">
-      <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+    <div data-library-timeline className="flex h-full flex-col overflow-hidden">
+      <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-2.5 pb-4">
         {result !== null && days.length === 0 ? (
           <div data-timeline-empty className="px-2 py-10 text-center text-xs text-text-tertiary">
             {t('library.empty')}

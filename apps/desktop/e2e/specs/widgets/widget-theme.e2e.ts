@@ -144,8 +144,8 @@ beforeAll(async () => {
   seedWidget(app.home)
 
   await until(
-    () => app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`),
-    'the right panel toggle'
+    () => app.main.eval<boolean>(`!!document.querySelector('[data-sidebar-view-switch]')`),
+    'the sidebar view switch'
   )
   const right = rightPanelPane(app.main)
   await right.open()
@@ -172,8 +172,6 @@ describe('widgets follow the app theme', () => {
   it('E-1 the page carries the chosen theme, swaps it live on a settings change and keeps its state', async () => {
     const panel = widgetPanelPane(app.main)
     await panel.clickCard(WIDGET)
-    await until(async () => (await panel.foregroundApp()) === WIDGET || null, 'opened in panel')
-    await until(() => panel.frameReady(WIDGET), 'the widget iframe')
     const target = await until(
       async () =>
         (await listTargets(app.port)).find(

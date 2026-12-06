@@ -603,8 +603,8 @@ describe('widget API: built with the tool, used as an MCP server', () => {
       // 1. 组件开在 Widget 面板里：空列表
       await openInUi(B_TITLE)
       await until(
-        () => app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`),
-        'the right panel toggle'
+        () => app.main.eval<boolean>(`!!document.querySelector('[data-sidebar-view-switch]')`),
+        'the sidebar view switch'
       )
       const right = rightPanelPane(app.main)
       await right.open()
@@ -622,8 +622,6 @@ describe('widget API: built with the tool, used as an MCP server', () => {
         title: en.widgets.usedInProjects.replace('{{names}}', 'WidgetApiProj')
       })
       await panel.clickCard(WIDGET)
-      await until(async () => (await panel.foregroundApp()) === WIDGET || null, 'opened in panel')
-      await until(() => panel.frameReady(WIDGET), 'the widget iframe')
       const target = await until(
         async () =>
           (await listTargets(app.port)).find(

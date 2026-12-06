@@ -146,13 +146,11 @@ const promptAndSettle = (main: CdpClient, sid: string, text: string): Promise<un
 
 describe('空实例：空态、tab 位置与设置页回落', () => {
   let app: E2EApp
-  let pane: RightPanelPane
   let settings: CdpClient | null = null
 
   beforeAll(async () => {
     app = await launchApp({ env: PROVIDER_KEY_ENV })
     await waitRendererReady(app.main)
-    pane = rightPanelPane(app.main)
   })
   afterAll(async () => {
     await app?.stop()
@@ -175,9 +173,13 @@ describe('空实例：空态、tab 位置与设置页回落', () => {
     expect(await mon.rows()).toEqual([])
   })
 
-  it('AM-2 右侧面板不再包含 agents tab，只剩 widget 与文件时间线（认图标 + DOM 序，不认文案）', async () => {
-    await pane.open()
-    expect(await pane.tabIcons()).toEqual(['lucide-wrench', 'lucide-images'])
+  it('AM-2 右侧面板已彻底退役（顶栏不再有右侧面板开关，也没有 agents tab）', async () => {
+    expect(
+      await app.main.eval<boolean>(`!!document.querySelector('button[data-side="right"]')`)
+    ).toBe(false)
+    expect(
+      await app.main.eval<boolean>(`!!document.querySelector('[data-right-panel-pane]')`)
+    ).toBe(false)
   })
 
   it('AM-10 新会话未发消息：横幅整条不出现 —— chip 缺席且 banner 元素缺席（不是「banner 在但空」）；IPC 无该 sid entry', async () => {

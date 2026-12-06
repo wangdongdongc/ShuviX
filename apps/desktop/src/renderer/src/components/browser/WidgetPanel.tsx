@@ -22,21 +22,18 @@ import { downloadServerFile } from '../../host/serverDownload'
 import { WidgetFrame } from '../widget/WidgetFrame'
 
 /**
- * Widget 面板 —— Right panel 的 Widget tab。
+ * Widget 面板 —— 桌面端在左侧栏「资料库 → 小组件」里，手机端在底部「小组件」标签里。
  *
- * - 卡片列表：每个小组件一张卡（名字、描述、id、上次打开），运行中图标右下角亮绿点；点卡片打开，右键菜单里有
- *   两种打开方式与停止 / 导出 / 归档 / 删除。已归档的小组件在设置 → 已归档里。
- * - 应用在面板里打开时占满面板：顶栏左边返回（回列表）和名字，右边重新加载和「在独立窗口打开」。回列表不关
- *   应用：它留在后台、状态还在，下次点卡片直接回到它（不限个数，「停止」才真的退出）。
- * - 一个小组件同一时间只开在一处：开着独立窗口的、或上次选了独立窗口的，点卡片直接开 / 聚焦那个窗口；
- *   用户在这里选的打开方式记在主进程（widgetWindow:setPreferWindow），窗口的位置大小由窗口自己记。
+ * - 桌面端（`mobile = false`）：单列紧凑卡片列表，点击统一在独立窗口打开 / 聚焦（Web 桌面端开新标签页），
+ *   不在 240px 侧栏内嵌 iframe；运行中图标右下角亮绿点，右键菜单含打开 / 停止 / 导出 / 归档 / 删除。
+ * - 手机端（`mobile = true`）：分组卡片里的行，点行就地整屏展开运行（应用留在后台，返回手势回列表，
+ *   不限个数，「停止」才退出）；菜单里提供「在新标签页打开」。
+ * - 已归档的小组件在设置 → 已归档里。
  */
 export interface WidgetPanelProps {
   /**
    * web 客户端的手机布局：点卡片就地打开（手机壳在应用开着时收起页头与标签栏，应用占满整屏，返回手势回列表 ——
-   * 见 MobileShell）；应用顶栏换成手指的尺寸；菜单里没有「在面板中打开」（点一下就是）。要真开一个新标签页走菜单的
-   * 「在独立窗口打开」。从前手机上点卡片总开新标签页：整个 web 客户端在那一页里从头加载一遍，每次都是整屏几闪。
-   * 缺省 = 桌面的行为（面板里打开，或按记住的选择开窗口）
+   * 见 MobileShell）；应用顶栏换成手指的尺寸。缺省 = 桌面侧栏列表（统一独立窗口打开）
    */
   mobile?: boolean
 }
@@ -54,7 +51,6 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
   const goHome = useWidgetStore((s) => s.goHome)
   const openInWindow = useWidgetStore((s) => s.openInWindow)
   const focusWindow = useWidgetStore((s) => s.focusWindow)
-  const chooseOpenInPanel = useWidgetStore((s) => s.chooseOpenInPanel)
   const launchTarget = useWidgetStore((s) => s.launchTarget)
   const stopWidget = useWidgetStore((s) => s.stopWidget)
   const archiveWidget = useWidgetStore((s) => s.archiveWidget)
@@ -97,15 +93,14 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
   // ── 点卡片 / 菜单 ──
   const handleLaunch = useCallback(
     (id: string): void => {
-      if (launchTarget(id) === 'window') {
-        // 开着的窗口 / 上次选的窗口：开或聚焦它，不改偏好（agent 开的窗口不算用户的选择）。
-        // web 客户端（含手机布局）恒为 'panel'：页面里就地打开
+      if (!mobile || launchTarget(id) === 'window') {
+        // 桌面端统一在独立窗口打开 / 聚焦（Web 桌面端开新标签页）
         void focusWindow(id)
         return
       }
       openInPanel(id)
     },
-    [launchTarget, focusWindow, openInPanel]
+    [mobile, launchTarget, focusWindow, openInPanel]
   )
 
   /**
@@ -146,7 +141,6 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
     void showContextMenu(
       e,
       [
-        ...(mobile ? [] : [{ id: 'openPanel', label: t('widgets.openInPanel') }]),
         { id: 'openWindow', label: t('widgets.openInWindow') },
         ...(isRunning ? [{ id: 'stop', label: t('widgets.stop') }] : []),
         { id: 'sep1', label: '', type: 'separator' as const },
@@ -156,7 +150,6 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
         { id: 'delete', label: t('widgets.delete') }
       ],
       (actionId) => {
-        if (actionId === 'openPanel') void chooseOpenInPanel(w.id).then(() => openInPanel(w.id))
         if (actionId === 'openWindow') void openInWindow(w.id)
         if (actionId === 'stop') void stopWidget(w.id)
         if (actionId === 'export') void handleExport(w)
@@ -170,15 +163,17 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
   if (appMenu && (!byId.has(appMenu.id) || foregroundApp !== appMenu.id)) setAppMenu(null)
 
   const deletingWidget = widgets.find((w) => w.id === deletingId) ?? null
-  const bar = COMPACT_APP_BAR
 
   return (
-    <div data-widget-panel="" className="relative h-full bg-bg-primary overflow-hidden">
+    <div
+      data-widget-panel=""
+      className={`relative h-full overflow-hidden ${mobile ? 'bg-bg-primary' : ''}`}
+    >
       {/* 卡片列表 */}
       <div
         data-widget-list=""
-        className="absolute inset-0 overflow-y-auto"
-        style={foregroundApp === null ? undefined : { visibility: 'hidden' }}
+        className={`absolute inset-0 overflow-y-auto ${mobile ? '' : 'no-scrollbar'}`}
+        style={mobile && foregroundApp !== null ? { visibility: 'hidden' } : undefined}
       >
         {!loaded ? (
           <div className="flex items-center justify-center h-full text-[11px] text-text-tertiary/40">
@@ -217,7 +212,7 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2 p-3">
+          <div className="flex flex-col gap-1.5 px-2.5 py-2">
             {widgets.map((w) => {
               const isRunning = runningIds.has(w.id)
               return (
@@ -238,21 +233,21 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
         )}
       </div>
 
-      {/* 面板里开着的应用：都挂着（状态留着），只有前台那个可见 */}
-      {panelApps.map((id) => {
-        const w = byId.get(id)
-        if (!w) return null
-        const visible = foregroundApp === id
-        return (
-          <div
-            key={id}
-            data-panel-app={id}
-            data-foreground={visible ? '' : undefined}
-            className="absolute inset-0 flex flex-col bg-bg-primary"
-            style={visible ? undefined : { visibility: 'hidden', pointerEvents: 'none' }}
-          >
-            {mobile ? (
-              // 手机：与对话页同一副顶栏 —— 强调色的返回、居中的名字、右边一颗「⋯」（重新加载 / 新标签页 | 导出 / 停止）
+      {/* 手机端：面板里开着的应用（都挂着保活，只有前台那个可见）；桌面端统一开独立窗口 */}
+      {mobile &&
+        panelApps.map((id) => {
+          const w = byId.get(id)
+          if (!w) return null
+          const visible = foregroundApp === id
+          return (
+            <div
+              key={id}
+              data-panel-app={id}
+              data-foreground={visible ? '' : undefined}
+              className="absolute inset-0 flex flex-col bg-bg-primary"
+              style={visible ? undefined : { visibility: 'hidden', pointerEvents: 'none' }}
+            >
+              {/* 手机：与对话页同一副顶栏 —— 强调色的返回、居中的名字、右边一颗「⋯」（重新加载 / 新标签页 | 导出 / 停止） */}
               <div
                 data-app-bar=""
                 className="flex h-12 flex-shrink-0 items-center border-b border-border-secondary/40 px-1"
@@ -292,51 +287,15 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
                   </button>
                 </div>
               </div>
-            ) : (
-              <div className={bar.row}>
-                <button
-                  type="button"
-                  data-app-back=""
-                  onClick={goHome}
-                  className={bar.back}
-                  title={t('widgets.backToHome')}
-                  aria-label={t('widgets.backToHome')}
-                >
-                  <ChevronLeft size={bar.chevron} className="flex-shrink-0" />
-                  <span className={bar.name}>{w.name}</span>
-                </button>
-                <div className="flex-1" />
-                <button
-                  type="button"
-                  data-app-reload=""
-                  onClick={() => setReloadNonces((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }))}
-                  className={bar.icon}
-                  title={t('widgets.windowReload')}
-                  aria-label={t('widgets.windowReload')}
-                >
-                  <RotateCw size={bar.reload} />
-                </button>
-                <button
-                  type="button"
-                  data-app-popout=""
-                  onClick={() => void openInWindow(id)}
-                  className={bar.icon}
-                  title={t('widgets.openInWindow')}
-                  aria-label={t('widgets.openInWindow')}
-                >
-                  <AppWindow size={bar.popout} />
-                </button>
-              </div>
-            )}
-            <WidgetFrame
-              widgetId={id}
-              title={w.name}
-              reloadNonce={reloadNonces[id] ?? 0}
-              className="flex-1 min-h-0"
-            />
-          </div>
-        )
-      })}
+              <WidgetFrame
+                widgetId={id}
+                title={w.name}
+                reloadNonce={reloadNonces[id] ?? 0}
+                className="flex-1 min-h-0"
+              />
+            </div>
+          )
+        })}
 
       {appMenu && byId.get(appMenu.id) && (
         <PullDownMenu
@@ -420,17 +379,6 @@ export function WidgetPanel({ mobile = false }: WidgetPanelProps = {}): React.JS
       )}
     </div>
   )
-}
-
-/** 面板里开着的应用的顶栏：桌面的紧凑档 */
-const COMPACT_APP_BAR = {
-  row: 'flex-shrink-0 flex items-center gap-1 h-9 pl-1 pr-1.5 border-b border-border-secondary/40',
-  back: 'flex items-center gap-0.5 min-w-0 h-7 pl-0.5 pr-2 rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors',
-  name: 'truncate text-[12px] font-medium text-text-primary',
-  icon: 'p-1.5 rounded hover:bg-bg-hover text-text-tertiary hover:text-text-secondary transition-colors',
-  chevron: 16,
-  reload: 13,
-  popout: 14
 }
 
 /**
@@ -565,7 +513,7 @@ function WidgetCard({
       data-running={isRunning ? '' : undefined}
       onClick={onOpen}
       onContextMenu={onContextMenu}
-      className="group relative rounded-md border border-border-secondary/40 bg-bg-secondary/30 hover:border-border-secondary hover:bg-bg-hover/60 transition-colors p-2.5 cursor-pointer"
+      className="group relative rounded-md border border-border-secondary/35 bg-bg-primary/50 hover:border-border-secondary/80 hover:bg-bg-hover/60 transition-colors p-2 cursor-pointer"
     >
       <div className="flex items-start gap-2">
         {/* app 图标 —— 运行中右下角亮绿点 */}
