@@ -182,6 +182,7 @@ export function ConversationMinimap({
     <div
       ref={listRef}
       data-user-history-list=""
+      onMouseMove={cursor >= 0 ? () => setCursor(-1) : undefined}
       className={`thin-scrollbar min-h-0 flex-1 overflow-y-auto ${
         isTouchSheet ? 'px-2 py-1.5' : 'p-1.5'
       }`}
@@ -219,12 +220,17 @@ export function ConversationMinimap({
                 if (e.detail > 0) e.currentTarget.blur()
                 selectEntry(entry)
               }}
-              onMouseEnter={() => setCursor(idx)}
-              className={`flex w-full items-center gap-1.5 rounded-md text-left transition-colors ${
+              className={`flex w-full items-center gap-1.5 rounded-md text-left ${
                 isTouchSheet
                   ? 'px-3 py-2 text-[13px] leading-[1.35]'
                   : 'px-2 py-1 text-[12px] leading-[1.4]'
-              } ${isFocused ? 'bg-bg-hover' : isCurrent ? 'bg-bg-hover/60' : 'hover:bg-bg-hover'} ${
+              } ${
+                isFocused
+                  ? 'bg-bg-hover'
+                  : isCurrent
+                    ? 'bg-bg-hover/60 hover:bg-bg-hover'
+                    : 'hover:bg-bg-hover'
+              } ${
                 isCurrent
                   ? entry.compacted
                     ? 'font-medium italic text-text-secondary'

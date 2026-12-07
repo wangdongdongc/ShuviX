@@ -286,8 +286,27 @@ describe('ConversationMinimap', () => {
     onJump.mockClear()
     onOpenChange.mockClear()
     renderMinimap({ open: true, jumpingToId: 'u1', onJump, onOpenChange })
+    // 鼠标划过列表项只走原生 CSS :hover，不触发 scrollIntoView；键盘选中后再移动鼠标会清除键盘焦点
+    const scrollIntoViewMock = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>
+    scrollIntoViewMock.mockClear()
+    const list = container.querySelector<HTMLElement>('[data-user-history-list]')!
     const entry1 = container.querySelector<HTMLButtonElement>('[data-history-entry-id="u1"]')!
     const entry2 = container.querySelector<HTMLButtonElement>('[data-history-entry-id="u2"]')!
+    act(() => {
+      entry1.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      entry2.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(scrollIntoViewMock).not.toHaveBeenCalled()
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    expect(entry1.className).toContain('bg-bg-hover')
+    act(() => {
+      list.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+    })
+    expect(entry1.className.split(' ')).not.toContain('bg-bg-hover')
+
     expect(entry1.querySelector('svg.animate-spin')).not.toBeNull()
     expect(entry2.querySelector('svg.animate-spin')).toBeNull()
 
