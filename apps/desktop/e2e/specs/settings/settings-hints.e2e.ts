@@ -202,7 +202,7 @@ describe('说明收进问号（通用 tab）', () => {
     // 从上方出发取样，断言挂的是几何而不是行为。所以先下滚把它带进下方稳定区再取样；
     // 带不进去（余量耗尽）= 这条用例在自己的窗口里跑不动，让它前置失败而不是断言假红
     let scrolled = 0
-    for (let i = 0; before.rect.bottom <= a0.top + 1 && i < 4; i++) {
+    for (let i = 0; before.rect.bottom <= a0.top + 1 && i < 10; i++) {
       const settleRoom = await hints.scrollRoom(FOCUS_TITLE)
       expect(settleRoom.down).toBeGreaterThan(24) // 前置自检：容器真能滚，否则这条用例是空转
       scrolled += await hints.scrollBy(FOCUS_TITLE, 24)
