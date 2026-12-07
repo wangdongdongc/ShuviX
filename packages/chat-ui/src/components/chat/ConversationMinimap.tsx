@@ -304,7 +304,7 @@ export function ConversationMinimap({
           aria-label={t('chat.userHistoryOutline')}
           data-user-history-rail=""
           className={`pointer-events-auto relative flex max-h-[68%] flex-col items-end gap-[7px] overflow-hidden px-2 py-3 transition-opacity duration-150 ${
-            panelOpen ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            panelOpen ? 'opacity-0' : 'opacity-100'
           }`}
         >
           {entries.map((entry, i) => {
@@ -353,7 +353,7 @@ export function ConversationMinimap({
             showRail ? undefined : { bottom: 'calc(var(--chat-input-h, 0px) + 38px)', right: '8px' }
           }
           className={`pointer-events-auto absolute flex max-h-[68%] w-60 flex-col overflow-hidden rounded-xl border border-border-secondary bg-bg-primary shadow-xl ${
-            showRail ? 'right-1 top-1/2 -translate-y-1/2' : ''
+            showRail ? 'right-0 top-1/2 -translate-y-1/2' : ''
           }`}
         >
           {renderPanelContent(false)}

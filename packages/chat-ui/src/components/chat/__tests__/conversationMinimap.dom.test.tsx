@@ -147,7 +147,11 @@ describe('ConversationMinimap', () => {
       wrapper.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
     })
     const panel = container.querySelector('[data-user-history-panel]')!
+    const rail = container.querySelector('[data-user-history-rail]')!
     expect(panel).not.toBeNull()
+    // 面板展开时刻度轨保持可命中且面板右缘与刻度轨对齐（right-0），避免右边缘缝隙反复触发 mouseLeave/mouseEnter 闪烁
+    expect(rail.className).not.toContain('pointer-events-none')
+    expect(panel.className).toContain('right-0')
     expect(panel.querySelector('[data-user-history-search]')).toBeNull()
     expect(panel.textContent).not.toContain('#1')
     // 压缩前历史下方显示与正文一致的压缩边界分隔线
