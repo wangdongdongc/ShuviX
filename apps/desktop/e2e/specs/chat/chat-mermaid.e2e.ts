@@ -473,10 +473,11 @@ describe('对话里的 mermaid 图', () => {
     await mermaid.waitFigure()
 
     // pele 只在 maxWidth < 640 时把横排改竖排；栏宽 ≥ 640 时它几乎不重排（实测 664 宽的栏里这条
-    // 链仍是 2243 宽，只能整张缩小）。所以把视口模拟窄，让这一栏落到 640 以下 —— 用模拟视口而不是
-    // 真去缩窗口：结果不该取决于跑测试的那块屏幕。模拟随 main 这条 CDP 会话存在，finally 里撤掉
+    // 链仍是 2243 宽，只能整张缩小）。< 960px 时侧栏自动收成抽屉、对话区占满视口，故把视口模拟到
+    // 600px 让栏宽落到 620 以下 —— 用模拟视口而不是真去缩窗口：结果不该取决于跑测试的那块屏幕。
+    // 模拟随 main 这条 CDP 会话存在，finally 里撤掉并等侧栏恢复
     await app.main.send('Emulation.setDeviceMetricsOverride', {
-      width: 820,
+      width: 600,
       height: 900,
       deviceScaleFactor: 1,
       mobile: false
@@ -501,6 +502,11 @@ describe('对话里的 mermaid 图', () => {
       )
     } finally {
       await app.main.send('Emulation.clearDeviceMetricsOverride')
+      await until(
+        async () => (await sidebar.titles()).includes('mermaid-E7'),
+        'sidebar restored after clearing viewport override',
+        10_000
+      )
     }
   }, 120_000)
 

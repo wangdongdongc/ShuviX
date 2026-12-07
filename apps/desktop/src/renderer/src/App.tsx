@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useChatStore } from '@shuvix/chat-ui'
 import { useSettingsStore } from './stores/settingsStore'
 import { CHAT_CONTAINER_ATTR } from './stores/browserStore'
@@ -140,10 +140,18 @@ function MainOrSettings(): React.JSX.Element {
     return installLongPressContextMenu(document)
   }, [coarsePointer, compact])
 
-  // 旋转到竖屏 / 缩到中屏宽度时，侧栏自动收起（不覆盖持久化的桌面 sidebarOpen 偏好），避免一进竖屏就盖住整块对话
+  // 旋转到竖屏 / 缩到中屏宽度时，侧栏自动收起（记住自动收起前的状态）；
+  // 扩回宽屏 / 横屏时自动恢复，避免临时窄窗把桌面侧栏永久关掉
+  const autoClosedForDrawerRef = useRef(false)
   useEffect(() => {
-    if (drawerSidebar && useSharedSidebarStore.getState().isOpen) {
-      useSharedSidebarStore.getState().setOpen(false)
+    if (drawerSidebar) {
+      if (useSharedSidebarStore.getState().isOpen) {
+        autoClosedForDrawerRef.current = true
+        useSharedSidebarStore.getState().setOpen(false)
+      }
+    } else if (autoClosedForDrawerRef.current) {
+      autoClosedForDrawerRef.current = false
+      useSharedSidebarStore.getState().setOpen(true)
     }
   }, [drawerSidebar])
 

@@ -5319,12 +5319,12 @@ export function fmCardPane(main: CdpClient): FmCardPane {
     modelOpen,
     modelGroups: () =>
       main.eval(
-        `${MODEL_BUTTONS}.filter((b) => !b.className.includes('pl-5')).map((b) => b.textContent.trim())`
+        `${MODEL_BUTTONS}.filter((b) => !b.hasAttribute('data-model-item')).map((b) => b.textContent.trim())`
       ),
     expandModelGroup: (label) =>
       main.eval<boolean>(`(() => {
         const head = ${MODEL_BUTTONS}.find(
-          (b) => !b.className.includes('pl-5') && b.textContent.trim() === ${JSON.stringify(label)}
+          (b) => !b.hasAttribute('data-model-item') && b.textContent.trim() === ${JSON.stringify(label)}
         )
         if (!head) return false
         head.click()
@@ -5333,7 +5333,7 @@ export function fmCardPane(main: CdpClient): FmCardPane {
     pickModel: (modelId) =>
       main.eval<boolean>(`(() => {
         const item = ${MODEL_BUTTONS}.find(
-          (b) => b.className.includes('pl-5') && b.textContent.trim() === ${JSON.stringify(modelId)}
+          (b) => b.hasAttribute('data-model-item') && b.textContent.trim() === ${JSON.stringify(modelId)}
         )
         if (!item) return false
         item.click()

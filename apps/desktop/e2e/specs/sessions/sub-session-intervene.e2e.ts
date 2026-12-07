@@ -865,14 +865,14 @@ describe('用户先在子会话里答了', () => {
 
 describe('子会话卡在权限卡上', () => {
   const P_MARK = 'P6-PARENT-APPROVAL'
+  const P_PROBE = 'P6-PARENT-PROBE'
   const C_MARK = 'C6-CHILD-TASK'
   const isParent = (r: FakeRequest): boolean => r.raw.includes(P_MARK)
   const isChild = (r: FakeRequest): boolean => !isParent(r) && r.lastUserText === C_MARK
-  const parentWoken = (r: FakeRequest): boolean =>
-    isParent(r) && r.lastUserText.includes('status="waiting-input"')
+  const parentProbed = (r: FakeRequest): boolean => isParent(r) && r.lastUserText === P_PROBE
 
   it(
-    'WP6-06 父会话收到的是转告；代答被拒；wait 报 blocked；卡片原样挂着，用户批准后照常跑完',
+    'WP6-06 纯审批卡不唤醒父会话；父会话主动代答被拒、wait 持续等待直到超时并标出 blockedOn；卡片原样挂着，用户批准后照常跑完',
     async () => {
       const pair = await newPair('D')
       provider.reset()
@@ -901,18 +901,19 @@ describe('子会话卡在权限卡上', () => {
           toolCalls: [
             sessionCall('call_d_answer', { action: 'answer-session', selections: ['allow'] })
           ],
-          when: parentWoken
+          when: parentProbed
         },
         {
           toolCalls: [
             sessionCall('call_d_wait', {
               action: 'wait-for-sessions',
-              session_id: pair.child
+              session_id: pair.child,
+              timeout_seconds: 1
             })
           ],
           when: isParent
         },
-        { text: 'P6-RELAYED', when: isParent },
+        { text: 'P6-PROBED', when: isParent },
         { text: 'C6-CHILD-FINAL', when: (r) => !isParent(r) && r.raw.includes(SECRET) },
         { text: 'P6-DONE', when: (r) => isParent(r) && r.lastUserText.includes('has finished') }
       )
@@ -920,20 +921,25 @@ describe('子会话卡在权限卡上', () => {
       await promptSession(pair.parent, P_MARK)
       await waitHeld('child', isChild, 'child turn 1 held')
       provider.release('child')
-      const parentMsgs = await waitAssistant(pair.parent, 'P6-RELAYED')
 
-      // 1. 通知是转告：等用户批准、你答不了；没有可代答的问题块
-      const notices = systemNotices(parentMsgs)
-      expect(notices).toHaveLength(1)
-      const notice = notices[0].content
-      expect(notice).toContain('stopped to ask the user for approval')
-      expect(notice).toContain('<blocked-on-user-approval>')
-      const approvalLine = notice.split('\n').find((l) => l.startsWith('- read:')) ?? ''
-      expect(approvalLine).toContain(secretPath)
-      expect(notice).toContain('you cannot answer it')
-      expect(notice).not.toContain('<question')
+      // 1. 子会话挂起审批卡后，任务进 waiting-input，但不唤醒父会话（无 status="waiting-input" 通知）
+      const card = await until(
+        async () => (await probe.viewOf(pair.child))?.asks.find((a) => a.kind === 'ask') ?? null,
+        'child approval card pending'
+      )
+      await until(
+        async () =>
+          (await subTasks(pair.parent, pair.child))[0]?.status === 'waiting-input' || null,
+        'sub-session task waiting-input'
+      )
+      await waitAssistant(pair.parent, 'dispatched.')
+      await new Promise((r) => setTimeout(r, 800))
+      expect(systemNotices(await listMessages(pair.parent))).toHaveLength(0)
 
-      // 2. 代答被拒（不点名：blockedError 的非可答分支），带上那张卡的摘要
+      // 2. 父会话主动尝试代答与等待：代答被拒、wait 不提前报 blocked 而是等到超时并带出 blocked-on-user-approval
+      await promptSession(pair.parent, P_PROBE)
+      await waitAssistant(pair.parent, 'P6-PROBED')
+
       const answer = await resultOf(pair.parent, 'call_d_answer')
       expect(answer.isError).toBe(true)
       expect(answer.result).toContain('blocked on a question for the user')
@@ -941,19 +947,20 @@ describe('子会话卡在权限卡上', () => {
       expect(answer.result).toContain('read:')
       expect(answer.result).toContain(secretPath)
 
-      // 3. wait 报 blocked，尾注说只有用户能答
       const waited = await resultOf(pair.parent, 'call_d_wait')
-      expect(waited.result).toContain('<sessions status="blocked">')
-      expect(waited.result.split('</sessions>')[1] ?? '').toContain('only the user can answer')
+      expect(waited.result).toContain('<sessions status="timeout">')
+      expect(waited.result).toContain('status="waiting-input"')
+      expect(waited.result).toContain('<blocked-on-user-approval>')
+      expect(waited.result).toContain(secretPath)
 
-      // 4. 卡片原样挂着；任务仍在等输入
-      const card = (await probe.viewOf(pair.child))?.asks.find((a) => a.kind === 'ask')
-      expect(card, 'the approval card is still pending').toBeDefined()
+      // 3. 卡片原样挂着；任务仍在等输入
+      const stillPending = (await probe.viewOf(pair.child))?.asks.find((a) => a.kind === 'ask')
+      expect(stillPending?.id, 'the approval card is still pending').toBe(card.id)
       const waiting = await subTasks(pair.parent, pair.child)
       expect(waiting.map((t) => t.status)).toEqual(['waiting-input'])
 
-      // 5. 用户批准 → 照常跑完 → 父会话收到完成通知并续跑
-      await respond(pair.child, card!.id, { kind: 'ask', allowed: true, selections: [] })
+      // 4. 用户批准 → 照常跑完 → 父会话收到完成通知并续跑
+      await respond(pair.child, card.id, { kind: 'ask', allowed: true, selections: [] })
       const done = await waitAssistant(pair.parent, 'P6-DONE')
       const childTurn2 = provider.requests().find((r) => !isParent(r) && r.raw.includes(SECRET))
       expect(childTurn2, 'child saw the file after approval').toBeDefined()

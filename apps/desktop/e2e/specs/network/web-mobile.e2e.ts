@@ -1651,13 +1651,13 @@ describe('phone layout: the shell', () => {
     const desktopFont = await mobile().composerFontSize()
     expect(desktopFont).not.toBeNull()
     expect(desktopFont).not.toBe('16px')
-    // 桌面侧栏里同一条会话行：同一副排版的桌面那一档（照 Mail 侧栏定的 27px，行间另有 1px）
+    // 桌面侧栏里同一条会话行：统一桌面与平板基准的 33px 行高
     const desktopTemp = await until(
       () => mobile().sessionRowHeight('MOB-temp', 'document'),
       'the MOB-temp row in the desktop sidebar'
     )
     expect(phoneTemp!).toBeGreaterThanOrEqual(40)
-    expect(Math.abs(desktopTemp - 27)).toBeLessThanOrEqual(1)
+    expect(Math.abs(desktopTemp - 33)).toBeLessThanOrEqual(1)
   })
 
   it('M-20 popstate closes the chat only onto an unmarked entry; a mark left behind by a reload is cleared', async () => {
@@ -1780,14 +1780,14 @@ describe('phone layout: the shell', () => {
       expect(after.modelTrigger!.right).toBeLessThanOrEqual(after.toolPicker!.left + 0.5)
       expectTruncated(after.modelName, 'the model name (after the run)')
 
-      // 1280 宽：模型名封顶 120px、不缩；运行中队列出口带字
+      // 1280 宽：模型名封顶 160px、不缩；运行中队列出口带字
       await desktopView()
       await chat.ready()
       const wide = await until(async () => {
         const s = await layout()
         return s?.modelName && s.send ? s : null
       }, 'the desktop composer showing the long model')
-      expect(wide.modelName!.box.width).toBeCloseTo(120, 0)
+      expect(wide.modelName!.box.width).toBeCloseTo(160, 0)
       provider.script({ text: 'MOB-WIDE-REPLY', holdMs: 20_000, usage: USAGE })
       await chat.typeAndSend('wide ask')
       const wideRunning = await until(async () => {
@@ -2010,7 +2010,7 @@ describe('phone layout: the shell', () => {
         )
       }
 
-      // 1280 宽（桌面布局）：「+」是 24px 的小钮，扩展入口没有计数，模型面板是下拉而不是抽屉
+      // 1280 宽（桌面与 iPad 统一布局）：「+」是 36px 舒适圆钮，扩展入口没有计数，模型面板是下拉而不是抽屉
       await desktopView()
       await chat.ready()
       const wide = await until(async () => {
@@ -2018,8 +2018,8 @@ describe('phone layout: the shell', () => {
         return s?.attach && s.modelPill ? s : null
       }, 'the desktop composer')
       const wideWhat = JSON.stringify(wide)
-      expect(Math.abs(wide.attach!.width - 24), wideWhat).toBeLessThanOrEqual(1)
-      expect(Math.abs(wide.attach!.height - 24), wideWhat).toBeLessThanOrEqual(1)
+      expect(Math.abs(wide.attach!.width - 36), wideWhat).toBeLessThanOrEqual(1)
+      expect(Math.abs(wide.attach!.height - 36), wideWhat).toBeLessThanOrEqual(1)
       expect(wide.extensions?.count ?? null, wideWhat).toBeNull()
       await mobile().composerClick('model')
       const panel = await until(() => mobile().modelPanel(), 'the desktop model panel')
@@ -2345,10 +2345,11 @@ describe('phone layout: the shell', () => {
       }, 'the Hi bubble at rest in the main window')
       expect(rest.actions.map((a) => a.label)).toEqual([en.message.copy, en.message.rollback])
       expectLabelAboveRight(rest, 'desktop')
+      // 回复操作行改为低对比度常驻（桌面与 iPad 统一免悬停陷阱）
       const replyRest = await until(async () => {
         const b = await desk.assistantActionsShot(rid)
-        return b.length > 0 && b.every((x) => x.opacity === '0') ? b : null
-      }, 'the reply actions at rest (opacity 0)')
+        return b.length > 0 && b.every((x) => x.opacity === '1') ? b : null
+      }, 'the reply actions visible at rest')
       expect(replyRest.map((b) => b.title)).toEqual(
         expect.arrayContaining([en.message.copy, en.message.regenerate])
       )

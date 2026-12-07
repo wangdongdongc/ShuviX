@@ -605,8 +605,11 @@ export function InputArea({
     el.style.height = 'auto'
     const viewportH =
       typeof window !== 'undefined' ? (window.visualViewport?.height ?? window.innerHeight) : 0
+    // 仅在软键盘弹出或极矮视口（< 640px）时按可视高度 42% 封顶，避免桌面正常窗口被提前压矮
     const maxH =
-      viewportH > 0 ? Math.min(MAX_H, Math.max(120, Math.floor(viewportH * 0.42))) : MAX_H
+      viewportH > 0 && viewportH < 640
+        ? Math.min(MAX_H, Math.max(120, Math.floor(viewportH * 0.42)))
+        : MAX_H
     el.style.height = Math.min(Math.max(el.scrollHeight, MIN_H), maxH) + 'px'
   }, [inputText])
 
