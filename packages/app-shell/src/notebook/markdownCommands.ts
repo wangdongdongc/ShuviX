@@ -52,12 +52,96 @@ function transformLines(view: EditorView, fn: (lineText: string, index: number) 
 
 /** 去掉行首的块级标记（标题/引用/列表/任务），用于切换块类型时避免叠加 */
 function stripBlockPrefix(text: string): string {
-  return text.replace(/^\s*(#{1,6}\s+|>\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+\.\s+)/, '')
+  return text.replace(/^\s*(#{1,6}\s+|>\s+|[-*+]\s+(\[[ xX]\](?:\s+|$))?|\d+[.)]\s+)/, '')
 }
 
-/** 仅去掉行首的列表/任务标记（保留标题等其他场景） */
-function stripListPrefix(text: string): string {
-  return text.replace(/^\s*([-*+]\s+(\[[ xX]\]\s+)?|\d+\.\s+)/, '')
+/** 仅去掉行首的列表/任务标记（保留前导缩进，用于切换/取消列表时维持嵌套层级） */
+function splitIndentAndList(text: string): {
+  indent: string
+  kind: 'ul' | 'ol' | 'task' | null
+  rest: string
+} {
+  const m = text.match(/^([ \t]*)(.*)$/)
+  const indent = m ? m[1] : ''
+  const body = m ? m[2] : text
+  const taskMatch = body.match(/^[-*+]\s+\[[ xX]\](?:\s+(.*)|$)/)
+  if (taskMatch) return { indent, kind: 'task', rest: taskMatch[1] ?? '' }
+  const ulMatch = body.match(/^[-*+]\s+(.*)$/)
+  if (ulMatch) return { indent, kind: 'ul', rest: ulMatch[1] }
+  const olMatch = body.match(/^\d+[.)]\s+(.*)$/)
+  if (olMatch) return { indent, kind: 'ol', rest: olMatch[1] }
+  return { indent, kind: null, rest: body }
+}
+
+/** 计算缩进等价列宽（tab 按 4 列算），用于有序列表层级重置判断 */
+function indentWidthOf(indent: string): number {
+  let width = 0
+  for (let i = 0; i < indent.length; i++) {
+    width += indent[i] === '\t' ? 4 - (width % 4) : 1
+  }
+  return width
+}
+
+/**
+ * 切换选区覆盖行的列表类型（无序 / 有序 / 任务）：
+ * - 保留每行原有缩进，不破坏嵌套结构；
+ * - 若选区内所有非空行都已是目标类型，再次触发则取消列表标记（toggle）；
+ * - 转为有序列表时按同缩进层级分别从 1 开始编号。
+ */
+function toggleListKind(view: EditorView, target: 'ul' | 'ol' | 'task'): void {
+  const { state } = view
+  const sel = state.selection.main
+  const startLine = state.doc.lineAt(sel.from).number
+  const endLine = state.doc.lineAt(sel.to).number
+
+  const lines: { from: number; to: number; text: string }[] = []
+  for (let n = startLine; n <= endLine; n++) {
+    const line = state.doc.line(n)
+    lines.push({ from: line.from, to: line.to, text: line.text })
+  }
+
+  const parsed = lines.map((l) => splitIndentAndList(l.text))
+  const nonEmpty = parsed.filter((_, i) => lines[i].text.trim().length > 0)
+  const shouldUnset = nonEmpty.length > 0 && nonEmpty.every((p) => p.kind === target)
+
+  const olStack: Array<{ width: number; count: number }> = []
+  const changes: { from: number; to: number; insert: string }[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const p = parsed[i]
+    // 多行选区中的纯空行跳过（单行空行允许插入标记），并清空有序列表层级栈以便下一段重新从 1 开始
+    if (lines.length > 1 && line.text.trim().length === 0) {
+      olStack.length = 0
+      continue
+    }
+
+    let next: string
+    if (shouldUnset) {
+      next = `${p.indent}${p.rest}`
+    } else if (target === 'ul') {
+      next = `${p.indent}- ${p.rest}`
+    } else if (target === 'task') {
+      next = `${p.indent}- [ ] ${p.rest}`
+    } else {
+      const width = indentWidthOf(p.indent)
+      while (olStack.length > 0 && olStack[olStack.length - 1].width > width) {
+        olStack.pop()
+      }
+      const top = olStack[olStack.length - 1]
+      let count: number
+      if (top && top.width === width) {
+        top.count += 1
+        count = top.count
+      } else {
+        count = 1
+        olStack.push({ width, count })
+      }
+      next = `${p.indent}${count}. ${p.rest}`
+    }
+    if (next !== line.text) changes.push({ from: line.from, to: line.to, insert: next })
+  }
+  if (changes.length) view.dispatch({ changes, scrollIntoView: true })
+  view.focus()
 }
 
 /** 在光标处插入块内容；若选区非空则替换，cursorBack 表示插入后光标回退的字符数 */
@@ -86,9 +170,9 @@ export function runMarkdownCommand(view: EditorView, id: string): void {
   if (id === 'fmt.clear') return clearInlineFormat(view)
 
   // 段落设置
-  if (id === 'para.ul') return transformLines(view, (t) => `- ${stripListPrefix(t)}`)
-  if (id === 'para.ol') return transformLines(view, (t, i) => `${i + 1}. ${stripListPrefix(t)}`)
-  if (id === 'para.task') return transformLines(view, (t) => `- [ ] ${stripListPrefix(t)}`)
+  if (id === 'para.ul') return toggleListKind(view, 'ul')
+  if (id === 'para.ol') return toggleListKind(view, 'ol')
+  if (id === 'para.task') return toggleListKind(view, 'task')
   if (id === 'para.body') return transformLines(view, (t) => stripBlockPrefix(t))
   if (id === 'para.quote') return transformLines(view, (t) => `> ${t}`)
   const heading = id.match(/^para\.h([1-6])$/)
@@ -128,6 +212,9 @@ export const markdownKeymap: Extension = Prec.high(
     { key: 'Mod-4', run: bind('para.h4') },
     { key: 'Mod-5', run: bind('para.h5') },
     { key: 'Mod-6', run: bind('para.h6') },
-    { key: 'Mod-0', run: bind('para.body') }
+    { key: 'Mod-0', run: bind('para.body') },
+    { key: 'Mod-Shift-7', run: bind('para.ol') },
+    { key: 'Mod-Shift-8', run: bind('para.ul') },
+    { key: 'Mod-Shift-9', run: bind('para.task') }
   ])
 )

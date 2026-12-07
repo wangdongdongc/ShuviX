@@ -85,6 +85,20 @@ Keep this list current — it's what makes future merges predictable.
   it to the default extension list, and `styles/inline-preview.css` adds the
   `.cm-atomic-comment` dim rule.
 
+- `src/list-editing.ts` — **ShuviX-added file** (not upstream): ergonomic Markdown list editing
+  keymap (`listEditing()`) covering bullet, ordered, and GFM task lists: tight `Enter`
+  continuation + empty-item outdent/exit + automatic ordered-list renumbering, `Tab` /
+  `Shift-Tab` whole-line indent/outdent from anywhere in a list item (using CommonMark-valid
+  indent widths such as 3 spaces under `1. `), `Backspace` at content start to outdent or strip
+  the marker in one keystroke, and smart `Home` / `Cmd+Left` landing on content start before
+  physical line start. Pure CM6 + lezer, no `@shuvix/*` imports, upstreamable. Wiring in
+  upstream files: `src/AtomicCodeMirrorEditor.tsx` adds `listEditing()`, `src/index.ts` exports
+  it, `src/inline-preview.ts` adds hanging indent (`padding-left` + negative `text-indent`) for
+  wrapped list items and keeps the trailing space real on ordered-list markers (matching
+  `TaskMarker`) so caret navigation never stalls on a hidden space, and
+  `src/styles/inline-preview.css` adds `.cm-atomic-ordered-marker` and `text-indent: 0` on
+  list markers.
+
 Prefer **isolating changes in new files** over editing upstream files in place — new files never
 conflict on pull. Edit core files only when unavoidable, and note them above.
 

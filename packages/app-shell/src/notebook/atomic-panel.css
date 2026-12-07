@@ -530,12 +530,16 @@ button.cm-atomic-search-btn svg {
   position: relative;
   color: transparent;
   line-height: 1.2;
-  /* 把标记→正文的间距放进 widget 盒子内部（padding 而非共享的 margin-right）：
-     CM 测量 replace widget 后方光标用的是 border-box 右缘（含 padding、不含 margin）。
-     用 margin 时光标落在圆点盒右缘、紧贴圆点，正文却在 margin 之后；改用 padding 后
-     盒子右缘 = 正文位置，光标正确落在实际输入处。视觉间距不变。 */
+  /* 固定 1em 宽度（含右侧间距），与 inline-preview.ts 的 bullet 悬挂缩进 hangEm=1.0 精确对齐；
+     同时把标记→正文间距留在 widget 盒子内部（padding 而非 margin），使 CM 光标落在正文起点。 */
+  width: 1em;
+  box-sizing: border-box;
   margin-right: 0;
   padding-right: 0.4em;
+}
+.atomic-panel .cm-atomic-ordered-marker {
+  margin-right: 0.12em;
+  font-variant-numeric: tabular-nums;
 }
 .atomic-panel .cm-atomic-bullet::before {
   content: '';

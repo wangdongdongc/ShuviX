@@ -49,6 +49,7 @@ import type { FigureExportConfig, FigureExportHandler } from './figure-export';
 import { mathBlocks, mathMarkdownSyntax } from './math-blocks';
 import { commentBlocks } from './comment-blocks';
 import { inlinePreview } from './inline-preview';
+import { listEditing } from './list-editing';
 import { tables } from './table-widget';
 
 // Stable references so consumers that don't pass `codeLanguages` or
@@ -377,6 +378,7 @@ export function AtomicCodeMirrorEditor({
           svgBlocks(figureExportConfig),
           mathBlocks(),
           commentBlocks(),
+          listEditing(),
           inlinePreview({
             onLinkClick: (url) => onLinkClickRef.current?.(url),
           }),

@@ -11,6 +11,17 @@ export type {
 // recommended entry point.
 export { inlinePreview } from './inline-preview';
 export type { InlinePreviewConfig } from './inline-preview';
+export {
+  listEditing,
+  parseListLine,
+  renumberListBlock,
+  indentColumnWidth,
+  handleListEnter,
+  handleListTab,
+  handleListShiftTab,
+  handleListBackspace,
+} from './list-editing';
+export type { ParsedListLine } from './list-editing';
 export { imageBlocks, refreshImageBlocks } from './image-blocks';
 export type { ImageBlocksConfig } from './image-blocks';
 export { mermaidBlocks } from './mermaid-blocks';

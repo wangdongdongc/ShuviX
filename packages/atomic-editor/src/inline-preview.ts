@@ -605,18 +605,12 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
         const hasTrailingSpace = nextChar === ' ' || nextChar === '\t';
         if (!hasTrailingSpace) return;
 
-        // Obsidian-style list indent: only the LINE START (the marker)
-        // is aligned — every item's marker begins at the same column
-        // (BASE + nesting). The content follows immediately after the
-        // marker with a fixed gap (the marker's CSS margin-right), so
-        // the text column is NOT forced to align across items: a bullet
-        // sits closer to its text than "10." does. We deliberately do
-        // NOT reserve a fixed-width alcove (which would tabular-align the
-        // text and make the marker→text gap vary per kind/width).
-        // `padding-left` sets the marker column; there is no negative
-        // `text-indent`, so content is never pulled to a fixed column.
-        // Trade-off: a wrapped line returns to the marker column rather
-        // than hanging under the content — fine for short list items.
+        // List indent with hanging indent: every item's marker starts at
+        // `markerCol = BASE_EM + depth * LEVEL_EM`. When the marker is not
+        // revealed as raw source, we add `hangEm` to `padding-left` and pull
+        // the first line back with `text-indent: -${hangEm}em` so wrapped
+        // continuation lines align cleanly under the item's text content
+        // instead of under the bullet/number.
         const depth = listNestingDepth(node.node);
         const BASE_EM = 0.8;
         // One step is a hair wider than the task checkbox (1em square, see
@@ -624,21 +618,13 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
         // clears its parent's box, without the airy staircase a larger step
         // produces in deep task trees.
         const LEVEL_EM = 1.2;
-        // Round: `0.8 + 3 * 1.2` is 4.3999999999999995 in binary floating
-        // point, which would land verbatim in the inline style string.
-        const padding = Math.round((BASE_EM + depth * LEVEL_EM) * 1000) / 1000;
-        ranges.push(
-          Decoration.line({
-            attributes: {
-              style: `padding-left: ${padding}em`,
-            },
-          }).range(line.from),
-        );
+        const roundEm = (v: number): number => Math.round(v * 1000) / 1000;
+        const markerCol = roundEm(BASE_EM + depth * LEVEL_EM);
 
         // Include the single trailing space (guaranteed present — see the
-        // hasTrailingSpace gate above) so bullet/ordered content flows from
-        // padding-left without a spurious leading space. For tasks, taskFrom
-        // already covers the `- ` span up to the `[`.
+        // hasTrailingSpace gate above) so bullet content flows from the widget
+        // without a spurious leading space. For tasks and ordered lists, the
+        // trailing space stays REAL for natural caret navigation.
         const markEnd = node.to + 1;
 
         // The marker region for local reveal: line start through the end of
@@ -647,6 +633,34 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
         // indent and its marker always reveal together.
         const markerEnd = taskFrom !== undefined ? taskFrom + 3 : node.to;
         const revealMarker = selTouches(line.from, markerEnd);
+
+        const markText = doc.sliceString(node.from, node.to);
+        const isBullet =
+          taskFrom === undefined &&
+          (markText === '-' || markText === '*' || markText === '+');
+        let hangEm = 0;
+        if (!revealMarker) {
+          if (taskFrom !== undefined) {
+            hangEm = 1.4;
+          } else if (isBullet) {
+            hangEm = 1.0;
+          } else {
+            const digits = Math.max(1, markText.length - 1);
+            hangEm = roundEm(digits * 0.6 + 0.75);
+          }
+        }
+        const totalPad = roundEm(markerCol + hangEm);
+        const lineStyle =
+          hangEm > 0
+            ? `padding-left: ${totalPad}em; text-indent: -${hangEm}em`
+            : `padding-left: ${markerCol}em`;
+        ranges.push(
+          Decoration.line({
+            attributes: {
+              style: lineStyle,
+            },
+          }).range(line.from),
+        );
 
         // Hide the source indent. `padding-left` above already puts the
         // marker at its nesting column; leaving the raw spaces/tabs as text
@@ -674,8 +688,7 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
             pushReplace(ranges, doc, node.from, taskFrom);
           }
         } else {
-          const markText = doc.sliceString(node.from, node.to);
-          if (markText === '-' || markText === '*' || markText === '+') {
+          if (isBullet) {
             // Bullet: substitute the raw `- ` with the dot widget — but
             // NOT when the cursor is on the marker itself. Local reveal:
             // the `- ` reverts to source only when you're on it (Obsidian-
@@ -688,20 +701,14 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
               pushReplace(ranges, doc, node.from, markEnd, { widget: BULLET_WIDGET });
             }
           } else {
-            // Ordered list (or anything else with a non-standard
-            // mark text like `1.`, `42.`): keep the text visible
-            // but mark it so CSS gives it the same fixed-width
-            // alcove. Hide the trailing space separately so the
-            // total marker-plus-space footprint matches ALCOVE.
+            // Ordered list (e.g. `1.`, `42.`): keep both the marker text and
+            // its trailing space as real text (matching TaskMarker) so arrow-key
+            // caret movement never stalls on a hidden zero-width space.
             ranges.push(
-              Decoration.mark({ class: 'cm-atomic-list-marker' }).range(
-                node.from,
-                node.to,
-              ),
+              Decoration.mark({
+                class: 'cm-atomic-list-marker cm-atomic-ordered-marker',
+              }).range(node.from, node.to),
             );
-            if (hasTrailingSpace) {
-              pushReplace(ranges, doc, node.to, markEnd);
-            }
           }
         }
       }

@@ -467,12 +467,24 @@
   display: inline-block;
   margin-right: 0.4em;
   white-space: nowrap;
+  /* Prevent inheriting the line's negative hanging text-indent. */
+  text-indent: 0;
+}
+
+/* Ordered list marker (`1.`, `10.`): trailing space stays REAL for smooth caret
+ * movement (matching TaskMarker), so use a smaller margin + tabular numerals. */
+.cm-atomic-ordered-marker {
+  margin-right: 0.12em;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Bullet-only visual styling on top of the shared alcove. */
 .cm-atomic-bullet {
   color: var(--atomic-editor-fg-muted, #888);
   font-weight: 700;
+  width: 1em;
+  box-sizing: border-box;
+  margin-right: 0;
 }
 
 /* GFM task-list checkbox widget — replaces `[ ]` / `[x]` in a task item.
@@ -487,6 +499,7 @@
   vertical-align: -0.15em;
   accent-color: var(--atomic-editor-accent, #7c3aed);
   cursor: pointer;
+  text-indent: 0;
 }
 
 /* Whole-line strike for completed task items. */

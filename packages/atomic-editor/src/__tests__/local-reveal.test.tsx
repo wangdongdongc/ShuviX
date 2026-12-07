@@ -113,9 +113,10 @@ describe('local (per-span) source reveal', () => {
     // Bare `-` / `1.` while still typing → NOT a list: no indent.
     expect(listIndent('-')).toBe('');
     expect(listIndent('1.')).toBe('');
-    // Space typed → becomes a list item → indent applied.
-    expect(listIndent('- ')).toBe('0.8em');
-    expect(listIndent('1. ')).toBe('0.8em');
+    // Space typed → becomes a list item → indent + hanging indent applied.
+    expect(listIndent('- ')).toBe('1.8em');
+    expect(listIndent('1. ')).toBe('2.15em');
+    // Cursor on the marker (local reveal) → no hanging indent while editing raw source.
     expect(listIndent('- x', 0)).toBe('0.8em');
   });
 
@@ -124,27 +125,30 @@ describe('local (per-span) source reveal', () => {
     // past its parent's content column — so the same three-level list is
     // written with 2 spaces, 4 spaces or a tab per level. All three must
     // render at ONE step per level (column math gave the 4-space doc double
-    // indent and the tab doc none).
-    const levels = ['0.8em', '2em', '3.2em'];
-    expect(listIndents('- [ ] a\n  - [ ] b\n    - [ ] c')).toEqual(levels);
-    expect(listIndents('- [ ] a\n    - [ ] b\n        - [ ] c')).toEqual(levels);
-    expect(listIndents('- [ ] a\n\t- [ ] b\n\t\t- [ ] c')).toEqual(levels);
+    // indent and the tab doc none). With hanging indent (1.4em for tasks,
+    // 1.35em for single-digit ordered, 1.0em for bullets), each level still
+    // advances by 1.2em.
+    const taskLevels = ['2.2em', '3.4em', '4.6em'];
+    expect(listIndents('- [ ] a\n  - [ ] b\n    - [ ] c')).toEqual(taskLevels);
+    expect(listIndents('- [ ] a\n    - [ ] b\n        - [ ] c')).toEqual(taskLevels);
+    expect(listIndents('- [ ] a\n\t- [ ] b\n\t\t- [ ] c')).toEqual(taskLevels);
     // Ordered lists nest through the same counter.
-    expect(listIndents('1. a\n    1. b')).toEqual(levels.slice(0, 2));
-    // Depth 3 is where `0.8 + 3 * 1.2` goes float-fuzzy — the style value
-    // must stay a clean `4.4em`, not `4.3999999999999995em`.
-    expect(listIndents('- a\n  - b\n    - c\n      - d')[3]).toBe('4.4em');
+    expect(listIndents('1. a\n    1. b')).toEqual(['2.15em', '3.35em']);
+    // Depth 3 is where `0.8 + 3 * 1.2 + 1.0` could go float-fuzzy — the style
+    // value must stay a clean `5.4em`, not `5.3999999999999995em`.
+    expect(listIndents('- a\n  - b\n    - c\n      - d')[3]).toBe('5.4em');
   });
 
   it('hides the source indent so padding-left is the ONLY indent', () => {
     // The raw spaces/tabs before a nested marker used to render as text ON
     // TOP of padding-left, so the visual indent doubled with the author's
     // indent width (and a tab ate a full 8-column tab stop). Nested lines
-    // now render only the real space kept after the checkbox for the caret.
+    // now render only the real space kept after the checkbox / ordered marker
+    // for natural caret movement.
     expect(lineTexts('- [ ] a\n    - [ ] b', 0)[1]).toBe(' b');
     expect(lineTexts('- [ ] a\n\t- [ ] b', 0)[1]).toBe(' b');
     expect(lineTexts('- a\n    - b', 0)[1]).toBe('•b');
-    expect(lineTexts('1. a\n    1. b', 0)[1]).toBe('1.b');
+    expect(lineTexts('1. a\n    1. b', 0)[1]).toBe('1. b');
     // Local reveal still returns the WHOLE raw marker — indent included —
     // when the cursor is on it, so the indentation stays editable.
     const nested = '- [ ] a\n    - [ ] b';
