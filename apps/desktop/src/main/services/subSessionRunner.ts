@@ -535,6 +535,20 @@ class SubSessionRunner {
     )
   }
 
+  /** 这条会话此刻停在「选择题」（ask 工具）上；只挂审批卡 / 不在 waiting-input → false */
+  private hasWaitingQuestion(sessionId: string): boolean {
+    if (this.statusOf(sessionId) !== 'waiting-input') return false
+    return this.pendingAsksOf(sessionId)?.some((a) => a.kind === 'question') ?? false
+  }
+
+  /** 这条会话此刻还在等跑完（在跑，或只卡在只有用户能点的审批卡上 — 审批由用户直接点，点完会接着跑完） */
+  private isActiveForWait(sessionId: string): boolean {
+    const status = this.statusOf(sessionId)
+    return (
+      status === 'running' || (status === 'waiting-input' && !this.hasWaitingQuestion(sessionId))
+    )
+  }
+
   /** 这些询问已经交给父会话看过了（同一轮里不再通知第二遍） */
   private markShown(requestId: string, asks: readonly PendingAskInfo[] | undefined): void {
     if (!asks?.length) return
@@ -1119,8 +1133,14 @@ class SubSessionRunner {
 
     if (outcome?.kind === 'detached') {
       if (outcome.reason === 'input') {
+        const asks = this.pendingAsksOf(childId)
+        // 纯审批卡父会话点不了（用户直接经 Inbox / 侧栏 / 通知审批），回执仍按 started，不作为 input 交回
+        if (asks && !asks.some((a) => a.kind === 'question')) {
+          log.info(`prompt session ${childId} (background, waiting on approval)`)
+          return { kind: 'started', id: childId }
+        }
         // 停下来问了：询问由这次调用交回（同一条不再通知），这一轮仍在
-        this.markShown(requestId, this.pendingAsksOf(childId))
+        this.markShown(requestId, asks)
         const info = this.infoOf(parentId, child)
         log.info(`子会话 ${childId} 停下来询问，确认窗里交回`)
         return { kind: 'input', id: childId, ...(info ? { info } : {}) }
@@ -1248,7 +1268,11 @@ class SubSessionRunner {
       resume = blockOn.filter((id) => this.statusOf(id) === 'interrupted')
     } else {
       const candidates = childId ? [childId] : this.knownTargets(parentId).map((t) => t.id)
-      blockOn = candidates.filter((id) => this.statusOf(id) === 'running')
+      // 省略 id 时，只要有子会话已经停在选择题上（父会话可能能代答），立刻交回而不被另一条的审批卡拖住
+      blockOn =
+        !childId && candidates.some((id) => this.hasWaitingQuestion(id))
+          ? []
+          : candidates.filter((id) => this.isActiveForWait(id))
       await params.onTargets?.(blockOn)
     }
     const targets = childId ? [childId] : blockOn
@@ -1267,10 +1291,10 @@ class SubSessionRunner {
     let kind: 'settled' | 'timeout' | 'aborted'
     try {
       for (const id of resume) await this.resumeChild(id)
-      // 都不在跑了；或者有一条停下来问了 —— 它不会自己好起来，而父会话可能答得了，不能让它陪着别的子会话等
+      // 都不在跑了（也不在等审批）；或者有一条停在选择题上 —— 父会话可能答得了，不能让它陪着别的子会话等
       const settled = (): boolean =>
-        targets.every((id) => this.statusOf(id) !== 'running') ||
-        targets.some((id) => this.statusOf(id) === 'waiting-input')
+        targets.every((id) => !this.isActiveForWait(id)) ||
+        targets.some((id) => this.hasWaitingQuestion(id))
       kind = await new Promise<'settled' | 'timeout' | 'aborted'>((resolve) => {
         let done = false
         const finish = (r: 'settled' | 'timeout' | 'aborted'): void => {
@@ -1369,7 +1393,7 @@ class SubSessionRunner {
     let kind: 'settled' | 'timeout' | 'aborted'
     try {
       const now = this.statusOf(id)
-      if (now === 'waiting-input' || now === 'interrupted') {
+      if (this.hasWaitingQuestion(id) || now === 'interrupted') {
         kind = 'settled'
       } else {
         kind = await new Promise<'settled' | 'timeout' | 'aborted'>((resolve) => {
@@ -1509,9 +1533,9 @@ class SubSessionRunner {
    * 这一轮绑定着任务 → 任务进「等待输入」：前台在等的那次调用当场交回，没人等就经枢纽通知父会话（§19.3）。
    * 没有绑定任务（用户自己发起的一轮、已落定、重启之后）→ 什么都不做，也就没有通知。
    */
-  onAskRaised(sessionId: string, _request: InputRequest): void {
-    // 停下来问了：它不会自己好起来，盯着它的该回来看看
-    this.fireWatchers(sessionId)
+  onAskRaised(sessionId: string, request: InputRequest): void {
+    // 只有选择题才叫醒盯着它的 wait-for-next-turn（审批卡由用户直接点，点完这一轮会继续跑）
+    if (request.kind === 'choice') this.fireWatchers(sessionId)
     const run = this.boundRun(sessionId)
     if (!run) return
     taskRegistry.update(run.requestId, { status: 'waiting-input' })
@@ -1538,15 +1562,14 @@ class SubSessionRunner {
     if (this.boundRun(childId)?.requestId !== task.taskId) return null
     const shown = this.shownAsks.get(task.taskId)
     const fresh = (this.pendingAsksOf(childId) ?? []).filter((a) => !shown?.has(a.id))
-    if (fresh.length === 0) return null
+    // 纯审批卡父会话点不了（用户直接经 Inbox / 侧栏 / 通知审批），不唤醒父会话；
+    // 只有包含未看过的选择题时才通知（若同时挂着审批卡则一并带上，让父会话知晓全貌）
+    if (!fresh.some((a) => a.kind === 'question')) return null
     this.markShown(task.taskId, fresh)
     const title = sessionRecords.pick(childId, ['title'])?.title ?? childId
-    const asksQuestion = fresh.some((a) => a.kind === 'question')
     return [
       `<session id="${attrValue(childId)}" title="${attrValue(title)}" status="waiting-input">`,
-      asksQuestion
-        ? 'It stopped to ask a question in the turn you started.'
-        : 'It stopped to ask the user for approval in the turn you started and cannot continue until the user answers in that session.',
+      'It stopped to ask a question in the turn you started.',
       ...renderPendingAsks(fresh),
       '</session>'
     ].join('\n')

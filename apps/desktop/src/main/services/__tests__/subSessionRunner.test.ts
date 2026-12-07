@@ -727,10 +727,9 @@ describe('prompt —— 回执（§20：派活一律后台语义）', () => {
     mocks.getAgentSession.mockImplementation((id: string) => (id === CHILD ? asking : undefined))
     const release = holdSend()
     const pending = send()
-    // 等待期间它去问了用户（忙碌判定是同步的，此刻已经过去了）
+    // 等待期间它去问了选择题（忙碌判定是同步的，此刻已经过去了）
     asking.isStreaming = true
-    asking.pendingInputCount = 1
-    asking.pendingInputSummaries = ['bash: rm -rf build']
+    asking.asks.push(q1())
     const res = (await pending) as { kind?: string; error?: string }
     // 「还在跑，回头再来收」在这里是错的：没人回答它就一直停着 —— 回执把那条询问一并带回来
     expect(res.error).toBeUndefined()
@@ -1266,21 +1265,47 @@ describe('wait —— 替掉 sleep 轮询的那个原语', () => {
     release()
   })
 
-  it('卡在等批准：不再等（它不会自己好起来），但外层状态是 blocked 而不是 settled', async () => {
+  it('卡在等批准：wait 不提前打断（等用户点完审批跑完 ⇒ settled；超时仍未批 ⇒ timeout 并带出 blockedOn）', async () => {
     mocks.findChildren.mockReturnValue([{ id: CHILD, title: 'Child', updatedAt: 1 }])
     const asking = fakeAgent({ isStreaming: true, pendingInputCount: 1 })
     asking.pendingInputSummaries = ['bash: rm -rf build']
+    asking.pendingInputs = vi.fn(() => [ap()])
     mocks.getAgentSession.mockReturnValue(asking)
-    const res = (await runner.wait({
+
+    // 1. 等待期间用户点完审批并跑完 ⇒ 直接在同一个 wait 里拿到 settled
+    const pending = runner.wait({
       parentId: PARENT,
       childId: CHILD,
       timeoutSeconds: 30
+    })
+    setTimeout(() => {
+      asking.pendingInputCount = 0
+      asking.pendingInputSummaries = []
+      asking.pendingInputs = vi.fn(() => [])
+      asking.isStreaming = false
+      asking.lastAnswer.mockResolvedValue({ text: 'approved and done', isError: false })
+    }, 50)
+    const settledRes = (await pending) as {
+      kind: string
+      results: Array<{ status: string; answer?: string }>
+    }
+    expect(settledRes.kind).toBe('settled')
+    expect(settledRes.results[0].status).toBe('idle')
+    expect(settledRes.results[0].answer).toBe('approved and done')
+
+    // 2. 一直未批直到超时 ⇒ timeout，结果仍带出 waiting-input 与 blockedOn
+    asking.isStreaming = true
+    asking.pendingInputCount = 1
+    asking.pendingInputSummaries = ['bash: rm -rf build']
+    asking.pendingInputs = vi.fn(() => [ap()])
+    const timedOut = (await runner.wait({
+      parentId: PARENT,
+      childId: CHILD,
+      timeoutSeconds: 1
     })) as { kind: string; results: Array<{ status: string; blockedOn?: string[] }> }
-    // settled 会被父级读成「成了」；这里必须是另一个词
-    expect(res.kind).toBe('blocked')
-    expect(res.results[0].status).toBe('waiting-input')
-    // 问的是什么要带出来 —— 没有它父级连转告用户都做不到
-    expect(res.results[0].blockedOn).toEqual(['bash: rm -rf build'])
+    expect(timedOut.kind).toBe('timeout')
+    expect(timedOut.results[0].status).toBe('waiting-input')
+    expect(timedOut.results[0].blockedOn).toEqual(['bash: rm -rf build'])
   })
 
   it('父会话被停止：立刻返回，**不**级联杀子会话（后台的活不该被连累）', async () => {
@@ -1389,7 +1414,7 @@ describe('NT waitForFollowingTurn —— 等那条会话的下一轮', () => {
     runner.onRunEnded(CHILD)
   })
 
-  it('NT-4 停下来问也叫醒它（不会自己好起来）；开始时已经停在询问上 / 被中断 ⇒ 立刻返回', async () => {
+  it('NT-4 选择题会叫醒它（开始时已停在选择题 / 被中断 ⇒ 立刻返回）；纯审批卡不打断等待，等用户批完这一轮结束才醒', async () => {
     const agent = fakeAgent({ isStreaming: true })
     mocks.getAgentSession.mockReturnValue(agent)
     const pending = runner.waitForFollowingTurn({
@@ -1397,14 +1422,38 @@ describe('NT waitForFollowingTurn —— 等那条会话的下一轮', () => {
       childId: CHILD,
       timeoutSeconds: 30
     })
-    expect(await settledWithin(pending, 300)).toBe(false)
+    expect(await settledWithin(pending, 100)).toBe(false)
+    // 纯审批卡不打断 wait-for-next-turn
     agent.pendingInputCount = 1
     agent.pendingInputSummaries = ['bash: rm -rf build']
-    runner.onAskRaised(CHILD, { id: 'ask-1' } as InputRequest)
+    agent.pendingInputs = vi.fn(() => [ap()])
+    runner.onAskRaised(CHILD, ap())
+    expect(await settledWithin(pending, 100)).toBe(false)
+    // 弹出选择题立刻叫醒
+    agent.pendingInputCount = 2
+    agent.pendingInputs = vi.fn(() => [ap(), q1()])
+    runner.onAskRaised(CHILD, q1())
     expect((ok(await pending) as { kind: string }).kind).not.toBe('timeout')
 
-    // 已经停在询问上
+    // 开始时已停在纯审批卡上：不提前返回，等这一轮结束才醒
+    const approving = fakeAgent({ isStreaming: true, pendingInputCount: 1 })
+    approving.pendingInputs = vi.fn(() => [ap()])
+    mocks.getAgentSession.mockReturnValue(approving)
+    const waitApproval = runner.waitForFollowingTurn({
+      parentId: PARENT,
+      childId: CHILD,
+      timeoutSeconds: 30
+    })
+    expect(await settledWithin(waitApproval, 100)).toBe(false)
+    approving.pendingInputCount = 0
+    approving.pendingInputs = vi.fn(() => [])
+    approving.isStreaming = false
+    runner.onRunEnded(CHILD)
+    expect((ok(await waitApproval) as { kind: string }).kind).toBe('settled')
+
+    // 已经停在选择题上 ⇒ 立刻返回
     const asking = fakeAgent({ pendingInputCount: 1 })
+    asking.pendingInputs = vi.fn(() => [q1()])
     mocks.getAgentSession.mockReturnValue(asking)
     expect(
       await settledWithin(
@@ -1865,14 +1914,17 @@ describe('§19 父会话介入自己发起的那一轮', () => {
       expect(mocks.deliver.mock.calls[0][3]).toEqual({ wake: true })
     })
 
-    it('WP3-13 / BG-09 确认窗里遇到权限卡也当场交回（§19.10 第 2 条），询问是 approval 摘要；不补通知', async () => {
-      const { res, release } = await inputInWindow(ap())
-      expect(res.kind).toBe('input')
-      expect(res.info?.pendingAsks).toEqual([
-        { id: 'ap1', kind: 'approval', summary: 'bash: rm -rf build' }
-      ])
+    it('WP3-13 / BG-09 确认窗里遇到纯权限卡：回执仍为 started（父会话点不了审批），任务状态仍为 waiting-input，不补通知', async () => {
+      const { rid, res, release } = await inputInWindow(ap())
+      expect(res).toEqual({ kind: 'started', id: CHILD })
+      expect(task(rid)?.status).toBe('waiting-input')
       await advance(300)
       expect(mocks.hubDeliver).not.toHaveBeenCalled()
+      // 若之后弹出选择题，照常通知父会话
+      raise(q1())
+      await advance(260)
+      expect(mocks.hubDeliver).toHaveBeenCalledTimes(1)
+      expect(hubText()).toContain('<question ask_id="q1">')
       release()
     })
 
@@ -2018,21 +2070,15 @@ describe('§19 父会话介入自己发起的那一轮', () => {
       release()
     })
 
-    it('WP3-25 停在权限卡上：同路通知，内容只是转告（是什么、只有用户能解、该做什么）', async () => {
-      await startBackground()
+    it('WP3-25 停在纯权限卡上：任务进 waiting-input（供面板显示），但不通知/唤醒父会话', async () => {
+      const { rid } = await startBackground()
       raise(ap())
-      await advance(260)
-      expect(mocks.hubDeliver).toHaveBeenCalledTimes(1)
-      const text = hubText()
-      expect(text).toContain(
-        'It stopped to ask the user for approval in the turn you started and cannot continue until the user answers in that session.'
-      )
-      expect(text).toContain('<blocked-on-user-approval>')
-      expect(text).toContain('- bash: rm -rf build')
-      expect(text).toContain('you cannot answer it')
-      expect(text).toContain('stop-session')
-      expect(text).not.toContain('<question')
-      expect(text).not.toContain('answer-session')
+      expect(task(rid)?.status).toBe('waiting-input')
+      await advance(300)
+      expect(mocks.hubDeliver).not.toHaveBeenCalled()
+      // 用户点完审批后任务回到 running
+      child.respondToInput('ap1', { kind: 'ask', allowed: true })
+      expect(task(rid)?.status).toBe('running')
     })
 
     it('WP3-26 同一窗口里权限卡与选择题都有：按选择题开头，<question> 块在前、权限卡合成一块放最后', async () => {
@@ -2048,7 +2094,7 @@ describe('§19 父会话介入自己发起的那一轮', () => {
       )
     })
 
-    it('WP3-27 通知正文按形状认得出是系统通知（不记成用户说的话）—— 选择题、权限卡，以及与后台任务通知拼在一起', async () => {
+    it('WP3-27 通知正文按形状认得出是系统通知（不记成用户说的话）—— 选择题、与后台任务通知拼在一起；纯权限卡不再发通知', async () => {
       await startBackground()
       raise(q1())
       await advance(260)
@@ -2056,11 +2102,10 @@ describe('§19 父会话介入自己发起的那一轮', () => {
       child.respondToInput('q1', picked('A'))
       raise(ap())
       await advance(260)
-      const approvalText = hubText(1)
-      expect(approvalText).toContain('<blocked-on-user-approval>')
+      // 纯权限卡不触发第二条通知
+      expect(mocks.hubDeliver).toHaveBeenCalledTimes(1)
       const combined = `${question}\n\n<background-task id="t1" status="exited">\nexit 0\n</background-task>`
       expect(isSystemNoticeText(question)).toBe(true)
-      expect(isSystemNoticeText(approvalText)).toBe(true)
       expect(isSystemNoticeText(combined)).toBe(true)
     })
 
@@ -2226,14 +2271,15 @@ describe('§19 父会话介入自己发起的那一轮', () => {
       })
     })
 
-    it('WP3-41 不给 ask_id、另外还挂着一张权限卡：只数选择题，答的是 q1', async () => {
-      await askingInBackground()
+    it('WP3-41 不给 ask_id、另外还挂着一张权限卡：只数选择题，答的是 q1；只剩权限卡时回执为 started', async () => {
+      const { rid } = await askingInBackground()
       raise(ap())
       const res = ok(await answerReceipt())
       expect(child.respondToInput).toHaveBeenCalledTimes(1)
       expect(child.respondToInput.mock.calls[0][0]).toBe('q1')
-      // 权限卡还挂着：确认窗里当场交回（这一轮仍在等用户批）
-      expect(res.kind).toBe('input')
+      // 只剩权限卡：不再作为 input 交回，但任务仍保持 waiting-input
+      expect(res.kind).toBe('started')
+      expect(task(rid)?.status).toBe('waiting-input')
     })
 
     it('WP3-42 两道选择题都挂着、不给 ask_id ⇒ 问「哪一道」，列出 id 与问题（换行压成空格）', async () => {
@@ -2598,7 +2644,7 @@ describe('§19 父会话介入自己发起的那一轮', () => {
       release()
     })
 
-    it('AF-12 子会话挂起 kind: form 表单时：pendingAsksOf 将其标为不可代答的 approval，父会话 answer 拒绝且挂起卡片不变', async () => {
+    it('AF-12 子会话挂起 kind: form 表单时：确认窗按 started 回执，list 仍将其标为不可代答的 approval，父会话 answer 拒绝且挂起卡片不变', async () => {
       const formAsk: InputRequest = {
         id: 'f1',
         kind: 'form',
@@ -2608,9 +2654,10 @@ describe('§19 父会话介入自己发起的那一轮', () => {
         createdAt: 0
       }
       const { res, release } = await inputInWindow(formAsk)
-      expect(res.kind).toBe('input')
-      if (res.kind !== 'input') throw new Error('expected input')
-      expect(res.info?.pendingAsks).toEqual([
+      expect(res.kind).toBe('started')
+      const listed = runner.list(PARENT)
+      if ('error' in listed) throw new Error(listed.error)
+      expect(listed.subSessions[0]?.pendingAsks).toEqual([
         { id: 'f1', kind: 'approval', summary: 'Enter API credentials' }
       ])
 
@@ -2915,6 +2962,30 @@ describe('§19 父会话介入自己发起的那一轮', () => {
       expect(res.results.find((r) => r.id === CHILD2)?.pendingAsks).toEqual([
         { id: 'ap1', kind: 'approval', summary: 'bash: rm -rf build' }
       ])
+    })
+
+    it('WP3-77b wait 等待期间子会话弹出权限卡：不提前返回；用户点完审批并跑完后 wait 直接返回 settled，枢纽不发通知', async () => {
+      const { release } = await startBackground()
+      const waiting = runner.wait({ parentId: PARENT, childId: CHILD, timeoutSeconds: 30 })
+      let resolved = false
+      void waiting.then(() => {
+        resolved = true
+      })
+      await advance(0)
+      raise(ap())
+      await advance(600)
+      expect(resolved).toBe(false)
+      expect(mocks.hubDeliver).not.toHaveBeenCalled()
+
+      // 用户点完审批并跑完
+      child.respondToInput('ap1', { kind: 'ask', allowed: true })
+      child.lastAnswer.mockResolvedValue({ text: 'all good', isError: false })
+      await finishTurn(release)
+      await advance(250)
+      const res = ok(await waiting)
+      expect(res.kind).toBe('settled')
+      expect(res.results[0].answer).toBe('all good')
+      expect(mocks.hubDeliver).not.toHaveBeenCalled()
     })
 
     it('WP3-78 现状（裁决 2）：wait 握着两条、A 问了之后 wait 随即被中止 ⇒ aborted，结果里 A 带着 q1；那条询问不补通知', async () => {
