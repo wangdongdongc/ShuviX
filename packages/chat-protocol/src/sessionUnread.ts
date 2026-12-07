@@ -1,16 +1,17 @@
 /**
  * 收件箱的已读 / 未读（docs/inbox-read-state-design.md）—— 两端共用的形状与判定。
  *
- * 已读挂在**会话**上：主进程一张表（session_unread），一条未读会话一行，读过就删行。这里只放纯东西：
- * 一行长什么样，以及「一轮跑完要不要把会话标成未读」的判定（宿主给事实，这里不碰数据库、窗口、事件）。
+ * 状态挂在**会话**上：主进程一张表（session_unread），进过收件箱的会话一行，读过写 `readAt`（不删行，
+ * 留在收件箱里供回看，会话删除时才清除）。这里只放纯东西：一行长什么样，以及「一轮跑完要不要把会话标成未读」
+ * 的判定（宿主给事实，这里不碰数据库、窗口、事件）。
  */
 
-/** 一条未读会话 */
+/** 一条进过收件箱的会话（`readAt` 缺省 = 未读，有值 = 已读） */
 export interface SessionUnread {
-  /** 变成未读的时刻（ms）—— 收件箱「新回复」按它排序 */
+  /** 变成未读的时刻（ms）—— 收件箱回复按它倒序排列 */
   since: number
   /**
-   * 新内容从哪一刻开始（那一轮开跑的时刻，ms）—— 打开会话时在第一条不早于它的消息前画「新内容」分隔线。
+   * 新内容从哪一刻开始（那一轮开跑的时刻，ms）—— 打开未读会话时在第一条不早于它的消息前画「新内容」分隔线。
    * 手动标为未读没有可指的新内容，缺省
    */
   anchorAt?: number
@@ -18,6 +19,13 @@ export interface SessionUnread {
   failed: boolean
   /** 用户手动标的 */
   manual: boolean
+  /** 已读时刻（ms）；有值表示曾经进入过收件箱且已读，缺省 = 未读 */
+  readAt?: number
+}
+
+/** 这一条记录是不是已经读过 */
+export function isSessionRead(entry: SessionUnread | null | undefined): boolean {
+  return entry?.readAt !== undefined
 }
 
 /** 判定「一轮跑完要不要标成未读」要的事实 */

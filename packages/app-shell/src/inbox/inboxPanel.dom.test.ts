@@ -2,7 +2,7 @@
 /**
  * 收件箱面板的在跑记号（jsdom）—— 与侧栏同一套（S1，2026-11-11）：
  *
- *   INP-1 一张列表，按轻重缓急：等你回答 > 新回复 > agent 在干活 > 只剩后台命令
+ *   INP-1 一张列表，按轻重缓急：等你回答 > agent 在干活 > 只剩后台命令 > 回复（未读与已读按 since 倒序混排）
  *   INP-2 agent 在干活的行：行首是会话图标（蓝色实心呼吸），读屏文字与悬停提示「An agent is working」，不写命令
  *   INP-3 只剩后台命令的行：绿色实心不动，提示「Only background commands are running」
  *   INP-4 行首图标的形状按会话种类：定时运行 / bot / 笔记本 / 普通 / 有子会话（实心两片）
@@ -14,9 +14,11 @@
  *   INP-10 只剩后台命令又有出错的新回复：只有新回复那一行（红点）
  *   INP-11 侧栏视图切换上收件箱那一段的数字：等你回答 + 新回复，只是在跑的不算；有在等的才带琥珀点
  *
- * 留着的那一条、选中态、按键的范围（2026-11-12 E1 起在右侧面板里；2026-11-16 起是侧栏的一种视图）
+ * 已读历史持久留存、选中态、按键的范围（2026-11-16 起是侧栏的一种视图）
  *
- *   INH-5..16, 19, 20  作为新回复打开的那条留在原处（held），切到别的会话才走；正开着的那条的行带选中；点行不动面板
+ *   INP-R1..R9  点击未读原地变已读不跳位 + 切走保留；悬停按钮区分；全部标为已读显示条件；仅已读不空页；
+ *               侧栏角标不计已读；父子圆点与归类；失败变已读样式；同 since 不重拉摘录；打开已读带选中态
+ *   INH-7/13/15/19  未读选中态、各行选中态、点行开会话不关面板、一行/两行
  *   INK-1/2/3/8  J / K / ⏎ 与数字键只在焦点落在面板里时归它；换了会话，焦点从面板里交还出去
  *
  * 行下面的任务列表（2026-11-14，InboxTaskList.tsx）
@@ -57,7 +59,11 @@ import type { TrackingItem } from '@shuvix/chat-protocol/trackingNotes'
 /** getChatApi() 交回的那一份（每个用例一份，同一用例里引用不变） */
 interface FakeApi {
   agent: { pendingInputs?: () => Promise<Record<string, InputRequest[]>> }
-  session: { markRead?: (id: string) => Promise<void>; markAllRead?: () => Promise<void> }
+  session: {
+    markRead?: (id: string) => Promise<void>
+    markUnread?: (id: string) => Promise<void>
+    markAllRead?: () => Promise<void>
+  }
   message: { list: (id: string) => Promise<unknown[]> }
 }
 type StoreListener = (state: unknown, prev: unknown) => void
@@ -83,7 +89,10 @@ const store = vi.hoisted(() => ({
   /** useBgTaskStore 的状态 */
   bg: { tasks: {} as Record<string, TaskInfo> },
   /** useUnreadStore 的状态 */
-  unreadState: { unread: {} as Record<string, SessionUnread> },
+  unreadState: {
+    unread: {} as Record<string, SessionUnread>,
+    read: {} as Record<string, SessionUnread>
+  },
   /** chatStore 的会话视图切片（在跑的行订了视图才读得到任务列表；缺省没有） */
   sessionViews: {} as Record<string, unknown>,
   /** useSessionView 被叫到的会话 */
@@ -147,7 +156,7 @@ vi.mock('@shuvix/chat-ui', async () => {
 import { InboxPanel } from './InboxPanel'
 import { ContextMenuProvider } from '../contextmenu/ContextMenuProvider'
 import { SidebarViewSwitch } from '../sidebar/SidebarViewSwitch'
-import { useInboxHoldStore, useInboxSections } from './inboxStore'
+import { useInboxSections } from './inboxStore'
 import type { InboxTrackingAdapter } from './InboxTracking'
 
 declare global {
@@ -243,7 +252,17 @@ function setTasks(list: TaskInfo[]): void {
   store.bg = { tasks: Object.fromEntries(list.map((t) => [t.taskId, t])) }
 }
 const unreadEntry = (failed = false): SessionUnread => ({ since: 1, failed, manual: false })
-const unreadAt = (since: number): SessionUnread => ({ since, failed: false, manual: false })
+const unreadAt = (since: number, failed = false): SessionUnread => ({
+  since,
+  failed,
+  manual: false
+})
+const readAt = (since: number, readTime = since + 10, failed = false): SessionUnread => ({
+  since,
+  failed,
+  manual: false,
+  readAt: readTime
+})
 
 /** 选中换一条：写 store，再像 zustand 那样通知订阅者 (state, prev) */
 function setActive(id: string | null): void {
@@ -251,11 +270,8 @@ function setActive(id: string | null): void {
   store.activeSessionId = id
   for (const listener of [...store.listeners]) listener(store, prev)
 }
-/** 每次点开会话那一刻，留着的是哪条 */
-let heldAtSelect: Array<ReturnType<typeof useInboxHoldStore.getState>['held']> = []
 /** 产品点开一条会话时调的那个（间谍） */
 const selectSpy = vi.fn((id: string | null) => {
-  heldAtSelect.push(useInboxHoldStore.getState().held)
   setActive(id)
 })
 
@@ -322,16 +338,14 @@ beforeEach(() => {
   store.activeSessionId = null
   store.streaming = {}
   store.pending = {}
-  store.unreadState = { unread: {} }
+  store.unreadState = { unread: {}, read: {} }
   store.sessionViews = {}
   store.viewSubscriptions = []
   store.api = { agent: {}, session: {}, message: { list: async () => [] } }
   store.respondToInput = vi.fn(async () => ({ success: true }))
   store.picks = []
   selectSpy.mockClear()
-  heldAtSelect = []
   store.setActiveSessionId = selectSpy
-  useInboxHoldStore.setState({ held: null })
   setTasks([])
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -345,31 +359,40 @@ afterEach(() => {
 })
 
 describe('INP-1 one list, by priority', () => {
-  it('INP-1 waiting, then unread, then agent working, then background commands only', async () => {
+  it('INP-1 waiting, then agent working, then background commands only, then replies (unread & read mixed by since desc)', async () => {
     store.sessions = [
       session('A', { lastActiveAt: 300 }),
       session('B', { lastActiveAt: 100 }),
       session('C', { lastActiveAt: 200 }),
       session('D', { lastActiveAt: 400 }),
-      session('E', { lastActiveAt: 50 })
+      session('E', { lastActiveAt: 50 }),
+      session('F', { lastActiveAt: 600 })
     ]
     store.pending = { E: 1 }
     store.streaming = { C: true }
-    store.unreadState = { unread: { D: unreadEntry() } }
+    store.unreadState = {
+      unread: { D: unreadAt(100) },
+      read: { F: readAt(250) }
+    }
     setTasks([bash('d1', 'D'), dispatched('b1', 'B'), bash('a1', 'A')])
     await mountPage()
 
     const order = [
       ...container.querySelectorAll<HTMLElement>('[data-inbox-item],[data-inbox-unread]')
     ].map((el) => el.getAttribute('data-inbox-item') ?? el.getAttribute('data-inbox-unread'))
-    expect(order).toEqual(['E', 'D', 'C', 'B', 'A'])
+    expect(order).toEqual(['E', 'C', 'B', 'A', 'F', 'D'])
 
     expect(mustRow('E').getAttribute('data-inbox-kind')).toBe('waiting')
-    expect(itemRow('D')).toBeNull()
-    expect(container.querySelector('[data-inbox-unread="D"]')).not.toBeNull()
     expect(mustRow('C').getAttribute('data-run')).toBe('agent')
     expect(mustRow('B').getAttribute('data-run')).toBe('agent')
     expect(mustRow('A').getAttribute('data-run')).toBe('resident')
+    expect(itemRow('D')).toBeNull()
+    expect(
+      container.querySelector('[data-inbox-unread="F"]')?.hasAttribute('data-inbox-read')
+    ).toBe(true)
+    expect(
+      container.querySelector('[data-inbox-unread="D"]')?.hasAttribute('data-inbox-read')
+    ).toBe(false)
   })
 })
 
@@ -556,7 +579,7 @@ describe('INP-9 a resident parent with a running child', () => {
 describe('INP-10 resident with a failed new reply', () => {
   it('INP-10 only the unread row, marked failed, with a red dot', async () => {
     store.sessions = [session('S')]
-    store.unreadState = { unread: { S: unreadEntry(true) } }
+    store.unreadState = { unread: { S: unreadEntry(true) }, read: {} }
     setTasks([bash('t1', 'S')])
     await mountPage()
     expect(itemRow('S')).toBeNull()
@@ -580,7 +603,7 @@ describe('INP-11 the sidebar inbox count', () => {
       'resident + unread',
       () => {
         setTasks([bash('t1', 'S')])
-        store.unreadState = { unread: { S: unreadEntry() } }
+        store.unreadState = { unread: { S: unreadEntry() }, read: {} }
       },
       '1',
       false
@@ -590,7 +613,7 @@ describe('INP-11 the sidebar inbox count', () => {
       'background agent + unread',
       () => {
         setTasks([dispatched('d1', 'S')])
-        store.unreadState = { unread: { S: unreadEntry() } }
+        store.unreadState = { unread: { S: unreadEntry() }, read: {} }
       },
       '0',
       false
@@ -613,7 +636,7 @@ describe('INP-11 the sidebar inbox count', () => {
   })
 })
 
-// ─── 留着的那一条与选中态（INH） ──────────────────────────────────────
+// ─── 已读历史持久留存与选中态（INP-R / INH） ──────────────────────────────────────
 
 const unreadRow = (id: string): HTMLElement | null =>
   container.querySelector<HTMLElement>(`[data-inbox-unread="${id}"]`)
@@ -648,44 +671,29 @@ const isSelected = (el: Element): boolean =>
 const S_UNREAD = unreadAt(200)
 const U_UNREAD = unreadAt(100)
 
-/** INH-5 的起点：S、U 各有一条新回复，什么都没开着；标为已读可用 */
-async function arrangeTwoUnread(): Promise<void> {
-  store.sessions = [session('S'), session('U'), session('T')]
-  store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD } }
-  store.api.session.markRead = vi.fn(async () => {})
-  await mountPage()
-}
+describe('INP-R1 opening unread turns it read in place and keeps it after switching away', () => {
+  it('INP-R1 keeps order, shows data-inbox-read, normal session icon, non-bold title, and stays after switching to another session', async () => {
+    store.sessions = [session('S'), session('U'), session('T')]
+    store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD }, read: {} }
+    store.api.session.markRead = vi.fn(async () => {})
+    store.api.session.markUnread = vi.fn(async () => {})
+    await mountPage()
 
-/** INH-6 的样子：点开 S（作为新回复），主进程随即清掉了它的未读 */
-async function arrangeHeldS(): Promise<void> {
-  await arrangeTwoUnread()
-  act(() => openButtonOf(mustUnread('S')).click())
-  store.unreadState = { unread: { U: U_UNREAD } }
-  await rerender()
-}
-
-describe('INH-5 / INH-6 opening an unread row', () => {
-  it('INH-5 a click holds S before selecting it; the panel and the row stay', async () => {
-    await arrangeTwoUnread()
-    act(() => openButtonOf(mustUnread('S')).click())
-    expect(selectSpy.mock.calls).toEqual([['S']])
-    expect(heldAtSelect).toHaveLength(1)
-    expect(heldAtSelect[0]).toEqual({ sessionId: 'S', unread: S_UNREAD })
-    expect(heldAtSelect[0]!.unread).toBe(S_UNREAD)
-    expect(container.querySelector('[data-inbox-panel]')).not.toBeNull()
-    expect(unreadRow('S')).not.toBeNull()
-  })
-
-  it('INH-6 once read, S stays where it was, drawn as read and selected; U is unchanged', async () => {
-    await arrangeTwoUnread()
     const timeBefore = metaOf(mustUnread('S')).textContent
     act(() => openButtonOf(mustUnread('S')).click())
-    store.unreadState = { unread: { U: U_UNREAD } }
+    expect(selectSpy.mock.calls).toEqual([['S']])
+    expect(container.querySelector('[data-inbox-panel]')).not.toBeNull()
+
+    // 主进程把 S 写上 readAt，从 unread 挪到 read
+    store.unreadState = {
+      unread: { U: U_UNREAD },
+      read: { S: { ...S_UNREAD, readAt: 500 } }
+    }
     await rerender()
 
     expect(unreadOrder()).toEqual(['S', 'U'])
     const s = mustUnread('S')
-    expect(s.hasAttribute('data-inbox-held')).toBe(true)
+    expect(s.hasAttribute('data-inbox-read')).toBe(true)
     expect(isSelected(s)).toBe(true)
     expect(titleOf(s).classList.contains('font-semibold')).toBe(false)
     const icon = leading(s).querySelector<SVGElement>('[data-session-icon="chat"]')
@@ -693,91 +701,105 @@ describe('INH-5 / INH-6 opening an unread row', () => {
     expect(icon!.getAttribute('fill')).toBe('currentColor')
     expect(has(icon!, 'text-accent')).toBe(true)
     expect(leading(s).querySelector('.bg-accent')).toBeNull()
-    expect(container.querySelector('[data-inbox-mark-read="S"]')).toBeNull()
-    expect(container.querySelector('[data-inbox-mark-read="U"]')).not.toBeNull()
     expect(metaOf(s).textContent).toBe(timeBefore)
 
+    // U 保持未读样式
     const u = mustUnread('U')
+    expect(u.hasAttribute('data-inbox-read')).toBe(false)
     expect(u.hasAttribute('aria-current')).toBe(false)
-    expect(u.hasAttribute('data-selected')).toBe(false)
     expect(titleOf(u).classList.contains('font-semibold')).toBe(true)
     expect(leading(u).querySelector('.bg-accent')).not.toBeNull()
-  })
-})
 
-describe('INH-7 selected while still unread', () => {
-  it('INH-7 the open session with a live unread: selected, but bold with dot and ✓', async () => {
-    store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD } }
-    store.api.session.markRead = vi.fn(async () => {})
-    store.activeSessionId = 'S'
-    await mountPage()
-    const s = mustUnread('S')
-    expect(isSelected(s)).toBe(true)
-    expect(s.hasAttribute('data-inbox-held')).toBe(false)
-    expect(titleOf(s).classList.contains('font-semibold')).toBe(true)
-    expect(leading(s).querySelector('.bg-accent')).not.toBeNull()
-    expect(container.querySelector('[data-inbox-mark-read="S"]')).not.toBeNull()
-  })
-})
-
-describe('INH-8 / INH-9 / INH-16 when the held row leaves', () => {
-  it.each<[string, string | null]>([
-    ['another session', 'T'],
-    ['no session', null]
-  ])('INH-8 switching to %s releases S', async (_label, next) => {
-    await arrangeHeldS()
-    act(() => setActive(next))
-    await rerender()
-    expect(unreadRow('S')).toBeNull()
-    expect(useInboxHoldStore.getState().held).toBeNull()
-  })
-
-  it('INH-9 opening U from the list moves the hold to U', async () => {
-    await arrangeHeldS()
-    act(() => openButtonOf(mustUnread('U')).click())
-    store.unreadState = { unread: {} }
-    await rerender()
-    expect(unreadRow('S')).toBeNull()
-    const u = mustUnread('U')
-    expect(u.hasAttribute('data-inbox-held')).toBe(true)
-    expect(u.getAttribute('aria-current')).toBe('true')
-    expect(useInboxHoldStore.getState().held).toEqual({ sessionId: 'U', unread: U_UNREAD })
-    expect(container.querySelectorAll('[data-inbox-held]')).toHaveLength(1)
-  })
-
-  it('INH-16 a switch away while the panel is unmounted still releases; back to S does not revive it', async () => {
-    await arrangeHeldS()
-    store.unreadState = { unread: {} }
-    act(() => root.unmount())
-    root = createRoot(container)
+    // 切走会话后，S 依然留在列表里（且不再高亮选中，图标回到非激活态）
     act(() => setActive('T'))
-    act(() => setActive('S'))
-    await mountPage()
-    expect(unreadRow('S')).toBeNull()
-    expect(useInboxHoldStore.getState().held).toBeNull()
-  })
-})
-
-describe('INH-10 the effect path', () => {
-  it('INH-10 S becomes active (not from the list) while unread; after its unread is cleared it stays held', async () => {
-    store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD } }
-    store.activeSessionId = 'S'
-    await mountPage()
-    store.unreadState = { unread: {} }
     await rerender()
-    const s = mustUnread('S')
-    expect(s.hasAttribute('data-inbox-held')).toBe(true)
-    expect(useInboxHoldStore.getState().held).toEqual({ sessionId: 'S', unread: S_UNREAD })
+    expect(unreadOrder()).toEqual(['S', 'U'])
+    const sAfter = mustUnread('S')
+    expect(sAfter.hasAttribute('data-inbox-read')).toBe(true)
+    expect(sAfter.hasAttribute('aria-current')).toBe(false)
+    expect(sAfter.hasAttribute('data-selected')).toBe(false)
   })
 })
 
-describe('INH-11 the sidebar count ignores the held row', () => {
-  it('INH-11 held S is listed in the panel but not counted; a live unread U is', async () => {
-    store.sessions = [session('S'), session('U')]
-    store.unreadState = { unread: { S: S_UNREAD } }
-    store.activeSessionId = 'S'
+describe('INP-R2 hover action buttons for unread vs read rows', () => {
+  it('INP-R2 unread row renders mark-read calling markRead; read row renders mark-unread calling markUnread; omitted when API missing', async () => {
+    const markRead = vi.fn(async () => {})
+    const markUnread = vi.fn(async () => {})
+    store.sessions = [session('U'), session('R')]
+    store.unreadState = {
+      unread: { U: unreadAt(200) },
+      read: { R: readAt(100, 150) }
+    }
+    store.api.session.markRead = markRead
+    store.api.session.markUnread = markUnread
+    await mountPage()
+
+    const readBtn = container.querySelector<HTMLButtonElement>('[data-inbox-mark-read="U"]')
+    const unreadBtn = container.querySelector<HTMLButtonElement>('[data-inbox-mark-unread="R"]')
+    expect(readBtn).not.toBeNull()
+    expect(unreadBtn).not.toBeNull()
+    expect(container.querySelector('[data-inbox-mark-unread="U"]')).toBeNull()
+    expect(container.querySelector('[data-inbox-mark-read="R"]')).toBeNull()
+
+    act(() => readBtn!.click())
+    expect(markRead).toHaveBeenCalledWith('U')
+    act(() => unreadBtn!.click())
+    expect(markUnread).toHaveBeenCalledWith('R')
+
+    // 无对应 API 时不渲染
+    store.api.session = {}
+    await rerender()
+    expect(container.querySelector('[data-inbox-mark-read]')).toBeNull()
+    expect(container.querySelector('[data-inbox-mark-unread]')).toBeNull()
+  })
+})
+
+describe('INP-R3 mark all read button visibility', () => {
+  it('INP-R3 only read history → no button', async () => {
+    store.sessions = [session('R')]
+    store.unreadState = { unread: {}, read: { R: readAt(200, 300) } }
+    store.api.session.markAllRead = vi.fn(async () => {})
+    await mountPage()
+    expect(mustUnread('R').hasAttribute('data-inbox-read')).toBe(true)
+    expect(container.querySelector('[data-inbox-mark-all-read]')).toBeNull()
+  })
+
+  it('INP-R3 live unread + markAllRead API → button shown and fires once per click', async () => {
+    const markAllRead = vi.fn(async () => {})
+    store.sessions = [session('R'), session('U')]
+    store.unreadState = { unread: { U: U_UNREAD }, read: { R: readAt(200, 300) } }
+    store.api.session.markAllRead = markAllRead
+    await mountPage()
+    const button = container.querySelector<HTMLButtonElement>('[data-inbox-mark-all-read]')
+    expect(button).not.toBeNull()
+    act(() => button!.click())
+    expect(markAllRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('INP-R3 live unread without markAllRead API → no button', async () => {
+    store.sessions = [session('U')]
+    store.unreadState = { unread: { U: U_UNREAD }, read: {} }
+    await mountPage()
+    expect(unreadRow('U')).not.toBeNull()
+    expect(container.querySelector('[data-inbox-mark-all-read]')).toBeNull()
+  })
+})
+
+describe('INP-R4 read-only history is not empty state', () => {
+  it('INP-R4 renders sessions section and read row without empty state', async () => {
+    store.sessions = [session('R')]
+    store.unreadState = { unread: {}, read: { R: readAt(200, 300) } }
+    await mountPage()
+    expect(container.querySelector('[data-inbox-empty]')).toBeNull()
+    expect(container.querySelector('[data-inbox-section="sessions"]')).not.toBeNull()
+    expect(mustUnread('R').hasAttribute('data-inbox-read')).toBe(true)
+  })
+})
+
+describe('INP-R5 sidebar inbox badge excludes read history', () => {
+  it('INP-R5 SwitchProbe does not count read rows in data-inbox-count; live unread is counted', async () => {
+    store.sessions = [session('R'), session('U')]
+    store.unreadState = { unread: {}, read: { R: readAt(200, 300) } }
     const both = (): void =>
       act(() =>
         root.render(
@@ -786,45 +808,138 @@ describe('INH-11 the sidebar count ignores the held row', () => {
       )
     both()
     await flush()
-    store.unreadState = { unread: {} }
-    both()
-    await flush()
     expect(inboxSegment().getAttribute('data-inbox-count')).toBe('0')
-    expect(mustUnread('S').hasAttribute('data-inbox-held')).toBe(true)
+    expect(mustUnread('R').hasAttribute('data-inbox-read')).toBe(true)
 
-    store.unreadState = { unread: { U: U_UNREAD } }
+    store.unreadState = { unread: { U: U_UNREAD }, read: { R: readAt(200, 300) } }
     both()
     await flush()
     expect(inboxSegment().getAttribute('data-inbox-count')).toBe('1')
   })
 })
 
-describe('INH-12 mark all read', () => {
-  it('INH-12 only the held row → no button', async () => {
-    store.api.session.markAllRead = vi.fn(async () => {})
-    await arrangeHeldS()
-    store.unreadState = { unread: {} }
-    await rerender()
-    expect(mustUnread('S').hasAttribute('data-inbox-held')).toBe(true)
-    expect(container.querySelector('[data-inbox-mark-all-read]')).toBeNull()
-  })
-
-  it('INH-12 held S plus live U → the button, one call per click', async () => {
-    const markAllRead = vi.fn(async () => {})
-    store.api.session.markAllRead = markAllRead
-    await arrangeHeldS()
-    const button = container.querySelector<HTMLButtonElement>('[data-inbox-mark-all-read]')
-    expect(button).not.toBeNull()
-    act(() => button!.click())
-    expect(markAllRead).toHaveBeenCalledTimes(1)
-  })
-
-  it('INH-12 live U but no markAllRead in the api → no button', async () => {
-    store.sessions = [session('U')]
-    store.unreadState = { unread: { U: U_UNREAD } }
+describe('INP-R6 parent-child pips and family placement with read history', () => {
+  it('INP-R6 distinguishes read vs unread child pips; idle parent head with only read child; read parent + running child lands in running', async () => {
+    store.sessions = [
+      // 家庭 1：P1 停着，子 K 已读 + 子 L 未读
+      session('P1'),
+      session('K', { parentId: 'P1' }),
+      session('L', { parentId: 'P1' }),
+      // 家庭 2：P2 停着，仅有已读子会话 M
+      session('P2'),
+      session('M', { parentId: 'P2' }),
+      // 家庭 3：P3 已读 + 子 R 在跑 → 整家归入运行中，排在回复前
+      session('P3'),
+      session('R', { parentId: 'P3' })
+    ]
+    store.streaming = { R: true }
+    store.unreadState = {
+      unread: { L: unreadAt(100) },
+      read: { K: readAt(300, 310), M: readAt(50, 60), P3: readAt(10, 20) }
+    }
     await mountPage()
-    expect(unreadRow('U')).not.toBeNull()
-    expect(container.querySelector('[data-inbox-mark-all-read]')).toBeNull()
+
+    // P1 的圆点：K(read) 在前，L(unread) 在后
+    const head1 = container.querySelector<HTMLElement>('[data-inbox-family-head="P1"]')!
+    const pips1 = [...head1.querySelectorAll<HTMLElement>('[data-pip]')]
+    expect(pips1.map((p) => p.getAttribute('data-pip'))).toEqual(['read', 'unread'])
+    expect(has(pips1[0], 'bg-text-tertiary/50')).toBe(true)
+    expect(has(pips1[1], 'bg-accent')).toBe(true)
+
+    // P2 仅有已读子会话，也渲染父抬头与灰色圆点
+    const head2 = container.querySelector<HTMLElement>('[data-inbox-family-head="P2"]')!
+    expect(head2).not.toBeNull()
+    expect(
+      [...head2.querySelectorAll('[data-pip]')].map((p) => p.getAttribute('data-pip'))
+    ).toEqual(['read'])
+
+    // P3 已读 + 子 R 在跑 → P3 行本身带 data-inbox-read 与 running 圆点，且排在 P1/P2 之前
+    const head3 = mustUnread('P3')
+    expect(head3.hasAttribute('data-inbox-read')).toBe(true)
+    expect(head3.querySelector('[data-pip="running"]')).not.toBeNull()
+    expect(itemRow('R')).toBeNull()
+
+    const headsOrder = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-inbox-unread="P3"],[data-inbox-family-head="P1"],[data-inbox-family-head="P2"]'
+      )
+    ].map((el) => el.getAttribute('data-inbox-unread') ?? el.getAttribute('data-inbox-family-head'))
+    expect(headsOrder).toEqual(['P3', 'P1', 'P2'])
+  })
+})
+
+describe('INP-R7 failed unread becomes read', () => {
+  it('INP-R7 clears data-inbox-failed and red dot, drawing the session type icon instead', async () => {
+    store.sessions = [session('B', { settings: { bot: 'helper' } })]
+    store.unreadState = { unread: { B: unreadAt(200, true) }, read: {} }
+    await mountPage()
+
+    const before = mustUnread('B')
+    expect(before.hasAttribute('data-inbox-failed')).toBe(true)
+    expect(leading(before).querySelector('.bg-error')).not.toBeNull()
+
+    store.unreadState = { unread: {}, read: { B: readAt(200, 300, true) } }
+    await rerender()
+
+    const after = mustUnread('B')
+    expect(after.hasAttribute('data-inbox-read')).toBe(true)
+    expect(after.hasAttribute('data-inbox-failed')).toBe(false)
+    expect(leading(after).querySelector('.bg-error')).toBeNull()
+    expect(iconIn(after).getAttribute('data-session-icon')).toBe('bot')
+  })
+})
+
+describe('INP-R8 unread → read transition with same since does not refetch message.list', () => {
+  it('INP-R8 calls message.list once and keeps excerpt across unread → read transition', async () => {
+    const listSpy = vi.fn(async () => [
+      { id: 'm1', role: 'assistant', content: 'Finished!', blocks: [] }
+    ])
+    store.sessions = [session('S')]
+    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
+    store.api.message.list = listSpy
+    await mountPage()
+
+    expect(listSpy).toHaveBeenCalledTimes(1)
+    expect(mustUnread('S').textContent).toContain('Finished!')
+
+    store.unreadState = { unread: {}, read: { S: { ...S_UNREAD, readAt: 500 } } }
+    await rerender()
+
+    expect(listSpy).toHaveBeenCalledTimes(1)
+    expect(mustUnread('S').hasAttribute('data-inbox-read')).toBe(true)
+    expect(mustUnread('S').textContent).toContain('Finished!')
+  })
+})
+
+describe('INP-R9 opening a read row selects it and keeps panel open', () => {
+  it('INP-R9 clicking a read row selects it with aria-current="true" & data-selected="" without closing panel', async () => {
+    store.sessions = [session('R')]
+    store.unreadState = { unread: {}, read: { R: readAt(200, 300) } }
+    await mountPage()
+
+    expect(isSelected(mustUnread('R'))).toBe(false)
+    act(() => openButtonOf(mustUnread('R')).click())
+    expect(selectSpy.mock.calls).toEqual([['R']])
+    await rerender()
+
+    expect(container.querySelector('[data-inbox-panel]')).not.toBeNull()
+    expect(isSelected(mustUnread('R'))).toBe(true)
+  })
+})
+
+describe('INH-7 selected while still unread', () => {
+  it('INH-7 the open session with a live unread: selected, but bold with dot and ✓', async () => {
+    store.sessions = [session('S')]
+    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
+    store.api.session.markRead = vi.fn(async () => {})
+    store.activeSessionId = 'S'
+    await mountPage()
+    const s = mustUnread('S')
+    expect(isSelected(s)).toBe(true)
+    expect(s.hasAttribute('data-inbox-read')).toBe(false)
+    expect(titleOf(s).classList.contains('font-semibold')).toBe(true)
+    expect(leading(s).querySelector('.bg-accent')).not.toBeNull()
+    expect(container.querySelector('[data-inbox-mark-read="S"]')).not.toBeNull()
   })
 })
 
@@ -834,10 +949,19 @@ describe('INH-13 the selected row, by row kind', () => {
       'a live unread row',
       () => {
         store.sessions = [session('X'), session('O')]
-        store.unreadState = { unread: { X: S_UNREAD } }
+        store.unreadState = { unread: { X: S_UNREAD }, read: {} }
         store.streaming = { O: true }
       },
       '[data-inbox-unread="X"]'
+    ],
+    [
+      'a read row',
+      () => {
+        store.sessions = [session('X'), session('O')]
+        store.unreadState = { unread: {}, read: { X: readAt(200, 300) } }
+        store.streaming = { O: true }
+      },
+      '[data-inbox-unread="X"][data-inbox-read]'
     ],
     [
       'a running row',
@@ -887,25 +1011,6 @@ describe('INH-13 the selected row, by row kind', () => {
     expect(isSelected(target!)).toBe(true)
     expect([...container.querySelectorAll('[aria-current]')]).toEqual([target])
     expect([...container.querySelectorAll('[data-selected]')]).toEqual([target])
-  })
-})
-
-describe('INH-14 a held family head', () => {
-  it('INH-14 R opened as unread with a running folded child: held head, pips kept, no ✓', async () => {
-    store.sessions = [session('R'), session('K', { parentId: 'R' })]
-    store.streaming = { K: true }
-    store.unreadState = { unread: { R: S_UNREAD } }
-    store.api.session.markRead = vi.fn(async () => {})
-    store.activeSessionId = 'R'
-    await mountPage()
-    store.unreadState = { unread: {} }
-    await rerender()
-    const head = mustUnread('R')
-    expect(head.hasAttribute('data-inbox-held')).toBe(true)
-    expect(head.getAttribute('aria-current')).toBe('true')
-    expect(head.querySelector('[data-pip="running"]')).not.toBeNull()
-    expect(head.querySelector('[data-inbox-mark-read]')).toBeNull()
-    expect(itemRow('K')).toBeNull()
   })
 })
 
@@ -977,30 +1082,10 @@ describe('INH-19 one line or two', () => {
     ['no messages', [], 1]
   ])('INH-19 unread row, message.list returns %s → %d line(s)', async (_label, messages, n) => {
     store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
     store.api.message.list = async () => messages
     await mountPage()
     expect(lines(mustUnread('S'))).toBe(n)
-  })
-})
-
-describe('INH-20 a held child pip in the panel', () => {
-  it('INH-20 the held child is a grey read pip; a live unread sibling stays an accent unread pip', async () => {
-    store.sessions = [
-      session('P'),
-      session('K', { parentId: 'P' }),
-      session('L', { parentId: 'P' })
-    ]
-    store.unreadState = { unread: { K: unreadAt(300) } }
-    store.activeSessionId = 'K'
-    await mountPage()
-    store.unreadState = { unread: { L: unreadAt(100) } }
-    await rerender()
-    const head = container.querySelector<HTMLElement>('[data-inbox-family-head="P"]')!
-    const pips = [...head.querySelectorAll<HTMLElement>('[data-pip]')]
-    expect(pips.map((p) => p.getAttribute('data-pip'))).toEqual(['read', 'unread'])
-    expect(has(pips[0], 'bg-text-tertiary/50')).toBe(true)
-    expect(has(pips[1], 'bg-accent')).toBe(true)
   })
 })
 
@@ -1283,7 +1368,7 @@ describe('INP-TL the task list under a row', () => {
 
   it('INP-TL8 unread row whose request ended with a final answer → done, all completed, no excerpt', async () => {
     store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
     store.api.message.list = async () => [...req('S'), answer('S')]
     await mountPage()
     const row = mustUnread('S')
@@ -1300,7 +1385,7 @@ describe('INP-TL the task list under a row', () => {
 
   it('INP-TL9 unread row without a final answer → stopped, statuses as they were', async () => {
     store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
     store.api.message.list = async () => req('S', itemsArgs('completed', 'in_progress', 'pending'))
     await mountPage()
     const list = listOf('S')!
@@ -1311,7 +1396,7 @@ describe('INP-TL the task list under a row', () => {
 
   it('INP-TL10 unread row without a list → the excerpt as before, no list', async () => {
     store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
     store.api.message.list = async () => [tlUser('u1', 'S'), answer('S', 'Done.')]
     await mountPage()
     const row = mustUnread('S')
@@ -1320,28 +1405,30 @@ describe('INP-TL the task list under a row', () => {
     expect(openButtonOf(row).children[1].textContent).toBe('Done.')
   })
 
-  it("INP-TL11 a click on an unread row's list → held, then selected (as INH-5)", async () => {
+  it("INP-TL11 a click on an unread row's list selects the session", async () => {
     store.sessions = [session('S'), session('U')]
-    store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD }, read: {} }
     store.api.session.markRead = vi.fn(async () => {})
     store.api.message.list = async (id: string) => (id === 'S' ? [...req('S'), answer('S')] : [])
     await mountPage()
     act(() => listOf('S')!.querySelector<HTMLElement>('[data-task-step]')!.click())
     expect(selectSpy.mock.calls).toEqual([['S']])
-    expect(heldAtSelect).toEqual([{ sessionId: 'S', unread: S_UNREAD }])
   })
 
-  it('INP-TL12 the held unread row keeps its list', async () => {
+  it('INP-TL12 a read reply row keeps its task list', async () => {
     store.sessions = [session('S'), session('U')]
-    store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD }, read: {} }
     store.api.session.markRead = vi.fn(async () => {})
     store.api.message.list = async (id: string) => (id === 'S' ? [...req('S'), answer('S')] : [])
     await mountPage()
     act(() => openButtonOf(mustUnread('S')).click())
-    store.unreadState = { unread: { U: U_UNREAD } }
+    store.unreadState = {
+      unread: { U: U_UNREAD },
+      read: { S: { ...S_UNREAD, readAt: 500 } }
+    }
     await rerender()
     const row = mustUnread('S')
-    expect(row.hasAttribute('data-inbox-held')).toBe(true)
+    expect(row.hasAttribute('data-inbox-read')).toBe(true)
     const list = listOf('S')
     expect(list).not.toBeNull()
     expect(list!.getAttribute('data-task-list-phase')).toBe('done')
@@ -1349,7 +1436,7 @@ describe('INP-TL the task list under a row', () => {
 
   it('INP-TL13 message.list rejects → no excerpt, no list, no crash', async () => {
     store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
     store.api.message.list = async () => {
       throw new Error('nope')
     }
@@ -1516,7 +1603,7 @@ describe('IT-A archived tracked items are not in the inbox', () => {
 
   it('IT-A4 one archived item + one unread session → the session block shows, the tracking section does not', async () => {
     store.sessions = [session('U')]
-    store.unreadState = { unread: { U: unreadEntry() } }
+    store.unreadState = { unread: { U: unreadEntry() }, read: {} }
     await mountWith(adapterOf([tItem('z.md', 'archived')]))
     expect(container.querySelector('[data-inbox-unread="U"]')).not.toBeNull()
     expect(container.querySelector('[data-inbox-section="tracking"]')).toBeNull()
@@ -1597,11 +1684,7 @@ describe('IT-A archived tracked items are not in the inbox', () => {
  *   IS-5 不给 → store；IS-6 询问卡片上的「打开会话」
  */
 describe('IS onSelectSession takes over opening a session', () => {
-  /** 回调那一刻留着的是哪条 */
-  let heldAtCallback: Array<ReturnType<typeof useInboxHoldStore.getState>['held']> = []
-  const onSelectSession = vi.fn((_id: string) => {
-    heldAtCallback.push(useInboxHoldStore.getState().held)
-  })
+  const onSelectSession = vi.fn((_id: string) => {})
   /** 同一份 props 再画一遍（替身的 hook 不重渲染） */
   async function mountSelecting(): Promise<void> {
     // InboxPanel 的参数带缺省值（`= {}`），createElement 的重载认不出它的 props 类型 —— 显式收窄
@@ -1614,7 +1697,6 @@ describe('IS onSelectSession takes over opening a session', () => {
 
   beforeEach(() => {
     onSelectSession.mockClear()
-    heldAtCallback = []
   })
 
   it('IS-1 a running row calls onSelectSession, not the store', async () => {
@@ -1637,14 +1719,13 @@ describe('IS onSelectSession takes over opening a session', () => {
     expect(selectSpy).not.toHaveBeenCalled()
   })
 
-  it('IS-3 an unread row is held before the callback runs', async () => {
+  it('IS-3 an unread row calls onSelectSession, not the store', async () => {
     store.sessions = [session('S'), session('U'), session('T')]
-    store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD } }
+    store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD }, read: {} }
     store.api.session.markRead = vi.fn(async () => {})
     await mountSelecting()
     act(() => openButtonOf(mustUnread('S')).click())
     expect(onSelectSession.mock.calls).toEqual([['S']])
-    expect(heldAtCallback).toEqual([{ sessionId: 'S', unread: S_UNREAD }])
     expect(selectSpy).not.toHaveBeenCalled()
   })
 

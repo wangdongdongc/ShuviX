@@ -296,7 +296,7 @@ describe('迁移 v41：文件库的表', () => {
 
     expect(userVersion(db)).toBe(migrations.at(-1)!.version)
     expect(userVersion(db)).toBeGreaterThanOrEqual(41)
-    expect(allOf(db, 'session_unread')).toEqual(unreadBefore)
+    expect(allOf(db, 'session_unread')).toMatchObject(unreadBefore)
     expect(columnSet(db, 'library_items')).toEqual([...SCHEMA.library_items].sort())
   })
 })

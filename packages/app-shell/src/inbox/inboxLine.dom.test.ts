@@ -2,10 +2,10 @@
 /**
  * 父会话行尾的子会话圆点（FamilyPips，jsdom）—— 在跑的两种（S1）：
  *
- *   INL-1 次序：等你回答 → 新回复 → 运行中（agent 在干活的写 running、只剩后台命令的写 resident）；
- *         各自的样子：琥珀实心、蓝色实心、蓝色空心呼吸、绿色空心不动
+ *   INL-1 次序：等你回答 → 运行中（agent 在干活的写 running、只剩后台命令的写 resident）→ 回复；
+ *         各自的样子：琥珀实心、蓝色空心呼吸、绿色空心不动、蓝色实心
  *   INL-2 给了 onToggle 是一个按钮（aria-expanded 跟 open，点一下调一次）；不给是一枚带读屏文字的图形
- *   INH-20 留着的那条子会话（`held`）的圆点是 read（灰色实心）；真的新回复仍是 unread（蓝色）
+ *   INH-20 已读的子会话（`read`）的圆点是 read（灰色实心）；真的新回复仍是 unread（蓝色）
  *
  * 一行（InboxLine，2026-11-12 起在右侧面板里，两层）：
  *
@@ -86,24 +86,24 @@ afterEach(() => {
 })
 
 describe('INL-1 pip order and look', () => {
-  it('INL-1 waiting, unread, running, resident — each in its own style', () => {
+  it('INL-1 waiting, running, resident, unread — each in its own style', () => {
     render({})
     const pips = [...container.querySelectorAll<HTMLElement>('[data-pip]')]
     expect(pips.map((p) => p.getAttribute('data-pip'))).toEqual([
       'waiting',
-      'unread',
       'running',
-      'resident'
+      'resident',
+      'unread'
     ])
-    const [waiting, unread, running, resident] = pips
+    const [waiting, running, resident, unread] = pips
     expect(waiting.classList.contains('bg-amber-400')).toBe(true)
-    expect(unread.classList.contains('bg-accent')).toBe(true)
     for (const cls of ['border-accent', 'animate-pulse', 'motion-reduce:animate-none']) {
       expect(running.classList.contains(cls), cls).toBe(true)
     }
     expect(resident.classList.contains('border-success')).toBe(true)
     expect(resident.classList.contains('animate-pulse')).toBe(false)
     expect(resident.classList.contains('border-accent')).toBe(false)
+    expect(unread.classList.contains('bg-accent')).toBe(true)
   })
 })
 
@@ -127,15 +127,19 @@ describe('INL-2 toggle or picture', () => {
   })
 })
 
-describe('INH-20 a held child pip', () => {
-  it('INH-20 held child → read (grey); a live unread child → unread (accent)', () => {
+describe('INH-20 a read child pip', () => {
+  it('INH-20 read child → read (grey); a live unread child → unread (accent)', () => {
     const fam: InboxFamily = {
       root: session('R', null),
       rootItem: null,
       rootUnread: null,
       waiting: [],
       unread: [
-        { session: session('K'), unread: { since: 2, failed: false, manual: false }, held: true },
+        {
+          session: session('K'),
+          unread: { since: 2, failed: false, manual: false, readAt: 10 },
+          read: true
+        },
         { session: session('L'), unread: { since: 1, failed: false, manual: false } }
       ],
       running: []

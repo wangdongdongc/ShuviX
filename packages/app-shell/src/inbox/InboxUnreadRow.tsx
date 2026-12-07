@@ -3,8 +3,8 @@
  * 标题加粗、最后那张回复的一句、行尾时间；悬停时时间换成「标为已读」✓。点行 = 打开会话（来到眼前即读过）；摘录只是
  * 索引，列表里看到它不算读过。
  *
- * 正开着、作为新回复打开的那条（`item.held`）已经读过，只是留在原处：行首换成宿主给的那枚会话图标（`heldIcon`，
- * 选中的样子），标题不加粗，没有 ✓。
+ * 已读的历史行（`item.read`）留在原处供回看：行首换成宿主给的那枚会话图标（`readIcon`），
+ * 标题不加粗，悬停时时间换成「标为未读」。
  *
  * 摘录要读那条会话的消息：只读收件箱里列出来的前 20 条，按「会话 + 变成未读的时刻」记一次，不重复读。
  *
@@ -13,7 +13,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check } from 'lucide-react'
+import { Check, CircleDot } from 'lucide-react'
 import { getChatApi, RedactedText, RedactionSessionProvider } from '@shuvix/chat-ui'
 import { taskListOfMessages, type TaskListSnapshot } from '@shuvix/chat-protocol/taskList'
 import { lastReplyText, unreadTimeLabel, type UnreadInboxItem } from './inboxItems'
@@ -66,11 +66,13 @@ export interface InboxUnreadRowProps {
   trailing?: React.ReactNode
   /** 这条会话正开在中间 */
   selected?: boolean
-  /** 留着的那一条（`item.held`）行首画什么 */
-  heldIcon?: React.ReactNode
+  /** 已读行（`item.read`）行首画的会话图标 */
+  readIcon?: React.ReactNode
   onOpen: (sessionId: string) => void
   /** 宿主给不出「标为已读」（没有 `session.markRead`）时不传，✓ 不出现 */
   onMarkRead?: (sessionId: string) => void
+  /** 宿主给不出「标为未读」（没有 `session.markUnread`）时不传 */
+  onMarkUnread?: (sessionId: string) => void
 }
 
 export function InboxUnreadRow({
@@ -80,13 +82,14 @@ export function InboxUnreadRow({
   indent = false,
   trailing,
   selected = false,
-  heldIcon,
+  readIcon,
   onOpen,
-  onMarkRead
+  onMarkRead,
+  onMarkUnread
 }: InboxUnreadRowProps): React.JSX.Element {
   const { t } = useTranslation()
   const { session, unread } = item
-  const held = !!item.held
+  const isRead = !!item.read
   const excerpt = excerpts[excerptKey(item)]
   const taskList = excerpt?.taskList
   return (
@@ -94,12 +97,12 @@ export function InboxUnreadRow({
       <InboxLine
         attrs={{
           'data-inbox-unread': session.id,
-          'data-inbox-failed': unread.failed ? '' : undefined,
-          'data-inbox-held': held ? '' : undefined
+          'data-inbox-failed': !isRead && unread.failed ? '' : undefined,
+          'data-inbox-read': isRead ? '' : undefined
         }}
         leading={
-          held && heldIcon ? (
-            <GlyphCell>{heldIcon}</GlyphCell>
+          isRead && readIcon ? (
+            <GlyphCell>{readIcon}</GlyphCell>
           ) : (
             <UnreadGlyph
               failed={!!unread.failed}
@@ -108,12 +111,12 @@ export function InboxUnreadRow({
           )
         }
         title={<RedactedText text={session.title} />}
-        titleClassName={held ? 'text-text-primary' : 'font-semibold text-text-primary'}
+        titleClassName={isRead ? 'text-text-primary' : 'font-semibold text-text-primary'}
         preview={!taskList && excerpt?.text ? <RedactedText text={excerpt.text} /> : null}
         below={taskList ? <InboxReplyTaskList sessionId={session.id} snapshot={taskList} /> : null}
         meta={unreadTimeLabel(unread.since, now)}
         hoverMeta={
-          onMarkRead && !held ? (
+          !isRead && onMarkRead ? (
             <button
               type="button"
               data-inbox-mark-read={session.id}
@@ -123,6 +126,17 @@ export function InboxUnreadRow({
               className="flex h-6 w-6 items-center justify-center rounded-md bg-bg-primary text-text-secondary transition-colors hover:text-text-primary"
             >
               <Check size={14} aria-hidden="true" />
+            </button>
+          ) : isRead && onMarkUnread ? (
+            <button
+              type="button"
+              data-inbox-mark-unread={session.id}
+              onClick={() => onMarkUnread(session.id)}
+              title={t('sidebar.markUnread')}
+              aria-label={t('sidebar.markUnread')}
+              className="flex h-6 w-6 items-center justify-center rounded-md bg-bg-primary text-text-secondary transition-colors hover:text-text-primary"
+            >
+              <CircleDot size={14} aria-hidden="true" />
             </button>
           ) : undefined
         }

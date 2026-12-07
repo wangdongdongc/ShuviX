@@ -25,24 +25,26 @@ export interface InboxItem {
   commands: string[]
 }
 
-/** 一条有新回复、你还没看的会话（停着的：在跑 / 在等你回答的归那两节） */
+/** 一条收件箱回复会话（停着的未读或已读；在跑 / 在等你回答的归那两节） */
 export interface UnreadInboxItem {
   session: Session
   unread: SessionUnread
   /**
-   * 已经读了、只是还留着：你正开着这条会话，它是作为新回复被打开的（`InboxInput.held`）。
-   * 位置照旧，行画成读过的样子，切到别的会话后才离开列表
+   * 已经读过（`session_unread.readAt` 有值），留在收件箱供回看。
+   * 与未读按 `since` 倒序混排，点开后原地变已读样式、不移动位置，也不计入侧栏未读数
    */
-  held?: boolean
+  read?: boolean
 }
 
 export interface InboxSections {
   /** 挂着询问的会话 */
   waiting: InboxItem[]
-  /** 停着、有你还没看的新回复的会话（docs/inbox-read-state-design.md），最新的在前 */
+  /** 停着、有你还没看的新回复的会话（docs/inbox-read-state-design.md），最新的在前；侧栏未读数只计这一节 */
   unread: UnreadInboxItem[]
   /** 其余在运行的会话 */
   running: InboxItem[]
+  /** 曾经进过收件箱、已经读过的会话，最新的在前 */
+  read: UnreadInboxItem[]
 }
 
 export interface InboxInput {
@@ -56,13 +58,10 @@ export interface InboxInput {
   backgroundRunKinds: Record<string, SessionRunKind>
   /** 会话 id → 开着的后台命令（启动先后）；没有的会话可以不是键 */
   backgroundCommands?: Record<string, string[]>
-  /** 会话 id → 未读（主进程的已读状态镜像）；缺省 = 没有已读功能 */
+  /** 会话 id → 当前未读（主进程的已读状态镜像）；缺省 = 没有已读功能 */
   unread?: Record<string, SessionUnread>
-  /**
-   * 正开着的那条会话，打开它时它是一条新回复（那一刻的未读）：打开即读过，但收件箱就在会话旁边，
-   * 行在你眼前消失太突兀 —— 它留在「新回复」原来的位置（`held`），切走才离开（2026-11-12 用户选定 E1）
-   */
-  held?: { sessionId: string; unread: SessionUnread }
+  /** 会话 id → 已读历史（曾经进过收件箱且已读，供收件箱与未读混排回看） */
+  read?: Record<string, SessionUnread>
 }
 
 /** 最近动过的在前；同一时刻按建立时间，再按 id，保证顺序稳定（条目不该在两次渲染之间换位） */
@@ -84,33 +83,39 @@ export function inboxSectionsOf(input: InboxInput): InboxSections {
   const waiting: InboxItem[] = []
   const unread: UnreadInboxItem[] = []
   const running: InboxItem[] = []
+  const read: UnreadInboxItem[] = []
   for (const session of input.sessions) {
     const asks = Math.max(input.askCounts[session.id] ?? 0, 0)
     const run: SessionRunKind | null = input.streaming[session.id]
       ? 'agent'
       : (input.backgroundRunKinds[session.id] ?? null)
     const live = input.unread?.[session.id]
-    const held = !live && input.held?.sessionId === session.id ? input.held.unread : undefined
-    const u = live ?? held
-    // 优先级：等你回答 > agent 在干活 > 新回复 > 只剩后台命令
-    if (asks <= 0 && run !== 'agent' && u) {
-      unread.push(held ? { session, unread: u, held: true } : { session, unread: u })
+    // 优先级：等你回答 > agent 在干活 > 未读新回复 > 只剩后台命令 > 已读历史
+    if (asks <= 0 && run !== 'agent' && live) {
+      unread.push({ session, unread: live })
       continue
     }
-    if (asks <= 0 && run === null) continue
-    const item: InboxItem = {
-      session,
-      asks,
-      run,
-      commands: input.backgroundCommands?.[session.id] ?? []
+    if (asks > 0 || run !== null) {
+      const item: InboxItem = {
+        session,
+        asks,
+        run,
+        commands: input.backgroundCommands?.[session.id] ?? []
+      }
+      if (item.asks > 0) waiting.push(item)
+      else running.push(item)
+      continue
     }
-    if (item.asks > 0) waiting.push(item)
-    else running.push(item)
+    const readEntry = input.read?.[session.id]
+    if (readEntry) read.push({ session, unread: readEntry, read: true })
   }
   waiting.sort(byRecent)
   running.sort(byRunThenRecent)
-  unread.sort((a, b) => b.unread.since - a.unread.since || (a.session.id < b.session.id ? -1 : 1))
-  return { waiting, unread, running }
+  const bySinceDesc = (a: UnreadInboxItem, b: UnreadInboxItem): number =>
+    b.unread.since - a.unread.since || (a.session.id < b.session.id ? -1 : 1)
+  unread.sort(bySinceDesc)
+  read.sort(bySinceDesc)
+  return { waiting, unread, running, read }
 }
 
 // ─── 父子会话（P3，2026-11-10）：一家只出现一次 ──────────────────────────────────────
@@ -144,8 +149,8 @@ export const familyChildCount = (family: InboxFamily): number =>
   family.waiting.length + family.unread.length + family.running.length
 
 /**
- * 把三类会话按根会话归成一家一家。一家只出现一次，归在家里最急的那一类：等你回答 > 新回复 > 运行中（收件箱页按这个
- * 次序把三类接成一张列表 —— 只在跑、不用你管的排最后）；同一类里的先后取这一家在那一类最靠前的那条会话的位置。
+ * 把各节会话按根会话归成一家一家。一家只出现一次，归在家里最急的那一类：等你回答 > 运行中 > 回复
+ * （未读与已读按 `since` 倒序混排，点开未读原地变已读不跳位）；同一类里的先后取这一家在那一类最靠前的那条会话的位置。
  * 父会话不在 `sessions` 里（已删）的子会话自成一家
  */
 export function inboxFamiliesOf(sections: InboxSections, sessions: Session[]): InboxFamilies {
@@ -175,21 +180,24 @@ export function inboxFamiliesOf(sections: InboxSections, sessions: Session[]): I
     return family
   }
 
-  // 先走最急的一节：一家在哪一节，由它第一次被碰到的那一节决定
+  // 先走最急的一节：一家在哪一节，由它第一次被碰到的那一节决定（等你回答 > 运行中 > 回复）
   for (const item of sections.waiting) {
     const family = familyOf(item.session, 'waiting')
     if (item.session.id === family.root.id) family.rootItem = item
     else family.waiting.push(item)
   }
-  for (const item of sections.unread) {
-    const family = familyOf(item.session, 'unread')
-    if (item.session.id === family.root.id) family.rootUnread = item
-    else family.unread.push(item)
-  }
   for (const item of sections.running) {
     const family = familyOf(item.session, 'running')
     if (item.session.id === family.root.id) family.rootItem = item
     else family.running.push(item)
+  }
+  const replies = [...sections.unread, ...(sections.read ?? [])].sort(
+    (a, b) => b.unread.since - a.unread.since || (a.session.id < b.session.id ? -1 : 1)
+  )
+  for (const item of replies) {
+    const family = familyOf(item.session, 'unread')
+    if (item.session.id === family.root.id) family.rootUnread = item
+    else family.unread.push(item)
   }
   return result
 }

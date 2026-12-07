@@ -200,8 +200,8 @@ export function FullAccessShield({ size = 17 }: { size?: number }): React.JSX.El
 const MAX_PIPS = 6
 
 /**
- * 父会话行尾的子会话圆点：一条子会话一个 —— 琥珀实心 = 在等你，蓝色实心 = 有新回复，灰色实心 = 正开着、读过了只是
- * 还留着的那条（`held`），蓝色空心（呼吸）= agent 在干活，绿色空心（不动）= 只剩后台命令开着（颜色与动效同会话图标）。有在运行的子会话时它是一个按钮，点一下展开 / 收起那几条
+ * 父会话行尾的子会话圆点：一条子会话一个 —— 琥珀实心 = 在等你，蓝色空心（呼吸）= agent 在干活，绿色空心（不动）= 只剩后台命令开着，
+ * 蓝色实心 = 有新回复，灰色实心 = 已读回复（`read`）。有在运行的子会话时它是一个按钮，点一下展开 / 收起那几条
  */
 export function FamilyPips({
   family,
@@ -216,10 +216,10 @@ export function FamilyPips({
 }): React.JSX.Element {
   const states = [
     ...family.waiting.map(() => 'waiting' as const),
-    ...family.unread.map((item) => (item.held ? ('read' as const) : ('unread' as const))),
     ...family.running.map((item) =>
       item.run === 'resident' ? ('resident' as const) : ('running' as const)
-    )
+    ),
+    ...family.unread.map((item) => (item.read ? ('read' as const) : ('unread' as const)))
   ]
   const shown = states.slice(0, MAX_PIPS)
   const more = states.length - shown.length

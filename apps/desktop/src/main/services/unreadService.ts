@@ -29,7 +29,13 @@ const log = createLogger('Unread')
  */
 type UnreadTable = Pick<
   SessionUnreadDao,
-  'findAll' | 'findBySessionId' | 'markTurn' | 'markManual' | 'deleteBySessionId' | 'deleteAll'
+  | 'findAll'
+  | 'findBySessionId'
+  | 'markTurn'
+  | 'markManual'
+  | 'markReadBySessionId'
+  | 'markAllRead'
+  | 'deleteBySessionId'
 >
 let table: UnreadTable | null = null
 export function setUnreadTable(dao: UnreadTable | null): void {
@@ -100,9 +106,11 @@ export const unreadService = {
     publish(sessionId, table.findBySessionId(sessionId))
   },
 
-  /** 来到用户眼前：读过了 */
+  /** 来到用户眼前：读过了（写 readAt，保留记录供收件箱回看） */
   seen(sessionId: string): void {
-    if (table && table.deleteBySessionId(sessionId) > 0) publish(sessionId, null)
+    if (table && table.markReadBySessionId(sessionId, Date.now()) > 0) {
+      publish(sessionId, table.findBySessionId(sessionId))
+    }
   },
 
   /** 手动标为已读（收件箱的 ✓、会话行菜单） */
@@ -112,18 +120,23 @@ export const unreadService = {
 
   /** 收件箱「全部标为已读」 */
   markAllRead(): void {
-    for (const sessionId of table?.deleteAll() ?? []) publish(sessionId, null)
+    if (!table) return
+    const now = Date.now()
+    for (const sessionId of table.markAllRead(now)) {
+      publish(sessionId, table.findBySessionId(sessionId))
+    }
   },
 
-  /** 手动标为未读（会话行菜单）：没有新内容可指，不画分隔线 */
+  /** 手动标为未读（会话行菜单、收件箱已读行）：没有新内容可指，不画分隔线 */
   markUnread(sessionId: string): void {
     if (!table || !isSessionRow(sessionId) || excluded(sessionId)) return
-    if (table.findBySessionId(sessionId)) return
+    const existing = table.findBySessionId(sessionId)
+    if (existing && existing.readAt === undefined) return
     table.markManual(sessionId, Date.now())
     publish(sessionId, table.findBySessionId(sessionId))
   },
 
-  /** 全部未读（前端补种） */
+  /** 全部记录（未读 + 已读历史，前端补种） */
   list(): Record<string, SessionUnread> {
     return table?.findAll() ?? {}
   },

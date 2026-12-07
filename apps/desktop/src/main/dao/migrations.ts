@@ -1271,6 +1271,17 @@ export const migrations: Migration[] = [
         )
       `)
     }
+  },
+  {
+    version: 44,
+    description:
+      '收件箱保留已读历史：session_unread 增加 readAt 列（NULL = 未读，有值 = 已读时刻）',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(session_unread)').all() as Array<{ name: string }>
+      if (!cols.some((c) => c.name === 'readAt')) {
+        db.exec('ALTER TABLE session_unread ADD COLUMN readAt INTEGER')
+      }
+    }
   }
 ]
 

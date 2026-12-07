@@ -32,8 +32,8 @@ export type AppEvent =
   /** 会话标题变更（AI 自动生成）—— 载荷带 title，消费者直接更新、无需回查；用户手动改名由发起端自更 */
   | { type: 'session.titleChanged'; sessionId: string; title: string }
   /**
-   * 一条会话的已读状态变了（docs/inbox-read-state-design.md）：`unread` 为 null = 读过了。载荷就是新状态，
-   * 消费者直接改、不用回查；错过的（窗口重建、手机重连）靠 `session.unread` 补种
+   * 一条会话的已读状态变了（docs/inbox-read-state-design.md）：`unread` 带 `readAt` = 已读（保留在收件箱历史里），
+   * 不带 `readAt` = 未读，`null` = 从收件箱移除。载荷就是新状态，消费者直接改、不用回查；错过的靠 `session.unread` 补种
    */
   | {
       type: 'session.unreadChanged'

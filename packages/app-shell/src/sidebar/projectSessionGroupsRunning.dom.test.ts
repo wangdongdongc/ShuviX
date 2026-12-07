@@ -9,6 +9,7 @@
  *   RUN-4 行上的 `data-run`：只剩后台命令 → resident（绿）；agent 类后台任务 / 这一轮在跑 → agent（呼吸）；两者 → agent
  *   RUN-5 父行与子行各是各的种类
  *   RUN-6 未读接线：只剩后台命令的行照画未读点（出错红点），这一轮在跑的不画、标题照样加粗
+ *   RUN-7 仅在 read（含 failed: true）而不在 unread 的会话：侧栏行不画蓝/红点、标题不加粗，右键菜单给「标为未读」而非「标为已读」
  *
  * 几张表都用同一个可变 `store`（按 selector 读）：选择器本身的口径在 chat-ui 的 bgTaskStore.test.ts。
  * 替身的 selectBgRunKinds 把 `bgBusy` 里的会话当作只剩后台命令，再叠上 `bgKinds` 指定的种类。
@@ -46,6 +47,13 @@ const store = vi.hoisted(() => ({
   bgKinds: {} as Record<string, 'agent' | 'resident'>,
   /** useUnreadStore 的 `unread` */
   unread: {} as Record<string, SessionUnread>,
+  /** useUnreadStore 的 `read` */
+  read: {} as Record<string, SessionUnread>,
+  /** session.markRead / markUnread 替身（给 RUN-7 测右键菜单） */
+  sessionApi: {} as {
+    markRead?: (id: string) => Promise<void>
+    markUnread?: (id: string) => Promise<void>
+  },
   /** selectInterruptedSessions 的结果 */
   interrupted: {} as Record<string, boolean>,
   /** selectAllPendingCounts 的结果 */
@@ -59,8 +67,9 @@ vi.mock('@shuvix/chat-ui', () => ({
     getState: () => store
   }),
   useBgTaskStore: (selector: (s: typeof store) => unknown) => selector(store),
-  useUnreadStore: (selector: (s: { unread: Record<string, unknown> }) => unknown) =>
-    selector({ unread: store.unread }),
+  useUnreadStore: (
+    selector: (s: { unread: Record<string, unknown>; read: Record<string, unknown> }) => unknown
+  ) => selector({ unread: store.unread, read: store.read }),
   selectBgRunKinds: (s: typeof store) => ({
     ...Object.fromEntries(
       Object.keys(s.bgBusy)
@@ -74,7 +83,7 @@ vi.mock('@shuvix/chat-ui', () => ({
   selectAllPendingCounts: (s: typeof store) => s.pending,
   useChatHost: () => ({ appearance: { focusMode: false } }),
   useAppEvent: () => {},
-  getChatApi: () => ({ message: { list: async () => [] } })
+  getChatApi: () => ({ message: { list: async () => [] }, session: store.sessionApi })
 }))
 
 import { ProjectSessionGroups, type ProjectSessionGroupsProps } from './ProjectSessionGroups'
@@ -183,6 +192,8 @@ beforeEach(() => {
   store.bgBusy = {}
   store.bgKinds = {}
   store.unread = {}
+  store.read = {}
+  store.sessionApi = {}
   store.interrupted = {}
   store.pending = {}
   container = document.createElement('div')
@@ -378,5 +389,31 @@ describe('RUN-6 unread wiring', () => {
     expect(titleSpan('s3').classList.contains('font-semibold')).toBe(true)
     expect(rowEl('s4').querySelector('[data-unread]')).toBeNull()
     expect(titleSpan('s4').classList.contains('font-semibold')).toBe(false)
+  })
+
+  it('RUN-7 read-only session (even failed: true): no dot, not bold, context menu offers mark-unread instead of mark-read', async () => {
+    store.sessions = [row('r1'), row('r2'), row('u1')]
+    store.read = {
+      r1: { since: 100, failed: true, manual: false, readAt: 200 },
+      r2: { since: 100, failed: false, manual: false, readAt: 200 }
+    }
+    store.unread = { u1: unread(false) }
+    store.sessionApi = { markRead: vi.fn(async () => {}), markUnread: vi.fn(async () => {}) }
+    mount()
+
+    for (const id of ['r1', 'r2']) {
+      expect(rowEl(id).querySelector('[data-unread]')).toBeNull()
+      expect(titleSpan(id).classList.contains('font-semibold')).toBe(false)
+
+      const before = menus.length
+      await act(async () => {
+        rowEl(id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      })
+      await flush()
+      expect(menus.length).toBe(before + 1)
+      const ids = menus[menus.length - 1].map((item) => item.id)
+      expect(ids).toContain('mark-unread')
+      expect(ids).not.toContain('mark-read')
+    }
   })
 })

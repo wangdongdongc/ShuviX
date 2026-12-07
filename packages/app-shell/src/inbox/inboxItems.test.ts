@@ -10,12 +10,13 @@
  *   INB-7 归家：一家在运行中的次序跟着家里最靠前的那条会话；根停着时 rootItem 为 null
  *   INB-8 只剩后台命令、又有新回复的子会话进家里的「新回复」，这一家归新回复
  *
- * 留着的那一条（`held`，2026-11-12 E1：作为新回复打开、读过了还留在原处）：
+ * 已读历史（`read`，session_unread.readAt 持久留存）：
  *
- *   INH-1 留着的 S 按它那一刻的未读排在新回复里，带 held: true；别的条目没有 held 这个键
- *   INH-2 S 又有了真的未读：只有一条 S，用真的那份，没有 held
- *   INH-3 留着的 S 此刻在跑 / 在等你 / 只剩后台命令 / 后台 agent / 已不在会话表里，各归各处
- *   INH-4 留着的子会话归进父会话那一家的新回复里（带 held），父会话自己没有新回复
+ *   INR-1 inboxSectionsOf 区分 unread / read（read: true），各自按 since 倒序 + id 升序，忽略不在 sessions 中的已读 id
+ *   INR-2 冲突优先级：asks + read → waiting；streaming/bg agent + read → running(agent)；bg resident + read → running(resident)；同时在 unread 与 read → 仅 unread
+ *   INR-3 inboxFamiliesOf 混排与归类顺序：独立未读/已读按 since 倒序混排；家庭跨类优先级 waiting > running > replies
+ *   INR-4 父子会话归家（已读/未读子会话按 since 倒序挂在 family.unread，仅有已读子会话时也归家）
+ *   INR-5 孤儿已读子会话自成一家；read 缺省不报错且 sections.read 为 []
  */
 import { describe, expect, it } from 'vitest'
 import type { Session, SessionRunKind } from '@shuvix/chat-ui'
@@ -139,9 +140,10 @@ describe('INB-2 sessions missing from the list', () => {
       askCounts: { ghost: 2 },
       backgroundRunKinds: { ghost: 'resident' },
       backgroundCommands: { ghost: ['x'] },
-      unread: { ghost: unreadEntry() }
+      unread: { ghost: unreadEntry() },
+      read: { ghost: { ...unreadEntry(), readAt: 10 } }
     })
-    expect(result).toEqual({ waiting: [], unread: [], running: [] })
+    expect(result).toEqual({ waiting: [], unread: [], running: [], read: [] })
   })
 })
 
@@ -253,101 +255,199 @@ describe('INB-8 a resident child with a new reply', () => {
   })
 })
 
-describe('INH-1 / INH-2 a held unread', () => {
-  it('INH-1 the held entry sorts by its own since among the live ones and carries held: true', () => {
-    const heldEntry = unreadEntry(200)
-    const result = sections({
-      sessions: [session('A'), session('S'), session('B')],
-      unread: { A: unreadEntry(300), B: unreadEntry(100) },
-      held: { sessionId: 'S', unread: heldEntry }
-    })
-    expect(ids(result.unread)).toEqual(['A', 'S', 'B'])
-    const s = result.unread.find((i) => i.session.id === 'S')!
-    expect(s).toEqual({ session: s.session, unread: heldEntry, held: true })
-    expect(s.unread).toBe(heldEntry)
-    for (const id of ['A', 'B']) {
-      const item = result.unread.find((i) => i.session.id === id)!
-      expect(Object.prototype.hasOwnProperty.call(item, 'held'), id).toBe(false)
-    }
-    expect(result.waiting).toEqual([])
-    expect(result.running).toEqual([])
-  })
+const readEntry = (since = 1, readAt = 100, failed = false): SessionUnread => ({
+  since,
+  failed,
+  manual: false,
+  readAt
+})
 
-  it('INH-2 a live unread for the held session wins: one item, the live entry, no held key', () => {
-    const live = unreadEntry(500)
+describe('INR-1 unread and read sections', () => {
+  it('INR-1 separates unread and read (read: true), sorted by since desc then id asc, ignoring missing sessions', () => {
+    const u1 = unreadEntry(200)
+    const u2 = unreadEntry(200)
+    const u3 = unreadEntry(300)
+    const r1 = readEntry(150, 500)
+    const r2 = readEntry(150, 600)
+    const r3 = readEntry(250, 700)
+
     const result = sections({
-      sessions: [session('S')],
-      unread: { S: live },
-      held: { sessionId: 'S', unread: unreadEntry(200) }
+      sessions: [
+        session('ub'),
+        session('ua'),
+        session('uc'),
+        session('rb'),
+        session('ra'),
+        session('rc')
+      ],
+      unread: { ub: u1, ua: u2, uc: u3 },
+      read: { rb: r1, ra: r2, rc: r3, ghost: readEntry(999, 1000) }
     })
-    expect(result.unread).toHaveLength(1)
-    expect(result.unread[0].unread).toBe(live)
-    expect(Object.prototype.hasOwnProperty.call(result.unread[0], 'held')).toBe(false)
+
+    expect(ids(result.unread)).toEqual(['uc', 'ua', 'ub'])
+    expect(ids(result.read)).toEqual(['rc', 'ra', 'rb'])
+    for (const item of result.unread) {
+      expect(Object.prototype.hasOwnProperty.call(item, 'read'), item.session.id).toBe(false)
+    }
+    for (const item of result.read) {
+      expect(item.read, item.session.id).toBe(true)
+    }
   })
 })
 
-describe('INH-3 a held session that is doing something else now', () => {
+describe('INR-2 conflict precedence with read history', () => {
   interface Case {
     streaming?: Record<string, boolean>
     askCounts?: Record<string, number>
     bg?: Record<string, SessionRunKind>
-    /** held 指向一条不在会话表里的会话 */
-    ghost?: boolean
+    unread?: Record<string, SessionUnread>
   }
   interface Expected {
-    section: 'absent' | 'waiting' | 'running' | 'unread'
+    section: 'waiting' | 'running' | 'unread'
     run?: SessionRunKind
-    held?: boolean
   }
   it.each<[string, Case, Expected]>([
-    ['streaming', { streaming: { S: true } }, { section: 'running', run: 'agent' }],
-    ['asks', { askCounts: { S: 1 } }, { section: 'waiting' }],
-    ['background resident', { bg: { S: 'resident' } }, { section: 'unread', held: true }],
-    ['background agent', { bg: { S: 'agent' } }, { section: 'running', run: 'agent' }],
-    ['not in sessions', { ghost: true }, { section: 'absent' }]
-  ])('INH-3 %s', (_label, c, expected) => {
+    ['asks + read → waiting', { askCounts: { S: 1 } }, { section: 'waiting' }],
+    [
+      'streaming + read → running(agent)',
+      { streaming: { S: true } },
+      { section: 'running', run: 'agent' }
+    ],
+    [
+      'bg agent + read → running(agent)',
+      { bg: { S: 'agent' } },
+      { section: 'running', run: 'agent' }
+    ],
+    [
+      'bg resident + read → running(resident)',
+      { bg: { S: 'resident' } },
+      { section: 'running', run: 'resident' }
+    ],
+    [
+      'both unread and read → unread only',
+      { unread: { S: unreadEntry(500) } },
+      { section: 'unread' }
+    ]
+  ])('INR-2 %s', (_label, c, expected) => {
     const result = sections({
-      sessions: c.ghost ? [session('other')] : [session('S')],
+      sessions: [session('S')],
       streaming: c.streaming ?? {},
       askCounts: c.askCounts ?? {},
       backgroundRunKinds: c.bg ?? {},
-      unread: {},
-      held: { sessionId: 'S', unread: unreadEntry(200) }
+      unread: c.unread ?? {},
+      read: { S: readEntry(200, 300) }
     })
-    if (expected.section === 'absent') {
-      expect(result).toEqual({ waiting: [], unread: [], running: [] })
-      return
-    }
     expect({
       waiting: ids(result.waiting),
+      running: ids(result.running),
       unread: ids(result.unread),
-      running: ids(result.running)
+      read: ids(result.read)
     }).toEqual({
       waiting: expected.section === 'waiting' ? ['S'] : [],
+      running: expected.section === 'running' ? ['S'] : [],
       unread: expected.section === 'unread' ? ['S'] : [],
-      running: expected.section === 'running' ? ['S'] : []
+      read: []
     })
     if (expected.run) expect(result.running[0].run).toBe(expected.run)
-    if (expected.held) expect(result.unread[0].held).toBe(true)
+    if (expected.section === 'unread') {
+      expect(result.unread[0].unread.since).toBe(500)
+      expect(Object.prototype.hasOwnProperty.call(result.unread[0], 'read')).toBe(false)
+    }
   })
 })
 
-describe('INH-4 a held child', () => {
-  it('INH-4 the held child joins its idle parent family in unread; the root has no unread of its own', () => {
-    const sessions = [session('P'), session('K', { parentId: 'P' })]
+describe('INR-3 inboxFamiliesOf mixing and cross-section priority', () => {
+  it('INR-3 mixes standalone unread and read by since desc; family priority is waiting > running > replies', () => {
+    const sessions = [
+      session('U1'),
+      session('R1'),
+      session('U2'),
+      session('R2'),
+      // 家庭 W：根已读，子在等 → 归 waiting
+      session('PW'),
+      session('CW', { parentId: 'PW' }),
+      // 家庭 A：根已读，子在跑 → 归 running
+      session('PA'),
+      session('CA', { parentId: 'PA' })
+    ]
     const result = sections({
       sessions,
-      unread: {},
-      held: { sessionId: 'K', unread: unreadEntry(200) }
+      askCounts: { CW: 1 },
+      streaming: { CA: true },
+      unread: { U1: unreadEntry(400), U2: unreadEntry(200) },
+      read: {
+        R1: readEntry(300, 350),
+        R2: readEntry(100, 150),
+        PW: readEntry(500, 550),
+        PA: readEntry(450, 480)
+      }
     })
     const families = inboxFamiliesOf(result, sessions)
-    expect(families.unread.map((f) => f.root.id)).toEqual(['P'])
-    expect(families.waiting).toEqual([])
-    expect(families.running).toEqual([])
-    const [p] = families.unread
-    expect(p.rootUnread).toBeNull()
-    expect(p.rootItem).toBeNull()
-    expect(ids(p.unread)).toEqual(['K'])
-    expect(p.unread[0].held).toBe(true)
+    expect(families.waiting.map((f) => f.root.id)).toEqual(['PW'])
+    expect(families.waiting[0].rootUnread?.read).toBe(true)
+    expect(ids(families.waiting[0].waiting)).toEqual(['CW'])
+
+    expect(families.running.map((f) => f.root.id)).toEqual(['PA'])
+    expect(families.running[0].rootUnread?.read).toBe(true)
+    expect(ids(families.running[0].running)).toEqual(['CA'])
+
+    expect(families.unread.map((f) => f.root.id)).toEqual(['U1', 'R1', 'U2', 'R2'])
+    expect(families.unread.map((f) => !!f.rootUnread?.read)).toEqual([false, true, false, true])
+  })
+})
+
+describe('INR-4 parent-child family grouping with read children', () => {
+  it('INR-4 unread and read children sort by since desc in family.unread; read-only child still groups under idle parent', () => {
+    const sessions = [
+      session('P1'),
+      session('K1', { parentId: 'P1' }),
+      session('K2', { parentId: 'P1' }),
+      session('K3', { parentId: 'P1' }),
+      session('P2'),
+      session('M1', { parentId: 'P2' })
+    ]
+    const result = sections({
+      sessions,
+      unread: { K2: unreadEntry(200) },
+      read: { K1: readEntry(300, 310), K3: readEntry(100, 110), M1: readEntry(50, 60) }
+    })
+    const families = inboxFamiliesOf(result, sessions)
+    expect(families.unread.map((f) => f.root.id)).toEqual(['P1', 'P2'])
+    const [p1, p2] = families.unread
+    expect(p1.rootUnread).toBeNull()
+    expect(p1.rootItem).toBeNull()
+    expect(ids(p1.unread)).toEqual(['K1', 'K2', 'K3'])
+    expect(p1.unread.map((i) => !!i.read)).toEqual([true, false, true])
+
+    expect(p2.rootUnread).toBeNull()
+    expect(p2.rootItem).toBeNull()
+    expect(ids(p2.unread)).toEqual(['M1'])
+    expect(p2.unread[0].read).toBe(true)
+  })
+})
+
+describe('INR-5 orphan read child and omitted read map', () => {
+  it('INR-5 orphan read child forms its own family; omitting read yields empty sections.read without throwing', () => {
+    const orphan = session('O', { parentId: 'deleted-parent' })
+    const result = inboxSectionsOf({
+      sessions: [orphan],
+      streaming: {},
+      askCounts: {},
+      backgroundRunKinds: {},
+      read: { O: readEntry(200, 300) }
+    })
+    const families = inboxFamiliesOf(result, [orphan])
+    expect(families.unread).toHaveLength(1)
+    expect(families.unread[0].root.id).toBe('O')
+    expect(families.unread[0].rootUnread?.read).toBe(true)
+    expect(families.unread[0].unread).toEqual([])
+
+    const withoutRead = inboxSectionsOf({
+      sessions: [session('S')],
+      streaming: {},
+      askCounts: {},
+      backgroundRunKinds: {}
+    })
+    expect(withoutRead.read).toEqual([])
   })
 })

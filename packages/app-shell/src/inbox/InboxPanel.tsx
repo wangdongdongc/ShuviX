@@ -13,8 +13,7 @@
  * - **父子会话一家只出现一次**（P3）：按家里最急的那一类排位，子会话缩进挂在父会话下面（不画竖线）；父会话行尾一排
  *   小圆点，一个子会话一个，在运行的那几条折在圆点后面，点圆点展开。家的归拢在 `inboxFamiliesOf`。
  * - 宿主给了跟踪项（`tracking`，桌面）时最上面一节「跟踪中」（InboxTracking.tsx，T1），不计入侧栏那一行的数字。
- * - 点一行 = 中间打开那条会话，收件箱不动；正开着的那条带选中底色。作为新回复打开的那一行读过了也留在原处，
- *   切到别的会话才离开（`useHeldUnread`，inboxStore.ts）。
+ * - 点一行 = 中间打开那条会话，收件箱不动；正开着的那条带选中底色。未读打开后原地变为已读样式并持久留存供回看。
  * - 按键只在焦点落在面板里时归它：J / K / ⏎ 走询问，数字键选开着那张卡的行（`OPTION_HOTKEY_SCOPE_ATTR`）——
  *   焦点在会话那边时，对话里那张卡照旧接数字键。从面板里打开了一条会话（点行、卡片的 ↗、跟踪项），焦点就交还出去：
  *   你看的是中间那条会话了，按「1」不该答到面板里开着的另一张卡上。
@@ -36,7 +35,7 @@ import {
   type Session,
   type SessionRunKind
 } from '@shuvix/chat-ui'
-import { useHeldUnread, useInboxHoldStore, useInboxSections } from './inboxStore'
+import { useInboxSections } from './inboxStore'
 import {
   askKeyOf,
   familyChildCount,
@@ -88,9 +87,15 @@ function useMinuteClock(): number {
 
 export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}): React.JSX.Element {
   const { t } = useTranslation()
-  const held = useHeldUnread()
-  const sections = useInboxSections(held)
-  const { waiting, unread, running } = sections
+  const sections = useInboxSections()
+  const { waiting, unread, running, read } = sections
+  const replies = useMemo(
+    () =>
+      [...unread, ...read].sort(
+        (a, b) => b.unread.since - a.unread.since || (a.session.id < b.session.id ? -1 : 1)
+      ),
+    [unread, read]
+  )
   const {
     items: trackingItems,
     patch: patchTracking,
@@ -130,11 +135,14 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
   }, [activeId])
   /** 展开着运行中子会话的家（根会话 id） */
   const [openFamilies, setOpenFamilies] = useState<ReadonlySet<string>>(() => new Set())
-  const excerpts = useReplyExcerpts(unread)
+  const excerpts = useReplyExcerpts(replies)
   const now = useMinuteClock()
   const sessionApi = getChatApi().session
   const markRead = sessionApi.markRead
     ? (sessionId: string): void => void sessionApi.markRead?.(sessionId)
+    : undefined
+  const markUnread = sessionApi.markUnread
+    ? (sessionId: string): void => void sessionApi.markUnread?.(sessionId)
     : undefined
 
   // 「已归档 · 撤销」停 6 秒，给人找到撤销的时间
@@ -197,12 +205,6 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
     />
   )
 
-  /** 打开一条新回复：先留住它（未读马上就会被清掉），再选中 */
-  const openUnread = (item: UnreadInboxItem): void => {
-    if (!item.held) useInboxHoldStore.getState().hold(item.session.id, item.unread)
-    select(item.session.id)
-  }
-
   /** 只剩后台命令开着：预览写第一条命令（只取第一行），再有就 +N */
   const commandsPreview = (commands: string[]): React.ReactNode => {
     if (commands.length === 0) return null
@@ -216,8 +218,8 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
     )
   }
 
-  const total = waiting.length + unread.length + running.length
-  // 页面有没有东西可摆：收件箱的三节，或者还在跟的跟踪项（已归档的在设置 → 已归档里，不算）
+  const total = waiting.length + unread.length + running.length + read.length
+  // 页面有没有东西可摆：收件箱的会话（含已读历史），或者还在跟的跟踪项（已归档的在设置 → 已归档里，不算）
   const hasContent =
     total > 0 || (!!tracking && (trackingItems ?? []).some((item) => item.status !== 'archived'))
 
@@ -225,20 +227,24 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
     item: UnreadInboxItem,
     indent = false,
     trailing?: React.ReactNode
-  ): React.JSX.Element => (
-    <InboxUnreadRow
-      key={item.session.id}
-      item={item}
-      excerpts={excerpts}
-      now={now}
-      indent={indent}
-      trailing={trailing}
-      selected={item.session.id === activeId}
-      heldIcon={item.held ? iconOf(item.session, null, true) : undefined}
-      onOpen={() => openUnread(item)}
-      onMarkRead={markRead}
-    />
-  )
+  ): React.JSX.Element => {
+    const selected = item.session.id === activeId
+    return (
+      <InboxUnreadRow
+        key={item.session.id}
+        item={item}
+        excerpts={excerpts}
+        now={now}
+        indent={indent}
+        trailing={trailing}
+        selected={selected}
+        readIcon={item.read ? iconOf(item.session, null, selected) : undefined}
+        onOpen={() => select(item.session.id)}
+        onMarkRead={markRead}
+        onMarkUnread={markUnread}
+      />
+    )
+  }
 
   /**
    * 一条在运行（或在等你回答、但询问表还没取到）的会话：行首会话图标 / 问号，点开那条会话。
@@ -349,10 +355,10 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
 
     let head: React.ReactNode
     if (rootAsks && rootItem) head = renderWaiting(rootItem)
-    else if (rootUnread) head = renderUnreadRow(rootUnread, false, pips)
     else if (rootItem) head = renderSessionRow(rootItem, false, pips)
+    else if (rootUnread) head = renderUnreadRow(rootUnread, false, pips)
     else {
-      // 父会话停着、没有新回复：只是这一家的抬头
+      // 父会话停着、没有回复：只是这一家的抬头
       head = (
         <RedactionSessionProvider sessionId={root.id}>
           <InboxLine
@@ -374,19 +380,19 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
           {family.waiting.map((item) => (
             <Fragment key={item.session.id}>{renderWaiting(item, true)}</Fragment>
           ))}
-          {family.unread.map((item) => renderUnreadRow(item, true))}
           {(!foldRunning || isOpen) && family.running.map((item) => renderSessionRow(item, true))}
+          {family.unread.map((item) => renderUnreadRow(item, true))}
         </div>
       </Fragment>
     )
   }
 
-  // 一张列表，按轻重缓急：等你回答 > 新回复 > 运行中（一家归在它最急的那一类，见 inboxFamiliesOf）
-  const ranked = (['waiting', 'unread', 'running'] as const).flatMap((name) =>
+  // 一张列表，按轻重缓急：等你回答 > 运行中 > 回复（未读与已读按时间混排，一家归在它最急的那一类，见 inboxFamiliesOf）
+  const ranked = (['waiting', 'running', 'unread'] as const).flatMap((name) =>
     families[name].map((family) => ({ family, name }))
   )
   const markAll =
-    unread.some((item) => !item.held) && sessionApi.markAllRead ? (
+    unread.length > 0 && sessionApi.markAllRead ? (
       <button
         type="button"
         data-inbox-mark-all-read=""
