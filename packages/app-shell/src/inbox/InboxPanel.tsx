@@ -49,6 +49,7 @@ import { InboxAskCard, InboxAskRow, useInboxAnswering } from './InboxAsks'
 import { InboxUnreadRow, useReplyExcerpts } from './InboxUnreadRow'
 import { FamilyPips, GlyphCell, InboxLine } from './InboxLine'
 import { SessionIcon, sessionIconShape } from '../sidebar/SessionIcon'
+import { useFocusDim } from '../sidebar/useFocusDim'
 import { usePendingInputs } from './usePendingInputs'
 import { InboxTrackingSection, useTrackingItems, type InboxTrackingAdapter } from './InboxTracking'
 import { InboxLiveTaskList } from './InboxTaskList'
@@ -73,7 +74,7 @@ interface ArchivedToast {
 }
 
 const SECTION_HEADING =
-  'mb-0.5 mt-3 flex h-6 items-center gap-2 pl-2 text-[12px] font-medium text-text-tertiary'
+  'mb-1.5 mt-5 first:mt-2 flex h-6 items-center gap-2 pl-2 text-[11px] font-medium tracking-wide text-text-tertiary/85'
 
 /** 时间标签（今天 / 更早）的「现在」：面板一开就是好几天，每分钟走一格 */
 function useMinuteClock(): number {
@@ -87,6 +88,7 @@ function useMinuteClock(): number {
 
 export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}): React.JSX.Element {
   const { t } = useTranslation()
+  const { dim } = useFocusDim()
   const sections = useInboxSections()
   const { waiting, unread, running, read } = sections
   const replies = useMemo(
@@ -226,7 +228,8 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
   const renderUnreadRow = (
     item: UnreadInboxItem,
     indent = false,
-    trailing?: React.ReactNode
+    trailing?: React.ReactNode,
+    keepBright = false
   ): React.JSX.Element => {
     const selected = item.session.id === activeId
     return (
@@ -238,6 +241,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
         indent={indent}
         trailing={trailing}
         selected={selected}
+        dim={dim && !keepBright}
         readIcon={item.read ? iconOf(item.session, null, selected) : undefined}
         onOpen={() => select(item.session.id)}
         onMarkRead={markRead}
@@ -248,12 +252,14 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
 
   /**
    * 一条在运行（或在等你回答、但询问表还没取到）的会话：行首会话图标 / 问号，点开那条会话。
-   * `trailing` 是父会话行尾的子会话圆点
+   * `trailing` 是父会话行尾的子会话圆点。
+   * 专注模式下「等你回答」始终保持高亮（方案 B），其余非当前选中运行行退隐。
    */
   const renderSessionRow = (
     item: InboxItem,
     indent = false,
-    trailing?: React.ReactNode
+    trailing?: React.ReactNode,
+    keepBright = false
   ): React.JSX.Element => {
     const { session } = item
     const waitingRow = item.asks > 0
@@ -275,6 +281,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
             )
           }
           title={<RedactedText text={session.title} />}
+          titleClassName="font-medium text-text-primary"
           preview={
             waitingRow
               ? t('inbox.asks', { count: item.asks })
@@ -291,6 +298,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
           trailing={trailing}
           indent={indent}
           selected={session.id === activeId}
+          dim={dim && !waitingRow && !keepBright}
           onOpen={() => select(session.id)}
         />
       </RedactionSessionProvider>
@@ -341,6 +349,8 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
     }
 
     const rootAsks = !!rootItem && rootItem.asks > 0
+    // 子会话里有等你回答的项时，父抬头一并保持高亮，避免子询问悬在淡化父行下面
+    const hasWaitingChild = family.waiting.length > 0
     const isOpen = openFamilies.has(root.id)
     // 父会话自己在等你回答时它的询问占着那一行，圆点没处放：在运行的子会话就都摆出来
     const foldRunning = !rootAsks && family.running.length > 0
@@ -355,8 +365,8 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
 
     let head: React.ReactNode
     if (rootAsks && rootItem) head = renderWaiting(rootItem)
-    else if (rootItem) head = renderSessionRow(rootItem, false, pips)
-    else if (rootUnread) head = renderUnreadRow(rootUnread, false, pips)
+    else if (rootItem) head = renderSessionRow(rootItem, false, pips, hasWaitingChild)
+    else if (rootUnread) head = renderUnreadRow(rootUnread, false, pips, hasWaitingChild)
     else {
       // 父会话停着、没有回复：只是这一家的抬头
       head = (
@@ -367,6 +377,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
             title={<RedactedText text={root.title} />}
             trailing={pips}
             selected={root.id === activeId}
+            dim={dim && !hasWaitingChild}
             onOpen={() => select(root.id)}
           />
         </RedactionSessionProvider>
@@ -399,7 +410,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
         onClick={() => void sessionApi.markAllRead?.()}
         title={t('inbox.markAllRead')}
         aria-label={t('inbox.markAllRead')}
-        className="ml-auto mr-1 flex h-6 w-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-bg-hover/60 hover:text-text-primary"
+        className="ml-auto mr-1 flex h-8 w-8 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-bg-hover/60 hover:text-text-primary active:bg-bg-active"
       >
         <CheckCheck size={15} aria-hidden="true" />
       </button>
@@ -408,11 +419,17 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
   const sessionBlock =
     ranked.length === 0 ? null : (
       <section data-inbox-section="sessions" aria-label={t('inbox.sessionsSection')}>
-        <h2 className={SECTION_HEADING}>
+        <h2
+          className={`${SECTION_HEADING} transition-opacity duration-200 ${
+            dim
+              ? 'opacity-30 group-hover/inbox:opacity-100 group-focus-within/inbox:opacity-100'
+              : ''
+          }`}
+        >
           <span className="min-w-0 truncate">{t('inbox.sessionsSection')}</span>
           {markAll}
         </h2>
-        <div className="flex flex-col">
+        <div className="flex flex-col gap-1">
           {ranked.map(({ family, name }) => (
             <Fragment key={family.root.id}>{renderFamily(family, name)}</Fragment>
           ))}
@@ -427,12 +444,16 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
         data-inbox-panel=""
         {...{ [OPTION_HOTKEY_SCOPE_ATTR]: '' }}
         tabIndex={-1}
-        className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 outline-none"
+        className="group/inbox min-h-0 flex-1 overflow-y-auto px-3 pb-6 outline-none"
       >
         {!hasContent ? (
           <div
             data-inbox-empty=""
-            className="mt-24 flex flex-col items-center gap-2 px-4 text-center"
+            className={`mt-24 flex flex-col items-center gap-2 px-4 text-center transition-opacity duration-200 ${
+              dim
+                ? 'opacity-30 group-hover/inbox:opacity-100 group-focus-within/inbox:opacity-100'
+                : ''
+            }`}
           >
             <Inbox
               size={32}
@@ -453,6 +474,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
                   patch={patchTracking}
                   rescan={rescanTracking}
                   onArchived={onTrackingArchived}
+                  dim={dim}
                 />
               )}
               {sessionBlock}

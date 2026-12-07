@@ -66,6 +66,8 @@ export interface InboxUnreadRowProps {
   trailing?: React.ReactNode
   /** 这条会话正开在中间 */
   selected?: boolean
+  /** 专注模式下淡化（非当前选中行） */
+  dim?: boolean
   /** 已读行（`item.read`）行首画的会话图标 */
   readIcon?: React.ReactNode
   onOpen: (sessionId: string) => void
@@ -82,6 +84,7 @@ export function InboxUnreadRow({
   indent = false,
   trailing,
   selected = false,
+  dim = false,
   readIcon,
   onOpen,
   onMarkRead,
@@ -112,7 +115,13 @@ export function InboxUnreadRow({
           )
         }
         title={<RedactedText text={session.title} />}
-        titleClassName={isRead ? 'text-text-primary' : 'font-semibold text-text-primary'}
+        titleClassName={
+          isRead
+            ? selected
+              ? 'font-medium text-text-primary'
+              : 'text-text-secondary group-hover:text-text-primary'
+            : 'font-semibold text-text-primary'
+        }
         preview={!taskList && excerpt?.text ? <RedactedText text={excerpt.text} /> : null}
         below={taskList ? <InboxReplyTaskList sessionId={session.id} snapshot={taskList} /> : null}
         meta={unreadTimeLabel(unread.since, now)}
@@ -144,6 +153,7 @@ export function InboxUnreadRow({
         trailing={trailing}
         indent={indent}
         selected={selected}
+        dim={dim}
         onOpen={() => onOpen(session.id)}
       />
     </RedactionSessionProvider>

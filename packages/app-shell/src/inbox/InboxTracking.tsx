@@ -15,8 +15,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check } from 'lucide-react'
-import { copyToClipboard, useAppEvent } from '@shuvix/chat-ui'
-import type { TrackingItem, TrackingStatus } from '@shuvix/chat-protocol/trackingNotes'
+import { copyToClipboard, useAppEvent, useChatStore } from '@shuvix/chat-ui'
+import {
+  TRACKING_PROJECT_ID,
+  type TrackingItem,
+  type TrackingStatus
+} from '@shuvix/chat-protocol/trackingNotes'
 import type { ContextMenuItem } from '@shuvix/chat-protocol/types/contextMenu'
 import type { TrackingGroupAdapter } from '../sidebar/TrackingGroup'
 import { RowMenuButton } from '../sidebar/RowMenuButton'
@@ -80,6 +84,8 @@ export interface InboxTrackingSectionProps {
   rescan: () => void
   /** 归档了一项（收件箱页据此弹「已归档 · 撤销」） */
   onArchived: (item: TrackingItem, previous: TrackingStatus) => void
+  /** 专注模式下淡化非当前打开的跟踪项及分节头 */
+  dim?: boolean
 }
 
 export function InboxTrackingSection({
@@ -88,11 +94,17 @@ export function InboxTrackingSection({
   now,
   patch,
   rescan,
-  onArchived
+  onArchived,
+  dim = false
 }: InboxTrackingSectionProps): React.JSX.Element | null {
   const { t } = useTranslation()
   const showContextMenu = useContextMenu()
   const [confirmingDelete, setConfirmingDelete] = useState<TrackingItem | null>(null)
+  const activeFileName = useChatStore((s) => {
+    const active = s.sessions.find((x) => x.id === s.activeSessionId)
+    if (active?.projectId !== TRACKING_PROJECT_ID) return null
+    return active.settings.notebookPath ?? null
+  })
 
   const live = items.filter((x) => x.status !== 'archived')
   if (live.length === 0) return null
@@ -142,10 +154,14 @@ export function InboxTrackingSection({
   }
 
   const heading = (
-    <h2 className="group/head mb-0.5 mt-3 flex h-6 items-center gap-2 pl-2 text-[12px] font-medium text-text-tertiary">
+    <h2
+      className={`group/head mb-1.5 mt-2 flex h-6 items-center gap-2 pl-2 text-[11px] font-medium tracking-wide text-text-tertiary/85 transition-opacity duration-200 ${
+        dim ? 'opacity-30 group-hover/inbox:opacity-100 group-focus-within/inbox:opacity-100' : ''
+      }`}
+    >
       <span className="min-w-0 flex-1 truncate">{t('inbox.trackingSection')}</span>
       <RowMenuButton
-        className="opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100"
+        className="opacity-45 group-hover/head:opacity-100 focus-visible:opacity-100"
         onOpen={openHeaderMenu}
       />
     </h2>
@@ -179,7 +195,9 @@ export function InboxTrackingSection({
         >
           <span
             className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border-[1.5px] text-accent transition-colors group-hover/circle:border-solid group-hover/circle:border-accent ${
-              item.status === 'waiting' ? 'border-dashed border-amber-400' : 'border-text-tertiary'
+              item.status === 'waiting'
+                ? 'border-dashed border-amber-400'
+                : 'border-text-tertiary/70'
             }`}
           >
             <Check
@@ -192,12 +210,15 @@ export function InboxTrackingSection({
         </button>
       }
       title={<span data-tracking-title="">{item.title}</span>}
+      titleClassName="text-text-primary/90"
       preview={item.latest ? <span data-tracking-latest="">{item.latest}</span> : null}
       hoverMeta={
-        <span className="pr-0.5 text-[12px] tabular-nums text-text-tertiary">{date(item)}</span>
+        <span className="pr-0.5 text-[11px] tabular-nums text-text-tertiary">{date(item)}</span>
       }
       openTitle={item.fileName}
       openAttrs={{ 'data-tracking-open': '' }}
+      selected={item.fileName === activeFileName}
+      dim={dim}
       onOpen={() => void adapter.open(item.fileName, item.title)}
     />
   )
@@ -205,7 +226,7 @@ export function InboxTrackingSection({
   return (
     <section data-inbox-section="tracking" aria-label={t('inbox.trackingSection')}>
       {heading}
-      <div className="flex flex-col">{live.map(liveRow)}</div>
+      <div className="flex flex-col gap-1">{live.map(liveRow)}</div>
       {confirmingDelete && adapter.remove && (
         <ConfirmDialog
           title={t('sidebar.trackingConfirmDeleteTitle')}

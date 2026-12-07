@@ -35,6 +35,8 @@ export interface InboxLineProps {
   indent?: boolean
   /** 这条会话正开在中间（选中底色） */
   selected?: boolean
+  /** 专注模式下淡化（由收件箱整栏 group/inbox 在悬停或聚焦时恢复；selected 行自身忽略淡化） */
+  dim?: boolean
   onOpen: () => void
   /** 点开按钮的悬停提示（跟踪项给文件名） */
   openTitle?: string
@@ -44,8 +46,8 @@ export interface InboxLineProps {
   onContextMenu?: (e: React.MouseEvent) => void
 }
 
-/** 行首 / 行尾那一格：30px 高，与上层那一行居中对齐 */
-const LINE_SLOT = 'flex h-[30px] shrink-0 items-center'
+/** 行首 / 行尾那一格：34px 高，与上层那一行居中对齐（py-2 + 18px 行高 → 中线 17px） */
+const LINE_SLOT = 'flex h-[34px] shrink-0 items-center'
 
 export function InboxLine({
   leading,
@@ -58,6 +60,7 @@ export function InboxLine({
   trailing,
   indent = false,
   selected = false,
+  dim = false,
   onOpen,
   openTitle,
   attrs,
@@ -72,11 +75,11 @@ export function InboxLine({
       aria-current={selected ? 'true' : undefined}
       data-selected={selected ? '' : undefined}
       onContextMenu={onContextMenu}
-      className={`group relative flex items-start gap-2.5 rounded-[7px] pr-2 transition-colors ${
-        selected ? 'bg-bg-active/80' : 'hover:bg-bg-hover/60'
-      } ${indent ? 'pl-[30px]' : 'pl-2'}`}
+      className={`group relative flex items-start gap-2.5 rounded-[8px] pr-2 transition-[opacity,background-color] duration-200 ${
+        selected ? 'bg-bg-active/80' : 'hover:bg-bg-hover/60 active:bg-bg-active/50'
+      } ${dim && !selected ? 'opacity-30 group-hover/inbox:opacity-100 group-focus-within/inbox:opacity-100' : ''} ${indent ? 'pl-[30px]' : 'pl-2'}`}
     >
-      {/* 行首、行尾与上层那一行对齐：上层是 6px 内边距 + 18px 行高，中线在 15px */}
+      {/* 行首、行尾与上层那一行对齐：上层是 8px 内边距 + 18px 行高，中线在 17px */}
       <span data-inbox-line-slot="" className={LINE_SLOT}>
         {leading}
       </span>
@@ -87,7 +90,7 @@ export function InboxLine({
           data-inbox-line-open=""
           onClick={onOpen}
           title={openTitle}
-          className="flex min-w-0 flex-col py-1.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="flex min-w-0 flex-col py-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           <span className="flex min-w-0 items-center gap-2">
             <span
@@ -99,7 +102,7 @@ export function InboxLine({
             {meta !== undefined && meta !== null && (
               <span
                 data-inbox-line-meta=""
-                className={`shrink-0 text-[12px] tabular-nums text-text-tertiary ${
+                className={`shrink-0 text-[11px] tabular-nums text-text-tertiary/80 ${
                   hoverMeta ? 'group-hover:invisible group-focus-within:invisible' : ''
                 }`}
               >
@@ -110,7 +113,7 @@ export function InboxLine({
           {hasPreview && (
             <span
               data-inbox-line-preview=""
-              className="mt-px min-w-0 truncate text-[12px] leading-4 text-text-secondary"
+              className="mt-0.5 min-w-0 truncate text-[11.5px] leading-4 text-text-tertiary"
             >
               {preview}
             </span>
@@ -124,7 +127,7 @@ export function InboxLine({
         )}
       </div>
       {hoverMeta && (
-        <span className="absolute right-2 top-[3px] flex items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+        <span className="absolute right-2 top-[5px] flex items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
           {hoverMeta}
         </span>
       )}

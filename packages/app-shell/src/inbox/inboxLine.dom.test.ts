@@ -13,6 +13,7 @@
  *   INH-18 selected → 外层 aria-current="true" + data-selected=""，否则两样都没有；attrs 写在外层；
  *          点按钮 onOpen 一次，点行尾自带的按钮不触发 onOpen
  *   IL-B1…4 `below`（任务列表那一块）：不给 / null 不多出外壳；给了在按钮之后、不在按钮里；点它 onOpen 一次；不多一个 Tab 停靠点
+ *   INF-01 专注模式淡化 `(dim, selected)` 四象限与淡化下点击 `[data-inbox-line-open]` 仍触发 `onOpen`
  *
  * InboxLine 只从 inboxItems 引类型，不用替身。文件是 `.ts`，一律 createElement。
  */
@@ -329,5 +330,57 @@ describe('InboxLine anchors（IN-A1）', () => {
     const slots = all('[data-inbox-line-slot]')
     expect(slots).toHaveLength(1)
     expect(slots[0].querySelector('[data-lead]')).not.toBeNull()
+  })
+})
+
+describe('InboxLine focus dim（INF-01）', () => {
+  const DIM_CLASSES = [
+    'opacity-30',
+    'group-hover/inbox:opacity-100',
+    'group-focus-within/inbox:opacity-100'
+  ] as const
+
+  function line(props: Partial<InboxLineProps> = {}): void {
+    act(() =>
+      root.render(
+        createElement(InboxLine, {
+          leading: createElement('span', { 'data-lead': '' }),
+          title: 'T',
+          meta: '12:00',
+          onOpen: () => {},
+          ...props
+        })
+      )
+    )
+  }
+  const outer = (): HTMLElement => container.firstElementChild as HTMLElement
+
+  it.each<[string, boolean, boolean, boolean, boolean]>([
+    ['(false, false) → not dimmed, not selected', false, false, false, false],
+    ['(true, false) → dimmed with wakeup classes, not selected', true, false, true, false],
+    ['(true, true) → selected, not dimmed', true, true, false, true],
+    ['(false, true) → selected, not dimmed', false, true, false, true]
+  ])('INF-01 %s', (_label, dim, selected, expectDim, expectSelected) => {
+    line({ dim, selected })
+    const el = outer()
+    for (const cls of DIM_CLASSES) {
+      expect(el.classList.contains(cls), cls).toBe(expectDim)
+    }
+    if (expectSelected) {
+      expect(el.getAttribute('data-selected')).toBe('')
+      expect(el.getAttribute('aria-current')).toBe('true')
+    } else {
+      expect(el.hasAttribute('data-selected')).toBe(false)
+      expect(el.hasAttribute('aria-current')).toBe(false)
+    }
+  })
+
+  it('INF-01 dim=true does not block clicking [data-inbox-line-open]', () => {
+    const onOpen = vi.fn()
+    line({ dim: true, selected: false, onOpen })
+    const openBtn = container.querySelector<HTMLButtonElement>('[data-inbox-line-open]')
+    expect(openBtn).not.toBeNull()
+    act(() => openBtn!.click())
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 })

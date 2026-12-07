@@ -19,7 +19,9 @@ import {
 } from '@shuvix/chat-protocol/taskList'
 import { TaskListSteps, useChatStore, useSessionView } from '@shuvix/chat-ui'
 
-const STEPS_CLASS = 'mb-1.5 -mt-0.5 max-h-[40vh] overflow-y-auto thin-scrollbar'
+// 左侧极细引导线把步骤视觉收进所属会话，微缩图标并淡化未开始步骤，突出「当前正在执行的一步」
+const STEPS_CLASS =
+  'mt-0.5 mb-2 ml-0.5 border-l border-border-secondary/60 pl-2.5 max-h-[40vh] overflow-y-auto thin-scrollbar [&_svg]:h-3 [&_svg]:w-3 [&_li[data-status=pending]]:opacity-65'
 
 function Steps({
   sessionId,
