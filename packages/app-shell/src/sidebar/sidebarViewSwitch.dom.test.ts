@@ -91,8 +91,8 @@ afterEach(() => {
 })
 
 describe('sidebar views: pure pieces', () => {
-  it('VS-1 the four views, in order (library to the right of the calendar)', () => {
-    expect([...SIDEBAR_VIEWS]).toEqual(['sessions', 'inbox', 'calendar', 'library'])
+  it('VS-1 the four views, in order (calendar before inbox, library last)', () => {
+    expect([...SIDEBAR_VIEWS]).toEqual(['sessions', 'calendar', 'inbox', 'library'])
   })
 
   it('VS-2 toSidebarView keeps the four valid values', () => {
@@ -179,8 +179,8 @@ describe('SidebarViewSwitch', () => {
     const list = buttons()
     expect(list.map((b) => b.getAttribute('data-sidebar-view'))).toEqual([
       'sessions',
-      'inbox',
       'calendar',
+      'inbox',
       'library'
     ])
     for (const b of list) expect(b.getAttribute('type')).toBe('button')

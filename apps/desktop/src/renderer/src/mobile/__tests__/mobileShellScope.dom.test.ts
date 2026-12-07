@@ -106,7 +106,7 @@ vi.mock('@shuvix/chat-ui', async () => {
 vi.mock('@shuvix/app-shell', async () => {
   const { createElement: h, useEffect } = await import('react')
   const projects = { projects: [] }
-  const views = ['sessions', 'inbox', 'calendar']
+  const views = ['sessions', 'calendar', 'inbox']
   return {
     InboxPanel: (props: Props) => {
       rec.inbox.push(props)
@@ -714,7 +714,7 @@ describe('MobileShell: the three views of the Chats tab', () => {
 
   it('MV-16b the switch offers only sessions / inbox / calendar (the phone has a Library tab)', () => {
     mount()
-    expect(lastSwitch().views).toEqual(['sessions', 'inbox', 'calendar'])
+    expect(lastSwitch().views).toEqual(['sessions', 'calendar', 'inbox'])
   })
 
   it('MV-16c a remembered library view (set on the desktop) shows the sessions list', () => {

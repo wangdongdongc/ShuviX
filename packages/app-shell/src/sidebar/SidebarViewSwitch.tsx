@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next'
 
 export type SidebarView = 'sessions' | 'inbox' | 'calendar' | 'library'
 
-export const SIDEBAR_VIEWS: readonly SidebarView[] = ['sessions', 'inbox', 'calendar', 'library']
+export const SIDEBAR_VIEWS: readonly SidebarView[] = ['sessions', 'calendar', 'inbox', 'library']
 
 /** 认不得的值（旧版本存下的、手改的）一律当成默认的会话视图 */
 export function toSidebarView(value: unknown): SidebarView {

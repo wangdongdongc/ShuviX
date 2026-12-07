@@ -72,7 +72,7 @@ const TABS: { key: MobileTab; labelKey: string; Icon: typeof MessagesSquare }[] 
 
 /** 浏览器历史里标记「这一条是手机布局打开对话时压的」 */
 /** 会话页标题旁的视图切换只画这三段：资料库在手机上是底部的一个标签 */
-const PHONE_SIDEBAR_VIEWS: readonly SidebarView[] = ['sessions', 'inbox', 'calendar']
+const PHONE_SIDEBAR_VIEWS: readonly SidebarView[] = ['sessions', 'calendar', 'inbox']
 
 const HISTORY_MARK = 'shuvixMobileChat'
 /** 同上，打开小组件时压的 */
