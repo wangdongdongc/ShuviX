@@ -380,7 +380,7 @@ describe('属性卡上的补缺值 —— agent 的模型与思考档位', () =>
     writeBotMd(app, 'meta-bot')
     const bots = botsPane(app.main)
     await bots.refresh()
-    await bots.pickGroupMenu('meta-bot', 'edit-bot')
+    await bots.openBotFile('meta-bot')
     await note.waitCard()
     const botSid = await app.main.eval<string>(
       `window.api.bot.openNote({ fileName: 'meta-bot.md' }).then((s) => s.id)`

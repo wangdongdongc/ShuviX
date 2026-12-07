@@ -622,30 +622,39 @@ describe('drill inside a group: the page', () => {
     expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
   })
 
-  it('DR-14 a bot scope shows the bot knowledge folder when the bot has a base', async () => {
+  it('DR-14 a bot scope shows the bot file above the bot knowledge folder when the bot has a base', async () => {
     store.sessions = baseSessions()
     const projectKnowledge = knowledgeAdapter()
+    const caps = botsCaps(
+      registryOf({ bots: [{ ...bot('scout', 'Scout'), knowledgeBundle: 'bots/k1' }] })
+    )
+    const adapter = caps.adapter as FakeAdapter
     await mount({
       drill: drillAt('bot:scout'),
-      bots: botsCaps(
-        registryOf({ bots: [{ ...bot('scout', 'Scout'), knowledgeBundle: 'bots/k1' }] })
-      ),
+      bots: caps,
       projectKnowledge
     })
+    const fileRow = container.querySelector<HTMLElement>('[data-bot-file="scout"]')
     const folder = container.querySelector('[data-bot-knowledge="scout"]')
+    expect(fileRow).not.toBeNull()
     expect(folder).not.toBeNull()
+    expect(knowledgeBox()!.contains(fileRow)).toBe(true)
     expect(knowledgeBox()!.contains(folder)).toBe(true)
-    expect(before(rowEl('b1'), folder!)).toBe(true)
+    expect(before(rowEl('b1'), fileRow!)).toBe(true)
+    expect(before(fileRow!, folder!)).toBe(true)
     expect(before(folder!, toolbar()!)).toBe(true)
     expect(container.querySelector('[data-project-knowledge]')).toBeNull()
+    await click(fileRow!)
+    expect((adapter.open as Mock).mock.calls).toEqual([['scout.md', 'Scout']])
   })
 
-  it('DR-14 a bot without a base, the chats group, and a host without knowledge show no folder', async () => {
+  it('DR-14 a bot without a base still shows its bot file (no knowledge folder); chats and hosts without knowledge show neither', async () => {
     store.sessions = baseSessions()
     const projectKnowledge = knowledgeAdapter()
     await mount({ drill: drillAt('bot:scout'), bots: botsCaps(SCOUT), projectKnowledge })
+    expect(container.querySelector('[data-bot-file="scout"]')).not.toBeNull()
     expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
-    expect(knowledgeBox()).toBeNull()
+    expect(knowledgeBox()).not.toBeNull()
 
     await rerender({ drill: drillAt(TEMP_GROUP_KEY) })
     expect(scopeList()!.getAttribute('data-scope-list')).toBe(TEMP_GROUP_KEY)
@@ -1216,7 +1225,7 @@ describe('drill inside a group: the group menu', () => {
     picks = ['archive-bot']
     await mount({ drill: { ...drillAt('bot:scout'), menuSlot: top }, bots: caps })
     await click(scopeMenu(top)!)
-    expect(menuIds(menus[0])).toEqual(['new-bot-chat', 'edit-bot', 'separator', 'archive-bot'])
+    expect(menuIds(menus[0])).toEqual(['new-bot-chat', 'separator', 'archive-bot'])
     expect(adapter.archive).toHaveBeenCalledTimes(1)
     expect((adapter.archive as Mock).mock.calls[0][0]).toMatchObject({ name: 'scout' })
   })

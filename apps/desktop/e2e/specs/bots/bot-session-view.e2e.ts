@@ -240,14 +240,14 @@ describe('侧栏行首的身份图标', () => {
     await sidebar.setGroupExpanded({ project: PROJECT }, true)
     expect(await sidebar.groupRows({ project: PROJECT })).toEqual([])
 
-    expect(await sidebar.rowIcon(SCOUT)).toBe('bot')
-    expect(await sidebar.rowIcon(GHOST)).toBe('bot')
-    expect(await sidebar.rowIcon(SCOUT_PROJ)).toBe('bot')
+    expect(await sidebar.rowIcon(SCOUT)).toBe('chat')
+    expect(await sidebar.rowIcon(GHOST)).toBe('chat')
+    expect(await sidebar.rowIcon(SCOUT_PROJ)).toBe('chat')
     expect(await sidebar.rowIcon(PLAIN)).toBe('chat')
 
     // 选中换的是图标的颜色，不是图标
     expect(await sidebar.openSession(SCOUT)).toBe(true)
-    expect(await sidebar.rowIcon(SCOUT)).toBe('bot')
+    expect(await sidebar.rowIcon(SCOUT)).toBe('chat')
   })
 })
 
@@ -308,6 +308,6 @@ describe('bot 会话带子会话', () => {
       `bot parent row ${flipped} after the toggle`
     )
 
-    expect(await sidebar.rowIcon(BOT_PARENT)).toBe('bot')
+    expect(await sidebar.rowIcon(BOT_PARENT)).toBe('multi')
   })
 })

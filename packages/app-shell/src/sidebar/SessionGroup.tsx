@@ -22,8 +22,8 @@
  *   - `section`（分节标题，如「项目」「Bots」）—— 与 `temp` 同一副排版，差别只在正文是**别的分组**
  *     而不是会话行（见下面 bodyShift）。侧栏顶栏留给产品名之后，「项目」就是靠它与「临时
  *     对话」长成一对并列的分节。
- *   - `bot`（「Bots」分节里的一个 bot，可折叠，正文是它的会话 —— 与项目组同形，图标是 bot 的头像，
- *     由容器经 `icon` 交进来）
+ *   - `bot`（「Bots」分节里的一个 bot，可折叠，正文是 bot 文件、Bot 知识库与它的会话 —— 与项目组同形，
+ *     图标统一为 Bot）
  * 桌面与扩展共用——扩展只用单个 temp 分组，桌面对每个项目组 + 临时组 + 知识库组各渲染一个。
  *
  * 组头**没有一排小图标**：新建对话 / 新建 Bot 会话 / 项目配置 / 知识库刷新全部收进 `onMenu`
@@ -140,7 +140,7 @@ export function SessionGroup({
       ? Library
       : variant === 'bots'
         ? Users
-        : variant === 'agents'
+        : variant === 'agents' || variant === 'bot'
           ? Bot
           : variant === 'policies'
             ? Shield

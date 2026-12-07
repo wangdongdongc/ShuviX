@@ -7,9 +7,8 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CircleEllipsis, ListFilter, SquarePen } from 'lucide-react'
+import { AlertTriangle, Bot, CircleEllipsis, FileText, ListFilter, SquarePen } from 'lucide-react'
 import {
-  BotAvatar,
   useChatStore,
   selectAllPendingCounts,
   selectInterruptedSessions,
@@ -233,12 +232,17 @@ export function ProjectSessionGroups({
 
   const { registry: botRegistry, rescan: rescanBots } = useBotRegistry(bots?.adapter)
 
-  // 一条会话落在哪个组：bot 会话 → 它的 bot 组（注入了 bots 时）；子会话随父会话；其余按项目 / 临时
+  // 一条会话落在哪个组：bot 会话 → 它的 bot 组（注入了 bots 时）；bot 自身的 md 笔记本 → 同一个 bot 组；
+  // 子会话随父会话；其余按项目 / 临时
   const groupKeyOf = (s: Session | undefined): string | null => {
     if (!s) return null
     const root = s.parentId ? (storeSessions.find((x) => x.id === s.parentId) ?? s) : s
     const bot = bots ? botGroupOf(root) : undefined
     if (bot) return botGroupKey(bot)
+    if (bots && root.projectId === REGISTRY_NOTE_PROJECT_IDS.bot && root.settings.notebookPath) {
+      const owner = botRegistry?.bots.find((b) => b.fileName === root.settings.notebookPath)
+      if (owner) return botGroupKey(owner.name)
+    }
     return root.projectId || TEMP_GROUP_KEY
   }
 
@@ -246,9 +250,9 @@ export function ProjectSessionGroups({
   const activeGroupKey = useMemo(
     () =>
       activeSessionId ? groupKeyOf(storeSessions.find((x) => x.id === activeSessionId)) : null,
-    // groupKeyOf 只读 storeSessions 与 bots（都在依赖里）
+    // groupKeyOf 只读 storeSessions、bots 与 botRegistry（都在依赖里）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeSessionId, storeSessions, bots]
+    [activeSessionId, storeSessions, bots, botRegistry]
   )
 
   // 子会话（agent 经 session 工具自建）按父会话归拢，从平铺列表里摘出去。父级不在列表里
@@ -599,18 +603,16 @@ export function ProjectSessionGroups({
     })
   }
 
-  // bot 组头菜单：新对话 / 编辑 bot（打开 bot 文件的笔记本）/ 归档（与项目一样：删除在 设置 → 已归档 里，连同会话）
+  // bot 组头菜单：新对话 / 归档（编辑 bot 改由组内顶部的 bot 文件条目承担；删除在 设置 → 已归档 里，连同会话）
   const openBotMenu = (bot: BotGroupItem, e: React.MouseEvent): void => {
     if (!bots) return
     const items: ContextMenuItem[] = [
       { id: 'new-bot-chat', label: t('sidebar.newChat') },
-      { id: 'edit-bot', label: t('sidebar.editBot') },
       { type: 'separator' },
       { id: 'archive-bot', label: t('sidebar.archiveBot') }
     ]
     void showContextMenu(e, items, (action) => {
       if (action === 'new-bot-chat') openLocationPicker(bot, e)
-      if (action === 'edit-bot') void bots.adapter.open(bot.fileName, bot.displayName)
       if (action === 'archive-bot') bots.adapter.archive(bot)
     })
   }
@@ -702,7 +704,7 @@ export function ProjectSessionGroups({
               goalManager={!!item.settings.goalManagerOf}
               dim={dim && activeGroupKey === groupKey && activeSessionId !== item.id}
               isNotebook={!!item.settings.notebookPath}
-              isBot={isBotSessionSettings(item.settings)}
+              isBot={!bots && isBotSessionSettings(item.settings)}
               isTriggerRun={!!item.settings.triggerRun}
               isPinned={caps.pin ? pinnedSessionIds?.has(item.id) : undefined}
               isSub={isSub}
@@ -818,17 +820,17 @@ export function ProjectSessionGroups({
     )
   }
 
-  /** 一个 bot 组：头像 + 显示名，正文是它的会话（行尾标位置）；还没有会话时是一行「新对话」 */
+  /** 一个 bot 组：机器人图标 + 显示名，正文是 bot 文件、Bot 知识库与它的会话（行尾标位置）；还没有会话时是一行「新对话」 */
   const renderBotGroup = (bot: BotGroupItem): React.JSX.Element | null => {
     const key = botGroupKey(bot.name)
     const groupSessions = botSessions.get(bot.name) ?? []
     if (hideEmptyGroups && groupSessions.length === 0) return null
+    const isFileActive = activeBotFile === bot.fileName
     return (
       <div key={key} data-bot-group={bot.name}>
         <SessionGroup
           label={bot.displayName}
           variant="bot"
-          icon={<BotAvatar name={bot.name} displayName={bot.displayName} size={15} />}
           collapsed={botCollapsed(key)}
           onToggle={() => toggleBot(key)}
           active={activeGroupKey === key}
@@ -847,6 +849,23 @@ export function ProjectSessionGroups({
               : undefined
           }
         >
+          {!hideEmptyGroups && (
+            <div
+              data-bot-file={bot.name}
+              onClick={() => void bots?.adapter.open(bot.fileName, bot.displayName)}
+              title={bot.fileName}
+              className={`group relative sb-row cursor-pointer transition-opacity duration-200 ${
+                isFileActive
+                  ? 'bg-bg-active/80 text-text-primary'
+                  : `text-text-primary hover:bg-bg-hover/60 ${dim && activeGroupKey === key ? 'opacity-30 hover:opacity-100' : ''}`
+              }`}
+            >
+              <FileText
+                className={`sb-icon ${isFileActive ? 'text-accent' : 'text-text-tertiary'}`}
+              />
+              <span className="flex-1 min-w-0 truncate">{bot.fileName}</span>
+            </div>
+          )}
           {projectKnowledge && bot.knowledgeBundle && !hideEmptyGroups && (
             <BotKnowledgeFolder
               botName={bot.name}
@@ -917,7 +936,6 @@ export function ProjectSessionGroups({
       <SessionGroup
         label={t('sidebar.botsGroup')}
         variant="section"
-        experimental="bots"
         showDividerAbove={projectsSection?.dividerAbove}
         onMenu={hideEmptyGroups ? undefined : openBotsSectionMenu}
       >
@@ -930,7 +948,6 @@ export function ProjectSessionGroups({
                 <SessionGroup
                   label={name}
                   variant="bot"
-                  icon={<BotAvatar name={name} displayName={name} size={15} />}
                   collapsed={botCollapsed(key)}
                   onToggle={() => toggleBot(key)}
                   active={activeGroupKey === key}
@@ -961,9 +978,7 @@ export function ProjectSessionGroups({
                   title={t('settings.shadowedByFileHint', { file: s.shadowedBy })}
                   className={fileRowClass(activeBotFile === s.fileName)}
                 >
-                  <span className="sb-icon opacity-50">
-                    <BotAvatar name={s.name} displayName={s.displayName} size={15} />
-                  </span>
+                  <Bot className="sb-icon opacity-50 text-text-tertiary" />
                   <span className="flex-1 min-w-0 truncate line-through opacity-60 group-hover:pr-5">
                     {s.displayName}
                   </span>
@@ -1019,7 +1034,6 @@ export function ProjectSessionGroups({
                 <SessionGroup
                   label={name}
                   variant="bot"
-                  icon={<BotAvatar name={name} displayName={name} size={15} />}
                   muted
                   collapsed={botCollapsed(key)}
                   onToggle={() => toggleBot(key)}
@@ -1152,10 +1166,10 @@ export function ProjectSessionGroups({
         ) : (
           renderRows(scope, scopeListed, botName ? locationOf : undefined, true)
         )}
-        {/* 这一组的知识库：排在会话后面，另起一节（它不是一条会话，行首有图标） */}
-        {projectKnowledge && (isProject || bot?.knowledgeBundle) && (
+        {/* 这一组的 bot 文件与知识库：排在会话后面，另起一节（它们不是会话，行首有图标） */}
+        {(bot || (projectKnowledge && isProject)) && (
           <div data-scope-knowledge="" style={{ marginTop: 'var(--sb-section-space)' }}>
-            {isProject && (
+            {isProject && projectKnowledge && (
               <ProjectKnowledgeFolder
                 projectId={scope}
                 adapter={projectKnowledge}
@@ -1163,7 +1177,18 @@ export function ProjectSessionGroups({
                 dim={false}
               />
             )}
-            {bot?.knowledgeBundle && (
+            {bot && (
+              <div
+                data-bot-file={bot.name}
+                onClick={() => void bots?.adapter.open(bot.fileName, bot.displayName)}
+                title={bot.fileName}
+                className="group relative sb-row cursor-pointer text-text-primary hover:bg-bg-hover/60"
+              >
+                <FileText className="sb-icon text-text-tertiary" />
+                <span className="flex-1 min-w-0 truncate">{bot.fileName}</span>
+              </div>
+            )}
+            {projectKnowledge && bot?.knowledgeBundle && (
               <BotKnowledgeFolder
                 botName={bot.name}
                 bundle={bot.knowledgeBundle}

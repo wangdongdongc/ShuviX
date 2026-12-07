@@ -192,7 +192,7 @@ describe('先选位置再建', () => {
     expect(rows[0]).toMatchObject({ title: session!.title, active: true, sub: false })
     expect(TEMP_LABELS).toContain(rows[0].location)
     expect(await bots.newChatRow('alpha')).toBe(false)
-    expect(await sidebar.rowIcon(session!.title)).toBe('bot')
+    expect(await sidebar.rowIcon(session!.title)).toBe('chat')
   })
 
   it('BD-3 选一个项目：会话不是项目的成员（projectId 为 null），项目记成引用 workProject，工作目录是项目根；行在 bot 组里、行尾标项目名，不进项目组', async () => {
@@ -244,7 +244,7 @@ describe('先选位置再建', () => {
     const fresh = await newSessionsAfter(app.main, async () => {
       Object.assign(picked, await bots.pickerViaMenu('gamma', `project:${alphaId}`))
     })
-    expect(idsOf(picked.menu)).toEqual(['new-bot-chat', 'edit-bot', 'sep', 'archive-bot'])
+    expect(idsOf(picked.menu)).toEqual(['new-bot-chat', 'sep', 'archive-bot'])
     // 第二层与「+」弹的是同一份：逐项（含 label）都一样
     expect(picked.picker).toEqual(cancelled)
     await sleep(500)

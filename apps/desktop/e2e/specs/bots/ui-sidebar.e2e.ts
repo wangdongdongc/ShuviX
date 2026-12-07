@@ -59,11 +59,8 @@ describe('还没有任何会话与项目', () => {
     await bots.refresh()
     await bots.waitScanned()
     expect(await bots.sectionCount()).toBe(1)
-    // 实验标与标签同一行居中、留出间距（DOM 单测没有布局，量不到）
-    const tag = await bots.sectionTagLayout()
-    expect(tag).not.toBeNull()
-    expect(Math.abs(tag!.centerDelta)).toBeLessThanOrEqual(1)
-    expect(tag!.gap).toBeGreaterThanOrEqual(4)
+    // Bots 分节已转正，不再带实验标
+    expect(await bots.sectionTagLayout()).toBeNull()
 
     const label = await bots.sectionLabel()
     expect(label).toBeTruthy()
@@ -102,8 +99,8 @@ describe('分节', () => {
 })
 
 describe('编辑 bot 开笔记本', () => {
-  it('UI-3 组头菜单「编辑 bot」→ 那份文件的笔记本会话（隐藏项目 __bots__，不进项目列表也不进侧栏会话列表）', async () => {
-    await bots.pickGroupMenu('scout', 'edit-bot')
+  it('UI-3 组内 bot 文件条目 → 那份文件的笔记本会话（隐藏项目 __bots__，不进项目列表也不进侧栏会话列表）', async () => {
+    await bots.openBotFile('scout')
 
     // 主区就是笔记本：正文 + bot 属性卡
     await note.waitBody('I am Scout.')
@@ -151,12 +148,12 @@ describe('编辑 bot 开笔记本', () => {
     expect(notes.find((n) => n.notebookPath === 'stray.md')).toMatchObject({ title: 'stray' })
   })
 
-  it('UI-5 同一份文件反复打开复用同一条会话；正开着时再「编辑 bot」也不新建', async () => {
-    await bots.pickGroupMenu('scout', 'edit-bot')
+  it('UI-5 同一份文件反复打开复用同一条会话；正开着时再点 bot 文件也不新建', async () => {
+    await bots.openBotFile('scout')
     await note.waitBody('I am Scout.')
     await bots.selectInvalidRow('stray.md')
     await note.waitBody('BOT BODY.')
-    await bots.pickGroupMenu('scout', 'edit-bot')
+    await bots.openBotFile('scout')
     await note.waitBody('I am Scout.')
 
     const notes = await registryNoteSessions(app.main, BOTS_PROJECT)
@@ -167,7 +164,7 @@ describe('编辑 bot 开笔记本', () => {
     expect(await bots.activeFileRow()).toBeNull()
 
     // 正开着它：再来一次（main 侧按文件名去重）
-    await bots.pickGroupMenu('scout', 'edit-bot')
+    await bots.openBotFile('scout')
     await sleep(500)
     expect(await registryNoteSessions(app.main, BOTS_PROJECT)).toHaveLength(notes.length)
     expect(await note.bodyText()).toContain('I am Scout.')

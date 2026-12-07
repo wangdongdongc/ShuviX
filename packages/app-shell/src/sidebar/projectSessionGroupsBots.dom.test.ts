@@ -339,18 +339,11 @@ describe('PG-1 分组与次序', () => {
     ).toBeTruthy()
   })
 
-  it('PG-1 Bots 分节的实验标是标签的兄弟（同在 flex 行里，居中、有间距），不在会截断的文字里', async () => {
+  it('PG-1 Bots 分节不再带实验标', async () => {
     store.sessions = []
     await mount({ adapter: makeAdapter(registryOf({ bots: [bot('scout')] })) })
 
-    const tag = sectionHeader('Bots').querySelector<HTMLElement>('[data-experimental="bots"]')!
-    expect(tag.closest('.truncate')).toBeNull()
-    expect(tag.previousElementSibling!.textContent).toBe(S.botsGroup)
-    expect(tag.previousElementSibling!.classList.contains('truncate')).toBe(true)
-    const line = tag.parentElement!.classList
-    expect(line.contains('flex')).toBe(true)
-    expect(line.contains('items-center')).toBe(true)
-    expect(line.contains('gap-[var(--sb-gap)]')).toBe(true)
+    expect(sectionHeader('Bots').querySelector('[data-experimental]')).toBeNull()
   })
 
   it('PG-1 不注入 bots：没有 Bots 分节，bot 会话照旧按项目 / 临时分组', async () => {
@@ -429,12 +422,7 @@ describe('PG-2 折叠：侧栏与日历', () => {
     expect(menus).toEqual([])
     await rightClick(headerOf('scout'))
     expect(menus).toHaveLength(1)
-    expect(menus[0].map((i) => i.id)).toEqual([
-      'new-bot-chat',
-      'edit-bot',
-      undefined,
-      'archive-bot'
-    ])
+    expect(menus[0].map((i) => i.id)).toEqual(['new-bot-chat', undefined, 'archive-bot'])
   })
 
   it('PG-2 日历：bot 组的「+」弹位置选择，选临时就和这个 bot 新建一条', async () => {
@@ -701,25 +689,41 @@ describe('PG-5 位置选择的动作', () => {
 // ─── PG-6 ─────────────────────────────────────
 
 describe('PG-6 菜单', () => {
-  it('PG-6 bot 组头：New Chat / Edit bot / 分隔线 / Archive；Edit → open(文件名, 显示名)；Archive → archive(那个 bot)', async () => {
-    const scout = bot('scout', 'Scout', 'scout-file.md')
+  it('PG-6 bot 组头：New Chat / 分隔线 / Archive（不含 Edit bot）；Archive → archive(那个 bot)；组内 bot 文件条目在 Bot 知识库之上，点它 → open(文件名, 显示名)', async () => {
+    const scout: BotGroupItem = {
+      ...bot('scout', 'Scout', 'scout-file.md'),
+      knowledgeBundle: 'bots/k1'
+    }
     const adapter = makeAdapter(registryOf({ bots: [scout] }))
-    await mount({ adapter })
+    const projectKnowledge: KnowledgeGroupAdapter = {
+      list: vi.fn(async () => ({ root: '', userRoot: '', entries: [], bundleNames: {}, dirs: [] })),
+      open: vi.fn(),
+      openFolder: vi.fn()
+    }
+    await mount({ adapter }, { projectKnowledge })
 
-    picks = ['edit-bot']
-    await rightClick(headerOf('scout'))
-    expect(ids(menus[0])).toEqual(['new-bot-chat', 'edit-bot', 'separator', 'archive-bot'])
-    expect(menus[0].map((i) => i.label).filter(Boolean)).toEqual([
-      S.newChat,
-      S.editBot,
-      S.archiveBot
-    ])
-    expect(adapter.open.mock.calls).toEqual([['scout-file.md', 'Scout']])
+    // 顶层组头图标统一为机器人图标（与项目文件夹同色）
+    const headerIcon = headerOf('scout').querySelector('svg')!
+    expect(headerIcon.getAttribute('class')).toContain('lucide-bot')
+    expect(headerIcon.getAttribute('class')).toContain('text-accent')
 
     picks = ['archive-bot']
     await rightClick(headerOf('scout'))
+    expect(ids(menus[0])).toEqual(['new-bot-chat', 'separator', 'archive-bot'])
+    expect(menus[0].map((i) => i.label).filter(Boolean)).toEqual([S.newChat, S.archiveBot])
     expect(adapter.archive.mock.calls).toEqual([[scout]])
     expect(adapter.newSession).not.toHaveBeenCalled()
+
+    // 展开后：bot 文件条目在 Bot 知识库上面，点它打开 bot 文件笔记本
+    await click(toggleButtonOf('scout'))
+    const fileRow = groupEl('scout').querySelector<HTMLElement>('[data-bot-file="scout"]')!
+    const kbRow = groupEl('scout').querySelector<HTMLElement>('[data-bot-knowledge="scout"]')!
+    expect(fileRow).not.toBeNull()
+    expect(fileRow.textContent).toBe('scout-file.md')
+    expect(fileRow.querySelector('svg')!.getAttribute('class')).toContain('lucide-file-text')
+    expect(fileRow.compareDocumentPosition(kbRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await click(fileRow)
+    expect(adapter.open.mock.calls).toEqual([['scout-file.md', 'Scout']])
   })
 
   it('PG-6 项目组 / 临时组的菜单里没有 new-bot-chat', async () => {
@@ -764,14 +768,14 @@ describe('PG-7 定时运行', () => {
     expect(locationOf('run2')).toBe('Proj')
   })
 
-  it('PG-7 只有图标不同：定时运行的行是 Timer（data-trigger-run），别的 bot 会话还是 Bot', async () => {
+  it('PG-7 只有图标不同：定时运行的行是 Timer（data-trigger-run），别的 bot 会话与项目会话同形（MessageSquare）', async () => {
     store.sessions = [botRow('own', 'scout'), botRow('run1', 'scout', { triggerRun: true })]
     await mount({ adapter: makeAdapter(registryOf({ bots: [bot('scout')] })) })
 
     expect(rowEl('run1').hasAttribute('data-trigger-run')).toBe(true)
     expect(iconClass('run1')).toContain('lucide-timer')
     expect(rowEl('own').hasAttribute('data-trigger-run')).toBe(false)
-    expect(iconClass('own')).toContain('lucide-bot')
+    expect(iconClass('own')).toContain('lucide-message-square')
   })
 
   it('PG-7 在跑的定时运行：Timer 脉动并点亮；别的行不受影响', async () => {

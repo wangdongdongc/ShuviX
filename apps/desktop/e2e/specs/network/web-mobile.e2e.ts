@@ -1044,20 +1044,25 @@ describe('phone layout: the shell', () => {
     await backToList()
   })
 
-  it('M-10 holding a bot group header on the sessions page → "Edit bot" opens its notebook on the chat page; back lands on the sessions page; again reopens', async () => {
+  it('M-10 bot group menu has New chat / Archive (no Edit bot); tapping the bot file inside the bot scope opens its notebook on the chat page; back lands on the sessions page; again reopens', async () => {
     // 日历开关、新建抽屉与 bot 组头都在会话页的顶层：前面的用例可能把页面留在某一组里
     await toTab('sessions')
     await leaveGroup()
     await toTab('sessions')
     const dom = webClientPane(page())
+    await mobile().longPress({ botGroup: BOT }, 800)
+    const menu = await until(() => dom.domMenu(), 'the bot group menu')
+    expect(menu.map((m) => m.label)).toEqual(
+      expect.arrayContaining([en.sidebar.newChat, en.sidebar.archiveBot])
+    )
+    expect(menu.map((m) => m.label)).not.toContain(en.sidebar.editBot)
+    await page().eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
+    await until(async () => (await dom.domMenu()) === null, 'bot group menu dismissed')
+
+    await enterGroup(`bot:${BOT}`)
     for (const what of ['first', 'again (the notebook is the active session now)']) {
-      await mobile().longPress({ botGroup: BOT }, 800)
-      const menu = await until(() => dom.domMenu(), `the bot group menu (${what})`)
-      expect(menu.map((m) => m.label)).toEqual(
-        expect.arrayContaining([en.sidebar.newChat, en.sidebar.editBot, en.sidebar.archiveBot])
-      )
       expect(await mobile().chatOpen()).toBe(false)
-      await mobile().tap({ domMenuItem: en.sidebar.editBot })
+      await mobile().tap({ botFile: BOT })
       await until(
         async () => (await mobile().chatOpen()) && (await mobile().chatNotebook()),
         `the bot notebook on the chat page (${what})`
@@ -1066,6 +1071,7 @@ describe('phone layout: the shell', () => {
       expect(await mobile().activeTab()).toBe('sessions')
       expect((await mobile().pageDisplays()).sessions).not.toBe('none')
     }
+    await leaveGroup()
   })
 
   it('M-11 the chat header: location under the title, one ⋯ button; the title pushes the details page and back pops it', async () => {

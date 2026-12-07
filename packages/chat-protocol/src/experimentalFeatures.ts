@@ -10,7 +10,6 @@
  */
 export const EXPERIMENTAL_FEATURES = {
   voice: 'experimental.hint',
-  bots: 'experimental.hint',
   triggers: 'experimental.hint',
   tracking: 'experimental.hint',
   /** 目标（输入框的 `/goal`：fork 出一条管理员会话，docs/goal-mode-design.md §16） */

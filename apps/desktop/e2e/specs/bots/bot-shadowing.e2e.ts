@@ -103,8 +103,8 @@ describe('同名三份 bot 文件', () => {
       expect(row.title, row.fileName).toContain('ace.md')
     }
 
-    // 生效的那一组：新对话 / 编辑 bot / 归档；输掉的行只能按文件名删（按名操作会落到生效的那份上）
-    expect(await bots.groupMenuIds('ace')).toEqual(['new-bot-chat', 'edit-bot', 'archive-bot'])
+    // 生效的那一组：新对话 / 归档（编辑改由组内 bot 文件条目承担）；输掉的行只能按文件名删（按名操作会落到生效的那份上）
+    expect(await bots.groupMenuIds('ace')).toEqual(['new-bot-chat', 'archive-bot'])
     expect(await bots.shadowedRowMenuIds('zed.md')).toEqual(['delete-bot-file'])
   })
 

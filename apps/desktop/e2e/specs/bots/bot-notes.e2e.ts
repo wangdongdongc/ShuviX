@@ -111,7 +111,7 @@ afterAll(async () => {
 
 describe('属性卡改名 → 自动保存 + 会话绑定迁移', () => {
   it('BN-1 卡上把 name 改成 hunter：只动那一行，绑定 ranger 的会话迁到 hunter，侧栏的组随之换名（会话跟着进去），笔记照常开着', async () => {
-    await bots.pickGroupMenu('ranger', 'edit-bot')
+    await bots.openBotFile('ranger')
     await note.waitBody('RANGER BODY.')
     const before = readBot('ranger.md')
     expect(before).toBe(RANGER)
@@ -286,7 +286,7 @@ describe('外部改动与零写盘', () => {
   it('BN-6 第一次打开一份 bot、只看不改 → 零写盘（字节与 mtime 都不变）', async () => {
     const before = readBot('scout.md')
     const mtime = statSync(botPath('scout.md')).mtimeMs
-    await bots.pickGroupMenu('scout', 'edit-bot')
+    await bots.openBotFile('scout')
     await note.waitBody('SCOUT BODY.')
     await sleep(700)
     expect(readBot('scout.md')).toBe(before)
@@ -355,7 +355,7 @@ describe('新建与归档', () => {
   })
 
   it('BN-9 归档一份没开着的 bot：开着的笔记不受影响', async () => {
-    await bots.pickGroupMenu('scout', 'edit-bot')
+    await bots.openBotFile('scout')
     await note.waitBody('SCOUT BODY.')
 
     await bots.pickGroupMenu('my-bot', 'archive-bot')

@@ -21,8 +21,9 @@ function leaf(bundle: unknown, path: string): string | undefined {
 }
 
 describe('experimentalFeatures', () => {
-  it('EXP-1 taskList 不在表里（任务列表转正为内置工具 update_plan）', () => {
+  it('EXP-1 已转正的功能（taskList / bots）不在表里', () => {
     expect(Object.keys(EXPERIMENTAL_FEATURES)).not.toContain('taskList')
+    expect(Object.keys(EXPERIMENTAL_FEATURES)).not.toContain('bots')
   })
 
   it('EXP-2 plan 与 mcp:plan → undefined；四台内置 server 也都不是', () => {

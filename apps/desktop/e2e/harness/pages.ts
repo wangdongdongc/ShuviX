@@ -3099,7 +3099,7 @@ function rawSidebarPane(main: CdpClient): SidebarPane {
   const ROWS = `(() => {
     for (const more of document.querySelectorAll('[data-view-more]')) more.click()
     return [...document.querySelectorAll('div[class*="cursor-pointer"]')]
-      .filter((d) => d.querySelector(':scope > div > span.truncate') && !d.hasAttribute('data-project-knowledge') && !d.hasAttribute('data-bot-knowledge'))
+      .filter((d) => d.querySelector(':scope > div > span.truncate') && !d.hasAttribute('data-project-knowledge') && !d.hasAttribute('data-bot-knowledge') && !d.hasAttribute('data-bot-file'))
   })()`
   /** 按标题定位会话行（标题在行内那层 span.truncate，与顶栏标题区分） */
   const ROW = (title: string): string =>
@@ -3340,7 +3340,8 @@ function rawSidebarPane(main: CdpClient): SidebarPane {
             (d) =>
               d.querySelector(':scope > div > span.truncate') &&
               !d.hasAttribute('data-project-knowledge') &&
-              !d.hasAttribute('data-bot-knowledge')
+              !d.hasAttribute('data-bot-knowledge') &&
+              !d.hasAttribute('data-bot-file')
           )
           .map((d) => ({
             title: (d.querySelector(':scope > div > span.truncate')?.textContent ?? '').trim(),
@@ -5653,7 +5654,9 @@ export interface BotsPane {
   /** 组头 ⋮ 与右键组头弹的原始 items（`via` 同 sidebarPane）；组不在 → null */
   groupMenuShots(name: string, via?: MenuVia): Promise<MenuItemShot[] | null>
   /** 开组头 ⋮ 并选中一项（自带「该项真的在菜单里」的核对）。`new-bot-chat` 会再弹一层，走 pickerViaMenu */
-  pickGroupMenu(name: string, actionId: 'edit-bot' | 'archive-bot'): Promise<void>
+  pickGroupMenu(name: string, actionId: 'archive-bot'): Promise<void>
+  /** 展开 bot 组（若收起）并点组内的 bot 文件条目打开它的笔记本 */
+  openBotFile(name: string): Promise<void>
   /** 找不到文件那一组的组头菜单动作 id；不在 → null */
   missingGroupMenuIds(name: string): Promise<string[] | null>
   /** 开找不到文件那一组的组头 ⋮ 并选中一项（确认框由宿主弹，调用方用 confirmPane 答） */
@@ -5871,6 +5874,18 @@ function rawBotsPane(main: CdpClient): BotsPane {
     pickGroupMenu: async (name, actionId) => {
       await waitGroupHeader(name)
       await pickFromMenu(main, HEADER(name), actionId, `bot group "${name}"`)
+    },
+
+    openBotFile: async (name) => {
+      await waitGroupHeader(name)
+      if (!(await groupExpanded(name))) {
+        await main.eval(`(${TOGGLE(HEADER(name))}).click()`)
+        await until(() => groupExpanded(name), `bot group "${name}" expanded`)
+        await sleep(200)
+      }
+      const target = `${BODY(HEADER(name))}?.querySelector('[data-bot-file]')`
+      await until(() => main.eval<boolean>(`!!${target}`), `"${name}" bot file row`)
+      await main.eval(`${target}.click()`)
     },
 
     missingGroupMenuIds: (name) => menuIds(MISSING_HEADER(name), `missing bot group "${name}"`),
@@ -13791,6 +13806,8 @@ export type WebMobileTouchTarget =
   | { calendarDay: string }
   /** 会话页列表里 Bots 分节的一个 bot 组的组头（bot name；按住它 = 组头菜单） */
   | { botGroup: string }
+  /** bot 组里的 bot 文件条目（bot name；点它打开该 bot 文件的笔记本） */
+  | { botFile: string }
   /** 资料库智能体组里的内置行（档案名） */
   | { agentBuiltinRow: string }
   /** 资料库顶层某一组的导航行（`data-group-nav=<组 key>`） */
@@ -14623,6 +14640,8 @@ export function webMobilePane(client: CdpClient): WebMobilePane {
       return `(${CALENDAR})?.querySelector('[data-day=${JSON.stringify(target.calendarDay)}] button')`
     if ('botGroup' in target)
       return `[...((${LIST})?.querySelectorAll('[data-bot-group]') ?? [])].find((g) => g.getAttribute('data-bot-group') === ${JSON.stringify(target.botGroup)})?.querySelector('div[class*="group/header"][data-group="bot"]')`
+    if ('botFile' in target)
+      return `(${LIST})?.querySelector('[data-bot-file=${JSON.stringify(target.botFile)}]')`
     if ('agentBuiltinRow' in target)
       return `${PAGE('library')}?.querySelector('[data-agent-builtin-row=${JSON.stringify(target.agentBuiltinRow)}]')`
     if ('libraryGroup' in target)
