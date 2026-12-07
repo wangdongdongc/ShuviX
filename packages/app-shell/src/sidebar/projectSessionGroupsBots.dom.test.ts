@@ -702,10 +702,10 @@ describe('PG-6 菜单', () => {
     }
     await mount({ adapter }, { projectKnowledge })
 
-    // 顶层组头图标统一为机器人图标（与项目文件夹同色）
+    // 顶层组头图标统一为机器人图标（收起时克制灰调，展开后点亮为强调色）
     const headerIcon = headerOf('scout').querySelector('svg')!
     expect(headerIcon.getAttribute('class')).toContain('lucide-bot')
-    expect(headerIcon.getAttribute('class')).toContain('text-accent')
+    expect(headerIcon.getAttribute('class')).toContain('text-text-tertiary/85')
 
     picks = ['archive-bot']
     await rightClick(headerOf('scout'))
@@ -714,8 +714,9 @@ describe('PG-6 菜单', () => {
     expect(adapter.archive.mock.calls).toEqual([[scout]])
     expect(adapter.newSession).not.toHaveBeenCalled()
 
-    // 展开后：bot 文件条目在 Bot 知识库上面，点它打开 bot 文件笔记本
+    // 展开后：组头图标点亮，bot 文件条目在 Bot 知识库上面，点它打开 bot 文件笔记本
     await click(toggleButtonOf('scout'))
+    expect(headerOf('scout').querySelector('svg')!.getAttribute('class')).toContain('text-accent')
     const fileRow = groupEl('scout').querySelector<HTMLElement>('[data-bot-file="scout"]')!
     const kbRow = groupEl('scout').querySelector<HTMLElement>('[data-bot-knowledge="scout"]')!
     expect(fileRow).not.toBeNull()

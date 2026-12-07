@@ -85,8 +85,9 @@ export interface SessionItemProps {
   /** 行菜单（右键整行 / 点行尾的 ⋮ 走的是同一个回调）；缺省即无 ⋮ 也无右键 */
   onMenu?: (id: string, e: React.MouseEvent) => void
   /**
-   * 行尾一小段灰字：这条会话在哪干活（bot 会话 —— 同一个 bot 的会话散在不同项目里，行上不标就分不清：项目名或「临时」）。
-   * 缺省不画
+   * 这条会话在哪干活（bot 会话 —— 项目名或「临时」）。
+   * 桌面单行列表里不常驻占宽，仅在悬停 tooltip（及点开后顶栏 BotBindingChip）与读屏语义节点中保留；
+   * 手机两层列表（`detail`）仍单列一行灰字。缺省不画
    */
   location?: string
   /**
@@ -191,7 +192,7 @@ export function SessionItem({
           title={unreadFailed ? t('inbox.failed') : t('sidebar.unread')}
           aria-label={unreadFailed ? t('inbox.failed') : t('sidebar.unread')}
           className={`shrink-0 h-[7px] w-[7px] rounded-full ${unreadFailed ? 'bg-error' : 'bg-accent'} ${
-            location || (interrupted && !busy) || goalManager ? '' : 'ml-auto'
+            (interrupted && !busy) || goalManager ? '' : 'ml-auto'
           }`}
         />
       )}
@@ -342,19 +343,14 @@ export function SessionItem({
         </div>
       ) : (
         <div
+          title={location || undefined}
           className={`flex-1 min-w-0 flex items-center gap-1.5 ${
             onMenu ? (active ? 'pr-8' : subCount > 0 ? '' : 'group-hover:pr-8') : ''
           }`}
         >
           {title}
           {location && (
-            <span
-              data-session-location=""
-              title={location}
-              className={`min-w-0 max-w-[45%] shrink truncate text-[0.85em] text-text-tertiary ${
-                active && onMenu ? 'hidden' : 'group-hover:invisible'
-              }`}
-            >
+            <span data-session-location="" title={location} className="sr-only">
               {location}
             </span>
           )}
