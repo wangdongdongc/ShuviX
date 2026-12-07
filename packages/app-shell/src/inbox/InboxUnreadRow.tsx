@@ -91,7 +91,8 @@ export function InboxUnreadRow({
   const { session, unread } = item
   const isRead = !!item.read
   const excerpt = excerpts[excerptKey(item)]
-  const taskList = excerpt?.taskList
+  // 已读行不再展开计划 / 任务列表，回退展示单行回复摘录
+  const taskList = isRead ? undefined : excerpt?.taskList
   return (
     <RedactionSessionProvider sessionId={session.id}>
       <InboxLine

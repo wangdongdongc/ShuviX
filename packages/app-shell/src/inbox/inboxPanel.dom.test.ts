@@ -1415,12 +1415,13 @@ describe('INP-TL the task list under a row', () => {
     expect(selectSpy.mock.calls).toEqual([['S']])
   })
 
-  it('INP-TL12 a read reply row keeps its task list', async () => {
+  it('INP-TL12 a read reply row hides its task list and falls back to the reply excerpt', async () => {
     store.sessions = [session('S'), session('U')]
     store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD }, read: {} }
     store.api.session.markRead = vi.fn(async () => {})
     store.api.message.list = async (id: string) => (id === 'S' ? [...req('S'), answer('S')] : [])
     await mountPage()
+    expect(listOf('S')).not.toBeNull()
     act(() => openButtonOf(mustUnread('S')).click())
     store.unreadState = {
       unread: { U: U_UNREAD },
@@ -1429,9 +1430,8 @@ describe('INP-TL the task list under a row', () => {
     await rerender()
     const row = mustUnread('S')
     expect(row.hasAttribute('data-inbox-read')).toBe(true)
-    const list = listOf('S')
-    expect(list).not.toBeNull()
-    expect(list!.getAttribute('data-task-list-phase')).toBe('done')
+    expect(listOf('S')).toBeNull()
+    expect(row.querySelector('[data-inbox-line-preview]')?.textContent).toBe('All done.')
   })
 
   it('INP-TL13 message.list rejects → no excerpt, no list, no crash', async () => {
