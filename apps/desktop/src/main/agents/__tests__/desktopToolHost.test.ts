@@ -710,14 +710,17 @@ describe('resolveAgentTools', () => {
   it('MTI-1 / P2-06-22 派生 agent：连接与取工具按根会话、调用方报它自己的 agentId', async () => {
     setLock('s1', lockD()).identities.set(2, SPAWN_E)
     mocks.statusByName.mockReturnValue('disconnected')
-    await host.resolveAgentTools(requestD({ names: ['mcp:ssh'] }), { signal: signal() })
+    await host.resolveAgentTools(requestD({ names: ['mcp:context7'] }), { signal: signal() })
 
     // 连接与工具都按根会话
     expect(mocks.ensureServerByName.mock.calls).toEqual([
-      ['ssh', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
+      ['context7', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
     ])
-    expect(mocks.declarationsOf.mock.calls).toEqual([['ssh', 's1']])
-    expect(mocks.registrationsFromDeclarations.mock.calls[0].slice(0, 2)).toEqual(['ssh', 's1'])
+    expect(mocks.declarationsOf.mock.calls).toEqual([['context7', 's1']])
+    expect(mocks.registrationsFromDeclarations.mock.calls[0].slice(0, 2)).toEqual([
+      'context7',
+      's1'
+    ])
     expect(mocks.broadcast).toHaveBeenCalled()
     for (const [event] of mocks.broadcast.mock.calls) expect(event.sessionId).toBe('s1')
 
@@ -746,23 +749,25 @@ describe('resolveAgentTools', () => {
 describe('MCP 惰性连接', () => {
   const ssh = { names: ['mcp:ssh'] }
 
-  it('H11-22 连接实参与占位卡：statusByName(ssh, s1) → ensure 恰一次（超时 + 根会话）；广播恰好 connecting true / false，false 在 ensure 落定之后（PIN-09）', async () => {
+  it('H11-22 连接实参与占位卡：statusByName(context7, s1) → ensure 恰一次（超时 + 根会话）；广播恰好 connecting true / false，false 在 ensure 落定之后（PIN-09）', async () => {
     const pending = deferred<{ ok: boolean }>()
     mocks.ensureServerByName.mockReturnValue(pending.promise)
-    const resolving = host.resolveAgentTools(requestD(ssh), { signal: signal() })
+    const resolving = host.resolveAgentTools(requestD({ names: ['mcp:context7'] }), {
+      signal: signal()
+    })
     await flush()
-    expect(mocks.statusByName).toHaveBeenCalledWith('ssh', 's1')
+    expect(mocks.statusByName).toHaveBeenCalledWith('context7', 's1')
     expect(mocks.ensureServerByName.mock.calls).toEqual([
-      ['ssh', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
+      ['context7', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
     ])
     expect(mocks.broadcast.mock.calls).toEqual([
-      [{ type: 'mcp_connecting', sessionId: 's1', server: 'ssh', connecting: true }]
+      [{ type: 'mcp_connecting', sessionId: 's1', server: 'context7', connecting: true }]
     ])
     pending.resolve({ ok: true })
     await resolving
     expect(mocks.broadcast.mock.calls).toEqual([
-      [{ type: 'mcp_connecting', sessionId: 's1', server: 'ssh', connecting: true }],
-      [{ type: 'mcp_connecting', sessionId: 's1', server: 'ssh', connecting: false }]
+      [{ type: 'mcp_connecting', sessionId: 's1', server: 'context7', connecting: true }],
+      [{ type: 'mcp_connecting', sessionId: 's1', server: 'context7', connecting: false }]
     ])
   })
 
@@ -850,11 +855,11 @@ describe('MCP 惰性连接', () => {
 
   it('H11-28 连接抛错：按连不上处理 —— 照常解析，错误广播带着原因，connecting:false 照发，别的服务器不受影响（PIN-11）', async () => {
     mocks.ensureServerByName.mockImplementation(async (server: string) => {
-      if (server === 'ssh') throw new Error('boom')
+      if (server === 'broken') throw new Error('boom')
       return { ok: true }
     })
     const resolved = await host.resolveAgentTools(
-      requestD({ names: ['mcp:ssh', 'mcp:context7'] }),
+      requestD({ names: ['mcp:broken', 'mcp:context7'] }),
       { signal: signal() }
     )
     expect(resolved.mcp?.map((m) => m.server)).toEqual(['context7'])
@@ -864,7 +869,7 @@ describe('MCP 惰性连接', () => {
     expect(mocks.broadcast).toHaveBeenCalledWith({
       type: 'mcp_connecting',
       sessionId: 's1',
-      server: 'ssh',
+      server: 'broken',
       connecting: false
     })
   })
@@ -888,7 +893,9 @@ describe('MCP 惰性连接', () => {
     const pending = deferred<{ ok: boolean }>()
     mocks.ensureServerByName.mockReturnValue(pending.promise)
     const controller = new AbortController()
-    const resolving = host.resolveAgentTools(requestD(ssh), { signal: controller.signal })
+    const resolving = host.resolveAgentTools(requestD({ names: ['mcp:context7'] }), {
+      signal: controller.signal
+    })
     await flush()
     controller.abort(new Error('creation cancelled'))
     await expect(resolving).rejects.toThrow('creation cancelled')
@@ -896,7 +903,7 @@ describe('MCP 惰性连接', () => {
     expect(last).toEqual({
       type: 'mcp_connecting',
       sessionId: 's1',
-      server: 'ssh',
+      server: 'context7',
       connecting: false
     })
     expect(mocks.broadcast.mock.calls.filter(([e]) => e.type === 'error')).toEqual([])
@@ -926,10 +933,7 @@ describe('rebuildAgentTools', () => {
       sessionId: 's1',
       connect: { signal: signal() }
     })
-    expect(mocks.statusByName.mock.calls).toEqual([
-      ['context7', 's1'],
-      ['ssh', 's1']
-    ])
+    expect(mocks.statusByName.mock.calls).toEqual([['context7', 's1']])
     expect(mocks.ensureServerByName.mock.calls).toEqual([
       ['context7', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }],
       ['ssh', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
@@ -937,14 +941,10 @@ describe('rebuildAgentTools', () => {
     const connecting = mocks.broadcast.mock.calls
       .filter(([event]) => event.type === 'mcp_connecting')
       .map(([event]) => [event.server, event.connecting])
-    expect(connecting).toEqual(
-      expect.arrayContaining([
-        ['context7', true],
-        ['context7', false],
-        ['ssh', true],
-        ['ssh', false]
-      ])
-    )
+    expect(connecting).toEqual([
+      ['context7', true],
+      ['context7', false]
+    ])
     // 锁赢：不取活声明，按快照建
     expect(mocks.declarationsOf).not.toHaveBeenCalled()
     expect(mocks.registrationsFromDeclarations.mock.calls.map((call) => call.slice(0, 3))).toEqual([
@@ -1704,15 +1704,18 @@ describe('resolveAgentTools (spawned)', () => {
   it('P2-04-02 每样资源都按根会话找：状态 / 连接 / 声明 / 注册 / SkillTool 的项目 / 包装 / 派发工具的 ctx（P2-05-52）；没有一处收到 sub-a1；解析不问会话宿主', async () => {
     keyedProjectLookup()
     const resolved = await host.resolveAgentTools(
-      SR_D({ names: ['read', 'agent', 'skill', 'mcp:ssh'] }),
+      SR_D({ names: ['read', 'agent', 'skill', 'mcp:context7'] }),
       { signal: signal() }
     )
-    expect(mocks.statusByName.mock.calls).toEqual([['ssh', 's1']])
+    expect(mocks.statusByName.mock.calls).toEqual([['context7', 's1']])
     expect(mocks.ensureServerByName.mock.calls).toEqual([
-      ['ssh', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
+      ['context7', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
     ])
-    expect(mocks.declarationsOf.mock.calls).toEqual([['ssh', 's1']])
-    expect(mocks.registrationsFromDeclarations.mock.calls[0].slice(0, 2)).toEqual(['ssh', 's1'])
+    expect(mocks.declarationsOf.mock.calls).toEqual([['context7', 's1']])
+    expect(mocks.registrationsFromDeclarations.mock.calls[0].slice(0, 2)).toEqual([
+      'context7',
+      's1'
+    ])
     expect(mocks.skillToolCalls).toEqual([{ args: ['enabled', '/w/proj'] }])
     expect(mocks.findModelInvocable.mock.calls).toEqual([['/w/proj']])
     expect(mocks.pick.mock.calls.length).toBeGreaterThan(0)
@@ -1793,16 +1796,16 @@ describe('resolveAgentTools (spawned)', () => {
       })
     expect(resolved.mcp?.map((m) => m.server)).toEqual(['ssh'])
     const events = mocks.broadcast.mock.calls.map(([e]) => e)
-    expect(events).toHaveLength(5)
-    expect(atResolve).toBe(5)
+    // broken 发 connecting true/false + error（3 条）；内置 ssh 不发 mcp_connecting
+    expect(events).toHaveLength(3)
+    expect(atResolve).toBe(3)
     for (const event of events) expect(event.sessionId).toBe('s1')
-    for (const server of ['broken', 'ssh']) {
-      expect(
-        events
-          .filter((e) => e.type === 'mcp_connecting' && e.server === server)
-          .map((e) => e.connecting)
-      ).toEqual([true, false])
-    }
+    expect(
+      events
+        .filter((e) => e.type === 'mcp_connecting' && e.server === 'broken')
+        .map((e) => e.connecting)
+    ).toEqual([true, false])
+    expect(events.filter((e) => e.type === 'mcp_connecting' && e.server === 'ssh')).toEqual([])
     expect(events.filter((e) => e.type === 'error')).toEqual([
       {
         type: 'error',
@@ -1858,7 +1861,7 @@ describe('resolveAgentTools (spawned)', () => {
     const pending = deferred<{ ok: boolean }>()
     mocks.ensureServerByName.mockReturnValue(pending.promise)
     const controller = new AbortController()
-    const resolving = host.resolveAgentTools(SR_D({ names: ['mcp:ssh'] }), {
+    const resolving = host.resolveAgentTools(SR_D({ names: ['mcp:context7'] }), {
       signal: controller.signal
     })
     await flush()
@@ -1867,7 +1870,7 @@ describe('resolveAgentTools (spawned)', () => {
     expect(mocks.broadcast.mock.calls.at(-1)?.[0]).toEqual({
       type: 'mcp_connecting',
       sessionId: 's1',
-      server: 'ssh',
+      server: 'context7',
       connecting: false
     })
     expect(mocks.broadcast.mock.calls.filter(([e]) => e.type === 'error')).toEqual([])
@@ -2322,10 +2325,10 @@ describe('reconfigureAgentTools（重配：只解析变了的那几样）', () =
     expect(mocks.wrapCalls).toEqual([])
   })
 
-  it('HR-2 connect:true：逐台 statusByName → ensure（惰性超时 + 本会话）；只有没连着的发 connecting 一对；声明在 ensure 之后取、按它建一次、每个工具包一次；次序 = servers 的次序', async () => {
+  it('HR-2 connect:true：非内置走 statusByName，逐台 ensure（惰性超时 + 本会话）；只有没连着的非内置发 connecting 一对；声明在 ensure 之后取、按它建一次、每个工具包一次；次序 = servers 的次序', async () => {
     const order: string[] = []
     mocks.statusByName.mockImplementation((server: string) =>
-      server === 'context7' ? 'connected' : 'disconnected'
+      server === 'context7' ? 'disconnected' : 'connected'
     )
     mocks.ensureServerByName.mockImplementation(async (server: string) => {
       order.push(`ensure:${server}`)
@@ -2338,18 +2341,15 @@ describe('reconfigureAgentTools（重配：只解析变了的那几样）', () =
     const result = await reconfigure(['mcp:context7', 'mcp:ssh'], ['ssh', 'context7'], {
       connect: true
     })
-    expect(mocks.statusByName.mock.calls).toEqual([
-      ['ssh', 's1'],
-      ['context7', 's1']
-    ])
+    expect(mocks.statusByName.mock.calls).toEqual([['context7', 's1']])
     expect(mocks.ensureServerByName.mock.calls).toEqual([
       ['ssh', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }],
       ['context7', { timeoutMs: LAZY_CONNECT_TIMEOUT_MS, sessionId: 's1' }]
     ])
     expect(order.indexOf('declarations:ssh')).toBeGreaterThan(order.indexOf('ensure:ssh'))
     expect(order.indexOf('declarations:context7')).toBeGreaterThan(order.indexOf('ensure:context7'))
-    expect(connectingOf('ssh')).toEqual([true, false])
-    expect(connectingOf('context7')).toEqual([])
+    expect(connectingOf('ssh')).toEqual([])
+    expect(connectingOf('context7')).toEqual([true, false])
     expect(mocks.registrationsFromDeclarations.mock.calls.map(([s, sid]) => [s, sid])).toEqual([
       ['ssh', 's1'],
       ['context7', 's1']
@@ -2459,7 +2459,7 @@ describe('reconfigureAgentTools（重配：只解析变了的那几样）', () =
     const pending = deferred<{ ok: boolean }>()
     mocks.ensureServerByName.mockReturnValue(pending.promise)
     const controller = new AbortController()
-    const reconfiguring = reconfigure(['mcp:ssh'], ['ssh'], {
+    const reconfiguring = reconfigure(['mcp:context7'], ['context7'], {
       signal: controller.signal,
       connect: true
     })
@@ -2469,7 +2469,7 @@ describe('reconfigureAgentTools（重配：只解析变了的那几样）', () =
     expect(mocks.broadcast.mock.calls.at(-1)?.[0]).toEqual({
       type: 'mcp_connecting',
       sessionId: 's1',
-      server: 'ssh',
+      server: 'context7',
       connecting: false
     })
     expect(mocks.broadcast.mock.calls.filter(([e]) => e.type === 'error')).toEqual([])

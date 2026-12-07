@@ -332,7 +332,7 @@ describe('P3-03 · ref-counting and dispose', () => {
       await waitFor(() => session.runState === 'idle', 3000, 'idle')
       await settleFrames()
       expect(h.state.value.messages.map((m) => m.content).slice(0, 3)).toEqual(['u1', 'one', 'u2'])
-      expect(h.state.value.run).toStrictEqual({ state: 'idle' })
+      expect(h.state.value.run).toStrictEqual({ state: 'idle', failure: { reason: 'aborted' } })
       expect(t.warnings.some((w) => w.includes('downstream boom'))).toBe(true)
       expect(await oracle.verify()).toBeGreaterThan(2)
       await oracle.stop()
