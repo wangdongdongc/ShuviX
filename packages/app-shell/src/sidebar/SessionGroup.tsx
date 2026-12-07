@@ -201,8 +201,10 @@ export function SessionGroup({
           <div
             data-group={variant}
             data-group-nav={nav ? nav.key : undefined}
-            className={`sb-row group/header cursor-pointer active:bg-bg-active/70 ${
-              active ? 'text-text-primary' : 'text-text-primary hover:bg-bg-hover/60'
+            className={`sb-row group/header cursor-pointer transition-colors active:bg-bg-active/70 ${
+              active || !collapsed
+                ? 'text-text-primary font-medium'
+                : 'text-text-secondary hover:text-text-primary hover:bg-bg-hover/60'
             } ${muted ? 'opacity-50' : ''}`}
             onContextMenu={onMenu}
           >
@@ -228,7 +230,13 @@ export function SessionGroup({
               {icon ? (
                 <span className="sb-icon">{icon}</span>
               ) : (
-                <Icon className="sb-icon text-accent" />
+                <Icon
+                  className={`sb-icon transition-colors ${
+                    active || !collapsed
+                      ? 'text-accent'
+                      : 'text-text-tertiary/85 group-hover/header:text-text-secondary'
+                  }`}
+                />
               )}
               <span className={`truncate ${muted ? 'line-through' : ''}`}>{label}</span>
               {experimental && <ExperimentalTag feature={experimental} />}

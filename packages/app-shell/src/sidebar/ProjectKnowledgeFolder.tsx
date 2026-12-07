@@ -180,24 +180,34 @@ export function OwnedKnowledgeFolder({
         onClick={toggle}
         onContextMenu={openMenu}
         title={hint}
-        className={`group relative sb-row cursor-pointer transition-opacity duration-200 ${
-          isActive
-            ? 'text-text-primary'
-            : `text-text-primary hover:bg-bg-hover/60 ${dim ? 'opacity-30 hover:opacity-100' : ''}`
+        className={`group relative sb-row cursor-pointer transition-[opacity,color,background-color] duration-150 ${
+          isActive || !collapsed
+            ? 'text-text-primary font-medium'
+            : `text-text-secondary hover:text-text-primary hover:bg-bg-hover/60 ${dim ? 'opacity-30 hover:opacity-100' : ''}`
         }`}
       >
-        <Library className={`sb-icon ${isActive ? 'text-accent' : 'text-text-tertiary'}`} />
-        <div className="flex-1 min-w-0 flex items-center gap-1.5 group-hover:pr-5">
+        <Library className={`sb-icon ${isActive ? 'text-accent' : 'text-text-tertiary/85'}`} />
+        <div
+          className={`flex-1 min-w-0 flex items-center gap-1.5 ${
+            menuItems.length > 0 && entryCount === 0 ? 'group-hover:pr-8' : ''
+          }`}
+        >
           <span className="truncate">{label}</span>
           {entryCount > 0 && (
-            <span className="ml-auto shrink-0 text-[0.8em] tabular-nums text-text-tertiary">
+            <span
+              className={`ml-auto shrink-0 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full text-[11px] font-normal tabular-nums transition-opacity ${
+                collapsed
+                  ? 'bg-bg-tertiary/45 text-text-tertiary/80'
+                  : 'bg-bg-tertiary/30 text-text-tertiary/55'
+              } ${menuItems.length > 0 ? 'group-hover:opacity-0' : ''}`}
+            >
               {entryCount}
             </span>
           )}
         </div>
         {menuItems.length > 0 && (
           <RowMenuButton
-            className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+            className="absolute right-1 opacity-0 group-hover:opacity-100"
             onOpen={openMenu}
           />
         )}

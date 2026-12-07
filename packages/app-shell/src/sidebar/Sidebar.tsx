@@ -278,10 +278,10 @@ export function Sidebar({
         >
           <button
             onClick={() => onOpenSettings()}
-            className="flex items-center gap-2.5 flex-1 min-h-10 px-3 rounded-lg text-[14px] text-text-tertiary hover:bg-bg-hover/60 hover:text-text-secondary active:bg-bg-active/70 transition-colors"
+            className="flex items-center gap-2.5 flex-1 min-h-9 px-3 rounded-lg text-[13px] text-text-tertiary hover:bg-bg-hover/60 hover:text-text-secondary active:bg-bg-active/70 transition-colors"
             data-sidebar-settings
           >
-            <Settings size={16} className="text-text-tertiary/70" />
+            <Settings size={15} className="text-text-tertiary/70" />
             <span>{t('sidebar.settings')}</span>
           </button>
           {footerActions}

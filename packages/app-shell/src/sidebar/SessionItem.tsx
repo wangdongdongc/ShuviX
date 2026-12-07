@@ -145,27 +145,25 @@ export function SessionItem({
   // 标题那一行里靠右的记号（中断 / 目标 / 询问）有没有：行尾的时间、位置靠它决定要不要自己顶到右边
   const hasMark = (interrupted && !busy) || !!goalManager
   const title = (
-    <span className={`truncate ${unread ? 'font-semibold' : ''}`}>
+    <span className={`truncate ${detail ? '' : 'flex-1 min-w-0'} ${unread ? 'font-semibold' : ''}`}>
       {/* 标题可能带自动脱敏的占位符（起标题的 agent 看到的是占位符）：按这一行的会话显示成标记 */}
       <RedactionSessionProvider sessionId={session.id}>
         <RedactedText text={session.title} />
       </RedactionSessionProvider>
     </span>
   )
-  const titleAndCount = (
-    <>
-      {title}
-      {subCount > 0 && (
-        <span
-          className={`shrink-0 text-[0.8em] tabular-nums ${
-            subCollapsed ? 'text-text-tertiary' : 'text-text-tertiary/60'
-          }`}
-        >
-          {subCount}
-        </span>
-      )}
-    </>
-  )
+  const subCountBadge =
+    subCount > 0 ? (
+      <span
+        className={`shrink-0 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full text-[11px] font-normal tabular-nums transition-opacity ${
+          subCollapsed
+            ? 'bg-bg-tertiary/45 text-text-tertiary/80'
+            : 'bg-bg-tertiary/30 text-text-tertiary/55'
+        } ${onMenu && !active ? 'group-hover:opacity-0' : ''}`}
+      >
+        {subCount}
+      </span>
+    ) : null
   /** 标题那一行里的记号。`withUnread`：单层的行把未读的点、询问的徽标也排在这里；两层的行把这两样挪到行首那一列圆点里 */
   const marks = (withUnread: boolean): React.JSX.Element => (
     <>
@@ -230,10 +228,10 @@ export function SessionItem({
       data-sub-count={subCount > 0 ? subCount : undefined}
       data-subs={subCount > 0 ? (subCollapsed ? 'collapsed' : 'expanded') : undefined}
       // 缩进口径与知识库一致（base.css 的 .sb-row）：子会话再进一级，图标对齐父行的标签
-      className={`group relative sb-row cursor-pointer transition-opacity duration-200 ${detail ? 'sb-row-wrap sb-row-detail' : ''} ${isSub ? 'sb-depth-1' : ''} ${
+      className={`group relative sb-row cursor-pointer transition-[opacity,color,background-color] duration-150 ${detail ? 'sb-row-wrap sb-row-detail' : ''} ${isSub ? 'sb-depth-1' : ''} ${
         active && !detail
-          ? 'bg-bg-active/80 text-text-primary'
-          : `text-text-primary hover:bg-bg-hover/60 ${dim ? 'opacity-30 hover:opacity-100' : ''}`
+          ? 'bg-bg-active/80 text-text-primary font-medium'
+          : `${unread ? 'text-text-primary' : 'text-text-secondary hover:text-text-primary'} hover:bg-bg-hover/60 ${dim ? 'opacity-30 hover:opacity-100' : ''}`
       }`}
     >
       {detail ? (
@@ -345,15 +343,15 @@ export function SessionItem({
       ) : (
         <div
           className={`flex-1 min-w-0 flex items-center gap-1.5 ${
-            onMenu ? (active ? 'pr-8' : 'group-hover:pr-8') : ''
+            onMenu ? (active ? 'pr-8' : subCount > 0 ? '' : 'group-hover:pr-8') : ''
           }`}
         >
-          {titleAndCount}
+          {title}
           {location && (
             <span
               data-session-location=""
               title={location}
-              className={`ml-auto min-w-0 max-w-[45%] shrink truncate text-[0.85em] text-text-tertiary ${
+              className={`min-w-0 max-w-[45%] shrink truncate text-[0.85em] text-text-tertiary ${
                 active && onMenu ? 'hidden' : 'group-hover:invisible'
               }`}
             >
@@ -361,6 +359,7 @@ export function SessionItem({
             </span>
           )}
           {marks(true)}
+          {subCountBadge}
         </div>
       )}
       {onMenu && (

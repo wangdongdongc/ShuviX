@@ -99,17 +99,17 @@ body {
  * 声明的话，触屏那一档继承到的是桌面的值。 */
 :root,
 [data-sidebar-density] {
-  --sb-row-h: 36px;
-  --sb-text: 14px;
-  --sb-weight: 500;
-  --sb-icon: 18px;
-  --sb-gap: 10px;
+  --sb-row-h: 33px;
+  --sb-text: 13px;
+  --sb-weight: 400;
+  --sb-icon: 16px;
+  --sb-gap: 9px;
   --sb-pad: 10px;
-  --sb-radius: 8px;
-  --sb-section-text: 12px;
-  --sb-section-h: 28px;
+  --sb-radius: 7px;
+  --sb-section-text: 11px;
+  --sb-section-h: 22px;
   --sb-section-color: var(--color-text-tertiary);
-  --sb-section-space: 14px;
+  --sb-section-space: 18px;
   --sb-indent: calc(var(--sb-icon) + var(--sb-gap));
 }
 [data-sidebar-density='touch'] {
@@ -222,7 +222,8 @@ span.sb-icon {
   padding: 0 var(--sb-pad);
   margin-top: var(--sb-section-space);
   font-size: var(--sb-section-text);
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   color: var(--sb-section-color);
 }
 /* 组里没有东西时那一句（「还没有 bot」之类）：与行的标签对齐，字小一号 */

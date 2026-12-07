@@ -344,10 +344,10 @@ export function KnowledgeTreeView({
         onContextMenu={(ev) => openRowMenu(e, ev)}
         title={`${e.path}${e.description ? ` — ${e.description}` : ''}`}
         style={depthStyle(d)}
-        className={`group relative sb-row cursor-pointer transition-opacity duration-200 ${
+        className={`group relative sb-row cursor-pointer transition-[opacity,color,background-color] duration-150 ${
           active
-            ? 'bg-bg-active/80 text-text-primary'
-            : `text-text-primary hover:bg-bg-hover/60 ${
+            ? 'bg-bg-active/80 text-text-primary font-medium'
+            : `text-text-secondary hover:text-text-primary hover:bg-bg-hover/60 ${
                 dimInactive ? 'opacity-30 hover:opacity-100' : ''
               }`
         }`}
@@ -359,11 +359,11 @@ export function KnowledgeTreeView({
         <span className={`flex-1 min-w-0 truncate ${deprecated ? 'line-through opacity-60' : ''}`}>
           {f.label}
         </span>
-        <span className="flex items-center gap-0.5 shrink-0 group-hover:pr-5">
+        <span className="flex items-center gap-0.5 shrink-0 group-hover:pr-8">
           {renderBadges(e)}
         </span>
         <RowMenuButton
-          className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+          className="absolute right-1 opacity-0 group-hover:opacity-100"
           onOpen={(ev) => openRowMenu(e, ev)}
         />
       </div>
@@ -406,10 +406,10 @@ export function KnowledgeTreeView({
           onContextMenu={(ev) => openDirMenu(node, ev)}
           title={node.path}
           style={depthStyle(d)}
-          className={`group relative sb-row cursor-pointer transition-opacity duration-200 ${
+          className={`group relative sb-row cursor-pointer transition-[opacity,color,background-color] duration-150 ${
             active
-              ? 'bg-bg-active/80 text-text-primary'
-              : `text-text-primary hover:bg-bg-hover/60 ${
+              ? 'bg-bg-active/80 text-text-primary font-medium'
+              : `text-text-secondary hover:text-text-primary hover:bg-bg-hover/60 ${
                   dimInactive ? 'opacity-30 hover:opacity-100' : ''
                 }`
           }`}
@@ -422,14 +422,14 @@ export function KnowledgeTreeView({
               title={t('knowledge.builtinBase')}
               aria-label={t('knowledge.builtinBase')}
               // 悬停时往左让出 ⋮ 的位置，否则锁与 ⋮ 叠在一起
-              className={`flex shrink-0 pr-1 ${dirMenuItems(node).length > 0 ? 'group-hover:pr-5' : ''}`}
+              className={`flex shrink-0 pr-1 ${dirMenuItems(node).length > 0 ? 'group-hover:pr-8' : ''}`}
             >
               <Lock size={9} className="text-text-tertiary/50" />
             </span>
           )}
           {dirMenuItems(node).length > 0 && (
             <RowMenuButton
-              className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+              className="absolute right-1 opacity-0 group-hover:opacity-100"
               onOpen={(ev) => openDirMenu(node, ev)}
             />
           )}
