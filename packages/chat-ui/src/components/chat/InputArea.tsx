@@ -603,7 +603,11 @@ export function InputArea({
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = Math.min(Math.max(el.scrollHeight, MIN_H), MAX_H) + 'px'
+    const viewportH =
+      typeof window !== 'undefined' ? (window.visualViewport?.height ?? window.innerHeight) : 0
+    const maxH =
+      viewportH > 0 ? Math.min(MAX_H, Math.max(120, Math.floor(viewportH * 0.42))) : MAX_H
+    el.style.height = Math.min(Math.max(el.scrollHeight, MIN_H), maxH) + 'px'
   }, [inputText])
 
   /** 程序化改写文本（@ 选中 / 整体退格）后应用待定光标 */
@@ -1246,8 +1250,13 @@ export function InputArea({
       return
     }
 
-    // 触屏：回车就是换行，交给 textarea（发送只走发送键）；接了实体键盘的用 ⌘ / Ctrl + 回车发
-    if (e.key === 'Enter' && !e.shiftKey && (!touch || e.metaKey || e.ctrlKey)) {
+    // 触屏（手机外壳或 iPad 粗指针设备）：回车就是换行，交给 textarea（发送只走发送键）；接了实体键盘用 ⌘ / Ctrl + 回车发
+    const isCoarse =
+      touch ||
+      (typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches)
+    if (e.key === 'Enter' && !e.shiftKey && (!isCoarse || e.metaKey || e.ctrlKey)) {
       e.preventDefault()
       // `/goal`、`/compact`：交给宿主（运行中也是 —— `/compact` 在运行中直接拦截提示，不作为 steer 发出）
       if (tryGoalCommand()) return
@@ -1375,22 +1384,17 @@ export function InputArea({
   ) : null
 
   const queueDisabled = !inputText.trim() && pendingImages.length === 0
-  /** 圆钮（触屏）/ 小方钮（桌面）的外形；颜色由各个按钮自己给 */
-  const roundCls = touch
-    ? 'flex-shrink-0 h-9 w-9 rounded-full flex items-center justify-center transition-colors'
-    : 'flex-shrink-0 p-1.5 rounded-lg transition-colors'
+  /** 统一舒适圆钮（36×36px，桌面与 iPad 共享）；颜色由各个按钮自己给 */
+  const roundCls =
+    'flex-shrink-0 h-9 w-9 rounded-full flex items-center justify-center transition-colors'
   const stopButton = (
     <button
       onClick={handleAbort}
-      className={
-        touch
-          ? `${roundCls} bg-error/15 text-error active:bg-error/25`
-          : 'p-1 rounded bg-error/20 text-error hover:bg-error/30 transition-colors'
-      }
+      className={`${roundCls} bg-error/15 text-error hover:bg-error/25 active:bg-error/30`}
       title={t('input.stopGen')}
       aria-label={t('input.stopGen')}
     >
-      <Square size={touch ? 13 : 14} fill="currentColor" />
+      <Square size={14} fill="currentColor" />
     </button>
   )
   const touchQueue = (
@@ -1446,8 +1450,8 @@ export function InputArea({
         !queueDisabled && touchQueue
       ) : (
         // 两个发送出口 = pi 的两条队列。分段成一组：读作「一个发送控件的两个出口」，
-        // 而不是两个各自独立的按钮
-        <div className="flex items-center rounded-lg border border-border-secondary/60 overflow-hidden">
+        // 而不是两个各自独立的按钮；统一 36px 高度兼顾鼠标与触屏点击
+        <div className="flex items-center rounded-full border border-border-secondary/60 overflow-hidden">
           {QUEUE_TIERS.map(({ tier, Icon, primary }, i) => (
             <button
               key={tier}
@@ -1456,17 +1460,17 @@ export function InputArea({
               disabled={queueDisabled}
               title={t(`queue.${tier}Hint`)}
               aria-label={t(`queue.${tier}`)}
-              className={`flex items-center gap-1 px-2 py-1 text-[11px] transition-colors ${
+              className={`flex items-center gap-1.5 h-9 px-3 text-[13px] transition-colors ${
                 i > 0 ? 'border-l border-border-secondary/60' : ''
               } ${
                 queueDisabled
                   ? 'text-text-tertiary cursor-not-allowed'
                   : primary
-                    ? 'bg-warning text-white hover:bg-warning/80'
-                    : 'text-text-secondary hover:bg-bg-hover'
+                    ? 'bg-warning text-white hover:bg-warning/85 active:bg-warning/75'
+                    : 'text-text-secondary hover:bg-bg-hover active:bg-bg-active'
               }`}
             >
-              <Icon size={12} />
+              <Icon size={14} />
               {/* 窄卡片里只留图标：带字的两个出口加停止键会占掉整行，把选择器挤到它们底下；
                   按工具行自身的宽度判断（容器查询），桌面的对话栏都比这宽 */}
               <span className="hidden @[26rem]:inline">{t(`queue.${tier}`)}</span>
@@ -1482,15 +1486,13 @@ export function InputArea({
       disabled={!canSend}
       className={`${roundCls} ${
         canSend
-          ? 'bg-accent text-white hover:bg-accent-hover'
-          : touch
-            ? 'bg-bg-tertiary text-text-tertiary'
-            : 'text-text-tertiary cursor-not-allowed'
+          ? 'bg-accent text-white hover:bg-accent-hover active:bg-accent/80'
+          : 'bg-bg-tertiary/70 text-text-tertiary cursor-not-allowed'
       }`}
       title={t('input.send')}
       aria-label={t('input.send')}
     >
-      <Send size={touch ? 17 : 14} />
+      <Send size={16} />
     </button>
   )
 

@@ -194,9 +194,9 @@ afterEach(() => {
   useChatStore.setState({ removeMessage: originalRemoveMessage })
 })
 
-describe('MA-U12 compact：回复的操作行悬浮才显形', () => {
+describe('MA-U12 compact：回复的操作行统一低对比度常驻 + 32px 热区', () => {
   it.each(COMPACT_HOSTS)(
-    'MA-U12 %s：恰一行、五颗按 title 排好，aria-label = title，hover-only + p-0.5，图标 12',
+    'MA-U12 %s：恰一行、五颗按 title 排好，aria-label = title，h-8 w-8，图标 15，不再 hover-only 隐藏',
     (host) => {
       show(host, answerCard())
       expect(actionRows()).toHaveLength(1)
@@ -204,12 +204,12 @@ describe('MA-U12 compact：回复的操作行悬浮才显形', () => {
       expect(buttons.map((b) => b.title)).toEqual(TITLES)
       for (const btn of buttons) {
         expect(btn.getAttribute('aria-label'), btn.title).toBe(btn.title)
-        expect(hoverOnly(btn), `${btn.title}: ${btn.className}`).toBe(true)
-        expect(classesOf(btn)).toContain('p-0.5')
-        expect(classesOf(btn)).not.toContain('h-8')
-        expect(svgWidth(btn), btn.title).toBe('12')
+        expect(alwaysVisible(btn), `${btn.title}: ${btn.className}`).toBe(true)
+        expect(classesOf(btn)).toContain('h-8')
+        expect(classesOf(btn)).toContain('w-8')
+        expect(svgWidth(btn), btn.title).toBe('15')
       }
-      expect(classesOf(actionRows()[0]!)).not.toContain('-ml-2')
+      expect(classesOf(actionRows()[0]!)).toContain('-ml-1.5')
     }
   )
 })
@@ -339,11 +339,12 @@ describe('MA-U15 代码块的复制键', () => {
     if (density === 'compact') {
       expect(cls).toEqual(
         expect.arrayContaining([
-          'opacity-0',
+          'opacity-60',
           'group-hover/code:opacity-100',
           'focus-visible:opacity-100'
         ])
       )
+      expect(cls).not.toContain('opacity-0')
     } else {
       expect(alwaysVisible(btn!), btn!.className).toBe(true)
       expect(cls).not.toContain('focus-visible:opacity-100')
@@ -422,7 +423,10 @@ describe('MA-U19 错误行的删除键', () => {
     )
     expect(btn).not.toBeNull()
     if (density === 'compact') {
-      expect(hoverOnly(btn!), btn!.className).toBe(true)
+      expect(classesOf(btn!)).toEqual(
+        expect.arrayContaining(['opacity-65', 'group-hover:opacity-100'])
+      )
+      expect(classesOf(btn!)).not.toContain('opacity-0')
     } else {
       expect(alwaysVisible(btn!), btn!.className).toBe(true)
       click(btn!)
@@ -479,7 +483,7 @@ describe('MA-U21 守卫：触屏下没有悬浮才显形的按钮', () => {
     expect(hoverOnlyButtons().map((b) => b.outerHTML.slice(0, 160))).toEqual([])
   })
 
-  it('MA-U21 compact：同一组至少 5 颗悬浮才显形', () => {
+  it('MA-U21 compact：统一去 hover-only 隐藏后，点开气泡与摘要亦无多余 opacity-0 陷阱', () => {
     renderItems('compact', items(), {
       lastAssistantId: 'a1',
       onRegenerate: spies.regenerate,
@@ -487,6 +491,7 @@ describe('MA-U21 守卫：触屏下没有悬浮才显形的按钮', () => {
       onRollback: vi.fn()
     })
     openUp()
-    expect(hoverOnlyButtons().length).toBeGreaterThanOrEqual(5)
+    // 只有压缩摘要内复制键保留 hover-only，助手回复 / 代码块 / 错误行 / 已点开的用户气泡均直接可见
+    expect(hoverOnlyButtons().length).toBeLessThanOrEqual(1)
   })
 })

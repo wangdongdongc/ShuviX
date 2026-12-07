@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRight } from 'lucide-react'
 import type { ContextMenuItem } from '@shuvix/chat-protocol/types/contextMenu'
@@ -86,6 +86,7 @@ function MenuPanel({
   const panelRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<Pos>(position)
   const [openSub, setOpenSub] = useState<{ items: ContextMenuItem[]; pos: Pos } | null>(null)
+  const subOpenedAtRef = useRef(0)
 
   const visible = sanitize(items)
 
@@ -115,10 +116,11 @@ function MenuPanel({
 
   // 子菜单锚点：父行右缘（客户端坐标，取自 getBoundingClientRect）。父面板已自纠正落在其客户端目标，
   // 故此 rect 为父行真实视觉位置；子面板同样走测量自纠正，落点一致对齐，无需关心 zoom。
-  const openSubmenu = (row: HTMLElement, sub: ContextMenuItem[]): void => {
+  const openSubmenu = useCallback((row: HTMLElement, sub: ContextMenuItem[]): void => {
     const r = row.getBoundingClientRect()
+    subOpenedAtRef.current = Date.now()
     setOpenSub({ items: sub, pos: { x: r.right - 2, y: r.top - 4 } })
-  }
+  }, [])
 
   return (
     <>
@@ -127,14 +129,15 @@ function MenuPanel({
         role="menu"
         data-context-menu=""
         style={{ position: 'fixed', left: pos.x, top: pos.y, zIndex: 1000 }}
-        className="min-w-[140px] py-0.5 rounded-md border border-border-secondary bg-bg-primary shadow-lg text-[11px] text-text-primary"
+        className="min-w-[180px] py-1.5 rounded-xl border border-border-secondary bg-bg-primary shadow-xl text-[13.5px] text-text-primary"
       >
         {visible.map((item, idx) => {
           if (item.type === 'separator') {
-            return <div key={`sep-${idx}`} className="my-0.5 h-px bg-border-secondary/60" />
+            return <div key={`sep-${idx}`} className="my-1 h-px bg-border-secondary/60" />
           }
           const sub = item.submenu && item.submenu.length > 0 ? item.submenu : null
           const disabled = item.enabled === false || (!item.id && !sub)
+          const subOpenHere = sub && openSub?.items === sub
           return (
             <button
               key={item.id ?? `item-${idx}`}
@@ -145,13 +148,21 @@ function MenuPanel({
                 else setOpenSub(null)
               }}
               onClick={(e) => {
-                if (sub) openSubmenu(e.currentTarget, sub)
-                else if (item.id) onPick(item.id)
+                if (sub) {
+                  // 触屏单次轻点常依次派发 mouseenter → click：刚由同一次触摸打开的 250ms 内不立即关掉
+                  if (subOpenHere) {
+                    if (Date.now() - subOpenedAtRef.current > 250) setOpenSub(null)
+                  } else {
+                    openSubmenu(e.currentTarget, sub)
+                  }
+                } else if (item.id) {
+                  onPick(item.id)
+                }
               }}
-              className="flex w-full items-center justify-between gap-2 px-2.5 py-1 text-left hover:bg-bg-hover disabled:opacity-40 disabled:pointer-events-none transition-colors"
+              className="flex w-full min-h-9 items-center justify-between gap-3 px-3 py-1.5 text-left hover:bg-bg-hover active:bg-bg-active disabled:opacity-40 disabled:pointer-events-none transition-colors"
             >
               <span>{item.label}</span>
-              {sub && <ChevronRight size={11} className="text-text-tertiary flex-shrink-0" />}
+              {sub && <ChevronRight size={14} className="text-text-tertiary flex-shrink-0" />}
             </button>
           )
         })}

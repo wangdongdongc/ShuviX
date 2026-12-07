@@ -11,6 +11,30 @@ body,
   padding: 0;
 }
 
+@supports (height: 100dvh) {
+  html,
+  body,
+  #root {
+    height: var(--app-viewport-h, 100dvh);
+  }
+}
+
+/* 粗指针设备（iPad / 手机等纯触屏）兜底规则 —— 不分桌面/远程，只按输入能力生效：
+ *  - 输入框最小 16px：阻止 iPadOS / iOS Safari 聚焦小于 16px 的表单时强制放大整页；
+ *  - 侧栏列表禁长按系统选字/预览弹层，让全局「长按 = 菜单」手感自然。 */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select,
+  div:has(> textarea) > :is(textarea, div) {
+    font-size: max(16px, 1em);
+  }
+  [data-sidebar-list] {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
 body {
   font-family: var(--theme-font-sans);
   background-color: var(--color-bg-primary);
@@ -63,35 +87,29 @@ body {
   display: none;
 }
 
-/* ========== 侧栏：行与分节（2026-10-19 起，桌面档 2026-11-14 照 Apple Mail 重定） ==========
+/* ========== 侧栏：行与分节（桌面与触屏统一的现代舒展工作区基准） ==========
  * 侧栏里所有的行（项目 / 资料库分组、会话、Bot / 智能体 / 策略 / Hook / 技能 / 知识库条目）都是 .sb-row，
- * 分节标题（资料库 / 项目 / 临时对话）是 .sb-section。尺寸全在下面这组变量里，两档密度同一套设计：
- *   - 缺省（桌面）：照 macOS Mail 的侧栏定比例，行距收一档 —— 行高 27px（行间另有 1px，行距 28）、13px 中等
- *     字重、18px 图标（lucide 缺省线宽在这个尺寸上正好 1.5px，与 Mail 的图标线宽一样）、行与行之间不画线、
- *     选中是内缩的圆角块。数字是从用户给的并排截图里量出来的：Mail 行距 32、图标可见宽约 19、条目字 13
- *     中等、分节标题 11 半粗，「上一行 → 分节标题」38.5、「分节标题 → 下一行」26。之前那一档（24px 一行、
- *     15px 图标、常规字重，照 Finder 定的）字一样大，图标却比字还矮、行又紧，分节留白相对行距偏大。
- *     没有照搬 32：Mail 侧栏只有十来行，这里一个项目下常有十几条会话；用户在三张实拍里选的是 28 这一档。
- *     分节标题那一格（--sb-section-h）比行矮：标题到它下面第一行的距离要比行距小一点，它才读作那一组的头。
- *   - `[data-sidebar-density='touch']`（手机）：2026-10-19 那一版放大到手指的尺寸 —— 40px、16px、19px、
- *     常规字重（整行可点，40px 够手指；44px 显松）。手机端另有整体重做的计划，这一档先不动。
+ * 分节标题（资料库 / 项目 / 临时对话）是 .sb-section。尺寸全在下面这组变量里：
+ *   - 缺省（桌面与 iPad 共用）：行高 36px、14px 中等字重、18px 图标、8px 圆角、行与行不画线、选中是内缩圆角块。
+ *     桌面观感透气舒展，iPad 手指也能稳定命中，不再为平板单独维护一套密度。
+ *   - `[data-sidebar-density='touch']`（手机窄屏）：40px、16px、19px、常规字重（配 MobileShell）。
  * 缩进：子行的图标对齐父行的标签（一级 = 图标宽 + 间距）。分组正文 .sb-body 给里面的行垫一级（--sb-base），
  * 行自己再按 --sb-depth 往里进（子会话、知识库的子目录）。
  * 派生变量（--sb-indent）在两个选择器上各声明一次：自定义属性在声明它的元素上就把 var() 代换掉了，只在根上
  * 声明的话，触屏那一档继承到的是桌面的值。 */
 :root,
 [data-sidebar-density] {
-  --sb-row-h: 27px;
-  --sb-text: 13px;
+  --sb-row-h: 36px;
+  --sb-text: 14px;
   --sb-weight: 500;
   --sb-icon: 18px;
-  --sb-gap: 8px;
-  --sb-pad: 8px;
-  --sb-radius: 6px;
-  --sb-section-text: 11px;
-  --sb-section-h: 18px;
+  --sb-gap: 10px;
+  --sb-pad: 10px;
+  --sb-radius: 8px;
+  --sb-section-text: 12px;
+  --sb-section-h: 28px;
   --sb-section-color: var(--color-text-tertiary);
-  --sb-section-space: 11px;
+  --sb-section-space: 14px;
   --sb-indent: calc(var(--sb-icon) + var(--sb-gap));
 }
 [data-sidebar-density='touch'] {
@@ -493,11 +511,12 @@ span.sb-icon {
 /* 单行输入：盒型 + 与卡片外背景一致 */
 .zen-input {
   width: 100%;
+  min-height: 36px;
   background: var(--color-bg-primary);
   border: 1px solid color-mix(in srgb, var(--color-border-secondary) 50%, transparent);
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-size: 11px;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--color-text-primary);
   outline: none;
@@ -524,9 +543,9 @@ span.sb-icon {
   width: 100%;
   background: var(--color-bg-primary);
   border: 1px solid color-mix(in srgb, var(--color-border-secondary) 50%, transparent);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12px;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--color-text-primary);
   outline: none;
@@ -548,11 +567,12 @@ span.sb-icon {
 /* 下拉选择 */
 .zen-select {
   width: 100%;
+  min-height: 36px;
   background: var(--color-bg-primary);
   border: 1px solid color-mix(in srgb, var(--color-border-secondary) 50%, transparent);
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-size: 11px;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
   color: var(--color-text-primary);
   outline: none;
   appearance: none;
@@ -574,9 +594,10 @@ span.sb-icon {
 .zen-input-group {
   display: flex;
   align-items: center;
+  min-height: 36px;
   background: var(--color-bg-primary);
   border: 1px solid color-mix(in srgb, var(--color-border-secondary) 50%, transparent);
-  border-radius: 6px;
+  border-radius: 8px;
   transition: border-color 0.25s ease;
 }
 .zen-input-group:hover {
@@ -589,8 +610,8 @@ span.sb-icon {
   flex: 1;
   background: transparent;
   border: none;
-  padding: 6px 10px;
-  font-size: 11px;
+  padding: 7px 12px;
+  font-size: 13px;
   color: var(--color-text-primary);
   outline: none;
 }

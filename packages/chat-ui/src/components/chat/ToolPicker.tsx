@@ -65,7 +65,7 @@ function ItemName({
   return (
     <span
       data-chip-name
-      className={`${touch ? 'text-[15px]' : 'text-[11px]'} ${label ? '' : 'font-mono '}${colorCls} truncate min-w-0`}
+      className={`${touch ? 'text-[15px]' : 'text-[13px]'} ${label ? '' : 'font-mono '}${colorCls} truncate min-w-0`}
     >
       {label ?? identifier}
     </span>
@@ -93,7 +93,7 @@ function ItemDetail({
   if (!showIdentifier && !shownHint) return null
   return (
     <span
-      className={`${touch ? 'block text-[13px]' : 'text-[10px] flex-1'} text-text-tertiary truncate min-w-0`}
+      className={`${touch ? 'block text-[13px]' : 'text-[11.5px] flex-1'} text-text-tertiary truncate min-w-0`}
     >
       {showIdentifier && (
         <span data-chip-identifier className="font-mono mr-1.5">
@@ -188,11 +188,11 @@ export function ToolPicker(): React.JSX.Element | null {
 
   const rowCls = touch
     ? 'flex items-center gap-3 w-full min-h-12 px-4 py-1.5 transition-colors active:bg-bg-hover cursor-pointer'
-    : 'flex items-center gap-1.5 w-full px-2 py-0.5 transition-colors hover:bg-bg-hover cursor-pointer'
-  const checkboxCls = `rounded border-border-primary accent-accent flex-shrink-0 ${touch ? 'w-5 h-5' : 'w-3.5 h-3.5'}`
+    : 'flex items-center gap-2 w-full min-h-9 px-3 py-1.5 transition-colors hover:bg-bg-hover active:bg-bg-active cursor-pointer'
+  const checkboxCls = `rounded border-border-primary accent-accent flex-shrink-0 ${touch ? 'w-5 h-5' : 'w-4 h-4'}`
   const groupTitleCls = touch
     ? 'px-4 pt-2 pb-1 text-[12px] font-medium text-text-tertiary uppercase'
-    : 'px-2 py-1 text-[10px] font-medium text-text-tertiary'
+    : 'px-3 pt-2 pb-1 text-[11px] font-medium text-text-tertiary'
   const enabledCount = enabledMcpTools.length + enabledBases.length
   /** 名字 + 说明：下拉面板里排成一行；抽屉里名字一行、说明一行 */
   const itemText = (name: React.ReactNode, detail: React.ReactNode): React.ReactNode =>
@@ -234,23 +234,23 @@ export function ToolPicker(): React.JSX.Element | null {
   ) : (
     <button
       onClick={() => setOpen(!open)}
-      className="inline-flex items-center gap-1.5 text-[11px] text-text-tertiary hover:text-text-secondary transition-colors border border-transparent hover:border-border-secondary rounded px-1.5 py-0.5"
+      className="inline-flex items-center gap-2 h-8 px-2.5 rounded-full border border-border-secondary/40 text-[13px] text-text-secondary hover:text-text-primary hover:border-border-secondary active:bg-bg-active/70 transition-colors"
     >
       {mcpTools.length > 0 && (
-        <span className="inline-flex items-center gap-0.5">
+        <span className="inline-flex items-center gap-1">
           {/* 创建运行时期间正在连 MCP：计数旁转个圈 */}
           {mcpConnecting.length > 0 ? (
-            <Loader2 size={10} data-mcp-connecting className="animate-spin" />
+            <Loader2 size={13} data-mcp-connecting className="animate-spin" />
           ) : (
-            <Server size={10} />
+            <Server size={13} />
           )}
-          <span>{enabledMcpTools.length}</span>
+          <span className="tabular-nums">{enabledMcpTools.length}</span>
         </span>
       )}
       {bases.length > 0 && (
-        <span data-knowledge-count className="inline-flex items-center gap-0.5">
-          <Library size={10} />
-          <span>{enabledBases.length}</span>
+        <span data-knowledge-count className="inline-flex items-center gap-1">
+          <Library size={13} />
+          <span className="tabular-nums">{enabledBases.length}</span>
         </span>
       )}
     </button>
@@ -410,8 +410,8 @@ export function ToolPicker(): React.JSX.Element | null {
         </TouchSheet>
       )}
       {open && !touch && (
-        <div className="picker-panel absolute left-0 bottom-8 z-30 w-[240px] rounded-lg border border-border-primary bg-bg-secondary shadow-2xl overflow-hidden">
-          <div className="py-1 max-h-[60vh] overflow-y-auto">{panelBody}</div>
+        <div className="picker-panel absolute left-0 bottom-10 z-30 w-[290px] rounded-xl border border-border-primary bg-bg-secondary shadow-2xl overflow-hidden">
+          <div className="py-1.5 max-h-[60vh] overflow-y-auto">{panelBody}</div>
         </div>
       )}
     </div>

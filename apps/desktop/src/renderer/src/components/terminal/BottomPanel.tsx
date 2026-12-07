@@ -41,8 +41,8 @@ export function BottomPanel(): React.JSX.Element {
   const [resizing, setResizing] = useState(false)
   const faded = dim && !resizing
 
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  const startDrag = useCallback(
+    (e: React.MouseEvent | React.PointerEvent) => {
       if (e.button !== 0) return
       const startH = useBottomPanelStore.getState().height
       setResizing(true)
@@ -56,6 +56,14 @@ export function BottomPanel(): React.JSX.Element {
     [setHeight]
   )
 
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.pointerType === 'mouse') return
+      startDrag(e)
+    },
+    [startDrag]
+  )
+
   return (
     <div
       className={`flex-shrink-0 flex flex-col bg-bg-secondary overflow-hidden transition-opacity duration-200 ${
@@ -63,13 +71,14 @@ export function BottomPanel(): React.JSX.Element {
       }`}
       style={{ height, maxHeight: '70%' }}
     >
-      {/* 顶部拖拽分隔条（与 BrowserResizeHandle 同样式，横向版） */}
+      {/* 顶部拖拽分隔条（与 BrowserResizeHandle 同样式，横向版，支持触摸/手写笔） */}
       <div
-        className="flex-shrink-0 h-px bg-border-secondary/50 cursor-row-resize relative group z-10"
-        onMouseDown={onMouseDown}
+        className="flex-shrink-0 h-px bg-border-secondary/50 cursor-row-resize relative group z-10 touch-none"
+        onMouseDown={startDrag}
+        onPointerDown={onPointerDown}
       >
-        {/* 透明加高击中区域（上下各扩展 4px） */}
-        <div className="absolute inset-x-0 -top-[4px] -bottom-[4px]" />
+        {/* 透明加高击中区域（上下各扩展 8px，兼顾鼠标与触屏手指） */}
+        <div className="absolute inset-x-0 -top-2 -bottom-2" />
         {/* 可见高亮仅 1px 高 */}
         <div className="absolute inset-x-0 top-0 h-px group-hover:bg-accent/40 group-active:bg-accent/60 transition-colors" />
       </div>

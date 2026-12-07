@@ -157,10 +157,10 @@ export function CodeBlock({
           会停在一个看不见的控件上。 */}
       <button
         onClick={handleCopy}
-        className={`absolute top-1.5 right-1.5 z-10 p-0.5 text-text-tertiary hover:text-text-secondary transition ${touch ? '' : 'opacity-0 group-hover/code:opacity-100 focus-visible:opacity-100'}`}
+        className={`absolute top-1.5 right-1.5 z-10 h-8 w-8 flex items-center justify-center rounded-md text-text-tertiary/65 hover:text-text-primary hover:bg-bg-hover/70 active:bg-bg-active transition ${touch ? '' : 'opacity-60 group-hover/code:opacity-100 focus-visible:opacity-100'}`}
         title={copied ? 'Copied' : 'Copy'}
       >
-        {copied ? <Check size={11} className="text-success" /> : <Copy size={11} />}
+        {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
       </button>
       <pre {...props}>{children}</pre>
     </div>

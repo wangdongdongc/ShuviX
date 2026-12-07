@@ -20,17 +20,24 @@ export interface PanelDragOptions {
   onEnd?: () => void
 }
 
-/** 鼠标按下事件里用到的那几项（React 的合成事件与原生 MouseEvent 都满足） */
+/** 鼠标或指针按下事件里用到的那几项（React 的合成事件与原生 MouseEvent / PointerEvent 都满足） */
 interface PanelDragStart {
   clientX: number
   clientY: number
   button: number
+  type?: string
+  pointerId?: number
+  pointerType?: string
   preventDefault(): void
 }
 
 /**
- * 在分隔条的 mousedown 里调用。交回一个结束函数（卸载时可调，已结束则什么也不做）；
- * 不是左键时不开始，交回的函数什么也不做，`onEnd` 也不会被调。
+ * 在分隔条的 mousedown / pointerdown 里调用。交回一个结束函数（卸载时可调，已结束则什么也不做）；
+ * 不是左键（或主触点）时不开始，交回的函数什么也不做，`onEnd` 也不会被调。
+ *
+ * - mousedown 路径继续走 mousemove / mouseup / blur，保持桌面端与 jsdom 契约零变化；
+ * - pointerdown 路径走 pointermove / pointerup / pointercancel / blur（按 pointerId 追踪），
+ *   原生支持 iPad 触摸与 Apple Pencil 拖拽。
  */
 export function startPanelDrag(e: PanelDragStart, options: PanelDragOptions): () => void {
   if (e.button !== 0) return () => {}
@@ -38,10 +45,13 @@ export function startPanelDrag(e: PanelDragStart, options: PanelDragOptions): ()
   const { axis, onMove, onEnd } = options
   const start = axis === 'x' ? e.clientX : e.clientY
   const cursor = axis === 'x' ? 'col-resize' : 'row-resize'
+  const isPointer = e.type === 'pointerdown' && typeof e.pointerId === 'number'
+  const activePointerId = isPointer ? e.pointerId : null
+  const isTouchLike = e.pointerType === 'touch' || e.pointerType === 'pen'
 
   const overlay = document.createElement('div')
   overlay.setAttribute('data-panel-drag-overlay', axis)
-  overlay.style.cssText = `position:fixed;inset:0;z-index:2147483647;cursor:${cursor};background:transparent;`
+  overlay.style.cssText = `position:fixed;inset:0;z-index:2147483647;cursor:${cursor};background:transparent;touch-action:none;`
   document.body.appendChild(overlay)
 
   const body = document.body.style
@@ -54,8 +64,14 @@ export function startPanelDrag(e: PanelDragStart, options: PanelDragOptions): ()
   const end = (): void => {
     if (ended) return
     ended = true
-    window.removeEventListener('mousemove', move)
-    window.removeEventListener('mouseup', end)
+    if (isPointer) {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerEnd)
+      window.removeEventListener('pointercancel', onPointerEnd)
+    } else {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', end)
+    }
     window.removeEventListener('blur', end)
     overlay.remove()
     body.cursor = prevCursor
@@ -70,8 +86,26 @@ export function startPanelDrag(e: PanelDragStart, options: PanelDragOptions): ()
     }
     onMove((axis === 'x' ? ev.clientX : ev.clientY) - start)
   }
-  window.addEventListener('mousemove', move)
-  window.addEventListener('mouseup', end)
+  const onPointerMove = (ev: PointerEvent): void => {
+    if (ev.pointerId !== activePointerId) return
+    if (!isTouchLike && (ev.buttons & 1) === 0) {
+      end()
+      return
+    }
+    onMove((axis === 'x' ? ev.clientX : ev.clientY) - start)
+  }
+  const onPointerEnd = (ev: PointerEvent): void => {
+    if (ev.pointerId !== activePointerId) return
+    end()
+  }
+  if (isPointer) {
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerEnd)
+    window.addEventListener('pointercancel', onPointerEnd)
+  } else {
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', end)
+  }
   window.addEventListener('blur', end)
   return end
 }

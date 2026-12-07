@@ -158,16 +158,16 @@ export function SessionToolbar({
             title={active ? t('panel.sessionPanelCollapse', { name: label }) : label}
           >
             <span
-              className={`flex items-center gap-1 min-w-0 px-1 h-6 rounded-md text-xs font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1.5 min-w-9 h-8 px-2 rounded-lg text-[13px] font-medium transition-colors active:bg-bg-active/70 ${
                 active
                   ? 'text-text-primary group-hover:bg-bg-hover/50'
                   : 'text-text-tertiary group-hover:text-text-secondary group-hover:bg-bg-hover/50'
               }`}
             >
-              <Icon size={14} className="flex-shrink-0" />
+              <Icon size={16} className="flex-shrink-0" />
               {active && <span className="truncate">{label}</span>}
               {badge !== undefined && badge > 0 && (
-                <span className="text-[10px] tabular-nums">{badge}</span>
+                <span className="text-[11px] tabular-nums">{badge}</span>
               )}
             </span>
             {active && (
@@ -187,20 +187,26 @@ export interface SessionPanelProps {
   sessionId: string | null
   /** Files 工具的内容（宿主装配：桌面 FilesPanel + 桌面 caps；扩展 FSA 权限门控 + FilesPanel） */
   filesContent: ReactNode
+  /**
+   * 浮层态（中屏 / iPad 竖屏与窄横屏）：从正文区右侧滑出并带遮罩，点遮罩关闭，不把对话正文挤成一条缝。
+   * 缺省 false（宽屏与对话并排推挤）。
+   */
+  overlay?: boolean
 }
 
 /** 会话面板本体 —— 收起（或无会话）时渲染 null */
 export function SessionPanel({
   sessionId,
-  filesContent
+  filesContent,
+  overlay = false
 }: SessionPanelProps): React.JSX.Element | null {
   const tool = useSessionPanelTool(sessionId)
   const width = useSessionPanelStore((s) => s.width)
   if (!sessionId || !tool) return null
 
-  return (
+  const panel = (
     /*
-      平铺的一列：宽度参与 flex 布局，贴着顶栏底边、一直到正文区底，四周不留白。
+      平铺的一列：宽屏宽度参与 flex 布局，贴着顶栏底边、一直到正文区底；中屏浮层态盖在对话右侧。
       左、上两道线与 app 级右侧面板同一把尺：左线 = 它与对话之间那条分隔（border-secondary/50，
       对话列的滚动条就贴在这条线左边），上线 = 它标签栏的底线（border-secondary/30）——
       顶栏里当前工具的下划线正压在这条上线上。
@@ -213,16 +219,21 @@ export function SessionPanel({
     */
     <div
       data-session-panel=""
-      className="session-panel relative flex flex-col flex-shrink-0 min-w-[200px] max-w-[calc(100%-320px)] border-l border-t border-l-border-secondary/50 border-t-border-secondary/30 bg-bg-secondary"
+      data-session-panel-overlay={overlay ? '' : undefined}
+      className={
+        overlay
+          ? 'session-panel absolute inset-y-0 right-0 z-30 flex flex-col w-[min(360px,86%)] border-l border-t border-l-border-secondary/60 border-t-border-secondary/30 bg-bg-secondary shadow-2xl'
+          : 'session-panel relative flex flex-col flex-shrink-0 min-w-[200px] max-w-[calc(100%-320px)] border-l border-t border-l-border-secondary/50 border-t-border-secondary/30 bg-bg-secondary'
+      }
       style={
         {
-          width,
+          ...(overlay ? {} : { width }),
           '--color-bg-primary': 'var(--theme-bg-secondary)',
           '--color-bg-secondary': 'var(--theme-bg-primary)'
         } as React.CSSProperties
       }
     >
-      <ResizeHandle />
+      {!overlay && <ResizeHandle />}
       {/* 内容区 —— 各工具共存，visibility 切换 */}
       <div className="flex-1 min-h-0 relative overflow-hidden">
         <div
@@ -247,16 +258,30 @@ export function SessionPanel({
       </div>
     </div>
   )
+
+  if (!overlay) return panel
+
+  return (
+    <>
+      <div
+        data-session-panel-backdrop=""
+        className="absolute inset-0 z-20 bg-black/25"
+        onClick={() => useSessionPanelStore.getState().close(sessionId)}
+        aria-hidden="true"
+      />
+      {panel}
+    </>
+  )
 }
 
 /**
  * 面板左缘拖拽条 —— 向左拖增宽（面板贴对话区右侧）。与右侧面板的分隔条同一手感：
- * 命中区从左边线起往面板内 6px，悬停 / 拖动时那条 1px 的线亮成 accent。
+ * 命中区从左边线起往面板内 12px（兼顾触屏手指），悬停 / 拖动时那条 1px 的线亮成 accent。
  * 刻意不外扩到面板之外，否则会盖住紧邻的对话列滚动条、抢走拖动。
  * 宽度经共享 store 钳制；持久化由宿主外接。拖动手势见 startPanelDrag（往左拖会经过对话里的 iframe）。
  */
 function ResizeHandle(): React.JSX.Element {
-  const onMouseDown = useCallback((e: React.MouseEvent) => {
+  const startDrag = useCallback((e: React.MouseEvent | React.PointerEvent) => {
     const startW = useSessionPanelStore.getState().width
     startPanelDrag(e, {
       axis: 'x',
@@ -264,11 +289,20 @@ function ResizeHandle(): React.JSX.Element {
     })
   }, [])
 
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.pointerType === 'mouse') return
+      startDrag(e)
+    },
+    [startDrag]
+  )
+
   return (
     // -left-px：命中区盖住左边线本身（那 1px 是面板的，不是对话列的）
     <div
-      className="group absolute inset-y-0 -left-px w-[7px] cursor-col-resize z-20"
-      onMouseDown={onMouseDown}
+      className="group absolute inset-y-0 -left-px w-3 cursor-col-resize z-20 touch-none"
+      onMouseDown={startDrag}
+      onPointerDown={onPointerDown}
     >
       <div className="absolute inset-y-0 left-0 w-px group-hover:bg-accent/40 group-active:bg-accent/60 transition-colors" />
     </div>

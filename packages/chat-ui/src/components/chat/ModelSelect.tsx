@@ -243,20 +243,16 @@ export function ModelSelect({
 
   // ── 触发器 ──
   const brain =
-    showThinking && thinking!.level !== 'off' ? (
-      <Brain size={touch ? 14 : 10} className="flex-shrink-0" />
-    ) : null
-  // 触屏：36px 的描边胶囊，模型名占满剩下的宽度、放不下才截（工具行里它是先让的那一格）
+    showThinking && thinking!.level !== 'off' ? <Brain size={14} className="flex-shrink-0" /> : null
+  // 统一舒适胶囊触发器（桌面与 iPad 共用）：高 32–36px、圆角胶囊，视觉柔和、手指直接够得着
   const inlineTriggerCls = touch
     ? 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-border-secondary/60 text-[13px] transition-colors active:bg-bg-hover'
-    : 'min-w-0 max-w-full inline-flex items-center gap-1 text-[11px] rounded px-1.5 py-0.5 transition-colors border border-transparent'
-  const modelNameCls = touch ? 'min-w-0 truncate' : 'min-w-0 max-w-[120px] truncate'
+    : 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-border-secondary/40 text-[13px] transition-colors hover:border-border-secondary active:bg-bg-active/70'
+  const modelNameCls = touch ? 'min-w-0 truncate' : 'min-w-0 max-w-[160px] truncate'
   const trigger =
     variant === 'inline' ? (
       readonly ? (
-        <span
-          className={`${touch ? 'min-w-0 inline-flex items-center gap-1.5 h-9 px-1 text-[13px]' : 'min-w-0 inline-flex items-center gap-1 text-[11px]'} text-text-tertiary cursor-default`}
-        >
+        <span className="min-w-0 inline-flex items-center gap-1.5 h-8 px-2 text-[13px] text-text-tertiary cursor-default">
           {hasSelection ? (
             <>
               <span className={modelNameCls}>{model}</span>
@@ -273,9 +269,7 @@ export function ModelSelect({
           data-model-trigger=""
           className={`${inlineTriggerCls} ${
             hasSelection
-              ? touch
-                ? 'text-text-secondary'
-                : 'text-text-tertiary hover:text-text-secondary hover:border-border-secondary'
+              ? 'text-text-secondary hover:text-text-primary'
               : 'text-amber-500 hover:text-amber-400'
           }`}
         >
@@ -287,7 +281,7 @@ export function ModelSelect({
           ) : (
             <span className="truncate">{t('input.selectModel')}</span>
           )}
-          <ChevronDown size={touch ? 15 : 11} className="flex-shrink-0" />
+          <ChevronDown size={14} className="flex-shrink-0" />
         </button>
       )
     ) : (
@@ -333,7 +327,12 @@ export function ModelSelect({
       </>
     )
 
-  // ── 面板内容（下拉面板与触屏抽屉共用；触屏只是放大行高与字号） ──
+  // ── 面板内容（下拉面板与触屏抽屉共用；锚定 Popover 也放大到 36px 舒适行高） ──
+  const isCoarsePointer =
+    touch ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches)
   const panelBody = (
     <>
       {/* 搜索框 */}
@@ -341,24 +340,24 @@ export function ModelSelect({
         className={
           touch
             ? 'px-3 pb-2 border-b border-border-secondary'
-            : 'px-2 py-1.5 border-b border-border-secondary'
+            : 'px-2.5 py-2 border-b border-border-secondary'
         }
       >
         <div
-          className={`flex items-center rounded bg-bg-primary border border-border-secondary ${
-            touch ? 'gap-2 h-10 px-3 rounded-lg' : 'gap-1.5 px-2 py-1'
+          className={`flex items-center bg-bg-primary border border-border-secondary ${
+            touch ? 'gap-2 h-10 px-3 rounded-lg' : 'gap-2 h-9 px-2.5 rounded-lg'
           }`}
         >
-          <Search size={touch ? 16 : 11} className="text-text-tertiary" />
+          <Search size={touch ? 16 : 14} className="text-text-tertiary" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('input.searchModel') || 'Search models...'}
             className={`flex-1 min-w-0 bg-transparent text-text-primary outline-none placeholder:text-text-tertiary ${
-              touch ? 'text-[16px]' : 'text-[11px]'
+              touch ? 'text-[16px]' : 'text-[13px]'
             }`}
-            autoFocus={!touch}
+            autoFocus={!isCoarsePointer}
           />
         </div>
       </div>
@@ -367,7 +366,7 @@ export function ModelSelect({
         className={
           touch
             ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain py-1'
-            : 'max-h-64 overflow-y-auto py-1'
+            : 'max-h-72 overflow-y-auto py-1'
         }
       >
         {providerList.map((p) => {
@@ -380,17 +379,17 @@ export function ModelSelect({
               <button
                 type="button"
                 onClick={() => toggleProvider(p.id)}
-                className={`w-full flex items-center transition-colors hover:bg-bg-hover ${
-                  touch ? 'gap-2.5 min-h-11 px-4 text-[15px]' : 'gap-1.5 px-2.5 py-1 text-[11px]'
+                className={`w-full flex items-center transition-colors hover:bg-bg-hover active:bg-bg-active ${
+                  touch ? 'gap-2.5 min-h-11 px-4 text-[15px]' : 'gap-2 min-h-9 px-3 text-[13px]'
                 } ${isActive ? 'text-text-primary font-medium' : 'text-text-secondary'}`}
               >
                 <ProviderIcon name={p.iconKey} />
                 <span className="truncate flex-1 text-left">{p.label}</span>
                 <span className="text-text-tertiary shrink-0">
                   {isExpanded ? (
-                    <ChevronUp size={touch ? 16 : 11} />
+                    <ChevronUp size={touch ? 16 : 14} />
                   ) : (
-                    <ChevronDown size={touch ? 16 : 11} />
+                    <ChevronDown size={touch ? 16 : 14} />
                   )}
                 </span>
               </button>
@@ -400,7 +399,7 @@ export function ModelSelect({
                   {models.length === 0 ? (
                     <div
                       className={`text-text-tertiary italic ${
-                        touch ? 'pl-10 pr-4 py-2 text-[13px]' : 'pl-5 pr-2.5 py-1 text-[10px]'
+                        touch ? 'pl-10 pr-4 py-2 text-[13px]' : 'pl-7 pr-3 py-1.5 text-[12px]'
                       }`}
                     >
                       {t('input.noModels') || 'No models available'}
@@ -409,15 +408,15 @@ export function ModelSelect({
                     models.map((m) => {
                       const caps = parseCaps(m.capabilities)
                       const isSelected = p.id === provider && m.modelId === model
-                      const capSize = touch ? 14 : 10
+                      const capSize = touch ? 14 : 12
                       return (
                         <button
                           key={m.id}
                           type="button"
                           data-model-item={`${p.id}/${m.modelId}`}
                           onClick={() => pick(p.id, m.modelId)}
-                          className={`w-full text-left transition-colors flex items-center hover:bg-bg-hover ${
-                            touch ? 'gap-2.5 min-h-11 pl-10 pr-4' : 'gap-1.5 pl-5 pr-2.5 py-1'
+                          className={`w-full text-left transition-colors flex items-center hover:bg-bg-hover active:bg-bg-active ${
+                            touch ? 'gap-2.5 min-h-11 pl-10 pr-4' : 'gap-2 min-h-9 pl-7 pr-3'
                           } ${
                             isSelected
                               ? 'bg-bg-hover text-text-primary font-medium'
@@ -425,7 +424,7 @@ export function ModelSelect({
                           }`}
                         >
                           <span
-                            className={`truncate flex-1 ${touch ? 'text-[15px]' : 'text-[11px]'}`}
+                            className={`truncate flex-1 ${touch ? 'text-[15px]' : 'text-[13px]'}`}
                           >
                             {m.modelId}
                           </span>

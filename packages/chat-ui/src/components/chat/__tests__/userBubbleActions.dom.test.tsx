@@ -165,9 +165,9 @@ const isHoverOnly = (el: Element): boolean => {
 const svgWidth = (el: Element): string | null =>
   el.querySelector('svg')?.getAttribute('width') ?? null
 
-describe('MA-U5 compact：常驻、悬浮才显形', () => {
+describe('MA-U5 compact：常驻占位、悬浮显形，点击气泡也可显露（统一 32px 热区）', () => {
   it.each(COMPACT_HOSTS)(
-    'MA-U5 %s：两颗一上来就在，hover-only + p-0.5，aria-label = title，图标 12',
+    'MA-U5 %s：两颗一上来就在，h-8 w-8、图标 15，aria-label = title；点气泡切出常显再点恢复',
     (host) => {
       const onRollback = vi.fn()
       show(host, bubble({ onRollback }))
@@ -180,20 +180,21 @@ describe('MA-U5 compact：常驻、悬浮才显形', () => {
         [rollback!, en.message.rollback]
       ] as const) {
         expect(isHoverOnly(btn), btn.className).toBe(true)
-        expect(classesOf(btn)).toContain('p-0.5')
-        expect(classesOf(btn)).not.toContain('h-8')
+        expect(classesOf(btn)).toContain('h-8')
+        expect(classesOf(btn)).toContain('w-8')
         expect(btn.getAttribute('aria-label')).toBe(label)
         expect(btn.title).toBe(label)
-        expect(svgWidth(btn)).toBe('12')
+        expect(svgWidth(btn)).toBe('15')
         expect(actionsOf().contains(btn)).toBe(true)
       }
 
-      // 点气泡什么都不变：两颗还是那两颗，没有多出、没有收起
-      const before = actionsOf().innerHTML
+      // 点气泡后显露（无 hover 触屏设备也能操作），再点恢复悬停态
       click(bubbleOf())
-      expect(actionsOf().innerHTML).toBe(before)
+      expect(isHoverOnly(copyIn()!)).toBe(false)
+      expect(isHoverOnly(rollbackIn()!)).toBe(false)
       click(bubbleOf())
-      expect(actionsOf().innerHTML).toBe(before)
+      expect(isHoverOnly(copyIn()!)).toBe(true)
+      expect(isHoverOnly(rollbackIn()!)).toBe(true)
       expect(onRollback).not.toHaveBeenCalled()
     }
   )

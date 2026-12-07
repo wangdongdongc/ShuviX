@@ -125,11 +125,11 @@ function ErrorEventBlock({
       <button
         type="button"
         onClick={handleDelete}
-        className={`absolute right-0 top-1/2 -translate-y-1/2 ${touch ? '' : 'opacity-0 group-hover:opacity-100'} transition-opacity p-1 rounded hover:bg-error/10 text-error/70 hover:text-error`}
+        className={`absolute right-0 top-1/2 -translate-y-1/2 h-7 w-7 flex items-center justify-center rounded-md hover:bg-error/10 active:bg-error/20 text-error/70 hover:text-error transition-opacity ${touch ? '' : 'opacity-65 group-hover:opacity-100'}`}
         title={t('common.delete', '删除')}
         aria-label={t('common.delete', '删除')}
       >
-        <Trash2 size={12} />
+        <Trash2 size={14} />
       </button>
     </div>
   )

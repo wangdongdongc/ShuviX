@@ -27,6 +27,7 @@ import { BrowserWindowButton } from './BrowserWindowButton'
 import { NotebookSessionView } from '../notebook/NotebookSessionView'
 import { subscribeAgentMonitor, useAgentMonitorStore } from '../../stores/agentMonitorStore'
 import { hostMediaResolver } from '../../host/hostMedia'
+import { useDrawerSidebar, useOverlaySessionPanel } from '../../hooks/useInputCapabilities'
 
 /**
  * 聊天主视图（桌面外壳）—— 经共享 <ChatBody> 渲染顶栏 + 欢迎/笔记本/对话三态，
@@ -63,6 +64,8 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   // （widget 经网络服务转发，点开在新标签页里）
   const isWeb = getSessionChannelApi().app.platform === 'web'
   const isMac = getSessionChannelApi().app.platform === 'darwin'
+  const drawerSidebar = useDrawerSidebar()
+  const overlaySessionPanel = useOverlaySessionPanel()
 
   // agent 监控轮询订阅（全局引用计数）：会话视图常驻，驱动横幅上的 profile 标记。
   // 订阅放这里而非 chip 内 —— chip 只在 root entry 出现后渲染，由它自持订阅则新会话
@@ -113,7 +116,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
     pinnedMode !== 'placeholder' && activeSessionId ? (
       <>
         <SessionToolbar sessionId={activeSessionId} />
-        <div className="w-px h-3.5 bg-border-secondary/60 mx-0.5" />
+        <div className="w-px h-4 bg-border-secondary/60 mx-1" />
       </>
     ) : null
 
@@ -124,21 +127,21 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
         {sessionTools}
         <button
           onClick={handleToggleAlwaysOnTop}
-          className={`p-1 rounded-md transition-colors ${
+          className={`h-9 w-9 flex items-center justify-center rounded-lg transition-colors active:bg-bg-active/70 ${
             alwaysOnTop
               ? 'text-accent hover:text-accent hover:bg-accent/10'
               : 'text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50'
           }`}
           title={alwaysOnTop ? t('pinChat.disableAlwaysOnTop') : t('pinChat.enableAlwaysOnTop')}
         >
-          {alwaysOnTop ? <Pin size={14} /> : <PinOff size={14} />}
+          {alwaysOnTop ? <Pin size={16} /> : <PinOff size={16} />}
         </button>
         <button
           onClick={() => activeSessionId && void getHostApi()?.pinChat.unpin(activeSessionId)}
-          className="p-1 rounded-md text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 transition-colors"
+          className="h-9 w-9 flex items-center justify-center rounded-lg text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 active:bg-bg-active/70 transition-colors"
           title={t('pinChat.unpin')}
         >
-          <X size={14} />
+          <X size={16} />
         </button>
       </>
     ) : (
@@ -151,10 +154,10 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
         {!isWeb && pinnedMode !== 'placeholder' && activeSessionId && (
           <button
             onClick={() => void getHostApi()?.pinChat.pin(activeSessionId)}
-            className="p-1 rounded-md text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 transition-colors"
+            className="h-9 w-9 flex items-center justify-center rounded-lg text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 active:bg-bg-active/70 transition-colors"
             title={t('pinChat.pin')}
           >
-            <PictureInPicture2 size={14} />
+            <PictureInPicture2 size={16} />
           </button>
         )}
         {/* 浏览器是独立窗口：这里开 / 聚焦它；agent 开 tab 不会弹窗，这里的计数告诉用户有页面。
@@ -201,12 +204,11 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
       headerCaps={{
         windowDrag: true,
         sessionConfig: true,
-        // macOS 主窗为 hiddenInset：交通灯常驻窗口左上角。侧边栏展开时它落在侧边栏上（侧边栏的
-        // pt-10 已为其留白），收起后顶栏顶到窗口左缘 → 标题会被交通灯压住，故此时改由顶栏留白。
-        // 悬浮窗为 frame:false，无交通灯 → 不留。
-        macTrafficLights: isMac && !isFloating && !isSidebarOpen
+        // macOS 主窗为 hiddenInset：交通灯常驻窗口左上角。侧边栏展开且非浮层抽屉时它落在侧边栏上，
+        // 否则顶栏顶到窗口左缘 → 标题会被交通灯压住，故此时改由顶栏留白。悬浮窗无交通灯 → 不留。
+        macTrafficLights: isMac && !isFloating && (!isSidebarOpen || drawerSidebar)
       }}
-      headerHeightClassName={isMac ? 'h-10' : 'h-8'}
+      headerHeightClassName="h-11"
       onOpenSessionConfig={() => setShowSessionConfig(true)}
       rightActions={rightActions}
       // 会话面板（共享组件）：媒体/PDF 走本窗口的解析器（桌面 shuvix-preview://，web 客户端 /files/preview），
@@ -215,6 +217,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
         <MediaUrlProvider value={hostMediaResolver}>
           <SessionPanel
             sessionId={activeSessionId}
+            overlay={overlaySessionPanel}
             filesContent={
               <FilesPanel
                 onOpenFolder={(p) => void window.api.app.openFolder(p)}

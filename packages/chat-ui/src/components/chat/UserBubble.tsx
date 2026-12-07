@@ -92,11 +92,13 @@ export const UserBubble = memo(function UserBubble({
   // 右上方那行有没有东西：来源只标非本机的（originTone 认得的种类，同 OriginBadge），提议只标采纳来的
   const fromSuggestion = !!origin && 'suggestion' in origin && !!origin.suggestion
   const hasMeta = !!tone || fromSuggestion || !!metaSlot
-  // 操作图标：桌面常驻占位、悬浮显形（不跳版）；触屏点过气泡才渲染
-  const iconCls = touch
-    ? 'h-8 w-8 flex items-center justify-center rounded active:bg-bg-hover'
-    : 'opacity-0 group-hover:opacity-100 p-0.5 rounded hover:text-text-secondary transition-opacity'
-  const iconSize = touch ? 15 : 12
+  // 操作图标：统一 32×32px 热区；触屏/点击气泡可切出（不依赖 hover），桌面仍可悬停直接显现
+  const iconCls = showActions
+    ? 'h-8 w-8 flex items-center justify-center rounded-md hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-colors'
+    : touch
+      ? 'h-8 w-8 flex items-center justify-center rounded-md active:bg-bg-hover'
+      : 'opacity-0 group-hover:opacity-100 h-8 w-8 flex items-center justify-center rounded-md hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-all'
+  const iconSize = 15
   const actionsShown = !touch || showActions
 
   return (
@@ -155,7 +157,11 @@ export const UserBubble = memo(function UserBubble({
         <div
           data-user-bubble=""
           data-jump-highlight={highlighted ? '' : undefined}
-          onClick={touch ? () => setShowActions((v) => !v) : undefined}
+          onClick={() => {
+            // 正在选字时不翻转操作栏；点气泡本身时切换显露（让无 hover 的 iPad 也能随时操作）
+            if (window.getSelection()?.toString()) return
+            setShowActions((v) => !v)
+          }}
           className={`max-w-[85%] rounded-lg text-text-primary px-3 py-1.5 transition-[box-shadow,background-color] duration-500 ${
             tone ? '' : highlighted ? 'bg-accent/20' : 'bg-accent/10'
           } ${highlighted ? 'ring-2 ring-accent/70 shadow-sm' : ''}`}

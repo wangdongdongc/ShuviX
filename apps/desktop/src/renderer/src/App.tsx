@@ -18,13 +18,24 @@ import { useBottomPanelStore } from './stores/bottomPanelStore'
 import { SettingsPanel } from './components/settings/SettingsPanel'
 import { useAppInit } from './hooks/useAppInit'
 import { usePinChatSync } from './hooks/usePinChatSync'
+import {
+  useCoarsePointer,
+  useDrawerSidebar,
+  useNoHover,
+  useVisualViewportHeight
+} from './hooks/useInputCapabilities'
 import { ChatHostProvider, MediaUrlProvider } from '@shuvix/chat-ui'
-import { ContextMenuProvider, type ContextMenuRenderer } from '@shuvix/app-shell'
+import {
+  ContextMenuProvider,
+  useSidebarStore as useSharedSidebarStore,
+  type ContextMenuRenderer
+} from '@shuvix/app-shell'
 import { useSettingsChatHost } from './host/settingsChatHost'
 import { SessionRuntime } from './host/SessionRuntime'
 import { hostMediaResolver } from './host/hostMedia'
 import { useCompactLayout } from './mobile/useCompactLayout'
 import { MobileShell } from './mobile/MobileShell'
+import { installLongPressContextMenu } from './mobile/longPress'
 
 /** 根据 URL hash 判断当前窗口类型 */
 const isSettingsWindow = window.location.hash.startsWith('#settings')
@@ -113,15 +124,43 @@ function MainOrSettings(): React.JSX.Element {
   const isBottomOpen = useBottomPanelStore((s) => s.isOpen)
   /** 浏览器里的 web 客户端开在窄屏上（手机）：换成手机布局；桌面应用的窗口恒为 false */
   const compact = useCompactLayout()
+  /** 中屏（iPad 竖屏 / 分屏 / 桌面窄窗）：侧栏改为带遮罩的侧滑抽屉，不挤对话列 */
+  const drawerSidebar = useDrawerSidebar()
+  const coarsePointer = useCoarsePointer()
+  const noHover = useNoHover()
 
   // ========== 核心流程 hook ==========
   useAppInit()
   usePinChatSync()
+  useVisualViewportHeight()
+
+  // 触屏大屏（iPad 等，未进 MobileShell）：全局挂载「长按 = 右键」，让所有 onContextMenu 菜单触手可及
+  useEffect(() => {
+    if (!coarsePointer || compact) return
+    return installLongPressContextMenu(document)
+  }, [coarsePointer, compact])
+
+  // 旋转到竖屏 / 缩到中屏宽度时，侧栏自动收起（不覆盖持久化的桌面 sidebarOpen 偏好），避免一进竖屏就盖住整块对话
+  useEffect(() => {
+    if (drawerSidebar && useSharedSidebarStore.getState().isOpen) {
+      useSharedSidebarStore.getState().setOpen(false)
+    }
+  }, [drawerSidebar])
 
   // 把宿主状态（外观 / 模型选择 / 语音）适配成 chat-ui 的注入值。主窗口（连同手机布局）能切去别的会话：
   // 对话里建出的新会话（从某条回复分支）建好就切过去 —— 悬浮窗 / md 窗口钉在一条会话上，不给这一项
+  // 无悬停设备（iPad / 手机）自动关闭基于 hover 唤醒的专注模式淡化，防止侧栏和顶栏永远灰着醒不过来
   const settingsHost = useSettingsChatHost()
-  const chatHost = useMemo(() => ({ ...settingsHost, openSession: openInMainView }), [settingsHost])
+  const chatHost = useMemo(
+    () => ({
+      ...settingsHost,
+      appearance: noHover
+        ? { ...settingsHost.appearance, focusMode: false }
+        : settingsHost.appearance,
+      openSession: openInMainView
+    }),
+    [settingsHost, noHover]
+  )
 
   // ========== 外观 ==========
 
@@ -157,26 +196,52 @@ function MainOrSettings(): React.JSX.Element {
   const pinnedMode =
     activeSessionId && pinnedSessionIds.has(activeSessionId) ? 'placeholder' : undefined
 
-  // 设置窗口：只渲染设置面板；主窗口：侧边栏 + 聊天区 + 预览面板
+  // 设置窗口：只渲染设置面板；主窗口：侧边栏（宽屏推挤 / 中屏浮层抽屉）+ 聊天区 + 预览面板
+  const closeDrawer = (): void => {
+    useSharedSidebarStore.getState().setOpen(false)
+  }
   const content = isSettingsWindow ? (
     <SettingsPanel stacked={compact} />
   ) : compact ? (
     <MobileShell />
   ) : (
-    <div className="flex h-full bg-bg-primary">
-      <div
-        className={`flex-shrink-0 overflow-hidden ${isSidebarResizing ? '' : 'transition-[width] duration-200 ease-in-out'}`}
-        style={{ width: isSidebarOpen ? sidebarWidth : 0 }}
-      >
-        <div className="h-full" style={{ width: sidebarWidth }}>
-          <Sidebar />
-        </div>
-      </div>
-      {isSidebarOpen && <SidebarResizeHandle />}
+    <div className="relative flex h-full bg-bg-primary">
+      {drawerSidebar ? (
+        <>
+          {isSidebarOpen && (
+            <div
+              data-sidebar-backdrop=""
+              className="fixed inset-0 z-30 bg-black/35 transition-opacity"
+              onClick={closeDrawer}
+              aria-hidden="true"
+            />
+          )}
+          <div
+            data-sidebar-drawer=""
+            className={`fixed inset-y-0 left-0 z-40 w-[min(300px,82vw)] bg-bg-primary shadow-2xl border-r border-border-secondary/50 transition-transform duration-200 ease-out ${
+              isSidebarOpen ? 'translate-x-0' : '-translate-x-full pointer-events-none'
+            }`}
+          >
+            <Sidebar onOpenSession={closeDrawer} />
+          </div>
+        </>
+      ) : (
+        <>
+          <div
+            className={`flex-shrink-0 overflow-hidden ${isSidebarResizing ? '' : 'transition-[width] duration-200 ease-in-out'}`}
+            style={{ width: isSidebarOpen ? sidebarWidth : 0 }}
+          >
+            <div className="h-full" style={{ width: sidebarWidth }}>
+              <Sidebar />
+            </div>
+          </div>
+          {isSidebarOpen && <SidebarResizeHandle />}
+        </>
+      )}
       {/* 聊天区列：上为聊天区，下为底部栏（终端） */}
       <div
         {...{ [CHAT_CONTAINER_ATTR]: true }}
-        className="flex flex-1 flex-col min-w-[400px] bg-bg-primary"
+        className="flex flex-1 flex-col min-w-0 bg-bg-primary"
       >
         <div className="flex-1 min-h-0">
           <ChatView pinnedMode={pinnedMode} />

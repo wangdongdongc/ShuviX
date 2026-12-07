@@ -31,9 +31,9 @@ export function RowMenuButton({ onOpen, className = '' }: RowMenuButtonProps): R
       }}
       title={t('sidebar.moreActions')}
       aria-label={t('sidebar.moreActions')}
-      className={`p-0.5 rounded text-text-tertiary hover:text-text-secondary hover:bg-bg-active transition-opacity duration-100 ${className}`}
+      className={`h-8 w-8 flex items-center justify-center rounded-md text-text-tertiary hover:text-text-secondary hover:bg-bg-active active:bg-bg-active transition-opacity duration-100 ${className}`}
     >
-      <EllipsisVertical size={12} />
+      <EllipsisVertical size={15} />
     </button>
   )
 }

@@ -37,15 +37,15 @@ export function BrowserWindowButton(): React.JSX.Element {
   return (
     <button
       onClick={() => void window.api.browserView.openWindow()}
-      className="relative p-1 rounded-md text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 transition-colors"
+      className="relative h-9 w-9 flex items-center justify-center rounded-lg text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 active:bg-bg-active/70 transition-colors"
       title={title}
       aria-label={title}
       data-open-browser-window
     >
-      <Globe size={14} />
+      <Globe size={16} />
       {count > 0 && (
         <span
-          className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-[3px] rounded-full bg-accent text-[9px] leading-[14px] text-white text-center tabular-nums"
+          className="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-[4px] rounded-full bg-accent text-[10px] leading-[16px] text-white text-center tabular-nums"
           data-browser-tab-count={count}
         >
           {count}

@@ -80,8 +80,15 @@ export function InfoHint({ hint }: { hint: ReactNode }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const tipRef = useRef<HTMLDivElement>(null)
+  const openedAtRef = useRef(0)
   const id = useId()
 
+  const show = useCallback(() => {
+    setOpen((prev) => {
+      if (!prev) openedAtRef.current = Date.now()
+      return true
+    })
+  }, [])
   const close = useCallback(() => setOpen(false), [])
 
   /**
@@ -118,14 +125,21 @@ export function InfoHint({ hint }: { hint: ReactNode }): React.JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') close()
     }
+    const onPointerDown = (e: PointerEvent): void => {
+      const target = e.target as Node | null
+      if (triggerRef.current && target && triggerRef.current.contains(target)) return
+      close()
+    }
     // capture：说明多半在某个内部滚动容器里，滚动事件不冒泡到 window
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
     document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
       document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onPointerDown, true)
     }
   }, [open, close, place])
 
@@ -139,20 +153,23 @@ export function InfoHint({ hint }: { hint: ReactNode }): React.JSX.Element {
         // 标准 tooltip 接法：气泡是这个按钮的**说明**。刻意不写 aria-expanded —— 那是展开/收起
         // 一块内容的控件才有的语义，会让读屏把它念成一个可操作的开关
         aria-describedby={open ? id : undefined}
-        onMouseEnter={() => setOpen(true)}
+        onMouseEnter={show}
         // 键盘打开的那一个，不该被路过的鼠标关掉：Tab 过来展开之后鼠标碰巧扫过再移开，
         // 焦点明明没动，说明却没了，而键盘上除了「失焦再聚焦」没有重开的路
         onMouseLeave={() => {
           if (document.activeElement !== triggerRef.current) close()
         }}
-        onFocus={() => setOpen(true)}
+        onFocus={show}
         onBlur={close}
-        // 说明不是操作：点问号不该惊动这一行。要挡住的是**冒泡**（问号可能坐在可点的行里），
-        // 而 type="button" 本来就没有默认行为可取消 —— preventDefault 在这儿是个空操作
-        onClick={(e) => e.stopPropagation()}
-        className="inline-flex shrink-0 items-center rounded text-text-tertiary/70 hover:text-text-secondary transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+        // 点问号不惊动所在行，同时支持触屏点击切换说明气泡（刚由同一次触摸触发 focus/mouseenter 打开的 250ms 内不立即关掉）
+        onClick={(e) => {
+          e.stopPropagation()
+          if (!open) show()
+          else if (Date.now() - openedAtRef.current > 250) close()
+        }}
+        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary/70 hover:text-text-secondary hover:bg-bg-hover/60 active:bg-bg-active transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
       >
-        <CircleHelp size={12} />
+        <CircleHelp size={14} />
       </button>
       {open &&
         createPortal(
@@ -161,7 +178,7 @@ export function InfoHint({ hint }: { hint: ReactNode }): React.JSX.Element {
             id={id}
             data-info-tip
             role="tooltip"
-            className="fixed top-0 left-0 z-[70] w-max max-w-[280px] px-2.5 py-1.5 rounded-lg border border-border-secondary bg-bg-primary shadow-lg text-[11px] leading-relaxed text-text-secondary pointer-events-none"
+            className="fixed top-0 left-0 z-[70] w-max max-w-[280px] px-3 py-2 rounded-lg border border-border-secondary bg-bg-primary shadow-lg text-[12px] leading-relaxed text-text-secondary pointer-events-none"
           >
             {hint}
           </div>,
@@ -250,15 +267,18 @@ export function SettingsRow({
   control?: ReactNode
 }): React.JSX.Element {
   return (
-    <div data-settings-row="" className="flex items-center justify-between gap-3 px-4 py-3">
+    <div
+      data-settings-row=""
+      className="flex items-center justify-between gap-3 px-4 py-3 min-h-12"
+    >
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 text-[13px] text-text-primary">
+        <div className="flex items-center gap-1.5 text-[14px] text-text-primary">
           {icon}
           {title}
           {description && <InfoHint hint={description} />}
         </div>
         {subtitle && (
-          <div className="text-[11px] text-text-tertiary mt-0.5 leading-relaxed">{subtitle}</div>
+          <div className="text-[12px] text-text-tertiary mt-0.5 leading-relaxed">{subtitle}</div>
         )}
       </div>
       {control && <div className="shrink-0">{control}</div>}
@@ -323,13 +343,13 @@ export function Toggle({
     <button
       onClick={onClick}
       disabled={disabled}
-      className={`inline-flex items-center w-8 h-[18px] rounded-full px-[2px] transition-colors ${
+      className={`inline-flex items-center w-10 h-6 rounded-full px-[3px] transition-colors ${
         on ? onColor : 'bg-bg-hover'
       } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
     >
       <span
-        className={`block w-[14px] h-[14px] rounded-full bg-white shadow-sm transition-transform duration-150 ${
-          on ? 'translate-x-[14px]' : 'translate-x-0'
+        className={`block w-[18px] h-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ${
+          on ? 'translate-x-[16px]' : 'translate-x-0'
         }`}
       />
     </button>
@@ -359,13 +379,13 @@ export function InlineSelect({
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
         aria-label={ariaLabel}
-        className="w-full appearance-none bg-bg-primary rounded-md pl-2.5 pr-7 py-1 text-[11px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary cursor-pointer truncate focus:outline-none focus:border-accent/60 disabled:opacity-60 disabled:cursor-not-allowed"
+        className="w-full h-9 appearance-none bg-bg-primary rounded-lg pl-3 pr-8 text-[13px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary cursor-pointer truncate focus:outline-none focus:border-accent/60 disabled:opacity-60 disabled:cursor-not-allowed"
       >
         {children}
       </select>
       <ChevronDown
-        size={11}
-        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-tertiary pointer-events-none"
+        size={14}
+        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-tertiary pointer-events-none"
       />
     </div>
   )
@@ -412,7 +432,7 @@ export function InlineInput({
       min={min}
       max={max}
       style={{ width }}
-      className={`appearance-none bg-bg-primary rounded-md px-2.5 py-1 text-[11px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary disabled:opacity-60 disabled:cursor-not-allowed${monospace ? ' font-mono' : ''}`}
+      className={`h-9 appearance-none bg-bg-primary rounded-lg px-3 text-[13px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary disabled:opacity-60 disabled:cursor-not-allowed${monospace ? ' font-mono' : ''}`}
     />
   )
 }
@@ -430,14 +450,14 @@ export function SegmentedControl<T extends string>({
   options: { value: T; label: ReactNode }[]
 }): React.JSX.Element {
   return (
-    <div className="inline-flex items-center rounded-md bg-bg-tertiary/60 border border-border-secondary/50 p-0.5 gap-0.5">
+    <div className="inline-flex items-center rounded-lg bg-bg-tertiary/60 border border-border-secondary/50 p-0.5 gap-0.5">
       {options.map((opt) => {
         const selected = opt.value === value
         return (
           <button
             key={opt.value}
             onClick={() => onChange(opt.value)}
-            className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+            className={`min-h-8 px-3 py-1 rounded-md text-[13px] font-medium transition-colors active:bg-bg-active/70 ${
               selected
                 ? 'bg-bg-primary text-text-primary shadow-sm'
                 : 'text-text-secondary hover:text-text-primary'

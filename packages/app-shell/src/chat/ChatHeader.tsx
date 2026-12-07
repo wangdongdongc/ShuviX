@@ -28,7 +28,7 @@ export interface ChatHeaderProps {
   onOpenSessionConfig?: () => void
   /** 右侧按钮簇（宿主专属：pin/浏览器/侧栏开关 …） */
   rightActions?: React.ReactNode
-  /** 顶栏整体高度类（默认 h-8；桌面 macOS 为交通灯留高传 h-10） */
+  /** 顶栏整体高度类（默认 h-11，44px 统一舒适热区） */
   heightClassName?: string
 }
 
@@ -36,7 +36,7 @@ export function ChatHeader({
   caps = {},
   onOpenSessionConfig,
   rightActions,
-  heightClassName = 'h-8'
+  heightClassName = 'h-11'
 }: ChatHeaderProps): React.JSX.Element {
   const { t } = useTranslation()
   const activeSessionId = useChatStore((s) => s.activeSessionId)
@@ -61,13 +61,13 @@ export function ChatHeader({
             <button
               type="button"
               onClick={onOpenSessionConfig}
-              className={`${noDrag} text-xs font-medium text-text-secondary hover:text-text-primary transition-colors px-2 py-0.5 rounded-md hover:bg-bg-hover/50 truncate min-w-0`}
+              className={`${noDrag} text-[14px] font-medium text-text-secondary hover:text-text-primary transition-colors px-2.5 py-1.5 rounded-lg hover:bg-bg-hover/50 active:bg-bg-active/70 truncate min-w-0`}
               title={t('sessionConfig.title')}
             >
               <RedactedText text={sessionTitle} />
             </button>
           ) : (
-            <span className="text-xs font-medium text-text-secondary px-2 py-0.5 truncate min-w-0">
+            <span className="text-[14px] font-medium text-text-secondary px-2.5 py-1.5 truncate min-w-0">
               <RedactedText text={sessionTitle} />
             </span>
           ))}

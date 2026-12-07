@@ -138,7 +138,7 @@ function SidebarLibraryPane({
       <div
         role="tablist"
         data-library-tabs=""
-        className="flex h-8 flex-shrink-0 items-stretch gap-4 border-b border-border-secondary/30 px-3"
+        className="flex h-10 flex-shrink-0 items-stretch gap-4 border-b border-border-secondary/30 px-3"
       >
         {LIBRARY_TABS.map(({ key, labelKey }) => {
           const isCurrent = libraryTab === key
@@ -153,7 +153,7 @@ function SidebarLibraryPane({
               onClick={() => {
                 if (!isCurrent) setLibraryTab(key)
               }}
-              className={`relative flex items-center gap-1 text-xs font-medium transition-all duration-200 ${
+              className={`relative flex items-center gap-1 px-1 text-[13px] font-medium transition-all duration-200 ${
                 isCurrent
                   ? 'text-text-primary'
                   : `text-text-tertiary hover:text-text-secondary ${dim ? 'opacity-30 hover:opacity-100' : ''}`

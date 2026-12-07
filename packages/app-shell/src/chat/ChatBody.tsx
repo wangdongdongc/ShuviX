@@ -104,8 +104,8 @@ export function ChatBody({
       {/* 正文行：左为正文列，右为可选会话面板列 —— 只有顶栏整宽横贯。
           横幅在**正文列之内**（不是顶栏与正文行之间的整宽一条）：它是对话的状态，
           不该在会话面板与顶栏之间横插一杠，把面板从顶栏里它那枚标签的下方推开。
-          两列均不设 relative：压缩遮罩 absolute inset-0 仍锚定根容器、罩住整个正文外壳 */}
-      <div className="flex flex-1 min-h-0">
+          relative 给中屏浮层态的会话面板（SessionPanel overlay）锚定在顶栏之下、盖住正文列。 */}
+      <div className="relative flex flex-1 min-h-0">
         <div className="flex flex-col flex-1 min-w-0">
           {banner}
           {content}

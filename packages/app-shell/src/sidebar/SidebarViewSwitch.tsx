@@ -84,20 +84,20 @@ export function SidebarViewSwitch({
             onClick={() => {
               if (!active) onChange(view)
             }}
-            className={`relative flex items-center justify-center rounded-md transition-colors ${
-              touch ? 'h-8 w-10' : 'h-[22px] w-7'
+            className={`relative flex items-center justify-center rounded-md transition-colors active:bg-bg-active/70 ${
+              touch ? 'h-9 w-10' : 'h-8 w-9'
             } ${
               active
                 ? 'bg-bg-primary text-text-primary shadow-[0_0_0_0.5px_var(--color-border-primary)]'
                 : 'text-text-tertiary hover:text-text-secondary'
             }`}
           >
-            <Icon size={touch ? 19 : 15} aria-hidden="true" />
+            <Icon size={touch ? 19 : 17} aria-hidden="true" />
             {view === 'inbox' && inboxAlert && (
               <span
                 data-view-alert=""
                 className={`absolute rounded-full bg-amber-400 ${
-                  touch ? 'right-1.5 top-1 h-1.5 w-1.5' : 'right-1 top-0.5 h-1.5 w-1.5'
+                  touch ? 'right-1.5 top-1 h-1.5 w-1.5' : 'right-1.5 top-1 h-1.5 w-1.5'
                 }`}
               />
             )}

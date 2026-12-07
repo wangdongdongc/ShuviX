@@ -343,13 +343,19 @@ export function SessionItem({
           )}
         </div>
       ) : (
-        <div className="flex-1 min-w-0 flex items-center gap-1.5 group-hover:pr-6">
+        <div
+          className={`flex-1 min-w-0 flex items-center gap-1.5 ${
+            onMenu ? (active ? 'pr-8' : 'group-hover:pr-8') : ''
+          }`}
+        >
           {titleAndCount}
           {location && (
             <span
               data-session-location=""
               title={location}
-              className="ml-auto min-w-0 max-w-[45%] shrink truncate text-[0.85em] text-text-tertiary group-hover:invisible"
+              className={`ml-auto min-w-0 max-w-[45%] shrink truncate text-[0.85em] text-text-tertiary ${
+                active && onMenu ? 'hidden' : 'group-hover:invisible'
+              }`}
             >
               {location}
             </span>
@@ -359,7 +365,9 @@ export function SessionItem({
       )}
       {onMenu && (
         <RowMenuButton
-          className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+          className={`absolute right-1 ${
+            active ? 'opacity-45 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
           onOpen={(e) => onMenu(session.id, e)}
         />
       )}

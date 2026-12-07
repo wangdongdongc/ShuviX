@@ -162,7 +162,7 @@ export function ComposerPlusMenu({
   }
   const menuRow = touch
     ? 'flex w-full items-center gap-3 px-4 h-12 text-[15px] text-text-primary active:bg-bg-hover'
-    : 'flex w-full items-center gap-2 px-3 h-8 text-[13px] text-text-primary hover:bg-bg-hover'
+    : 'flex w-full items-center gap-2.5 px-3.5 h-10 text-[13.5px] text-text-primary hover:bg-bg-hover active:bg-bg-active'
   const menu = (
     <div className={touch ? 'pb-3' : 'py-1 w-[220px]'} role="menu">
       {files && (
@@ -228,13 +228,9 @@ export function ComposerPlusMenu({
         title={t('input.plus')}
         aria-label={t('input.plus')}
         aria-expanded={view !== 'closed'}
-        className={
-          touch
-            ? 'h-9 w-9 rounded-full border border-border-secondary/60 flex items-center justify-center text-text-secondary active:bg-bg-hover transition-colors'
-            : 'h-6 w-6 rounded-md flex items-center justify-center text-text-tertiary hover:text-text-secondary hover:bg-bg-hover transition-colors'
-        }
+        className="h-9 w-9 rounded-full border border-border-secondary/50 flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-border-secondary hover:bg-bg-hover/60 active:bg-bg-active transition-colors"
       >
-        <Plus size={touch ? 18 : 15} />
+        <Plus size={17} />
       </button>
       {view !== 'closed' && touch && (
         <TouchSheet

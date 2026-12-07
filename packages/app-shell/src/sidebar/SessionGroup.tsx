@@ -95,10 +95,11 @@ export interface SessionGroupProps {
   children: React.ReactNode
 }
 
-/** 组头的「+」（悬停浮现；手机上 base.css 让它常亮、放大） */
+/** 组头的「+」：按场景决定是否常驻可见（折叠行常态藏起免得右侧排满图标；分节头或已展开组轻显） */
 function addButton(
   onAdd: (e: React.MouseEvent) => void,
-  addLabel: string | undefined
+  addLabel: string | undefined,
+  className: string
 ): React.JSX.Element {
   return (
     <button
@@ -109,9 +110,9 @@ function addButton(
       }}
       title={addLabel}
       aria-label={addLabel}
-      className="absolute right-7 flex h-5 w-5 items-center justify-center rounded opacity-0 text-text-tertiary hover:bg-bg-active hover:text-text-primary group-hover/header:opacity-100"
+      className={`absolute flex h-7 w-7 items-center justify-center rounded-md text-text-tertiary hover:bg-bg-active hover:text-text-primary active:bg-bg-active transition-opacity ${className}`}
     >
-      <Plus size={13} />
+      <Plus size={15} />
     </button>
   )
 }
@@ -165,8 +166,8 @@ export function SessionGroup({
         }`}
       >
         {flat ? (
-          /* 分节标题（Finder 侧栏的「个人收藏」「位置」）：小号粗体灰字、不大写，上方留白代替分隔线 ——
-             「项目」与「临时对话」共用这一副排版，不可点、无图标 */
+          /* 分节标题（Bots / 项目 / 聊天）：全侧栏只有寥寥数个，保留 1 颗极轻的右对齐入口（聊天用 +，其余用 ⋮），
+             避免成排竖点；聊天旁边同义的 ⋮ 仅悬停显现。 */
           <div
             data-group={variant}
             className="sb-section relative group/header"
@@ -175,26 +176,32 @@ export function SessionGroup({
             <span
               data-has-add={onAdd ? '' : undefined}
               className={`flex items-center gap-[var(--sb-gap)] flex-1 min-w-0 ${
-                onAdd ? 'group-hover/header:pr-12' : 'group-hover/header:pr-6'
+                onAdd ? 'pr-9 group-hover/header:pr-16' : onMenu ? 'pr-9' : ''
               }`}
             >
               <span className="truncate">{label}</span>
               {experimental && <ExperimentalTag feature={experimental} />}
             </span>
-            {onAdd && addButton(onAdd, addLabel)}
+            {onAdd &&
+              addButton(onAdd, addLabel, 'right-1 opacity-55 group-hover/header:opacity-100')}
             {onMenu && (
               <RowMenuButton
-                className="absolute right-1.5 opacity-0 group-hover/header:opacity-100"
+                className={
+                  onAdd
+                    ? 'absolute right-9 opacity-0 group-hover/header:opacity-100'
+                    : 'absolute right-1 opacity-45 group-hover/header:opacity-100'
+                }
                 onOpen={onMenu}
               />
             )}
           </div>
         ) : (
-          /* 可折叠的组（项目、Bots、智能体…）是一行「位置」：着色的图标 + 正常字重的名字，与它里面的行同高 */
+          /* 可折叠的组（项目、Bots、智能体…）：折叠态右侧完全留白（悬停显现、触屏长按可呼出菜单），
+             只在已展开或当前活跃的组上轻显操作入口，避免折叠列表右侧排满一列竖点。 */
           <div
             data-group={variant}
             data-group-nav={nav ? nav.key : undefined}
-            className={`sb-row group/header cursor-pointer ${
+            className={`sb-row group/header cursor-pointer active:bg-bg-active/70 ${
               active ? 'text-text-primary' : 'text-text-primary hover:bg-bg-hover/60'
             } ${muted ? 'opacity-50' : ''}`}
             onContextMenu={onMenu}
@@ -203,7 +210,19 @@ export function SessionGroup({
               onClick={nav ? nav.onOpen : onToggle}
               data-has-add={onAdd && !nav ? '' : undefined}
               className={`flex items-center gap-[var(--sb-gap)] flex-1 min-w-0 self-stretch text-left ${
-                nav ? '' : onAdd ? 'group-hover/header:pr-12' : 'group-hover/header:pr-6'
+                nav
+                  ? ''
+                  : !collapsed || active
+                    ? onAdd
+                      ? 'pr-16'
+                      : onMenu
+                        ? 'pr-9'
+                        : ''
+                    : onAdd
+                      ? 'group-hover/header:pr-16'
+                      : onMenu
+                        ? 'group-hover/header:pr-9'
+                        : ''
               }`}
             >
               {icon ? (
@@ -224,10 +243,24 @@ export function SessionGroup({
                 </span>
               )}
             </button>
-            {onAdd && !nav && addButton(onAdd, addLabel)}
+            {onAdd &&
+              !nav &&
+              addButton(
+                onAdd,
+                addLabel,
+                `right-9 ${
+                  !collapsed || active
+                    ? 'opacity-50 group-hover/header:opacity-100'
+                    : 'opacity-0 group-hover/header:opacity-100'
+                }`
+              )}
             {onMenu && !nav && (
               <RowMenuButton
-                className="absolute right-1.5 opacity-0 group-hover/header:opacity-100"
+                className={`absolute right-1 ${
+                  !collapsed || active
+                    ? 'opacity-45 group-hover/header:opacity-100'
+                    : 'opacity-0 group-hover/header:opacity-100'
+                }`}
                 onOpen={onMenu}
               />
             )}

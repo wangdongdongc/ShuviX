@@ -33,8 +33,8 @@ export function SidebarResizeHandle({
   onResizeEnd,
   invert = false
 }: SidebarResizeHandleProps): React.JSX.Element {
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  const startDrag = useCallback(
+    (e: React.MouseEvent | React.PointerEvent) => {
       if (e.button !== 0) return
       const startW = width
       onResizeStart?.()
@@ -49,13 +49,23 @@ export function SidebarResizeHandle({
     [width, min, max, onResize, onResizeStart, onResizeEnd, invert]
   )
 
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      // 鼠标继续走 onMouseDown（避免双触发，且保持桌面/测试零变化）；触控与 Apple Pencil 走指针拖拽
+      if (e.pointerType === 'mouse') return
+      startDrag(e)
+    },
+    [startDrag]
+  )
+
   return (
     <div
-      className="flex-shrink-0 w-px bg-border-secondary/50 cursor-col-resize relative group z-10"
-      onMouseDown={onMouseDown}
+      className="flex-shrink-0 w-px bg-border-secondary/50 cursor-col-resize relative group z-10 touch-none"
+      onMouseDown={startDrag}
+      onPointerDown={onPointerDown}
     >
-      {/* 透明宽击中区域（左右各扩展 5px） */}
-      <div className="absolute inset-y-0 -left-[5px] -right-[5px]" />
+      {/* 透明宽击中区域（左右各扩展 8px，兼顾鼠标与触屏手指） */}
+      <div className="absolute inset-y-0 -left-2 -right-2" />
       {/* 可见高亮仅 1px 宽 */}
       <div className="absolute inset-y-0 left-0 w-px group-hover:bg-accent/40 group-active:bg-accent/60 transition-colors" />
     </div>

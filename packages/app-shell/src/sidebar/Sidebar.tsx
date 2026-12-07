@@ -217,8 +217,8 @@ export function Sidebar({
         // 顶上那一行：macOS 上左边是交通灯的留白、整行可拖，右端的内容自己不可拖；别的平台就是一行
         <div
           data-sidebar-header=""
-          className={`${drag} flex flex-shrink-0 items-center justify-end pr-2.5 ${
-            needDragStrip ? 'h-11 pl-20' : 'pl-2.5 pt-2.5 pb-1'
+          className={`${drag} flex flex-shrink-0 items-center justify-end pr-2.5 h-11 ${
+            needDragStrip ? 'pl-20' : 'pl-2.5'
           } transition-opacity duration-200 ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
         >
           <div className="titlebar-no-drag flex items-center">{header}</div>
@@ -274,14 +274,14 @@ export function Sidebar({
       {/* 底部设置栏 + 宿主额外按钮（桌面更新提示） */}
       {!hideFooter && (
         <div
-          className={`flex items-center gap-1 px-2 py-1 border-t border-border-secondary/30 transition-opacity duration-200 ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
+          className={`flex items-center gap-1 px-2 py-1.5 border-t border-border-secondary/30 transition-opacity duration-200 ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
         >
           <button
             onClick={() => onOpenSettings()}
-            className="flex items-center gap-2 flex-1 pl-3 pr-2 py-1.5 rounded-md text-[13px] text-text-tertiary hover:bg-bg-hover/60 hover:text-text-secondary transition-colors"
+            className="flex items-center gap-2.5 flex-1 min-h-10 px-3 rounded-lg text-[14px] text-text-tertiary hover:bg-bg-hover/60 hover:text-text-secondary active:bg-bg-active/70 transition-colors"
             data-sidebar-settings
           >
-            <Settings size={14} className="text-text-tertiary/70" />
+            <Settings size={16} className="text-text-tertiary/70" />
             <span>{t('sidebar.settings')}</span>
           </button>
           {footerActions}

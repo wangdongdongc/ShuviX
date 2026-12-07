@@ -255,13 +255,11 @@ export const AssistantBubble = memo(function AssistantBubble({
     [effectiveProcessBlocks]
   )
 
-  // 操作行的按钮：桌面悬浮才显形；触屏密度（手机）没有悬浮，常驻、点按区放大（与 Claude 的 App 一样，每条回复下面
-  // 都有一排）
+  // 操作行的按钮：统一低对比度常驻 + 32×32px 舒适热区，悬停/按压提亮（桌面安静、触屏直接可点）
   const touch = useChatDensity() === 'touch'
-  const actionCls = touch
-    ? 'h-8 w-8 flex items-center justify-center rounded active:bg-bg-hover'
-    : 'opacity-0 group-hover:opacity-100 p-0.5 rounded hover:text-text-secondary transition-opacity'
-  const actionIcon = touch ? 15 : 12
+  const actionCls =
+    'h-8 w-8 flex items-center justify-center rounded-md text-text-tertiary/65 hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-colors'
+  const actionIcon = 15
 
   const handleCopy = (): void => {
     // 复制出去的是界面上看到的样子：脱敏的占位符换回真值
@@ -399,7 +397,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         {!isStreaming && (fullAnswer || onRegenerate || onFork) && (
           <div
             data-message-actions=""
-            className={`flex items-center text-text-tertiary ${touch ? 'gap-1 mt-1 -ml-2' : 'gap-1 mt-1.5'}`}
+            className={`flex items-center text-text-tertiary ${touch ? 'gap-1 mt-1 -ml-2' : 'gap-0.5 mt-1 -ml-1.5'}`}
           >
             {/* 复制 */}
             {fullAnswer && (

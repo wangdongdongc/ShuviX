@@ -498,7 +498,7 @@ describe('高度与溢出', () => {
 })
 
 describe('说明行、源码切换与状态保持', () => {
-  it('F-23 名字与 extras 常驻说明行，规模（行数/行列）归入右侧操作区随按钮一起自动隐藏', () => {
+  it('F-23 名字与 extras 常驻说明行，规模（行数/行列）归入右侧操作区常态低对比度常驻', () => {
     show({
       name: 'x.csv',
       content: 'a\n1',
@@ -510,7 +510,7 @@ describe('说明行、源码切换与状态保持', () => {
     const extra = caption.querySelector('[data-test-extra]')!
     expect(extra).not.toBeNull()
     const actions = caption.querySelector('[data-figure-actions]')!
-    expect(actions.className).toContain('opacity-0')
+    expect(actions.className).toContain('opacity-65')
     expect(actions.contains(extra)).toBe(false)
     expect(actions.firstElementChild?.hasAttribute('data-artifact-size')).toBe(true)
   })

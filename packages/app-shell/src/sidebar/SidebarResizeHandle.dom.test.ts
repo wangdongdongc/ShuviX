@@ -148,4 +148,102 @@ describe('SidebarResizeHandle', () => {
     expect(onResizeEnd).not.toHaveBeenCalled()
     expect(document.querySelector('[data-panel-drag-overlay]')).toBeNull()
   })
+
+  it('PD-6 ignores mouse pointerdown to avoid double-trigger with mousedown, and clamps touch drag with/without invert', () => {
+    const pointer = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      init: { pointerId: number; pointerType: string; clientX: number; buttons?: number }
+    ): MouseEvent => {
+      const e = new MouseEvent(type, {
+        button: 0,
+        buttons: init.buttons ?? 0,
+        clientX: init.clientX,
+        clientY: 200,
+        bubbles: true,
+        cancelable: true
+      })
+      Object.defineProperty(e, 'pointerId', { value: init.pointerId })
+      Object.defineProperty(e, 'pointerType', { value: init.pointerType })
+      return e
+    }
+
+    // ① Mouse pointerdown + mousedown on the same handle -> single start & single overlay
+    const handle = render()
+    act(() => {
+      handle.dispatchEvent(
+        pointer('pointerdown', { pointerId: 1, pointerType: 'mouse', clientX: 100, buttons: 1 })
+      )
+      handle.dispatchEvent(
+        new MouseEvent('mousedown', {
+          button: 0,
+          buttons: 1,
+          clientX: 100,
+          clientY: 200,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+    })
+    expect(onResizeStart).toHaveBeenCalledTimes(1)
+    expect(document.querySelectorAll('[data-panel-drag-overlay]')).toHaveLength(1)
+    move(120)
+    expect(onResize.mock.calls).toEqual([[270]])
+    up()
+    expect(onResizeEnd).toHaveBeenCalledTimes(1)
+    expect(document.querySelectorAll('[data-panel-drag-overlay]')).toHaveLength(0)
+
+    // ② Touch drag clamps to [min, max]
+    onResize.mockClear()
+    onResizeStart.mockClear()
+    onResizeEnd.mockClear()
+    act(() => {
+      handle.dispatchEvent(
+        pointer('pointerdown', { pointerId: 5, pointerType: 'touch', clientX: 100, buttons: 1 })
+      )
+    })
+    expect(onResizeStart).toHaveBeenCalledTimes(1)
+    expect(document.querySelectorAll('[data-panel-drag-overlay]')).toHaveLength(1)
+    act(() => {
+      window.dispatchEvent(
+        pointer('pointermove', { pointerId: 5, pointerType: 'touch', clientX: 130, buttons: 0 })
+      )
+      window.dispatchEvent(
+        pointer('pointermove', { pointerId: 5, pointerType: 'touch', clientX: 500, buttons: 0 })
+      )
+      window.dispatchEvent(
+        pointer('pointermove', { pointerId: 5, pointerType: 'touch', clientX: -100, buttons: 0 })
+      )
+      window.dispatchEvent(
+        pointer('pointerup', { pointerId: 5, pointerType: 'touch', clientX: -100, buttons: 0 })
+      )
+    })
+    expect(onResize.mock.calls).toEqual([[280], [400], [200]])
+    expect(onResizeEnd).toHaveBeenCalledTimes(1)
+
+    // ③ Touch drag with invert=true flips direction and clamps to [min, max]
+    onResize.mockClear()
+    onResizeStart.mockClear()
+    onResizeEnd.mockClear()
+    const inverted = render({ invert: true })
+    act(() => {
+      inverted.dispatchEvent(
+        pointer('pointerdown', { pointerId: 6, pointerType: 'touch', clientX: 100, buttons: 1 })
+      )
+      window.dispatchEvent(
+        pointer('pointermove', { pointerId: 6, pointerType: 'touch', clientX: 130, buttons: 0 })
+      )
+      window.dispatchEvent(
+        pointer('pointermove', { pointerId: 6, pointerType: 'touch', clientX: -200, buttons: 0 })
+      )
+      window.dispatchEvent(
+        pointer('pointermove', { pointerId: 6, pointerType: 'touch', clientX: 400, buttons: 0 })
+      )
+      window.dispatchEvent(
+        pointer('pointerup', { pointerId: 6, pointerType: 'touch', clientX: 400, buttons: 0 })
+      )
+    })
+    expect(onResize.mock.calls).toEqual([[220], [400], [200]])
+    expect(onResizeStart).toHaveBeenCalledTimes(1)
+    expect(onResizeEnd).toHaveBeenCalledTimes(1)
+  })
 })

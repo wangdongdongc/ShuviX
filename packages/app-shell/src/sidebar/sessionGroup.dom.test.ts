@@ -207,3 +207,169 @@ describe('SessionGroup: the active-group tint', () => {
     expect(box().classList.contains('bg-bg-primary/30')).toBe(false)
   })
 })
+
+describe('SessionGroup: touch / no-hover action visibility & click isolation', () => {
+  const addButton = (): HTMLButtonElement | null =>
+    container.querySelector<HTMLButtonElement>('[data-group-add]')
+
+  it('SG-1 collapsible group hides actions when collapsed & inactive, and keeps them lightly visible when expanded or active', () => {
+    // Collapsed & inactive -> opacity-0 + group-hover/header:opacity-100
+    render({
+      variant: 'project',
+      collapsed: true,
+      active: false,
+      onAdd: vi.fn(),
+      addLabel: 'New chat',
+      onMenu: vi.fn()
+    })
+    expect(addButton()!.classList.contains('opacity-0')).toBe(true)
+    expect(addButton()!.classList.contains('group-hover/header:opacity-100')).toBe(true)
+    expect(menuButton()!.classList.contains('opacity-0')).toBe(true)
+    expect(menuButton()!.classList.contains('group-hover/header:opacity-100')).toBe(true)
+
+    // Expanded & inactive -> no opacity-0 (lightly visible at rest)
+    render({
+      variant: 'project',
+      collapsed: false,
+      active: false,
+      onAdd: vi.fn(),
+      addLabel: 'New chat',
+      onMenu: vi.fn()
+    })
+    expect(addButton()!.classList.contains('opacity-0')).toBe(false)
+    expect(addButton()!.classList.contains('opacity-50')).toBe(true)
+    expect(menuButton()!.classList.contains('opacity-0')).toBe(false)
+    expect(menuButton()!.classList.contains('opacity-45')).toBe(true)
+
+    // Collapsed & active -> no opacity-0 (lightly visible at rest)
+    render({
+      variant: 'project',
+      collapsed: true,
+      active: true,
+      onAdd: vi.fn(),
+      addLabel: 'New chat',
+      onMenu: vi.fn()
+    })
+    expect(addButton()!.classList.contains('opacity-0')).toBe(false)
+    expect(addButton()!.classList.contains('opacity-50')).toBe(true)
+    expect(menuButton()!.classList.contains('opacity-0')).toBe(false)
+    expect(menuButton()!.classList.contains('opacity-45')).toBe(true)
+  })
+
+  it('SG-2 flat section headers show + lightly on temp (hiding redundant ⋮) and show ⋮ lightly on section without onAdd', () => {
+    // temp with onAdd + onMenu -> + lightly visible, ⋮ hidden until hover
+    render({
+      variant: 'temp',
+      label: 'Chats',
+      onAdd: vi.fn(),
+      addLabel: 'New chat',
+      onMenu: vi.fn()
+    })
+    expect(addButton()).not.toBeNull()
+    expect(addButton()!.classList.contains('opacity-0')).toBe(false)
+    expect(addButton()!.classList.contains('opacity-55')).toBe(true)
+    expect(menuButton()).not.toBeNull()
+    expect(menuButton()!.classList.contains('opacity-0')).toBe(true)
+    expect(menuButton()!.classList.contains('group-hover/header:opacity-100')).toBe(true)
+
+    // section without onAdd -> no +, ⋮ lightly visible at rest
+    render({
+      variant: 'section',
+      label: 'Projects',
+      onMenu: vi.fn()
+    })
+    expect(addButton()).toBeNull()
+    expect(menuButton()).not.toBeNull()
+    expect(menuButton()!.classList.contains('opacity-0')).toBe(false)
+    expect(menuButton()!.classList.contains('opacity-45')).toBe(true)
+  })
+
+  it('SG-3 toggle / add / menu / contextmenu callbacks and click propagation isolation across modes', () => {
+    const onToggle = vi.fn()
+    const onAdd = vi.fn()
+    const onMenu = vi.fn()
+
+    // Collapsible group
+    render({
+      variant: 'project',
+      collapsed: false,
+      onToggle,
+      onAdd,
+      addLabel: 'New chat',
+      onMenu
+    })
+
+    act(() => headerButton()!.click())
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(onAdd).not.toHaveBeenCalled()
+    expect(onMenu).not.toHaveBeenCalled()
+
+    act(() => addButton()!.click())
+    expect(onAdd).toHaveBeenCalledTimes(1)
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(onMenu).not.toHaveBeenCalled()
+
+    act(() => (menuButton() as HTMLButtonElement).click())
+    expect(onMenu).toHaveBeenCalledTimes(1)
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(onAdd).toHaveBeenCalledTimes(1)
+
+    contextMenu(header())
+    expect(onMenu).toHaveBeenCalledTimes(2)
+
+    // Flat section with parent click handler to verify stopPropagation
+    const parentClick = vi.fn()
+    const flatAdd = vi.fn()
+    const flatMenu = vi.fn()
+    const flatProps: Partial<SessionGroupProps> = {
+      variant: 'temp',
+      label: 'Chats',
+      onAdd: flatAdd,
+      addLabel: 'New chat',
+      onMenu: flatMenu
+    }
+    act(() =>
+      root.render(
+        createElement(
+          'div',
+          { onClick: parentClick },
+          createElement(
+            SessionGroup,
+            flatProps as SessionGroupProps,
+            createElement('div', { 'data-child': '' })
+          )
+        )
+      )
+    )
+
+    act(() => addButton()!.click())
+    expect(flatAdd).toHaveBeenCalledTimes(1)
+    expect(parentClick).not.toHaveBeenCalled()
+
+    act(() => (menuButton() as HTMLButtonElement).click())
+    expect(flatMenu).toHaveBeenCalledTimes(1)
+    expect(parentClick).not.toHaveBeenCalled()
+
+    contextMenu(header())
+    expect(flatMenu).toHaveBeenCalledTimes(2)
+
+    // Nav mode regression
+    const navOpen = vi.fn()
+    const navToggle = vi.fn()
+    const navMenu = vi.fn()
+    render({
+      variant: 'project',
+      nav: { key: 'p1', count: 2, onOpen: navOpen },
+      onToggle: navToggle,
+      onAdd: vi.fn(),
+      onMenu: navMenu
+    })
+    expect(addButton()).toBeNull()
+    expect(menuButton()).toBeNull()
+    act(() => headerButton()!.click())
+    expect(navOpen).toHaveBeenCalledTimes(1)
+    expect(navToggle).not.toHaveBeenCalled()
+    contextMenu(header())
+    expect(navMenu).toHaveBeenCalledTimes(1)
+  })
+})

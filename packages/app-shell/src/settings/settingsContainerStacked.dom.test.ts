@@ -216,13 +216,13 @@ describe('SettingsContainer stacked layout', () => {
     expect(onTabChange).toHaveBeenCalledWith('general')
   })
 
-  it('SC-4 SettingsRow carries data-settings-row with the same classes as before', () => {
+  it('SC-4 SettingsRow carries data-settings-row with unified comfortable row classes', () => {
     act(() =>
       root.render(createElement(SettingsRow, { title: 'Row', control: createElement('input') }))
     )
     const row = container.firstElementChild as HTMLElement
     expect(row.hasAttribute('data-settings-row')).toBe(true)
-    expect(row.className).toBe('flex items-center justify-between gap-3 px-4 py-3')
+    expect(row.className).toBe('flex items-center justify-between gap-3 px-4 py-3 min-h-12')
   })
 })
 

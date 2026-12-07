@@ -32,11 +32,11 @@ export function PanelToggleButton({
       onClick={onClick}
       title={title}
       data-side={side}
-      className={`${noDrag ? 'titlebar-no-drag ' : ''}p-1 rounded-md text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 transition-colors`}
+      className={`${noDrag ? 'titlebar-no-drag ' : ''}h-9 w-9 flex items-center justify-center rounded-lg text-text-tertiary hover:text-text-secondary hover:bg-bg-hover/50 active:bg-bg-active/70 transition-colors`}
     >
       <svg
-        width="14"
-        height="14"
+        width="16"
+        height="16"
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"

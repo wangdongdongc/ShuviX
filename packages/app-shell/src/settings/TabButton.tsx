@@ -19,7 +19,7 @@ export function TabButton({
   return (
     <button
       onClick={onClick}
-      className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+      className={`w-full min-h-9 flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13.5px] font-medium transition-colors active:bg-bg-active/70 ${
         active
           ? 'bg-accent/10 text-accent'
           : 'text-text-secondary hover:text-text-primary hover:bg-bg-hover'

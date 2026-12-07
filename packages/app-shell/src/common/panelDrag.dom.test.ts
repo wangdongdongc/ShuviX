@@ -281,3 +281,209 @@ describe('listeners', () => {
     }
   })
 })
+
+function pointerEvent(
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  init: {
+    pointerId: number
+    pointerType?: string
+    button?: number
+    buttons?: number
+    clientX?: number
+    clientY?: number
+  }
+): MouseEvent {
+  const e = new MouseEvent(type, {
+    button: init.button ?? 0,
+    buttons: init.buttons ?? 0,
+    clientX: init.clientX ?? 100,
+    clientY: init.clientY ?? 200,
+    bubbles: true,
+    cancelable: true
+  })
+  Object.defineProperty(e, 'pointerId', { value: init.pointerId })
+  Object.defineProperty(e, 'pointerType', { value: init.pointerType ?? 'touch' })
+  return e
+}
+
+describe('pointer drag (touch / pen)', () => {
+  it.each(['touch', 'pen'] as const)(
+    'PD-2 (%s) pointerdown tracks matching pointerId with buttons=0 and cleans up on pointerup',
+    (pointerType) => {
+      document.body.style.cursor = 'help'
+      document.body.style.userSelect = 'text'
+      const add = vi.spyOn(window, 'addEventListener')
+      const remove = vi.spyOn(window, 'removeEventListener')
+
+      const downEv = pointerEvent('pointerdown', {
+        pointerId: 7,
+        pointerType,
+        button: 0,
+        buttons: 1,
+        clientX: 100,
+        clientY: 200
+      })
+      start('x', downEv)
+      expect(downEv.defaultPrevented).toBe(true)
+      expect(overlays()).toHaveLength(1)
+      expect(overlays()[0].style.position).toBe('fixed')
+      expect(overlays()[0].style.cursor).toBe('col-resize')
+      expect(document.body.style.cursor).toBe('col-resize')
+      expect(document.body.style.userSelect).toBe('none')
+
+      // Touch / pen move often reports buttons: 0 on touchscreens — must keep dragging
+      window.dispatchEvent(
+        pointerEvent('pointermove', {
+          pointerId: 7,
+          pointerType,
+          buttons: 0,
+          clientX: 135,
+          clientY: 250
+        })
+      )
+      window.dispatchEvent(
+        pointerEvent('pointermove', {
+          pointerId: 7,
+          pointerType,
+          buttons: 0,
+          clientX: 80,
+          clientY: 210
+        })
+      )
+      expect(onMove.mock.calls).toEqual([[35], [-20]])
+      expect(onEnd).not.toHaveBeenCalled()
+
+      window.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerId: 7,
+          pointerType,
+          button: 0,
+          buttons: 0,
+          clientX: 80,
+          clientY: 210
+        })
+      )
+      expect(onEnd).toHaveBeenCalledTimes(1)
+      expect(overlays()).toHaveLength(0)
+      expect(document.body.style.cursor).toBe('help')
+      expect(document.body.style.userSelect).toBe('text')
+
+      const added = add.mock.calls.map(([type, fn]) => [type, fn] as const)
+      const removed = remove.mock.calls.map(([type, fn]) => [type, fn] as const)
+      for (const [type, fn] of added) {
+        expect(removed.some(([t, f]) => t === type && f === fn)).toBe(true)
+      }
+    }
+  )
+
+  it('PD-3 isolates multi-touch pointers by pointerId', () => {
+    start(
+      'x',
+      pointerEvent('pointerdown', {
+        pointerId: 1,
+        pointerType: 'touch',
+        button: 0,
+        buttons: 1,
+        clientX: 100,
+        clientY: 200
+      })
+    )
+    expect(overlays()).toHaveLength(1)
+
+    // Another finger (pointerId: 2) moving / lifting / cancelling is ignored completely
+    window.dispatchEvent(
+      pointerEvent('pointermove', { pointerId: 2, pointerType: 'touch', buttons: 0, clientX: 250 })
+    )
+    window.dispatchEvent(
+      pointerEvent('pointerup', { pointerId: 2, pointerType: 'touch', button: 0, buttons: 0 })
+    )
+    window.dispatchEvent(
+      pointerEvent('pointercancel', { pointerId: 2, pointerType: 'touch', button: 0, buttons: 0 })
+    )
+    expect(onMove).not.toHaveBeenCalled()
+    expect(onEnd).not.toHaveBeenCalled()
+    expect(overlays()).toHaveLength(1)
+
+    // Primary finger (pointerId: 1) continues moving and ends cleanly
+    window.dispatchEvent(
+      pointerEvent('pointermove', { pointerId: 1, pointerType: 'touch', buttons: 0, clientX: 145 })
+    )
+    expect(onMove.mock.calls).toEqual([[45]])
+
+    window.dispatchEvent(
+      pointerEvent('pointerup', { pointerId: 1, pointerType: 'touch', button: 0, buttons: 0 })
+    )
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(overlays()).toHaveLength(0)
+  })
+
+  it.each([
+    [
+      'pointercancel',
+      () =>
+        window.dispatchEvent(
+          pointerEvent('pointercancel', { pointerId: 9, pointerType: 'touch', buttons: 0 })
+        )
+    ],
+    ['window blur', () => blur()],
+    ['returned end()', (stop: () => void) => stop()]
+  ] as const)('PD-4 ending via %s is strictly idempotent (onEnd once)', (_label, finish) => {
+    const stop = start(
+      'y',
+      pointerEvent('pointerdown', {
+        pointerId: 9,
+        pointerType: 'touch',
+        button: 0,
+        buttons: 1,
+        clientX: 100,
+        clientY: 200
+      })
+    )
+
+    finish(stop)
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(overlays()).toHaveLength(0)
+
+    // Follow-up termination signals and moves must be no-ops
+    window.dispatchEvent(
+      pointerEvent('pointerup', { pointerId: 9, pointerType: 'touch', buttons: 0 })
+    )
+    blur()
+    stop()
+    window.dispatchEvent(
+      pointerEvent('pointermove', { pointerId: 9, pointerType: 'touch', buttons: 0, clientY: 260 })
+    )
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onMove).not.toHaveBeenCalled()
+    expect(overlays()).toHaveLength(0)
+  })
+
+  it.each([1, 2])('PD-5 non-primary button (%i) on pointerdown is rejected', (button) => {
+    document.body.style.cursor = 'help'
+    document.body.style.userSelect = 'text'
+    const e = pointerEvent('pointerdown', {
+      pointerId: 4,
+      pointerType: 'pen',
+      button,
+      buttons: 2,
+      clientX: 100,
+      clientY: 200
+    })
+
+    const stop = start('x', e)
+    expect(e.defaultPrevented).toBe(false)
+    expect(overlays()).toHaveLength(0)
+    expect(document.body.style.cursor).toBe('help')
+    expect(document.body.style.userSelect).toBe('text')
+
+    window.dispatchEvent(
+      pointerEvent('pointermove', { pointerId: 4, pointerType: 'pen', buttons: 0, clientX: 150 })
+    )
+    window.dispatchEvent(
+      pointerEvent('pointerup', { pointerId: 4, pointerType: 'pen', button, buttons: 0 })
+    )
+    expect(() => stop()).not.toThrow()
+    expect(onMove).not.toHaveBeenCalled()
+    expect(onEnd).not.toHaveBeenCalled()
+  })
+})
