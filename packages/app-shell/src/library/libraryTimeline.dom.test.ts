@@ -704,17 +704,23 @@ describe('什么时候取', () => {
 })
 
 describe('专注模式（focusSessionId）', () => {
-  const FADED_CLASSES = ['opacity-30', 'hover:opacity-100', 'focus-within:opacity-100']
-  /** 三个淡化类：全在 → 'faded'，全不在 → 'none'，只在一部分 → 'partial'（不该出现） */
+  const FADED_CLASSES = [
+    'opacity-50',
+    'group-hover/timeline:opacity-100',
+    'group-focus-within/timeline:opacity-100',
+    'hover:opacity-100',
+    'focus-within:opacity-100'
+  ]
+  /** 淡化类：全在 → 'faded'，全不在 → 'none'，只在一部分 → 'partial'（不该出现） */
   const fadeOf = (el: Element): 'faded' | 'none' | 'partial' => {
     const classes = (el.getAttribute('class') ?? '').split(/\s+/)
     const present = FADED_CLASSES.filter((c) => classes.includes(c)).length
     return present === FADED_CLASSES.length ? 'faded' : present === 0 ? 'none' : 'partial'
   }
-  /** 时间线里所有带 opacity-30 的元素 */
+  /** 时间线里所有带 opacity-50 的元素 */
   const fadedEls = (): Element[] =>
     $$('[data-library-timeline] *').filter((el) =>
-      (el.getAttribute('class') ?? '').split(/\s+/).includes('opacity-30')
+      (el.getAttribute('class') ?? '').split(/\s+/).includes('opacity-50')
     )
   const headings = (): HTMLElement[] => $$('[data-timeline-day] > h3')
   const rowsOf = (sessionId: string): HTMLElement[] =>

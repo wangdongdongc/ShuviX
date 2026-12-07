@@ -237,6 +237,16 @@ span.sb-icon {
   color: var(--color-text-tertiary);
 }
 
+/* 资料库（配置）是主动检索/浏览区：专注模式退隐放轻到 0.5，且鼠标/焦点进入资料库整栏即唤醒，
+   避免「手电筒式」逐行照亮导致难以快速浏览。 */
+[data-sidebar-library] .opacity-30 {
+  opacity: 0.5;
+}
+.group\/library:hover [data-sidebar-library] .opacity-30,
+.group\/library:focus-within [data-sidebar-library] .opacity-30 {
+  opacity: 1;
+}
+
 /* 细+淡的滚动条：用于对话列表与笔记本编辑器。自身滚动元素（Virtuoso 列表）+ 内部 .cm-scroller
    （笔记本 CodeMirror）。比全局更细（4px），thumb 半透明淡化。
    刻意只有一种状态（不做 hover 加深）：滚动条是背景信息，鼠标掠过就变实反而抢注意力。 */

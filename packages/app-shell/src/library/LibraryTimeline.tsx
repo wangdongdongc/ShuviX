@@ -46,7 +46,9 @@ export interface LibraryTimelineProps {
   focusSessionId?: string | null
 }
 
-const FADED = 'opacity-30 hover:opacity-100 focus-within:opacity-100'
+// 资料库文件时间线是浏览区：温和退隐到 50%，鼠标或键盘焦点进入整栏（group/timeline）即全页恢复 100%，避免逐行「照手电筒」
+const FADED =
+  'opacity-50 group-hover/timeline:opacity-100 group-focus-within/timeline:opacity-100 hover:opacity-100 focus-within:opacity-100'
 
 /** 交给 mediaUrl seam 的会话参数（库引用不按会话解析，宿主只要求非空） */
 const LIBRARY_MEDIA_SESSION = 'library'
@@ -302,7 +304,7 @@ export function LibraryTimeline({
   }
 
   return (
-    <div data-library-timeline className="flex h-full flex-col overflow-hidden">
+    <div data-library-timeline className="group/timeline flex h-full flex-col overflow-hidden">
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-2.5 pb-4">
         {result !== null && days.length === 0 ? (
           <div data-timeline-empty className="px-2 py-10 text-center text-xs text-text-tertiary">

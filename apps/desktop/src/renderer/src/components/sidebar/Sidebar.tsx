@@ -134,7 +134,7 @@ function SidebarLibraryPane({
   if (!mountedTabs.has(libraryTab)) setMountedTabs(new Set([...mountedTabs, libraryTab]))
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="group/library flex h-full flex-col overflow-hidden">
       <div
         role="tablist"
         data-library-tabs=""
@@ -156,7 +156,11 @@ function SidebarLibraryPane({
               className={`relative flex items-center gap-1 px-1 text-[13px] font-medium transition-all duration-200 ${
                 isCurrent
                   ? 'text-text-primary'
-                  : `text-text-tertiary hover:text-text-secondary ${dim ? 'opacity-30 hover:opacity-100' : ''}`
+                  : `text-text-tertiary hover:text-text-secondary ${
+                      dim
+                        ? 'opacity-50 group-hover/library:opacity-100 group-focus-within/library:opacity-100 hover:opacity-100'
+                        : ''
+                    }`
               }`}
             >
               <span>{t(labelKey)}</span>
