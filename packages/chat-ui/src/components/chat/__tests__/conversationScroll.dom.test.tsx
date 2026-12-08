@@ -210,7 +210,8 @@ function fakeScroller(): HTMLElement {
       metrics.scrollTop = Math.min(value, metrics.scrollHeight - metrics.clientHeight)
     }
   })
-  el.getBoundingClientRect = () => ({ top: 0, bottom: metrics.clientHeight }) as DOMRect
+  el.getBoundingClientRect = () =>
+    ({ top: 0, bottom: metrics.clientHeight, height: metrics.clientHeight }) as DOMRect
   el.querySelectorAll = (() => renderedItems) as unknown as typeof el.querySelectorAll
   // 假滚动区不在文档里，Footer 画在桩的那一层：量询问卡片时替它去容器里找
   el.querySelector = ((selector: string) =>
@@ -1726,5 +1727,290 @@ describe('压缩前的历史', () => {
     loadView(S1, [summary(`${S1}-c9`), user(`${S1}-u9`, 'later')])
     expect(keys()).toEqual([`${S1}-c9`, `${S1}-u9`])
     expect(virt.props!.firstItemIndex).toBe(BASE)
+  })
+})
+
+describe('新内容定位提示', () => {
+  const ASK: InputRequest = { id: 'r1', kind: 'ask', toolName: 'bash', command: 'ls', createdAt: 0 }
+
+  /** 带递增 createdAt（100, 200, ..., 600）的三轮历史，便于 newContentIndex 精确命中目标下标 */
+  const timedHistory = (sid: string): ChatMessage[] =>
+    history(sid).map((m, i) => ({ ...m, createdAt: (i + 1) * 100 }))
+
+  /** 同时带 data-index 与 data-item-index，让 hasLanded 与 measureVisibleRange 共享同一批模拟项 */
+  const item = (index: number, top: number, bottom: number): HTMLElement =>
+    fakeItem(index, top, bottom, { index: String(index), itemIndex: String(index) })
+
+  const setMark = (mark: { sessionId: string; at: number } | null): void => {
+    act(() => useUnreadStore.setState({ mark }))
+  }
+
+  const newContentPill = (): HTMLButtonElement | null =>
+    container.querySelector<HTMLButtonElement>('[data-new-content-jump]')
+
+  const scrollEvent = (): void => {
+    act(() => {
+      virt.scroller!.dispatchEvent(new Event('scroll'))
+    })
+  }
+
+  const frame = (): void => advance(16)
+
+  afterEach(() => {
+    act(() => useUnreadStore.setState({ unread: {}, read: {}, mark: null }))
+  })
+
+  it('NC-1 打开未读会话默认落真底；起点已在视口内时不弹提示', () => {
+    setMark({ sessionId: S1, at: 500 }) // 命中下标 4（u3）
+    renderedItems = [item(3, -20, 140), item(4, 140, 300), item(5, 300, 460)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    land()
+
+    expect(virt.mountProps[0].initialTopMostItemIndex).toEqual(LIST_BOTTOM)
+    expect(button()!.getAttribute('aria-hidden')).toBe('true')
+    expect(newContentPill()).toBeNull()
+  })
+
+  it('NC-2 列表已在最底（atEnd === true）时绝不弹「新内容 ↓」', () => {
+    setMark({ sessionId: S1, at: 600 }) // 命中末项下标 5（a3）
+    // 末项顶边 495 >= visibleBottom - 8（492）被裁出 visibleRange.end，但底边 500 <= view.bottom 且 dist = 0（atEnd = true）
+    renderedItems = [item(2, -20, 160), item(3, 160, 320), item(4, 320, 480), item(5, 495, 500)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    land()
+
+    expect(container.querySelector('[data-new-content-jump="down"]')).toBeNull()
+    expect(newContentPill()).toBeNull()
+    expect(shown()).toBe(false)
+  })
+
+  it('NC-3a/b 初始挂载与 800ms 宽限期前未 settled/landed：不误弹「新内容」', () => {
+    setMark({ sessionId: S1, at: 500 }) // 命中下标 4
+    renderedItems = [item(0, 0, 100)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    atBottom(false)
+
+    // 刚挂载未 settled、未 land
+    expect(shown()).toBe(false)
+    expect(newContentPill()).toBeNull()
+
+    // 宽限期前（799ms）仍不弹出
+    advance(799)
+    expect(shown()).toBe(false)
+    expect(newContentPill()).toBeNull()
+  })
+
+  it('NC-3c 即使 settled 且 footerVisible，若 visibleRange 尚未量到（height: 0 且未触发 rangeChanged）仍不弹出', () => {
+    setMark({ sessionId: S1, at: 500 }) // 命中下标 4
+    metrics.clientHeight = 0
+    renderedItems = [item(0, 0, 100)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    atBottom(false)
+    advance(800)
+    frame()
+
+    expect(newContentPill()).toBeNull()
+  })
+
+  it('NC-4 打开时起点已在视口内 → 自动收起；之后向上翻历史只出普通回到底部按钮', () => {
+    setMark({ sessionId: S1, at: 500 }) // 命中下标 4
+    renderedItems = [item(3, -20, 140), item(4, 140, 300), item(5, 300, 460)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    land()
+    expect(shown()).toBe(false)
+    expect(newContentPill()).toBeNull()
+
+    // 用户向上滚动离开底部，视口切到历史项 0..1
+    distFromBottom(3_000)
+    atBottom(false)
+    renderedItems = [item(0, 0, 150), item(1, 150, 300)]
+    scrollEvent()
+    frame()
+
+    expect(shown()).toBe(true)
+    expect(button()!.getAttribute('aria-label')).toBe(zh.chat.scrollToBottom)
+    expect(button()!.hasAttribute('data-new-content-jump')).toBe(false)
+  })
+
+  it('NC-5 打开时起点在视口上方（「新内容 ↑」），用户自己滚到起点后自动收起；继续往上翻历史不复现「新内容 ↓」', () => {
+    setMark({ sessionId: S1, at: 300 }) // 命中下标 2（u2）
+    renderedItems = [item(4, -20, 220), item(5, 220, 460)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    land()
+
+    expect(newContentPill()?.getAttribute('data-new-content-jump')).toBe('up')
+    expect(shown()).toBe(true)
+    expect(newContentPill()!.textContent).toBe(zh.chat.newContent)
+
+    // 用户向上滚到索引 1..3 进入视口 → 自动收起
+    renderedItems = [item(1, -10, 150), item(2, 150, 310), item(3, 310, 470)]
+    scrollEvent()
+    frame()
+    expect(newContentPill()).toBeNull()
+
+    // 继续向上滚到索引 0（起点 2 落到视口下方）→ 显示普通回到底部按钮，不复现「新内容 ↓」
+    distFromBottom(3_000)
+    atBottom(false)
+    renderedItems = [item(0, 0, 150)]
+    scrollEvent()
+    frame()
+
+    expect(shown()).toBe(true)
+    expect(button()!.getAttribute('aria-label')).toBe(zh.chat.scrollToBottom)
+    expect(container.querySelector('[data-new-content-jump="down"]')).toBeNull()
+    expect(newContentPill()).toBeNull()
+  })
+
+  it('NC-6 打开在最底且新内容跨多屏（起点在视口上方）→ 显示「新内容 ↑」，点击直达起点并收起', () => {
+    setMark({ sessionId: S1, at: 300 }) // 命中下标 2
+    renderedItems = [item(4, -20, 220), item(5, 220, 460)]
+    loadView(S1, timedHistory(S1), true)
+    render(S1)
+    land()
+
+    const pill = newContentPill()!
+    expect(pill).not.toBeNull()
+    expect(pill.getAttribute('data-new-content-jump')).toBe('up')
+    expect(pill.getAttribute('aria-hidden')).toBe('false')
+    expect(pill.tabIndex).toBe(0)
+    expect(pill.textContent).toBe(zh.chat.newContent)
+    // busy=true 时不混出运行圆点
+    expect(pill.hasAttribute('data-running')).toBe(false)
+    expect(dots()).toBe(0)
+
+    // 点击按钮直达起点并立刻收起
+    click()
+    expect(virt.scrollToIndex).toHaveBeenCalledTimes(1)
+    expect(virt.scrollToIndex).toHaveBeenCalledWith({
+      index: 2,
+      align: 'start',
+      behavior: 'smooth'
+    })
+    expect(newContentPill()).toBeNull()
+
+    // 之后再翻离底部也不再复现「新内容」
+    distFromBottom(3_000)
+    atBottom(false)
+    renderedItems = [item(0, 0, 150)]
+    scrollEvent()
+    frame()
+    expect(shown()).toBe(true)
+    expect(newContentPill()).toBeNull()
+    expect(button()!.getAttribute('aria-label')).toBe(zh.chat.scrollToBottom)
+  })
+
+  it('NC-7 日历跳转打开未读会话（初始在更早历史、不在最底、起点在视口下方）→ 显示「新内容 ↓」，点击直达起点并收起', () => {
+    setMark({ sessionId: S1, at: 500 }) // 命中下标 4
+    loadView(S1, timedHistory(S1))
+    request(S1, `${S1}-u1`) // 命中下标 0
+    distFromBottom(3_000)
+    renderedItems = [item(0, 0, 150), item(1, 150, 300)]
+    render(S1)
+    atBottom(false)
+    advance(800)
+    frame()
+
+    expect(virt.mountProps[0].initialTopMostItemIndex).toEqual({ index: 0, align: 'start' })
+    const pill = newContentPill()!
+    expect(pill).not.toBeNull()
+    expect(pill.getAttribute('data-new-content-jump')).toBe('down')
+    expect(pill.getAttribute('aria-hidden')).toBe('false')
+    expect(pill.textContent).toBe(zh.chat.newContent)
+
+    click()
+    expect(virt.scrollToIndex).toHaveBeenCalledTimes(1)
+    expect(virt.scrollToIndex).toHaveBeenCalledWith({
+      index: 4,
+      align: 'start',
+      behavior: 'smooth'
+    })
+    expect(newContentPill()).toBeNull()
+  })
+
+  it('NC-8 存在等待回答的询问卡片（waiting）时优先级高于「新内容」提示', () => {
+    setMark({ sessionId: S1, at: 300 }) // 命中下标 2
+    renderedItems = [item(4, -20, 220), item(5, 220, 460)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    land()
+    advance(3_000)
+
+    distFromBottom(2_000)
+    atBottom(false)
+    act(() =>
+      applySessionView(
+        S1,
+        V(S1, { messages: timedHistory(S1), run: { state: 'idle' }, asks: [ASK] })
+      )
+    )
+    const card = container.querySelector<HTMLElement>('[data-pending-card]')
+    if (card) card.getBoundingClientRect = () => ({ top: 3_000, bottom: 3_200 }) as DOMRect
+    frame()
+
+    const pendingBtn = container.querySelector<HTMLButtonElement>('[data-pending-jump="ask"]')
+    expect(pendingBtn).not.toBeNull()
+    expect(pendingBtn!.getAttribute('aria-hidden')).toBe('false')
+    expect(newContentPill()).toBeNull()
+
+    // 点击按钮走回到底部而非跳到新内容
+    click()
+    expect(virt.scrollToIndex).toHaveBeenCalledWith({
+      index: 'LAST',
+      align: 'end',
+      behavior: 'auto'
+    })
+
+    // 清空 asks 后（起点 2 仍未见过且仍在视口上方）回落显示「新内容 ↑」
+    loadView(S1, timedHistory(S1))
+    expect(container.querySelector('[data-pending-jump]')).toBeNull()
+    expect(newContentPill()?.getAttribute('data-new-content-jump')).toBe('up')
+    expect(shown()).toBe(true)
+  })
+
+  it.each([
+    ['mark 为 null', null],
+    ['mark 属于其他会话', { sessionId: S2, at: 300 }],
+    ['整条会话全是新内容', { sessionId: S1, at: 0 }]
+  ] as const)('NC-9 无有效锚点（%s）时不触发提示，离开底部只出普通按钮', (_label, mark) => {
+    setMark(mark)
+    renderedItems = [item(4, -20, 220), item(5, 220, 460)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    land()
+
+    distFromBottom(3_000)
+    atBottom(false)
+    renderedItems = [item(0, 0, 150), item(1, 150, 300)]
+    scrollEvent()
+    frame()
+
+    expect(shown()).toBe(true)
+    expect(button()!.getAttribute('aria-label')).toBe(zh.chat.scrollToBottom)
+    expect(newContentPill()).toBeNull()
+  })
+
+  it('NC-10 换会话重置收起状态，不串会话', () => {
+    setMark({ sessionId: S1, at: 500 }) // S1 命中下标 4，打开即在视口内 → 自动收起
+    renderedItems = [item(3, -20, 140), item(4, 140, 300), item(5, 300, 460)]
+    loadView(S1, timedHistory(S1))
+    render(S1)
+    land()
+    expect(newContentPill()).toBeNull()
+
+    // 切到同样带未读 mark 且起点在视口上方的 S2
+    act(() => useChatStore.getState().setActiveSessionId(S2))
+    setMark({ sessionId: S2, at: 300 }) // S2 命中下标 2
+    renderedItems = [item(4, -20, 220), item(5, 220, 460)]
+    loadView(S2, timedHistory(S2))
+    render(S2)
+    land()
+
+    expect(newContentPill()?.getAttribute('data-new-content-jump')).toBe('up')
+    expect(shown()).toBe(true)
   })
 })

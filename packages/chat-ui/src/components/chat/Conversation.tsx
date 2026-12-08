@@ -192,7 +192,7 @@ function isEditingNonEmptyText(target: EventTarget | null): boolean {
 function measureVisibleRange(
   scroller: HTMLElement | null,
   firstItemIndex: number
-): { start: number; end: number } | null {
+): { start: number; end: number; atEnd: boolean } | null {
   if (!scroller) return null
   const view = scroller.getBoundingClientRect()
   if (view.height <= 0) return null
@@ -212,7 +212,9 @@ function measureVisibleRange(
     end = idx
   }
   if (start < 0) return null
-  return { start, end }
+  const atEnd =
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= LANDED_SLACK_PX
+  return { start, end, atEnd }
 }
 
 // 折叠规则本体搬去了 `conversationItems.ts`（纯逻辑，不牵扯渲染树）；按同名再导出，
@@ -337,16 +339,20 @@ function MessageList({
     () => buildUserHistoryEntries(items, prependedCount, compactedUserIndex),
     [items, prependedCount, compactedUserIndex]
   )
-  const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
-    start: 0,
-    end: 0
-  })
+  const [visibleRange, setVisibleRange] = useState<{
+    start: number
+    end: number
+    atEnd: boolean
+  } | null>(null)
   const [atBottom, setAtBottom] = useState(true)
   /** 初始定位是否已过：过了才认「不在底部」、才执行后到的日历跳转（见 BOTTOM_STATE_GRACE_MS） */
   const [settled, setSettled] = useState(false)
   const activeHistoryIndex = useMemo(
-    () => activeUserHistoryIndex(userHistoryEntries, visibleRange.start, visibleRange.end),
-    [userHistoryEntries, visibleRange.start, visibleRange.end]
+    () =>
+      visibleRange
+        ? activeUserHistoryIndex(userHistoryEntries, visibleRange.start, visibleRange.end)
+        : -1,
+    [userHistoryEntries, visibleRange]
   )
   const [wide, setWide] = useState(false)
   const [minimapOpen, setMinimapOpen] = useState(false)
@@ -389,6 +395,35 @@ function MessageList({
     listenersRef.current = null
   }, [])
 
+  const firstItemIndex = FIRST_ITEM_BASE - prependedCount
+  const firstItemIndexRef = useRef(firstItemIndex)
+  useLayoutEffect(() => {
+    firstItemIndexRef.current = firstItemIndex
+  }, [firstItemIndex])
+
+  const updateVisibleRangeFromDom = useCallback(() => {
+    const measured = measureVisibleRange(scrollerRef.current, firstItemIndexRef.current)
+    if (!measured) return false
+    setVisibleRange((prev) =>
+      prev &&
+      prev.start === measured.start &&
+      prev.end === measured.end &&
+      prev.atEnd === measured.atEnd
+        ? prev
+        : measured
+    )
+    return true
+  }, [])
+  const rangeFrameRef = useRef(0)
+  const syncVisibleRange = useCallback(() => {
+    if (rangeFrameRef.current) return
+    rangeFrameRef.current = requestAnimationFrame(() => {
+      rangeFrameRef.current = 0
+      updateVisibleRangeFromDom()
+    })
+  }, [updateVisibleRangeFromDom])
+  useEffect(() => () => cancelAnimationFrame(rangeFrameRef.current), [])
+
   /** 量到真的贴底了：揭开列表（见 ConversationList） */
   const [landed, setLanded] = useState(false)
   /**
@@ -400,8 +435,11 @@ function MessageList({
   const footerVisible = landed || listVisible
   const checkLanded = useCallback(() => {
     const el = scrollerRef.current
-    if (!el || hasLanded(el)) setLanded(true)
-  }, [])
+    if (!el || hasLanded(el)) {
+      setLanded(true)
+      updateVisibleRangeFromDom()
+    }
+  }, [updateVisibleRangeFromDom])
   // 初始定位不在底部（日历跳到中间）：不会有贴底那一刻，列表由 Virtuoso 自己揭开，进度条不等它
   const startsAtBottom = initial.location === LIST_BOTTOM
   useEffect(() => {
@@ -454,8 +492,9 @@ function MessageList({
       const el = scrollerRef.current
       if (el) el.scrollTop = el.scrollHeight
       checkLanded()
+      updateVisibleRangeFromDom()
     })
-  }, [checkLanded])
+  }, [checkLanded, updateVisibleRangeFromDom])
   useEffect(() => () => cancelAnimationFrame(stickFrame.current), [])
   // 列表总高（含 Footer，所以询问卡片长高也算）变了：还在跟随就再贴一次底
   const revealAskRef = useRef(false)
@@ -463,7 +502,8 @@ function MessageList({
   const handleTotalHeightChange = useCallback(() => {
     if (pinnedRef.current || revealAskRef.current) stickToBottom()
     measureAskCardRef.current()
-  }, [stickToBottom])
+    syncVisibleRange()
+  }, [stickToBottom, syncVisibleRange])
 
   // 新询问露面：人本来就在底部就把卡片露出来（列表没有 followOutput，末尾长高不会自己跟）；人在往上翻历史就不打扰，
   // 由下面那枚提示告诉他。步进到另一张、前一张答完换下一张同样算露面
@@ -591,28 +631,12 @@ function MessageList({
   )
   useEffect(() => () => reportScrollbarWidth(0), [reportScrollbarWidth])
 
-  const firstItemIndex = FIRST_ITEM_BASE - prependedCount
-  const firstItemIndexRef = useRef(firstItemIndex)
   useLayoutEffect(() => {
-    firstItemIndexRef.current = firstItemIndex
-  }, [firstItemIndex])
-
-  const rangeFrameRef = useRef(0)
-  const syncVisibleRange = useCallback(() => {
-    if (rangeFrameRef.current) return
-    rangeFrameRef.current = requestAnimationFrame(() => {
-      rangeFrameRef.current = 0
-      const measured = measureVisibleRange(scrollerRef.current, firstItemIndexRef.current)
-      if (!measured) return
-      setVisibleRange((prev) =>
-        prev.start === measured.start && prev.end === measured.end ? prev : measured
-      )
-    })
-  }, [])
-  useEffect(() => () => cancelAnimationFrame(rangeFrameRef.current), [])
+    if (footerVisible) updateVisibleRangeFromDom()
+  }, [footerVisible, updateVisibleRangeFromDom])
   useEffect(() => {
     syncVisibleRange()
-  }, [items, atBottom, syncVisibleRange])
+  }, [items, atBottom, landed, listVisible, settled, syncVisibleRange])
 
   // 滚动时按真实视口几何同步当前轮次，消除 increaseViewportBy 预渲染缓冲区偏移
   const rangeScrollRef = useRef<AbortController | null>(null)
@@ -794,24 +818,34 @@ function MessageList({
     next()
     return stop
   }, [prependedCount])
-  const handleRangeChanged = useCallback((range: ListRange) => {
-    const measured = measureVisibleRange(scrollerRef.current, firstItemIndexRef.current)
-    if (measured) {
+  const handleRangeChanged = useCallback(
+    (range: ListRange) => {
+      if (updateVisibleRangeFromDom()) {
+        // Virtuoso 的 rangeChanged 可能在 DOM 布局/滚动到位前触发，补一帧按绘制后几何复核
+        syncVisibleRange()
+        return
+      }
+      const base = firstItemIndexRef.current
+      const start = Math.max(0, range.startIndex - base)
+      const end = Math.max(start, range.endIndex - base)
+      const scroller = scrollerRef.current
+      const atEnd =
+        scroller !== null &&
+        scroller.clientHeight > 0 &&
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= LANDED_SLACK_PX
       setVisibleRange((prev) =>
-        prev.start === measured.start && prev.end === measured.end ? prev : measured
+        prev && prev.start === start && prev.end === end && prev.atEnd === atEnd
+          ? prev
+          : { start, end, atEnd }
       )
-      return
-    }
-    const base = firstItemIndexRef.current
-    const start = Math.max(0, range.startIndex - base)
-    const end = Math.max(start, range.endIndex - base)
-    setVisibleRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
-  }, [])
+    },
+    [updateVisibleRangeFromDom, syncVisibleRange]
+  )
 
   const scrollToHistoryItem = useCallback(
     (dataIndex: number, msgId: string) => {
       unpin()
-      const dist = Math.abs(dataIndex - visibleRange.start)
+      const dist = Math.abs(dataIndex - (visibleRange?.start ?? 0))
       virtuosoRef.current?.scrollToIndex({
         index: dataIndex,
         align: 'start',
@@ -819,7 +853,7 @@ function MessageList({
       })
       flashHighlight(msgId)
     },
-    [unpin, visibleRange.start, flashHighlight]
+    [unpin, visibleRange?.start, flashHighlight]
   )
 
   const handleJumpToEntry = useCallback(
@@ -902,15 +936,25 @@ function MessageList({
     [renderItem, firstItemIndex, prependedCount, highlightedMsgId]
   )
 
-  // 新内容定位提示：本次打开会话时有未读新内容且起点不在当前视口内时，借「回到底部」按钮位显示；点一下直达后收起
+  // 新内容定位提示：本次打开会话时有未读新内容且起点不在当前视口内时，借「回到底部」按钮位显示；
+  // 起点已经进入视口（或点一下直达）即收起，不再因之后翻看历史而重新弹出；已在最底时不报「下方有新内容」
   const [newContentDismissed, setNewContentDismissed] = useState(false)
   const newContentItemIndex = newContentIdx >= 0 ? prependedCount + newContentIdx : -1
+  const newContentReady = settled && footerVisible && visibleRange !== null
+  const newContentInView =
+    newContentReady &&
+    newContentItemIndex >= 0 &&
+    newContentItemIndex >= visibleRange.start &&
+    (newContentItemIndex <= visibleRange.end || visibleRange.atEnd)
+  useEffect(() => {
+    if (newContentInView && !newContentDismissed) setNewContentDismissed(true)
+  }, [newContentInView, newContentDismissed])
   const newContentDirection: 'up' | 'down' | null =
-    !settled || newContentDismissed || newContentItemIndex < 0
+    !newContentReady || newContentDismissed || newContentItemIndex < 0
       ? null
       : newContentItemIndex < visibleRange.start
         ? 'up'
-        : newContentItemIndex > visibleRange.end
+        : !visibleRange.atEnd && newContentItemIndex > visibleRange.end
           ? 'down'
           : null
 
