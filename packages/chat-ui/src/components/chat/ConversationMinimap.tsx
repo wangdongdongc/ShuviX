@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Image as ImageIcon, ListTree, Loader2 } from 'lucide-react'
+import { ListTree, Loader2 } from 'lucide-react'
 import { useChatDensity } from '../../host/chatHostContext'
 import { useClickOutside } from '../../hooks/useClickOutside'
 import { TouchSheet } from '../common/TouchSheet'
@@ -183,8 +183,10 @@ export function ConversationMinimap({
       ref={listRef}
       data-user-history-list=""
       onMouseMove={cursor >= 0 ? () => setCursor(-1) : undefined}
-      className={`thin-scrollbar min-h-0 flex-1 overflow-y-auto ${
-        isTouchSheet ? 'px-2 py-1.5' : 'p-1.5'
+      className={`thin-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto ${
+        isTouchSheet
+          ? 'px-2 py-1.5'
+          : 'px-2 py-3 [mask-image:linear-gradient(to_bottom,transparent,black_12px,black_calc(100%-12px),transparent)]'
       }`}
     >
       {canLoadMoreCompacted && (
@@ -220,30 +222,29 @@ export function ConversationMinimap({
                 if (e.detail > 0) e.currentTarget.blur()
                 selectEntry(entry)
               }}
-              className={`flex w-full items-center gap-1.5 rounded-md text-left ${
+              className={`flex w-full items-center gap-1.5 rounded-lg text-left transition-colors ${
                 isTouchSheet
                   ? 'px-3 py-2 text-[13px] leading-[1.35]'
-                  : 'px-2 py-1 text-[12px] leading-[1.4]'
-              } ${
-                isFocused
-                  ? 'bg-bg-hover'
-                  : isCurrent
-                    ? 'bg-bg-hover/60 hover:bg-bg-hover'
-                    : 'hover:bg-bg-hover'
-              } ${
+                  : 'px-2 py-1 text-[11.5px] leading-[1.35]'
+              } ${isFocused ? 'bg-bg-hover/50' : 'hover:bg-bg-hover/35'} ${
                 isCurrent
                   ? entry.compacted
-                    ? 'font-medium italic text-text-secondary'
+                    ? 'font-medium text-text-secondary'
                     : 'font-medium text-text-primary'
                   : entry.compacted
-                    ? 'italic text-text-tertiary/85 hover:text-text-secondary'
-                    : 'text-text-secondary hover:text-text-primary'
+                    ? 'text-text-tertiary/65 hover:text-text-secondary'
+                    : 'text-text-secondary/85 hover:text-text-primary'
               }`}
             >
-              <span className="min-w-0 flex-1 truncate">{preview}</span>
-              {entry.imageCount > 0 && entry.text && (
-                <ImageIcon size={11} className="shrink-0 text-text-tertiary/80" aria-hidden />
-              )}
+              <span
+                className={
+                  isTouchSheet
+                    ? 'min-w-0 flex-1 truncate'
+                    : 'min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_84%,transparent)]'
+                }
+              >
+                {preview}
+              </span>
               {isJumping && (
                 <Loader2 size={11} className="shrink-0 animate-spin text-accent" aria-hidden />
               )}
@@ -251,9 +252,10 @@ export function ConversationMinimap({
             {idx === lastCompactedIdx && (
               <div
                 data-history-compaction-divider=""
-                className="my-1 select-none px-2 text-[10px] text-text-tertiary/70"
+                className="my-1.5 flex select-none items-center gap-2 px-2 text-[10px] text-text-tertiary/55"
               >
-                {t('compact.dividerLabel')}
+                <span>{t('compact.dividerLabel')}</span>
+                <span className="h-px flex-1 bg-border-secondary/35" />
               </div>
             )}
           </div>
@@ -344,7 +346,7 @@ export function ConversationMinimap({
             bottom: 'calc(var(--chat-input-h, 0px) + 4px)',
             right: '8px'
           }}
-          className="pointer-events-auto absolute flex h-7 w-7 items-center justify-center rounded-full border border-border-secondary/60 bg-bg-primary/80 text-text-secondary shadow-md backdrop-blur-md transition-colors hover:bg-bg-hover hover:text-text-primary"
+          className="pointer-events-auto absolute flex h-7 w-7 items-center justify-center rounded-full border border-border-secondary/40 bg-bg-primary/75 text-text-secondary shadow-sm backdrop-blur-md transition-colors hover:bg-bg-hover/60 hover:text-text-primary"
         >
           <ListTree size={14} />
         </button>
@@ -358,7 +360,7 @@ export function ConversationMinimap({
           style={
             showRail ? undefined : { bottom: 'calc(var(--chat-input-h, 0px) + 38px)', right: '8px' }
           }
-          className={`pointer-events-auto absolute flex max-h-[68%] w-60 flex-col overflow-hidden rounded-xl border border-border-secondary bg-bg-primary shadow-xl ${
+          className={`pointer-events-auto absolute flex max-h-[68%] w-52 flex-col overflow-hidden rounded-2xl border border-border-secondary/25 bg-bg-primary/65 shadow-[0_8px_28px_-8px_rgba(0,0,0,0.09)] backdrop-blur-2xl backdrop-saturate-150 ${
             showRail ? 'right-0 top-1/2 -translate-y-1/2' : ''
           }`}
         >

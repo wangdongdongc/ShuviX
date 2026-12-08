@@ -74,31 +74,37 @@ export function NotebookMinimap({
         ))}
       </div>
       <div
-        ref={listRef}
-        className={`thin-scrollbar pointer-events-none absolute right-1 top-1/2 max-h-[80%] w-60 -translate-y-1/2 overflow-y-auto rounded-xl border border-border-secondary bg-bg-primary p-1.5 opacity-0 shadow-xl transition-opacity duration-150 group-hover:pointer-events-auto group-has-[:focus-visible]:pointer-events-auto ${open}`}
+        className={`pointer-events-none absolute right-1 top-1/2 flex max-h-[80%] w-52 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border-secondary/25 bg-bg-primary/65 opacity-0 shadow-[0_8px_28px_-8px_rgba(0,0,0,0.09)] backdrop-blur-2xl backdrop-saturate-150 transition-opacity duration-150 group-hover:pointer-events-auto group-has-[:focus-visible]:pointer-events-auto ${open}`}
       >
-        {headings.map((h, i) => (
-          <button
-            key={`${i}-${h.line}`}
-            type="button"
-            onClick={(e) => {
-              // 鼠标点完就还掉焦点（detail > 0 = 指针点击，键盘触发为 0）：只读预览不会把焦点交还编辑器，
-              // 按钮留着焦点的话，下一次按键就让它 :focus-visible、把卡片又顶开
-              if (e.detail > 0) e.currentTarget.blur()
-              onJump(h.line)
-            }}
-            title={h.text}
-            aria-current={i === activeIndex ? 'location' : undefined}
-            style={{ paddingLeft: 8 + levels[i] * 12 }}
-            className={`block w-full truncate rounded-md py-1 pr-2 text-left text-[12px] leading-[1.4] transition-colors hover:bg-bg-hover ${
-              i === activeIndex
-                ? 'font-medium text-text-primary'
-                : 'text-text-secondary hover:text-text-primary'
-            }`}
-          >
-            {h.text}
-          </button>
-        ))}
+        <div
+          ref={listRef}
+          className="thin-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-3 [mask-image:linear-gradient(to_bottom,transparent,black_12px,black_calc(100%-12px),transparent)]"
+        >
+          {headings.map((h, i) => (
+            <button
+              key={`${i}-${h.line}`}
+              type="button"
+              onClick={(e) => {
+                // 鼠标点完就还掉焦点（detail > 0 = 指针点击，键盘触发为 0）：只读预览不会把焦点交还编辑器，
+                // 按钮留着焦点的话，下一次按键就让它 :focus-visible、把卡片又顶开
+                if (e.detail > 0) e.currentTarget.blur()
+                onJump(h.line)
+              }}
+              title={h.text}
+              aria-current={i === activeIndex ? 'location' : undefined}
+              style={{ paddingLeft: 8 + levels[i] * 10 }}
+              className={`block w-full rounded-lg py-1 pr-2 text-left text-[11.5px] leading-[1.35] transition-colors hover:bg-bg-hover/35 ${
+                i === activeIndex
+                  ? 'font-medium text-text-primary'
+                  : 'text-text-secondary/85 hover:text-text-primary'
+              }`}
+            >
+              <span className="block overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_84%,transparent)]">
+                {h.text}
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
     </nav>
   )

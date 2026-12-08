@@ -301,11 +301,11 @@ describe('ConversationMinimap', () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     })
-    expect(entry1.className).toContain('bg-bg-hover')
+    expect(entry1.className).toContain('bg-bg-hover/50')
     act(() => {
       list.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
     })
-    expect(entry1.className.split(' ')).not.toContain('bg-bg-hover')
+    expect(entry1.className.split(' ')).not.toContain('bg-bg-hover/50')
 
     expect(entry1.querySelector('svg.animate-spin')).not.toBeNull()
     expect(entry2.querySelector('svg.animate-spin')).toBeNull()
@@ -318,7 +318,7 @@ describe('ConversationMinimap', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  it('UHI-DOM-08 纯图片单图/多图占位文案、图文混合附图图标', () => {
+  it('UHI-DOM-08 纯图片单图/多图占位文案、图文混合仅展示正文且无图片图标', () => {
     const entries: UserHistoryEntry[] = [
       makeEntry(1, '', { imageCount: 1 }),
       makeEntry(2, '', { imageCount: 3 }),
@@ -338,7 +338,7 @@ describe('ConversationMinimap', () => {
 
     expect(b3.textContent).toContain('look at this diagram')
     expect(b3.textContent).not.toContain(zh.chat.userHistoryImage)
-    expect(b3.querySelector('svg')).not.toBeNull()
+    expect(b3.querySelector('svg')).toBeNull()
   })
 
   it('UHI-DOM-09 canLoadMoreCompacted 兜底按钮：点击回调、loadingCompacted 禁用', () => {
