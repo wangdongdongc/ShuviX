@@ -10,6 +10,13 @@
  *   UHI-DOM-07 键盘 ↓/↑/Enter 跳转并关闭、面板任意焦点下按 Esc 关闭（缺陷 2 修复验证）、点选跳转与 jumpingToId 加载态
  *   UHI-DOM-08 纯图片单图/多图占位文案、图文混合附图图标
  *   UHI-DOM-09 canLoadMoreCompacted 兜底按钮及其 loadingCompacted 禁用与搜索时隐藏
+ *   UHI-DOM-10 同天去重与跨天插入顺序（桌面浮窗）
+ *   UHI-DOM-11 触屏抽屉（TouchSheet）日期锚点展示
+ *   UHI-DOM-12 无效时间戳降级且不破坏后续分组
+ *   UHI-DOM-13 日期锚点与压缩边界分隔线并存（同天跨压缩 / 跨天压缩）
+ *   UHI-DOM-14 回归：键盘导航与点击交互不受日期锚点干扰
+ *   UHI-DOM-15 i18n 本地化（zh/en/ja）组件接线
+ *   UHI-DOM-16 时序：跨午夜后重新展开面板刷新「今天/昨天」基准
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, useState } from 'react'
@@ -17,6 +24,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import zh from '@shuvix/chat-protocol/i18n/locales/zh.json'
+import en from '@shuvix/chat-protocol/i18n/locales/en.json'
+import ja from '@shuvix/chat-protocol/i18n/locales/ja.json'
 import type { ChatDensity } from '../../../host/chatHostContext'
 import type { UserHistoryEntry } from '../userHistoryIndex'
 
@@ -41,7 +50,11 @@ let root: Root
 beforeAll(async () => {
   await i18n.use(initReactI18next).init({
     lng: 'zh',
-    resources: { zh: { translation: zh } },
+    resources: {
+      zh: { translation: zh },
+      en: { translation: en },
+      ja: { translation: ja }
+    },
     interpolation: { escapeValue: false }
   })
 })
@@ -373,5 +386,335 @@ describe('ConversationMinimap', () => {
     const loadingBtn = findLoadBtn()!
     expect(loadingBtn.disabled).toBe(true)
     expect(loadingBtn.querySelector('svg.animate-spin')).not.toBeNull()
+  })
+
+  it('UHI-DOM-10 同天去重与跨天插入顺序（桌面浮窗）', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0))
+
+    const entries: UserHistoryEntry[] = [
+      makeEntry(1, '2025 msg 1', { createdAt: new Date(2025, 10, 20, 9, 0, 0).getTime() }),
+      makeEntry(2, '2025 msg 2', { createdAt: new Date(2025, 10, 20, 18, 0, 0).getTime() }),
+      makeEntry(3, 'yesterday msg 1', { createdAt: new Date(2026, 5, 14, 8, 0, 0).getTime() }),
+      makeEntry(4, 'yesterday msg 2', { createdAt: new Date(2026, 5, 14, 20, 0, 0).getTime() }),
+      makeEntry(5, 'today msg 1', { createdAt: new Date(2026, 5, 15, 9, 0, 0).getTime() }),
+      makeEntry(6, 'today msg 2', { createdAt: new Date(2026, 5, 15, 13, 0, 0).getTime() })
+    ]
+
+    renderMinimap({ entries, open: true })
+
+    const panel = container.querySelector('[data-user-history-panel]')!
+    const anchors = [...panel.querySelectorAll<HTMLElement>('[data-history-day-anchor]')]
+    expect(anchors).toHaveLength(3)
+
+    // 同天仅首条上方出现，位置紧邻首条 [data-history-entry-id] 之前
+    expect(anchors[0]!.nextElementSibling?.getAttribute('data-history-entry-id')).toBe('u1')
+    expect(anchors[1]!.nextElementSibling?.getAttribute('data-history-entry-id')).toBe('u3')
+    expect(anchors[2]!.nextElementSibling?.getAttribute('data-history-entry-id')).toBe('u5')
+
+    // 非首条无前导锚点
+    for (const id of ['u2', 'u4', 'u6']) {
+      const btn = panel.querySelector(`[data-history-entry-id="${id}"]`)!
+      expect(btn.previousElementSibling).toBeNull()
+    }
+
+    // 文案依次为带年份日期、昨天、今天
+    expect(anchors[0]!.textContent).toContain('2025')
+    expect(anchors[1]!.textContent).toBe(zh.library.yesterday)
+    expect(anchors[2]!.textContent).toBe(zh.library.today)
+  })
+
+  it('UHI-DOM-11 触屏抽屉（TouchSheet）日期锚点展示', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0))
+    hostState.density = 'touch'
+
+    const entries: UserHistoryEntry[] = [
+      makeEntry(1, '2025 msg', { createdAt: new Date(2025, 10, 20, 9, 0, 0).getTime() }),
+      makeEntry(2, 'yesterday msg', { createdAt: new Date(2026, 5, 14, 10, 0, 0).getTime() }),
+      makeEntry(3, 'today msg', { createdAt: new Date(2026, 5, 15, 11, 0, 0).getTime() })
+    ]
+
+    function ControlledTouch(): React.JSX.Element {
+      const [open, setOpen] = useState(false)
+      return createElement(
+        ConversationMinimap,
+        defaultProps({ entries, wide: true, open, onOpenChange: setOpen })
+      )
+    }
+
+    act(() => {
+      root.render(createElement(ControlledTouch))
+    })
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-user-history-trigger]')!
+    act(() => {
+      trigger.click()
+    })
+
+    const sheet = document.body.querySelector('[data-touch-sheet="user-history"]')!
+    expect(sheet).not.toBeNull()
+    const anchors = [...sheet.querySelectorAll<HTMLElement>('[data-history-day-anchor]')]
+    expect(anchors).toHaveLength(3)
+    expect(anchors[0]!.textContent).toContain('2025')
+    expect(anchors[1]!.textContent).toBe(zh.library.yesterday)
+    expect(anchors[2]!.textContent).toBe(zh.library.today)
+  })
+
+  it('UHI-DOM-12 无效时间戳降级且不破坏后续分组', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0))
+
+    const dayA1 = new Date(2026, 5, 14, 9, 0, 0).getTime()
+    const dayA2 = new Date(2026, 5, 14, 18, 0, 0).getTime()
+    const dayB1 = new Date(2026, 5, 15, 10, 0, 0).getTime()
+
+    const mixedEntries: UserHistoryEntry[] = [
+      makeEntry(1, 'invalid zero', { createdAt: 0 }),
+      makeEntry(2, 'dayA #1', { createdAt: dayA1 }),
+      makeEntry(3, 'invalid negative', { createdAt: -1 }),
+      makeEntry(4, 'dayA #2', { createdAt: dayA2 }),
+      makeEntry(5, 'invalid NaN', { createdAt: Number.NaN }),
+      makeEntry(6, 'dayB #1', { createdAt: dayB1 })
+    ]
+
+    renderMinimap({ entries: mixedEntries, open: true })
+
+    const panel = container.querySelector('[data-user-history-panel]')!
+    expect(panel.textContent).not.toContain('1970')
+
+    const anchors = [...panel.querySelectorAll<HTMLElement>('[data-history-day-anchor]')]
+    expect(anchors).toHaveLength(2)
+    expect(anchors[0]!.nextElementSibling?.getAttribute('data-history-entry-id')).toBe('u2')
+    expect(anchors[0]!.textContent).toBe(zh.library.yesterday)
+    expect(anchors[1]!.nextElementSibling?.getAttribute('data-history-entry-id')).toBe('u6')
+    expect(anchors[1]!.textContent).toBe(zh.library.today)
+    // 夹在中间的 invalid(-1) 不应导致 dayA #2 重复渲染锚点
+    expect(panel.querySelector('[data-history-entry-id="u4"]')!.previousElementSibling).toBeNull()
+
+    // 全员无效时间戳：锚点为 0 且消息按钮可正常点击跳转
+    const onJump = vi.fn()
+    const onOpenChange = vi.fn()
+    const allInvalid: UserHistoryEntry[] = [
+      makeEntry(1, 'bad 0', { createdAt: 0 }),
+      makeEntry(2, 'bad -1', { createdAt: -1 }),
+      makeEntry(3, 'bad NaN', { createdAt: Number.NaN })
+    ]
+    renderMinimap({ entries: allInvalid, open: true, onJump, onOpenChange })
+
+    const invalidPanel = container.querySelector('[data-user-history-panel]')!
+    expect(invalidPanel.querySelectorAll('[data-history-day-anchor]')).toHaveLength(0)
+    expect(invalidPanel.textContent).not.toContain('1970')
+
+    const btn2 = invalidPanel.querySelector<HTMLButtonElement>('[data-history-entry-id="u2"]')!
+    act(() => {
+      btn2.click()
+    })
+    expect(onJump).toHaveBeenCalledTimes(1)
+    expect(onJump.mock.calls[0]![0].id).toBe('u2')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('UHI-DOM-13 与压缩边界分隔线并存：同天跨压缩不重复、跨天压缩节点顺序精确', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0))
+
+    // ① 同天跨压缩：仅首条有 1 个日期锚点，分隔线下方不重复
+    const sameDayEntries: UserHistoryEntry[] = [
+      makeEntry(1, 'compacted today', {
+        createdAt: new Date(2026, 5, 15, 9, 0, 0).getTime(),
+        compacted: true,
+        itemIndex: -1,
+        compactionId: 'c1'
+      }),
+      makeEntry(2, 'live today 1', { createdAt: new Date(2026, 5, 15, 10, 0, 0).getTime() }),
+      makeEntry(3, 'live today 2', { createdAt: new Date(2026, 5, 15, 11, 0, 0).getTime() })
+    ]
+    renderMinimap({ entries: sameDayEntries, open: true })
+
+    const sameDayList = container.querySelector('[data-user-history-list]')!
+    const sameDayNodes = [
+      ...sameDayList.querySelectorAll<HTMLElement>(
+        '[data-history-day-anchor], [data-history-entry-id], [data-history-compaction-divider]'
+      )
+    ]
+    expect(sameDayList.querySelectorAll('[data-history-day-anchor]')).toHaveLength(1)
+    expect(sameDayList.querySelectorAll('[data-history-compaction-divider]')).toHaveLength(1)
+    expect(
+      sameDayNodes.map((el) =>
+        el.hasAttribute('data-history-day-anchor')
+          ? `anchor:${el.textContent}`
+          : el.hasAttribute('data-history-compaction-divider')
+            ? 'divider'
+            : `entry:${el.getAttribute('data-history-entry-id')}`
+      )
+    ).toEqual([`anchor:${zh.library.today}`, 'entry:u1', 'divider', 'entry:u2', 'entry:u3'])
+
+    // ② 跨天压缩：昨天锚点 → 压缩条目 → 压缩边界分隔线 → 今天锚点 → 活上下文条目
+    const crossDayEntries: UserHistoryEntry[] = [
+      makeEntry(1, 'compacted yesterday 1', {
+        createdAt: new Date(2026, 5, 14, 9, 0, 0).getTime(),
+        compacted: true,
+        itemIndex: -1,
+        compactionId: 'c1'
+      }),
+      makeEntry(2, 'compacted yesterday 2', {
+        createdAt: new Date(2026, 5, 14, 18, 0, 0).getTime(),
+        compacted: true,
+        itemIndex: -1,
+        compactionId: 'c1'
+      }),
+      makeEntry(3, 'live today', { createdAt: new Date(2026, 5, 15, 10, 0, 0).getTime() })
+    ]
+    renderMinimap({ entries: crossDayEntries, open: true })
+
+    const crossDayList = container.querySelector('[data-user-history-list]')!
+    const crossDayNodes = [
+      ...crossDayList.querySelectorAll<HTMLElement>(
+        '[data-history-day-anchor], [data-history-entry-id], [data-history-compaction-divider]'
+      )
+    ]
+    expect(
+      crossDayNodes.map((el) =>
+        el.hasAttribute('data-history-day-anchor')
+          ? `anchor:${el.textContent}`
+          : el.hasAttribute('data-history-compaction-divider')
+            ? 'divider'
+            : `entry:${el.getAttribute('data-history-entry-id')}`
+      )
+    ).toEqual([
+      `anchor:${zh.library.yesterday}`,
+      'entry:u1',
+      'entry:u2',
+      'divider',
+      `anchor:${zh.library.today}`,
+      'entry:u3'
+    ])
+  })
+
+  it('UHI-DOM-14 回归：键盘导航与点击交互不受日期锚点干扰', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0))
+
+    const entries: UserHistoryEntry[] = [
+      makeEntry(1, '2025 msg', { createdAt: new Date(2025, 10, 20, 9, 0, 0).getTime() }),
+      makeEntry(2, 'yesterday msg', { createdAt: new Date(2026, 5, 14, 10, 0, 0).getTime() }),
+      makeEntry(3, 'today msg 1', { createdAt: new Date(2026, 5, 15, 9, 0, 0).getTime() }),
+      makeEntry(4, 'today msg 2', { createdAt: new Date(2026, 5, 15, 12, 0, 0).getTime() })
+    ]
+    const onJump = vi.fn()
+    const onOpenChange = vi.fn()
+    renderMinimap({ entries, open: true, onJump, onOpenChange })
+
+    // ArrowDown 仅在消息条目间移动：-1 -> 0 -> 1 -> 2 -> ArrowUp -> 1 -> Enter 选中 u2
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(onJump).toHaveBeenCalledTimes(1)
+    expect(onJump.mock.calls[0]![0].id).toBe('u2')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+
+    // 点击日期锚点本身不触发 onJump 与 onOpenChange
+    onJump.mockClear()
+    onOpenChange.mockClear()
+    renderMinimap({ entries, open: true, onJump, onOpenChange })
+
+    const anchors = [...container.querySelectorAll<HTMLElement>('[data-history-day-anchor]')]
+    expect(anchors).toHaveLength(3)
+    for (const anchor of anchors) {
+      act(() => {
+        anchor.click()
+      })
+    }
+    expect(onJump).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    // 点击任意分组下消息条目正常跳转并关闭
+    const btn4 = container.querySelector<HTMLButtonElement>('[data-history-entry-id="u4"]')!
+    act(() => {
+      btn4.click()
+    })
+    expect(onJump).toHaveBeenCalledTimes(1)
+    expect(onJump.mock.calls[0]![0].id).toBe('u4')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('UHI-DOM-15 i18n 本地化（zh/en/ja）组件接线', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0))
+
+    const entries: UserHistoryEntry[] = [
+      makeEntry(1, 'yesterday msg 1', { createdAt: new Date(2026, 5, 14, 10, 0, 0).getTime() }),
+      makeEntry(2, 'yesterday msg 2', { createdAt: new Date(2026, 5, 14, 18, 0, 0).getTime() }),
+      makeEntry(3, 'today msg', { createdAt: new Date(2026, 5, 15, 11, 0, 0).getTime() })
+    ]
+
+    try {
+      renderMinimap({ entries, open: true })
+      const readAnchors = (): string[] =>
+        [...container.querySelectorAll<HTMLElement>('[data-history-day-anchor]')].map(
+          (el) => el.textContent ?? ''
+        )
+
+      expect(readAnchors()).toEqual([zh.library.yesterday, zh.library.today])
+
+      await act(async () => {
+        await i18n.changeLanguage('en')
+      })
+      expect(readAnchors()).toEqual([en.library.yesterday, en.library.today])
+      expect(readAnchors()).toEqual(['Yesterday', 'Today'])
+
+      await act(async () => {
+        await i18n.changeLanguage('ja')
+      })
+      expect(readAnchors()).toEqual([ja.library.yesterday, ja.library.today])
+      expect(readAnchors()).toEqual(['昨日', '今日'])
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('zh')
+      })
+    }
+  })
+
+  it('UHI-DOM-16 时序：跨午夜后重新展开面板刷新「今天/昨天」基准', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 15, 23, 59, 50))
+
+    const entries: UserHistoryEntry[] = [
+      makeEntry(1, 'morning 1', { createdAt: new Date(2026, 5, 15, 10, 0, 0).getTime() }),
+      makeEntry(2, 'morning 2', { createdAt: new Date(2026, 5, 15, 10, 5, 0).getTime() }),
+      makeEntry(3, 'morning 3', { createdAt: new Date(2026, 5, 15, 10, 10, 0).getTime() })
+    ]
+
+    // 23:59:50 挂载并打开一次验证初始为「今天」，随后关闭面板
+    renderMinimap({ entries, open: true })
+    expect(container.querySelector('[data-history-day-anchor]')!.textContent).toBe(zh.library.today)
+    renderMinimap({ entries, open: false })
+    expect(container.querySelector('[data-user-history-panel]')).toBeNull()
+
+    // 推进 20 秒跨过午夜至 2026-06-16 00:00:10
+    vi.advanceTimersByTime(20_000)
+
+    // 重新展开面板并 flush requestAnimationFrame
+    renderMinimap({ entries, open: true })
+    act(() => {
+      vi.advanceTimersToNextFrame()
+    })
+
+    expect(container.querySelector('[data-history-day-anchor]')!.textContent).toBe(
+      zh.library.yesterday
+    )
   })
 })

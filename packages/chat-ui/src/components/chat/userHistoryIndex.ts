@@ -76,6 +76,45 @@ export function buildUserHistoryEntries(
   return merged.map((entry, idx) => ({ ...entry, ordinal: idx + 1 }))
 }
 
+/** 本地日历零点（ms） */
+function localDayStart(d: Date): number {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+}
+
+/** 本地日历天唯一键（`YYYY-M-D`）；无效或非正时间戳返回 null */
+export function historyDayKey(timestamp: number): string | null {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return null
+  const d = new Date(timestamp)
+  if (Number.isNaN(d.getTime())) return null
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+}
+
+/**
+ * 大纲里的按天时间锚点文案：今天 / 昨天 / 同年短月日 / 跨年带年份。
+ * `now` 由调用方传入，方便单测与跨午夜刷新。
+ */
+export function formatHistoryDayLabel(
+  timestamp: number,
+  now: number,
+  opts: { today: string; yesterday: string; locale?: string }
+): string {
+  const d = new Date(timestamp)
+  const today = new Date(now)
+  const diffDays = Math.round((localDayStart(today) - localDayStart(d)) / 86_400_000)
+  if (diffDays === 0) return opts.today
+  if (diffDays === 1) return opts.yesterday
+  const formatOpts: Intl.DateTimeFormatOptions = {
+    month: 'short',
+    day: 'numeric',
+    ...(d.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' })
+  }
+  try {
+    return new Intl.DateTimeFormat(opts.locale, formatOpts).format(d)
+  } catch {
+    return new Intl.DateTimeFormat(undefined, formatOpts).format(d)
+  }
+}
+
 /**
  * 按当前视口可见区间 `[startIndex, endIndex]` 反推用户正在浏览哪一轮（在 `entries` 中的下标）。
  *

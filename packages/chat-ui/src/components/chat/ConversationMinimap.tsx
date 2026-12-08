@@ -12,7 +12,7 @@ import { ListTree, Loader2 } from 'lucide-react'
 import { useChatDensity } from '../../host/chatHostContext'
 import { useClickOutside } from '../../hooks/useClickOutside'
 import { TouchSheet } from '../common/TouchSheet'
-import type { UserHistoryEntry } from './userHistoryIndex'
+import { formatHistoryDayLabel, historyDayKey, type UserHistoryEntry } from './userHistoryIndex'
 
 /** 至少这么多条用户消息才显示定位器，短对话保持干净 */
 export const MINIMAP_MIN_ENTRIES = 3
@@ -54,12 +54,13 @@ export function ConversationMinimap({
   onLoadMoreCompacted,
   onJump
 }: ConversationMinimapProps): React.JSX.Element | null {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const touch = useChatDensity() === 'touch'
   const showRail = wide && !touch
 
   const [hovered, setHovered] = useState(false)
   const [cursor, setCursor] = useState(-1)
+  const [now, setNow] = useState(() => Date.now())
 
   const containerRef = useRef<HTMLDivElement>(null)
   const railRef = useRef<HTMLDivElement>(null)
@@ -77,10 +78,11 @@ export function ConversationMinimap({
     if (dash instanceof HTMLElement) centerIn(rail, dash)
   }, [activeIndex, entries.length, showRail])
 
-  // 面板展开时：把当前项滚到卡片中间
+  // 面板展开时：刷新当前日期基准并把当前项滚到卡片中间
   useEffect(() => {
     if (!panelOpen) return
     const frame = requestAnimationFrame(() => {
+      setNow(Date.now())
       const list = listRef.current
       if (list && activeId) {
         const currentEl = list.querySelector<HTMLElement>(
@@ -178,91 +180,114 @@ export function ConversationMinimap({
     }
   }
 
-  const renderPanelContent = (isTouchSheet: boolean): React.JSX.Element => (
-    <div
-      ref={listRef}
-      data-user-history-list=""
-      onMouseMove={cursor >= 0 ? () => setCursor(-1) : undefined}
-      className={`thin-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto ${
-        isTouchSheet
-          ? 'px-2 py-1.5'
-          : 'px-2 py-3 [mask-image:linear-gradient(to_bottom,transparent,black_12px,black_calc(100%-12px),transparent)]'
-      }`}
-    >
-      {canLoadMoreCompacted && (
-        <button
-          type="button"
-          disabled={loadingCompacted}
-          onClick={onLoadMoreCompacted}
-          className="mb-1 flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-border-secondary/70 py-1 text-[11px] text-text-tertiary transition-colors hover:bg-bg-hover hover:text-text-secondary disabled:opacity-60"
-        >
-          {loadingCompacted && <Loader2 size={11} className="animate-spin" />}
-          <span>{t('chat.userHistoryLoadOlder')}</span>
-        </button>
-      )}
+  const renderPanelContent = (isTouchSheet: boolean): React.JSX.Element => {
+    let prevDayKey: string | null = null
+    return (
+      <div
+        ref={listRef}
+        data-user-history-list=""
+        onMouseMove={cursor >= 0 ? () => setCursor(-1) : undefined}
+        className={`thin-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto ${
+          isTouchSheet
+            ? 'px-2 py-1.5'
+            : 'px-2 py-3 [mask-image:linear-gradient(to_bottom,transparent,black_12px,black_calc(100%-12px),transparent)]'
+        }`}
+      >
+        {canLoadMoreCompacted && (
+          <button
+            type="button"
+            disabled={loadingCompacted}
+            onClick={onLoadMoreCompacted}
+            className="mb-1 flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-border-secondary/70 py-1 text-[11px] text-text-tertiary transition-colors hover:bg-bg-hover hover:text-text-secondary disabled:opacity-60"
+          >
+            {loadingCompacted && <Loader2 size={11} className="animate-spin" />}
+            <span>{t('chat.userHistoryLoadOlder')}</span>
+          </button>
+        )}
 
-      {entries.map((entry, idx) => {
-        const isCurrent = entry.id === activeId
-        const isFocused = idx === cursor
-        const isJumping = jumpingToId === entry.id
-        const preview =
-          entry.text ||
-          (entry.imageCount > 1
-            ? t('chat.userHistoryImages', { count: entry.imageCount })
-            : t('chat.userHistoryImage'))
-        return (
-          <div key={entry.id}>
-            <button
-              type="button"
-              data-history-entry-id={entry.id}
-              data-history-compacted={entry.compacted ? '' : undefined}
-              aria-current={isCurrent ? 'location' : undefined}
-              title={preview}
-              onClick={(e) => {
-                if (e.detail > 0) e.currentTarget.blur()
-                selectEntry(entry)
-              }}
-              className={`flex w-full items-center gap-1.5 rounded-lg text-left transition-colors ${
-                isTouchSheet
-                  ? 'px-3 py-2 text-[13px] leading-[1.35]'
-                  : 'px-2 py-1 text-[11.5px] leading-[1.35]'
-              } ${isFocused ? 'bg-bg-hover/50' : 'hover:bg-bg-hover/35'} ${
-                isCurrent
-                  ? entry.compacted
-                    ? 'font-medium text-text-secondary'
-                    : 'font-medium text-text-primary'
-                  : entry.compacted
-                    ? 'text-text-tertiary/65 hover:text-text-secondary'
-                    : 'text-text-secondary/85 hover:text-text-primary'
-              }`}
-            >
-              <span
-                className={
-                  isTouchSheet
-                    ? 'min-w-0 flex-1 truncate'
-                    : 'min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_84%,transparent)]'
-                }
-              >
-                {preview}
-              </span>
-              {isJumping && (
-                <Loader2 size={11} className="shrink-0 animate-spin text-accent" aria-hidden />
+        {entries.map((entry, idx) => {
+          const isCurrent = entry.id === activeId
+          const isFocused = idx === cursor
+          const isJumping = jumpingToId === entry.id
+          const dayKey = historyDayKey(entry.createdAt)
+          const showDayAnchor = dayKey !== null && dayKey !== prevDayKey
+          if (dayKey !== null) prevDayKey = dayKey
+          const preview =
+            entry.text ||
+            (entry.imageCount > 1
+              ? t('chat.userHistoryImages', { count: entry.imageCount })
+              : t('chat.userHistoryImage'))
+          return (
+            <div key={entry.id}>
+              {showDayAnchor && (
+                <div
+                  data-history-day-anchor={dayKey}
+                  className={`flex select-none items-center gap-2 px-2 pb-0.5 text-[10px] font-medium tracking-wide text-text-tertiary/60 ${
+                    idx === 0 ? '' : idx - 1 === lastCompactedIdx ? 'mt-1' : 'mt-2'
+                  }`}
+                >
+                  <span>
+                    {formatHistoryDayLabel(entry.createdAt, now, {
+                      today: t('library.today'),
+                      yesterday: t('library.yesterday'),
+                      locale: i18n.language
+                    })}
+                  </span>
+                  <span className="h-px flex-1 bg-border-secondary/35" />
+                </div>
               )}
-            </button>
-            {idx === lastCompactedIdx && (
-              <div
-                data-history-compaction-divider=""
-                className="my-1.5 flex select-none items-center gap-2 px-2 text-[10px] text-text-tertiary/55"
+              <button
+                type="button"
+                data-history-entry-id={entry.id}
+                data-history-compacted={entry.compacted ? '' : undefined}
+                aria-current={isCurrent ? 'location' : undefined}
+                title={preview}
+                onClick={(e) => {
+                  if (e.detail > 0) e.currentTarget.blur()
+                  selectEntry(entry)
+                }}
+                className={`flex w-full items-center gap-1.5 rounded-lg text-left transition-colors ${
+                  isTouchSheet
+                    ? 'px-3 py-2 text-[13px] leading-[1.35]'
+                    : 'px-2 py-1 text-[11.5px] leading-[1.35]'
+                } ${isFocused ? 'bg-bg-hover/50' : 'hover:bg-bg-hover/35'} ${
+                  isCurrent
+                    ? entry.compacted
+                      ? 'font-medium text-text-secondary'
+                      : 'font-medium text-text-primary'
+                    : entry.compacted
+                      ? 'text-text-tertiary/65 hover:text-text-secondary'
+                      : 'text-text-secondary/85 hover:text-text-primary'
+                }`}
               >
-                <span>{t('compact.dividerLabel')}</span>
-                <span className="h-px flex-1 bg-border-secondary/35" />
-              </div>
-            )}
-          </div>
-        )
-      })}
-    </div>
-  )
+                <span
+                  className={
+                    isTouchSheet
+                      ? 'min-w-0 flex-1 truncate'
+                      : 'min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_84%,transparent)]'
+                  }
+                >
+                  {preview}
+                </span>
+                {isJumping && (
+                  <Loader2 size={11} className="shrink-0 animate-spin text-accent" aria-hidden />
+                )}
+              </button>
+              {idx === lastCompactedIdx && (
+                <div
+                  data-history-compaction-divider=""
+                  className="my-1.5 flex select-none items-center gap-2 px-2 text-[10px] text-text-tertiary/55"
+                >
+                  <span>{t('compact.dividerLabel')}</span>
+                  <span className="h-px flex-1 bg-border-secondary/35" />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
 
   // 触屏态：底部右侧小圆钮 + TouchSheet 抽屉
   if (touch) {
