@@ -403,13 +403,14 @@ describe('触屏、全是待做、文案、长列表（TLU-12…TLU-15）', () =
 })
 
 describe('两个位置（TLU-18）', () => {
-  it('TLU-18 缺省（对话里）：自带圆角描边，外面套一层居中的列宽', () => {
+  it('TLU-18 缺省（对话里）：自带无边框圆角轻色块，外面套一层居中的列宽', () => {
     show(request('u1', items('in_progress', 'pending')))
     mount()
     const el = panel()!
     expect(el.getAttribute('data-task-list-placement')).toBe('conversation')
     expect(el.className).toContain('rounded-xl')
-    expect(el.className).toContain('border ')
+    expect(el.className).toContain('bg-bg-tertiary/35')
+    expect(el.className).not.toContain('border ')
     expect(el.parentElement!.className).toContain('max-w-[784px]')
   })
 

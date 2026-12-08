@@ -36,7 +36,7 @@ function StepIcon({
   phase: TaskListPhase
 }): React.JSX.Element {
   if (item.status === 'completed') {
-    return <CircleCheck size={13} className="flex-shrink-0 text-success" />
+    return <CircleCheck size={13} className="flex-shrink-0 text-text-tertiary/65" />
   }
   if (item.status === 'in_progress') {
     return phase === 'running' ? (
@@ -45,7 +45,7 @@ function StepIcon({
       <CirclePause size={13} className="flex-shrink-0 text-warning" />
     )
   }
-  return <Circle size={13} className="flex-shrink-0 text-text-tertiary" />
+  return <Circle size={13} className="flex-shrink-0 text-text-tertiary/60" />
 }
 
 /**
@@ -84,10 +84,10 @@ export function TaskListSteps({
           <span
             className={`flex-1 min-w-0 truncate ${touch ? 'text-[14px]' : 'text-[12px]'} ${
               item.status === 'completed'
-                ? 'text-text-tertiary line-through'
+                ? 'text-text-tertiary/75 line-through'
                 : item.status === 'in_progress'
-                  ? 'text-text-primary'
-                  : 'text-text-secondary'
+                  ? 'text-text-primary font-medium'
+                  : 'text-text-secondary/85'
             }`}
           >
             {item.content}
@@ -120,10 +120,10 @@ export function TaskListPanel({
       items={items}
       phase={phase}
       touch={touch}
-      className={`max-h-[30vh] overflow-y-auto thin-scrollbar px-3.5 py-1.5 ${
+      className={`max-h-[30vh] overflow-y-auto thin-scrollbar px-3.5 ${
         inComposer
-          ? 'border-b border-border-secondary/40'
-          : 'rounded-xl border border-border-secondary/40 bg-bg-primary'
+          ? 'py-2 border-b border-border-secondary/20'
+          : 'py-2.5 rounded-xl bg-bg-tertiary/35'
       }`}
       attrs={{ 'data-task-list': '', 'data-task-list-placement': placement }}
     />
