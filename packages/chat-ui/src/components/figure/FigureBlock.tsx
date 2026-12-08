@@ -70,7 +70,7 @@ export function FigureBlock({
             <div
               data-figure-actions=""
               className={`flex items-center gap-3 flex-shrink-0 transition-opacity ${
-                shown ? '' : 'opacity-65 group-hover/figure:opacity-100 focus-within:opacity-100'
+                shown ? '' : 'opacity-0 group-hover/figure:opacity-100 focus-within:opacity-100'
               }`}
             >
               {actions}

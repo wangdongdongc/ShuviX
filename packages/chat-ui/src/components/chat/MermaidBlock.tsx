@@ -2,16 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import {
-  ChevronDown,
-  ChevronUp,
-  Code,
-  FileText,
-  FoldVertical,
-  Maximize2,
-  UnfoldVertical,
-  X
-} from 'lucide-react'
+import { ChevronDown, ChevronUp, Code, FileText, Maximize2, UnfoldVertical, X } from 'lucide-react'
 import { detectType, load, registered, render as peleRender, type DiagramType } from 'pele/lazy'
 import {
   renderMermaidFigure,
@@ -252,6 +243,8 @@ export function MermaidBlock({
     : null
   // 「放大查看」只在展开了也还被栏宽缩着时给 —— 其余时候展开就是全貌，弹窗不多给什么
   const zoomable = measurable && mermaidUnfoldedLayout(size, boxWidth).expandable
+  // 截断处 / 展开后图底下已有居中的「展开 / 收起」条，操作行不再重复放一颗
+  const showUnfoldBar = showUnfolded || layout?.mode === 'clip'
 
   // 消息写完了还画不出来才是真失败；流式期间画不出来只是还没写完（上面已经退回能画的那一帧）
   if (error && settled) {
@@ -299,15 +292,15 @@ export function MermaidBlock({
               }
             />
           )}
-          {svg && unfoldable && !showSource && (
+          {svg && unfoldable && !showSource && !showUnfoldBar && (
             <button
-              onClick={() => setUnfolded(!showUnfolded)}
+              onClick={() => setUnfolded(true)}
               data-mermaid-unfold
-              aria-expanded={showUnfolded}
+              aria-expanded={false}
               className="flex items-center gap-1 text-[10px] text-text-tertiary hover:text-text-secondary transition-colors"
             >
-              {showUnfolded ? <FoldVertical size={10} /> : <UnfoldVertical size={10} />}
-              <span>{showUnfolded ? t('message.diagramFold') : t('message.diagramUnfold')}</span>
+              <UnfoldVertical size={10} />
+              <span>{t('message.diagramUnfold')}</span>
             </button>
           )}
           {svg && zoomable && !showSource && (
@@ -353,14 +346,14 @@ export function MermaidBlock({
           />
           {/* 截断处一条「展开」、展开后图底下一条「收起」：读到图被切掉的地方 / 读到图的末尾，
             手边就有按钮，不必去找说明行里悬停才出现的那一个 */}
-          {(showUnfolded || layout?.mode === 'clip') && (
+          {showUnfoldBar && (
             <button
               onClick={() => setUnfolded(!showUnfolded)}
               data-mermaid-unfold-bar
               aria-expanded={showUnfolded}
-              className="flex w-full items-center justify-center gap-1 py-1.5 rounded-md text-[10px] text-text-tertiary hover:text-text-secondary hover:bg-bg-hover transition-colors"
+              className="mx-auto my-0.5 flex w-fit items-center justify-center gap-1 px-3 py-1 rounded-full text-[11px] text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary/70 transition-colors cursor-pointer"
             >
-              {showUnfolded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+              {showUnfolded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
               <span>{showUnfolded ? t('message.diagramFold') : t('message.diagramUnfold')}</span>
             </button>
           )}

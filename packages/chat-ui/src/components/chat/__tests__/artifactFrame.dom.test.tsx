@@ -510,7 +510,7 @@ describe('说明行、源码切换与状态保持', () => {
     const extra = caption.querySelector('[data-test-extra]')!
     expect(extra).not.toBeNull()
     const actions = caption.querySelector('[data-figure-actions]')!
-    expect(actions.className).toContain('opacity-65')
+    expect(actions.className).toContain('opacity-0')
     expect(actions.contains(extra)).toBe(false)
     expect(actions.firstElementChild?.hasAttribute('data-artifact-size')).toBe(true)
   })

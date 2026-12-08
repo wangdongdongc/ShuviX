@@ -593,7 +593,7 @@ describe('图 / 源码切换（SV）', () => {
     const code = wideTall('sv1n')
     show(code)
     resizeCards(600)
-    expect(unfoldOf()).not.toBeNull()
+    expect(unfoldOf()).toBeNull()
     expect(barOf()).not.toBeNull()
     expect(expandOf()).not.toBeNull()
     const calls = render.mock.calls.length
@@ -610,7 +610,7 @@ describe('图 / 源码切换（SV）', () => {
     expect(figureSvgOf()).not.toBeNull()
     expect(container.querySelector('pre')).toBeNull()
     expect(toggleOf().textContent).toBe('Source')
-    expect(unfoldOf()).not.toBeNull()
+    expect(unfoldOf()).toBeNull()
     expect(barOf()).not.toBeNull()
     expect(expandOf()).not.toBeNull()
     expect(render.mock.calls.length).toBe(calls)
@@ -676,8 +676,9 @@ describe('限高（LY）—— 布局规则见 mermaidFit.test.ts，这里只看
     const expected = mermaidLayout(size, 600 - 24)
     expect(fig.getAttribute('data-mermaid-figure')).toBe(expected.mode)
     expect(fig.style.getPropertyValue('--mermaid-w')).toBe(`${expected.width}px`)
-    expect(unfoldOf() !== null).toBe(mermaidUnfoldable(size, 576))
-    expect(unfoldOf()).not.toBeNull()
+    // 截断时底条承担展开，工具栏不再重复出现展开按钮
+    expect(mermaidUnfoldable(size, 576)).toBe(true)
+    expect(unfoldOf()).toBeNull()
     // 竖链比栏窄得多：展开后就是原宽全貌，不给放大
     expect(expandOf() !== null).toBe(mermaidUnfoldedLayout(size, 576).expandable)
     expect(expandOf()).toBeNull()
@@ -707,14 +708,16 @@ describe('限高（LY）—— 布局规则见 mermaidFit.test.ts，这里只看
       const what = `${label} in box ${box}: ${JSON.stringify(size)}`
       const capped = mermaidLayout(size, box)
       const fig = figureOf()!
-      expect(unfoldOf() !== null, `${what} 展开`).toBe(mermaidUnfoldable(size, box))
-      expect(expandOf() !== null, `${what} 放大`).toBe(mermaidUnfoldedLayout(size, box).expandable)
+      const canUnfold = mermaidUnfoldable(size, box)
       expect(barOf() !== null, `${what} 底条`).toBe(capped.mode === 'clip')
+      expect(unfoldOf() !== null, `${what} 工具栏展开`).toBe(canUnfold && capped.mode !== 'clip')
+      expect(expandOf() !== null, `${what} 放大`).toBe(mermaidUnfoldedLayout(size, box).expandable)
       expect(fig.getAttribute('data-mermaid-figure'), what).toBe(capped.mode)
       expect(fig.style.getPropertyValue('--mermaid-w'), what).toBe(`${capped.width}px`)
       expect(isUnfolded(), what).toBe(false)
-      if (!unfoldOf()) return
-      click(unfoldOf()!)
+      const trigger = barOf() ?? unfoldOf()
+      if (!trigger) return
+      click(trigger)
       const unfolded = mermaidUnfoldedLayout(size, box)
       expect(isUnfolded(), `${what} 展开后`).toBe(true)
       expect(figureOf()!.getAttribute('data-mermaid-figure'), `${what} 展开后`).toBe(unfolded.mode)
@@ -722,7 +725,8 @@ describe('限高（LY）—— 布局规则见 mermaidFit.test.ts，这里只看
         `${unfolded.width}px`
       )
       expect(barOf()?.textContent, `${what} 展开后`).toBe(i18n.t('message.diagramFold'))
-      click(unfoldOf()!)
+      expect(unfoldOf(), `${what} 展开后工具栏不重复`).toBeNull()
+      click(barOf()!)
       expect(isUnfolded(), `${what} 收回`).toBe(false)
     }
     for (const [label, code] of figures) {
@@ -835,14 +839,13 @@ describe('就地展开 / 收起（UF）', () => {
     const unfolded = mermaidUnfoldedLayout(size, 576)
     expect(fig.style.getPropertyValue('--mermaid-w')).toBe(`${unfolded.width}px`)
     expect(fig.style.getPropertyValue('--mermaid-w')).toBe(`${size.width}px`)
-    // 底条还紧跟在图下面，改口「Collapse」；工具栏那颗同步
+    // 底条还紧跟在图下面，改口「Collapse」；工具栏不重复显示
     const bar = barOf()
     expect(bar).not.toBeNull()
     expect(figureOf()!.nextElementSibling).toBe(bar)
     expect(bar!.textContent).toBe(i18n.t('message.diagramFold'))
     expect(bar!.getAttribute('aria-expanded')).toBe('true')
-    expect(unfoldOf()!.textContent).toBe(i18n.t('message.diagramFold'))
-    expect(unfoldOf()!.getAttribute('aria-expanded')).toBe('true')
+    expect(unfoldOf()).toBeNull()
     // 展开就是全貌：没有放大
     expect(expandOf()).toBeNull()
     // 只是换摆法：不调 pele、不换 <svg> 节点
@@ -864,41 +867,28 @@ describe('就地展开 / 收起（UF）', () => {
     expect(figureOf()).not.toBeNull()
   })
 
-  it('MB-UF-2 工具栏那颗做同样的事，两颗按钮来回都同步', () => {
+  it('MB-UF-2 截断态与展开态都只有底条，工具栏不重复出现第二颗展开/收起按钮', () => {
     installResizeObserver()
     show(tdChain('uf2n', 20))
     resizeCards(600)
-    const both = (): Array<[string | null, string | null]> =>
-      [unfoldOf(), barOf()].map((b) => [
-        b?.textContent ?? null,
-        b?.getAttribute('aria-expanded') ?? null
-      ])
-    const folded: [string, string] = [i18n.t('message.diagramUnfold'), 'false']
-    const open: [string, string] = [i18n.t('message.diagramFold'), 'true']
-    expect(both()).toEqual([folded, folded])
+    expect(unfoldOf()).toBeNull()
+    expect(barOf()?.textContent).toBe(i18n.t('message.diagramUnfold'))
+    expect(barOf()?.getAttribute('aria-expanded')).toBe('false')
 
-    click(unfoldOf()!)
+    click(barOf()!)
     expect(isUnfolded()).toBe(true)
     expect(figureOf()!.getAttribute('data-mermaid-figure')).toBe('fit')
     expect(figureOf()!.style.maxHeight).toBe('')
-    expect(both()).toEqual([open, open])
+    expect(unfoldOf()).toBeNull()
+    expect(barOf()?.textContent).toBe(i18n.t('message.diagramFold'))
+    expect(barOf()?.getAttribute('aria-expanded')).toBe('true')
 
-    click(unfoldOf()!)
+    click(barOf()!)
     expect(isUnfolded()).toBe(false)
     expect(figureOf()!.getAttribute('data-mermaid-figure')).toBe('clip')
-    expect(both()).toEqual([folded, folded])
-
-    // 交叉：底条展开、工具栏收起
-    click(barOf()!)
-    expect(both()).toEqual([open, open])
-    click(unfoldOf()!)
-    expect(both()).toEqual([folded, folded])
-    // 再交叉一次：工具栏展开、底条收起
-    click(unfoldOf()!)
-    expect(both()).toEqual([open, open])
-    click(barOf()!)
-    expect(both()).toEqual([folded, folded])
-    expect(isUnfolded()).toBe(false)
+    expect(unfoldOf()).toBeNull()
+    expect(barOf()?.textContent).toBe(i18n.t('message.diagramUnfold'))
+    expect(barOf()?.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('MB-UF-3 按高度整张缩（字还读得清）的图：收起时只有工具栏那颗、没有底条；展开后原宽、不限高、出现「Collapse」底条；从它收起底条消失', () => {
@@ -961,7 +951,7 @@ describe('就地展开 / 收起（UF）', () => {
     const code = tdChain('uf6n', 20)
     show(code)
     resizeCards(600)
-    click(unfoldOf()!)
+    click(barOf()!)
     expect(isUnfolded()).toBe(true)
     clear()
 
@@ -969,7 +959,7 @@ describe('就地展开 / 收起（UF）', () => {
     show(code)
     expect(isUnfolded()).toBe(true)
     expect(barOf()?.textContent).toBe(i18n.t('message.diagramFold'))
-    expect(unfoldOf()?.getAttribute('aria-expanded')).toBe('true')
+    expect(unfoldOf()).toBeNull()
     resizeCards(600)
     expect(isUnfolded()).toBe(true)
     expect(figureOf()!.getAttribute('data-mermaid-figure')).toBe('fit')
@@ -1008,15 +998,6 @@ describe('就地展开 / 收起（UF）', () => {
       expect(stub.calls).toHaveLength(1)
       expect(stub.calls[0].el).toBe(cardOf())
       expect(stub.calls[0].arg).toEqual({ block: 'nearest' })
-
-      click(unfoldOf()!)
-      await nextFrame()
-      expect(stub.calls).toHaveLength(1)
-      click(unfoldOf()!)
-      await nextFrame()
-      expect(stub.calls).toHaveLength(2)
-      expect(stub.calls[1].el).toBe(cardOf())
-      expect(stub.calls[1].arg).toEqual({ block: 'nearest' })
     } finally {
       stub.restore()
     }
@@ -1035,9 +1016,9 @@ describe('就地展开 / 收起（UF）', () => {
         else delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver
         show(tdChain(withObserver ? 'uf8r' : 'uf8n', 20))
         if (withObserver) resizeCards(600)
-        click(unfoldOf()!)
+        click((barOf() ?? unfoldOf())!)
         expect(isUnfolded()).toBe(true)
-        click(unfoldOf()!)
+        click(barOf()!)
         clear()
         await nextFrame()
         expect(stub.calls, `ResizeObserver: ${withObserver}`).toHaveLength(0)
@@ -1061,14 +1042,14 @@ describe('就地展开 / 收起（UF）', () => {
     click(toggleOf())
     expect(isUnfolded()).toBe(true)
     expect(barOf()?.textContent).toBe(i18n.t('message.diagramFold'))
-    expect(unfoldOf()?.getAttribute('aria-expanded')).toBe('true')
+    expect(unfoldOf()).toBeNull()
   })
 
   it('MB-UF-10 展开状态只在能展开时生效：栏窄到限高不再是约束时按收起的摆法（没有展开 / 底条，有放大）；栏宽回来不点也重新展开', () => {
     installResizeObserver()
     show(wideTall('uf10n'))
     resizeCards(600)
-    click(unfoldOf()!)
+    click(barOf()!)
     expect(isUnfolded()).toBe(true)
 
     // 栏宽比「缩到限高时的宽」还窄：限高不再约束任何东西
@@ -1149,11 +1130,11 @@ describe('就地展开 / 收起（UF）', () => {
     const full = i18n.t('message.diagramExpand')
     expect([unfold, fold, full]).toEqual(['Expand', 'Collapse', 'Full size'])
     expect(new Set([unfold, fold, full]).size).toBe(3)
-    expect(unfoldOf()!.textContent).toBe(unfold)
+    expect(unfoldOf()).toBeNull()
     expect(barOf()!.textContent).toBe(unfold)
     expect(expandOf()!.textContent).toBe(full)
-    click(unfoldOf()!)
-    expect(unfoldOf()!.textContent).toBe(fold)
+    click(barOf()!)
+    expect(unfoldOf()).toBeNull()
     expect(barOf()!.textContent).toBe(fold)
     expect(expandOf()!.textContent).toBe(full)
   })
@@ -1180,7 +1161,7 @@ describe('就地展开 / 收起（UF）', () => {
       expect(mermaidUnfoldable(natural, 0)).toBe(false)
 
       // (3) 展开，卸下，再挂
-      click(unfoldOf()!)
+      click(barOf()!)
       expect(isUnfolded()).toBe(true)
       clear()
       show(code)
@@ -1320,11 +1301,11 @@ describe('放大查看（EX）—— 只在展开了也还被栏宽缩着时给'
     resizeCards(600)
     const { w } = svgSize(figureSvgOf()!)
     expect(figureOf()!.getAttribute('data-mermaid-figure')).toBe('clip')
-    expect(unfoldOf()).not.toBeNull()
+    expect(unfoldOf()).toBeNull()
     expect(barOf()).not.toBeNull()
     expect(expandOf()).not.toBeNull()
 
-    click(unfoldOf()!)
+    click(barOf()!)
     expect(isUnfolded()).toBe(true)
     expect(figureOf()!.style.getPropertyValue('--mermaid-w')).toBe('576px')
     expect(576).toBeLessThan(w)

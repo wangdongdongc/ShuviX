@@ -255,10 +255,11 @@ export const AssistantBubble = memo(function AssistantBubble({
     [effectiveProcessBlocks]
   )
 
-  // 操作行的按钮：统一低对比度常驻 + 32×32px 舒适热区，悬停/按压提亮（桌面安静、触屏直接可点）
+  // 操作行的按钮：桌面（compact）仅悬停/键盘聚焦时显形，触屏（touch）常驻；统一 32×32px 热区
   const touch = useChatDensity() === 'touch'
-  const actionCls =
-    'h-8 w-8 flex items-center justify-center rounded-md text-text-tertiary/65 hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-colors'
+  const actionCls = touch
+    ? 'h-8 w-8 flex items-center justify-center rounded-md text-text-tertiary/65 hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-colors'
+    : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 h-8 w-8 flex items-center justify-center rounded-md text-text-tertiary/65 hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-all'
   const actionIcon = 15
 
   const handleCopy = (): void => {

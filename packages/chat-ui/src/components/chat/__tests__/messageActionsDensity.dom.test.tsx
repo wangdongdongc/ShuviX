@@ -194,9 +194,9 @@ afterEach(() => {
   useChatStore.setState({ removeMessage: originalRemoveMessage })
 })
 
-describe('MA-U12 compact：回复的操作行统一低对比度常驻 + 32px 热区', () => {
+describe('MA-U12 compact：回复的操作行仅 hover/聚焦时显形 + 32px 热区', () => {
   it.each(COMPACT_HOSTS)(
-    'MA-U12 %s：恰一行、五颗按 title 排好，aria-label = title，h-8 w-8，图标 15，不再 hover-only 隐藏',
+    'MA-U12 %s：恰一行、五颗按 title 排好，aria-label = title，h-8 w-8，图标 15，hover 才显形',
     (host) => {
       show(host, answerCard())
       expect(actionRows()).toHaveLength(1)
@@ -204,7 +204,8 @@ describe('MA-U12 compact：回复的操作行统一低对比度常驻 + 32px 热
       expect(buttons.map((b) => b.title)).toEqual(TITLES)
       for (const btn of buttons) {
         expect(btn.getAttribute('aria-label'), btn.title).toBe(btn.title)
-        expect(alwaysVisible(btn), `${btn.title}: ${btn.className}`).toBe(true)
+        expect(hoverOnly(btn), `${btn.title}: ${btn.className}`).toBe(true)
+        expect(classesOf(btn)).toContain('focus-visible:opacity-100')
         expect(classesOf(btn)).toContain('h-8')
         expect(classesOf(btn)).toContain('w-8')
         expect(svgWidth(btn), btn.title).toBe('15')
@@ -339,12 +340,11 @@ describe('MA-U15 代码块的复制键', () => {
     if (density === 'compact') {
       expect(cls).toEqual(
         expect.arrayContaining([
-          'opacity-60',
+          'opacity-0',
           'group-hover/code:opacity-100',
           'focus-visible:opacity-100'
         ])
       )
-      expect(cls).not.toContain('opacity-0')
     } else {
       expect(alwaysVisible(btn!), btn!.className).toBe(true)
       expect(cls).not.toContain('focus-visible:opacity-100')
@@ -483,7 +483,7 @@ describe('MA-U21 守卫：触屏下没有悬浮才显形的按钮', () => {
     expect(hoverOnlyButtons().map((b) => b.outerHTML.slice(0, 160))).toEqual([])
   })
 
-  it('MA-U21 compact：统一去 hover-only 隐藏后，点开气泡与摘要亦无多余 opacity-0 陷阱', () => {
+  it('MA-U21 compact：助手回复操作行、代码块复制与压缩摘要复制均保持 hover-only', () => {
     renderItems('compact', items(), {
       lastAssistantId: 'a1',
       onRegenerate: spies.regenerate,
@@ -491,7 +491,7 @@ describe('MA-U21 守卫：触屏下没有悬浮才显形的按钮', () => {
       onRollback: vi.fn()
     })
     openUp()
-    // 只有压缩摘要内复制键保留 hover-only，助手回复 / 代码块 / 错误行 / 已点开的用户气泡均直接可见
-    expect(hoverOnlyButtons().length).toBeLessThanOrEqual(1)
+    // 5 颗助手回复按钮 + 1 颗代码块复制 + 1 颗压缩摘要复制
+    expect(hoverOnlyButtons().length).toBeGreaterThanOrEqual(5)
   })
 })

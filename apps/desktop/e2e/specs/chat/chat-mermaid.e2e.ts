@@ -345,9 +345,8 @@ describe('对话里的 mermaid 图', () => {
     expect(geo.masked, g).toBe(true)
     expect(geo.unfolded, g).toBe(false)
     const collapsed = await mermaid.shot()
-    expectButton(collapsed?.unfold, UNFOLD_TEXTS, false, 'collapsed toolbar')
+    expect(collapsed?.unfold, 'collapsed toolbar does not duplicate bar').toBeNull()
     expectButton(collapsed?.bar, UNFOLD_TEXTS, false, 'collapsed bar')
-    expect(collapsed?.bar?.text).toBe(collapsed?.unfold?.text)
     // 竖链比这一栏窄：展开就是全貌，没有 Full size
     expect(geo.viewBox.width, g).toBeLessThanOrEqual(geo.contentWidth)
     expect(collapsed?.fullSize).toBe(false)
@@ -355,16 +354,16 @@ describe('对话里的 mermaid 图', () => {
     expect(tag).toBeGreaterThan(0)
     const collapsedCardHeight = (await mermaid.viewport()).card.height
 
-    // (2) 卡片上沿在视野里：从工具栏展开不挪动它（往下长）；收起后它仍在视野里
+    // (2) 卡片上沿在视野里：展开不挪动它（往下长）；收起后它仍在视野里
     await mermaid.revealCard()
     const atTop = await mermaid.viewport()
     expect(atTop.card.top, JSON.stringify(atTop)).toBeGreaterThanOrEqual(atTop.view.top - 1)
     expect(atTop.card.top, JSON.stringify(atTop)).toBeLessThan(atTop.view.bottom)
-    await mermaid.unfold('toolbar')
+    await mermaid.unfold('bar')
     const grown = await mermaid.viewport()
     expect(Math.abs(grown.card.top - atTop.card.top), JSON.stringify(grown)).toBeLessThanOrEqual(1)
     expect(grown.card.height).toBeGreaterThan(atTop.card.height)
-    await mermaid.fold('toolbar')
+    await mermaid.fold('bar')
     const back = await mermaid.viewport()
     expect(back.card.top, JSON.stringify(back)).toBeGreaterThanOrEqual(back.view.top - 1)
     expect(back.card.top, JSON.stringify(back)).toBeLessThan(back.view.bottom)
@@ -383,7 +382,7 @@ describe('对话里的 mermaid 图', () => {
     expect(open.box.height, o).toBeGreaterThan(open.capHeight)
     const opened = await mermaid.shot()
     expectButton(opened?.bar, FOLD_TEXTS, true, 'expanded bar')
-    expectButton(opened?.unfold, FOLD_TEXTS, true, 'expanded toolbar')
+    expect(opened?.unfold, 'expanded toolbar does not duplicate bar').toBeNull()
     expect(opened?.fullSize).toBe(false)
     expect(await mermaid.svgTag()).toBe(tag)
 
@@ -538,12 +537,19 @@ describe('对话里的 mermaid 图', () => {
     const geo = await mermaid.geometry()
     const g = JSON.stringify(geo)
     expect(geo.viewBox.width, g).toBeGreaterThan(geo.contentWidth + 1)
-    expectButton((await mermaid.shot())?.unfold, UNFOLD_TEXTS, false, 'collapsed toolbar')
+    const shotBefore = await mermaid.shot()
+    const unfoldVia = geo.mode === 'clip' ? 'bar' : 'toolbar'
+    expectButton(
+      unfoldVia === 'bar' ? shotBefore?.bar : shotBefore?.unfold,
+      UNFOLD_TEXTS,
+      false,
+      `collapsed ${unfoldVia}`
+    )
     if (geo.mode === 'clip') expect(geo.box.height, g).toBeLessThanOrEqual(geo.capHeight + 0.5)
     else expect(geo.svg.height, g).toBeLessThanOrEqual(480.5)
 
-    // 从工具栏展开：按栏宽整张摆（比原宽窄）、比限高高，Full size 还在
-    await mermaid.unfold('toolbar')
+    // 展开：按栏宽整张摆（比原宽窄）、比限高高，Full size 还在
+    await mermaid.unfold(unfoldVia)
     const open = await mermaid.geometry()
     const o = JSON.stringify(open)
     expect(open.mode, o).toBe('fit')
@@ -603,8 +609,10 @@ describe('对话里的 mermaid 图', () => {
     await scrollToEnd('conversation scrolled to the E8A reply')
     const a = cardOf('MARK-E8A')
     await a.waitFigure()
-    expect((await a.shot())?.unfold, 'E8A has an expand button').toBeTruthy()
-    await a.unfold('toolbar')
+    const aShot = await a.shot()
+    const aVia = aShot?.bar ? 'bar' : 'toolbar'
+    expect(aShot?.bar ?? aShot?.unfold, 'E8A has an expand button').toBeTruthy()
+    await a.unfold(aVia)
 
     // (2) 第二轮：12 节点的宽链，保持收起 —— 按栏宽重排成竖链、截断
     provider.reset()
