@@ -18,6 +18,7 @@ import {
   formatStepSequence,
   isLiveThinkingGenerating,
   liveToolMetaOf,
+  selectVisibleSummarySteps,
   summarizeSteps,
   uniformToolName,
   type StepBlock
@@ -31,8 +32,9 @@ import {
  *  - 全是同一个工具：`[工具图标] 阅读  alpha.txt · beta.txt  [2]` —— 与从前的同名合并行一模一样，
  *    摘要去重后拼接，同工具不同动作（evaluate / screenshot）仍能一眼看出；
  *  - 混着思考或不同工具：`写入文件 · 阅读 ×2  test.txt  [5]` —— 不出图标，标签位换成「每种工具
- *    各几次」（按首次出现顺序），摘要位仍是各次调用摘要的去重拼接。思考不进标签：它几乎每步
- *    都有、只会把行撑满，计数徽章里仍算它一步，展开后照常逐行可见；全是思考的段才写「思考 ×n」。
+ *    各几次」（按首次出现顺序），摘要位仍是各次调用摘要的去重拼接。思考与纯流程性工具（任务列表、
+ *    工具搜索、加载技能、提议）不进折叠标签与摘要：它们只会把行撑满，计数徽章里仍算步数，展开后
+ *    照常逐行可见；整段没有实质工具时再依次回退到全部工具 / 思考。
  */
 export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Element {
   const { t } = useTranslation()
@@ -86,11 +88,14 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
   )
   const uniformPresentation = toolName ? presentationOf(toolName) : undefined
 
-  // 各次调用的摘要去重后拼接（思考没有摘要）；组内有成功调用时优先展示成功项，免得猜错的路径霸占摘要
+  // 参与折叠行标签与摘要的步骤：优先实质工具，无实质工具时回退到全部工具 / 思考
+  const summaryBlocks = useMemo(() => selectVisibleSummarySteps(blocks), [blocks])
+
+  // 各次调用的摘要去重后拼接（思考与被隐藏的纯流程工具不进摘要）；组内有成功调用时优先展示成功项，免得猜错的路径霸占摘要
   const detail = useMemo(() => {
     const collect = (includeErrors: boolean): string[] => {
       const seen = new Set<string>()
-      for (const b of blocks) {
+      for (const b of summaryBlocks) {
         if (b.type !== 'tool') continue
         if (!includeErrors && b.isError) continue
         if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) {
@@ -110,15 +115,14 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
     const okItems = collect(false)
     const items = okItems.length > 0 ? okItems : collect(true)
     return clipLine(items.join(' · '), 60)
-  }, [blocks])
+  }, [summaryBlocks])
 
-  // 混合段的标签：每种工具各几次，`阅读 ×2 · 文本编辑`；思考不进标签，除非这一段只有思考
+  // 混合段的标签：每种工具各几次，`阅读 ×2 · 文本编辑`；思考与纯流程工具不进标签，整段无实质工具时回退
   const sequence = useMemo(() => {
     const labelOf = (b: StepBlock): string =>
       b.type === 'thinking' ? t('steps.thinking') : presentationOf(b.toolName)?.label || b.toolName
-    const tools = blocks.filter((b) => b.type === 'tool')
-    return formatStepSequence(summarizeSteps(tools.length > 0 ? tools : blocks, labelOf))
-  }, [blocks, presentationOf, t])
+    return formatStepSequence(summarizeSteps(summaryBlocks, labelOf))
+  }, [summaryBlocks, presentationOf, t])
 
   // 进行中且折叠时，摘要位优先显示当前正在跑的步骤，让用户一眼知道正在干什么
   const liveDetail = (() => {

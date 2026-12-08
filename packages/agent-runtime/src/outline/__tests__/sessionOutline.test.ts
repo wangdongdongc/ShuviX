@@ -2560,3 +2560,77 @@ describe('P. 挂起的表单询问（AF-13）', () => {
     ])
   })
 })
+
+// ─────────────────────────── Q. 纯流程性工具在大纲中不被隐藏 ───────────────────────────
+
+describe('Q. 纯流程性工具在大纲中不被隐藏（PT-U-07）', () => {
+  it('PT-U-07 大纲折叠行保留 think 与全部 5 种纯流程性工具，不受前端隐藏规则过滤', () => {
+    // 连续 8 块（含全部 5 种纯流程性工具 + think + read + edit）：
+    // 因大纲折叠行序列上限 80 字符，8 块合并成一行会在末尾截断，但前段按原序完整保留纯流程性工具，不会退化成仅剩 `read · edit`
+    const allEightView = view([
+      U('1', 'do task'),
+      A('2', [
+        TH('planning'),
+        READ('c1', 'a.ts'),
+        T(
+          'c2',
+          'update_plan',
+          { items: [{ content: 'Step 1', status: 'in_progress' }] },
+          { result: 'Plan shown (1 step).' }
+        ),
+        T(
+          'c3',
+          'mcp__plan__update',
+          { items: [{ content: 'Old', status: 'in_progress' }] },
+          { result: 'ok' }
+        ),
+        T('c4', 'tool_search', { query: 'browser' }, { result: 'ok' }),
+        T('c5', 'skill', { name: 'drawing' }, { result: 'ok' }),
+        T('c6', 'suggest', { suggestions: [{ title: 'Next', message: 'go' }] }, { result: 'ok' }),
+        T('c7', 'edit', { path: 'b.ts' }, { result: 'ok' })
+      ])
+    ])
+    const eightLines = outline(allEightView, ALL).lines
+    expect(eightLines).toHaveLength(2)
+    expect(eightLines[1]).toContain('#2.0-7 ')
+    expect(eightLines[1]).toContain('think')
+    expect(eightLines[1]).toContain('read')
+    expect(eightLines[1]).toContain('update_plan')
+    expect(eightLines[1]).toContain('mcp__plan__update')
+    expect(eightLines[1]).toContain('tool_search')
+    expect(eightLines[1]).toContain('skill')
+    expect(eightLines[1]).not.toBe('#2.0-7 read · edit')
+
+    // 拆成不触发 80 字符截断的两段折叠行，逐一验证全部 5 种纯流程性工具及 think / read / edit 均在折叠行中出现
+    const unclippedView = view([
+      U('1', 'do task'),
+      A('2', [
+        TH('t1'),
+        READ('r1', 'a.ts'),
+        T(
+          'p1',
+          'update_plan',
+          { items: [{ content: 'Step 1', status: 'in_progress' }] },
+          { result: 'ok' }
+        ),
+        T(
+          'p2',
+          'mcp__plan__update',
+          { items: [{ content: 'Old', status: 'in_progress' }] },
+          { result: 'ok' }
+        ),
+        T('e1', 'edit', { path: 'b.ts' }, { result: 'ok' }),
+        TX('mid'),
+        TH('t2'),
+        READ('r2', 'c.ts'),
+        T('p3', 'tool_search', { query: 'browser' }, { result: 'ok' }),
+        T('p4', 'skill', { name: 'drawing' }, { result: 'ok' }),
+        T('p5', 'suggest', { suggestions: [{ title: 'Next', message: 'go' }] }, { result: 'ok' }),
+        T('e2', 'edit', { path: 'd.ts' }, { result: 'ok' })
+      ])
+    ])
+    const lines = outline(unclippedView, ALL).lines
+    expect(lines[1]).toBe('#2.0-4 think · read · update_plan · mcp__plan__update · edit')
+    expect(lines[3]).toBe('#2.6-11 think · read · tool_search · skill · suggest · edit')
+  })
+})

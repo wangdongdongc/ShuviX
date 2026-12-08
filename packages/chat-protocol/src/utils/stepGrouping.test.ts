@@ -7,6 +7,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { AssistantBlock, AssistantToolBlock } from '../types/chatMessage'
+import { LEGACY_TASK_LIST_TOOL_NAME, TASK_LIST_TOOL_NAME } from '../taskList'
+import { SUGGEST_TOOL_NAME } from '../suggestions'
 import * as protocolSteps from './stepGrouping'
 import * as protocolClip from './clipLine'
 import * as uiSteps from '../../../chat-ui/src/components/chat/stepGrouping'
@@ -27,6 +29,12 @@ describe('SG —— 挪动之后只有一份', () => {
     expect(uiSteps.summarizeSteps).toBe(protocolSteps.summarizeSteps)
     expect(uiSteps.formatStepSequence).toBe(protocolSteps.formatStepSequence)
     expect(uiClip.clipLine).toBe(protocolClip.clipLine)
+  })
+
+  it('PT-U-02 chat-ui 转出的纯流程性工具契约与 chat-protocol 为同一引用（===）', () => {
+    expect(uiSteps.PROCEDURAL_STEP_TOOLS).toBe(protocolSteps.PROCEDURAL_STEP_TOOLS)
+    expect(uiSteps.isProceduralStepTool).toBe(protocolSteps.isProceduralStepTool)
+    expect(uiSteps.selectVisibleSummarySteps).toBe(protocolSteps.selectVisibleSummarySteps)
   })
 })
 
@@ -99,5 +107,145 @@ describe('SG —— 新家里的规则（大纲直接引用的那一份）', () 
     expect(formatStepSequence(seq)).toBe('read ×2 · grep')
     expect(formatStepSequence([{ label: 'x'.repeat(100), count: 1 }])).toHaveLength(60)
     expect(formatStepSequence([{ label: 'x'.repeat(100), count: 1 }], 80)).toHaveLength(80)
+  })
+})
+
+describe('SG —— 纯流程性工具隐藏规则（PT-U-01 / PT-U-03…PT-U-06）', () => {
+  const { PROCEDURAL_STEP_TOOLS, isProceduralStepTool, selectVisibleSummarySteps } = protocolSteps
+  const th = (text = 't'): protocolSteps.StepBlock => ({ type: 'thinking', text })
+
+  it('PT-U-01 PROCEDURAL_STEP_TOOLS 精确包含 5 项且与常量对齐，isProceduralStepTool 精确判定', () => {
+    const expected = [
+      TASK_LIST_TOOL_NAME,
+      LEGACY_TASK_LIST_TOOL_NAME,
+      'tool_search',
+      'skill',
+      SUGGEST_TOOL_NAME
+    ]
+    expect(expected).toEqual([
+      'update_plan',
+      'mcp__plan__update',
+      'tool_search',
+      'skill',
+      'suggest'
+    ])
+    expect(PROCEDURAL_STEP_TOOLS.size).toBe(5)
+    expect([...PROCEDURAL_STEP_TOOLS].sort()).toEqual([...expected].sort())
+
+    for (const name of expected) {
+      expect(isProceduralStepTool(name), name).toBe(true)
+    }
+
+    const nonProcedural = [
+      'read',
+      'write',
+      'edit',
+      'bash',
+      'ask',
+      'agent',
+      'session',
+      'knowledge',
+      'widget',
+      'mcp__browser__navigate',
+      'shuvix_background_notice',
+      'Skill',
+      'UPDATE_PLAN',
+      '',
+      'mcp__plan__update_v2'
+    ]
+    for (const name of nonProcedural) {
+      expect(isProceduralStepTool(name), `non-procedural: ${name}`).toBe(false)
+    }
+  })
+
+  it('PT-U-03 混合思考、全部 5 种纯流程性工具与实质性工具时仅返回实质性工具，保持顺序且不修改原数组', () => {
+    const readBlock = ok('r1', 'read')
+    const editBlock = ok('e1', 'edit')
+    const input: protocolSteps.StepBlock[] = [
+      th('plan'),
+      ok('p1', 'update_plan'),
+      readBlock,
+      ok('ts1', 'tool_search'),
+      ok('sk1', 'skill'),
+      editBlock,
+      ok('sg1', 'suggest'),
+      ok('lp1', 'mcp__plan__update')
+    ]
+    const snapshot = [...input]
+
+    const result = selectVisibleSummarySteps(input)
+    expect(result).toEqual([readBlock, editBlock])
+    expect(input).toEqual(snapshot)
+    expect(input).toHaveLength(8)
+  })
+
+  it('PT-U-04 回退级别 1（无实质性工具 → 全部工具）', () => {
+    // ① 全是不同纯流程性工具 → 原样返回全部 5 个工具
+    const allProcedural: protocolSteps.StepBlock[] = [
+      ok('p1', 'tool_search'),
+      ok('p2', 'skill'),
+      ok('p3', 'update_plan'),
+      ok('p4', 'suggest'),
+      ok('p5', 'mcp__plan__update')
+    ]
+    expect(selectVisibleSummarySteps(allProcedural)).toEqual(allProcedural)
+
+    // ② 纯流程性工具 + 思考块混排 → 仅返回工具
+    const p1 = ok('u1', 'update_plan')
+    const p2 = ok('s1', 'skill')
+    expect(selectVisibleSummarySteps([th('a'), p1, th('b'), p2])).toEqual([p1, p2])
+
+    // ③ 全是同一个纯流程性工具 → 返回两个 update_plan
+    const samePlan = [ok('u1', 'update_plan'), ok('u2', 'update_plan')]
+    expect(selectVisibleSummarySteps(samePlan)).toEqual(samePlan)
+  })
+
+  it('PT-U-05 回退级别 2（无任何工具 → 全部思考 / 空数组）', () => {
+    const onlyThinking: protocolSteps.StepBlock[] = [th('a'), th('b')]
+    expect(selectVisibleSummarySteps(onlyThinking)).toEqual(onlyThinking)
+    expect(selectVisibleSummarySteps([])).toEqual([])
+  })
+
+  it('PT-U-06 含错误或运行中纯流程性工具时仍优先实质性工具，无实质性工具时回退到含错误/运行中的纯流程性工具', () => {
+    const errPlan: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 'ep1',
+      toolName: 'update_plan',
+      args: {},
+      result: 'bad args',
+      isError: true
+    }
+    const runningSkill: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 'rs1',
+      toolName: 'skill',
+      args: { name: 'drawing' }
+    }
+    const errRead: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 'er1',
+      toolName: 'read',
+      args: { path: 'a.ts' },
+      result: 'ENOENT',
+      isError: true
+    }
+    const runningEdit: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 're1',
+      toolName: 'edit',
+      args: { path: 'b.ts' }
+    }
+
+    // 混合段（实质性工具出错/运行中）仍只保留实质性工具
+    expect(selectVisibleSummarySteps([errPlan, errRead, runningSkill, runningEdit])).toEqual([
+      errRead,
+      runningEdit
+    ])
+
+    // 无实质性工具时回退到含错误/运行中的纯流程性工具
+    expect(selectVisibleSummarySteps([th('t'), errPlan, runningSkill])).toEqual([
+      errPlan,
+      runningSkill
+    ])
   })
 })

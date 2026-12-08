@@ -2,8 +2,11 @@
 import type { AssistantBlock, AssistantToolBlock } from '@shuvix/chat-protocol/types/chatMessage'
 
 export {
+  PROCEDURAL_STEP_TOOLS,
   formatStepSequence,
   groupConsecutiveSteps,
+  isProceduralStepTool,
+  selectVisibleSummarySteps,
   summarizeSteps,
   uniformToolName,
   type BlockGroup,

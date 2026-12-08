@@ -166,7 +166,8 @@ describe('落定的卡（TLC-1…TLC-5）', () => {
     const groups = stepGroups()
     expect(groups).toHaveLength(1)
     expect(groups[0].getAttribute('data-group-size')).toBe('2')
-    expect(groups[0].textContent).toContain(en.tool.taskListLabel)
+    // 纯流程性工具与实质工具混排时，折叠行隐藏任务列表标签与摘要，展开后照常可见
+    expect(groups[0].textContent).not.toContain(en.tool.taskListLabel)
     expandGroup()
     const [row, ...more] = planRows()
     expect(more).toHaveLength(0)

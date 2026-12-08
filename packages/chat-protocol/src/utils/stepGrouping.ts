@@ -4,6 +4,8 @@
  */
 import type { AssistantBlock, AssistantToolBlock } from '../types/chatMessage'
 import { isSettledShowImageBlock } from '../shownImages'
+import { SUGGEST_TOOL_NAME } from '../suggestions'
+import { LEGACY_TASK_LIST_TOOL_NAME, TASK_LIST_TOOL_NAME } from '../taskList'
 import { toolAnswersOf } from '../types/toolAnswer'
 import { clipLine } from './clipLine'
 
@@ -125,6 +127,39 @@ export function summarizeSteps(
     else byLabel.set(label, { label, count: 1 })
   }
   return [...byLabel.values()]
+}
+
+/**
+ * 纯流程性工具名：在步骤合并行的折叠态（标签与摘要）中隐藏，展开后照常逐行可见，计数徽章仍计入。
+ *  - `update_plan` / `mcp__plan__update`：对话底部已有常驻任务列表卡片；
+ *  - `tool_search` / `skill`：按需启用能力与载入技能说明的前置流程；
+ *  - `suggest`：回答底部已有独立提议卡片。
+ */
+export const PROCEDURAL_STEP_TOOLS: ReadonlySet<string> = new Set([
+  TASK_LIST_TOOL_NAME,
+  LEGACY_TASK_LIST_TOOL_NAME,
+  'tool_search',
+  'skill',
+  SUGGEST_TOOL_NAME
+])
+
+/** 该工具是否属于纯流程性步骤（折叠态不占据标签与摘要空间） */
+export function isProceduralStepTool(toolName: string): boolean {
+  return PROCEDURAL_STEP_TOOLS.has(toolName)
+}
+
+/**
+ * 选出参与折叠行呈现（标签与摘要）的步骤子集：
+ *  1. 优先只保留非流程性的实质工具调用（隐藏思考与纯流程工具）；
+ *  2. 若整段没有实质工具（全是纯流程工具，或纯流程工具混思考），回退到全部工具调用；
+ *  3. 若整段没有工具调用（全是思考），回退到原始全部块。
+ */
+export function selectVisibleSummarySteps(blocks: readonly StepBlock[]): readonly StepBlock[] {
+  const substantive = blocks.filter((b) => b.type === 'tool' && !isProceduralStepTool(b.toolName))
+  if (substantive.length > 0) return substantive
+  const tools = blocks.filter((b) => b.type === 'tool')
+  if (tools.length > 0) return tools
+  return blocks
 }
 
 /** 步骤摘要 → 一行文本：`思考 ×3 · read ×2 · grep`，超长按字符截断（与工具行摘要同一上限） */
