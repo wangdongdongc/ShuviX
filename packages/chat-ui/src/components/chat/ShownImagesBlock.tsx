@@ -71,21 +71,13 @@ function viewerImageOf(image: ShownImage, sessionId: string, caption?: string): 
   }
 }
 
-/** 图的显示形态：单张（列宽内、高度封顶）/ 网格里的一格 / 提议卡片右边的缩略图位（铺满那个位置） */
+/** 图的显示形态：单张（列宽内、高度封顶）/ 网格里的一格 / 提议卡片顶部的缩略图位（铺满那个位置） */
 type ShownImageVariant = 'single' | 'tile' | 'thumb'
-
-/**
- * 提议卡片缩略图位的尺寸（SuggestionCards 给每行留的空位用同一个，才对得齐）：定宽，这是最矮的高度，文字多时随这一行变高。
- * 触屏密度（手机）栏窄，略小一点
- */
-export function shownThumbBoxClass(touch: boolean): string {
-  return touch ? 'min-h-14 w-20' : 'min-h-16 w-24'
-}
 
 const IMG_CLASS: Record<ShownImageVariant, string> = {
   single: 'max-h-[min(60vh,480px)] max-w-full w-auto rounded-md border border-border-secondary/60',
   tile: 'h-40 w-full rounded-md bg-bg-tertiary',
-  thumb: 'h-full w-full rounded-md border border-border-secondary/60 bg-bg-tertiary'
+  thumb: 'h-full w-full rounded-lg bg-bg-primary/50'
 }
 
 /** 一张图：取地址、画出来、点开看原图；文件没了说一句 */

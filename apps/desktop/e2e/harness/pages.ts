@@ -2324,7 +2324,7 @@ export function atPopoverPane(main: CdpClient): AtPopoverPane {
 
 // ─── 提议卡片（`suggest` 工具，chat-ui SuggestionCards，2026-10-25） ───
 // 认的全是 data 属性：`[data-suggestions]`（一组，`data-suggestion-state` = open / accepted / closed）、
-// `[data-suggestion-index]`（一张卡，带参数里的下标）、`[data-suggestion-accept]`（采纳按钮）、
+// `[data-suggestion-index]`（一张卡，带参数里的下标）、`[data-suggestion-accept]`（可点击采纳的卡片本身）、
 // `[data-suggestion-accepted]`（采纳的那张）、`[data-suggestion-message]`（采纳后发出的那句话），
 // 用户气泡上的 `[data-origin-suggestion]`（「采纳的提议」标签）。压淡没有 data 属性，只能认 `opacity-50`。
 // 带图的那张（2026-11-01）：以文字为主、每条一行，文字右边一个固定大小的缩略图位 `[data-suggestion-thumb-slot]`
@@ -2416,14 +2416,13 @@ export function suggestionsPane(main: CdpClient): SuggestionsPane {
           return {
             state: g.getAttribute('data-suggestion-state') ?? '',
             cards: cards.map((c) => {
-              const button = c.querySelector('[data-suggestion-accept]')
               const slot = c.querySelector('[data-suggestion-thumb-slot]')
               const figure = c.querySelector('[data-suggestion-image] [data-shown-image]')
               const img = figure?.querySelector('img') ?? null
               const message = c.querySelector('[data-suggestion-message]')
               // 文字列：要发的话所在的那一列（缩略图位前面的兄弟节点）
               let text = message
-              while (text && text.parentElement && !text.parentElement.contains(slot ?? button ?? c)) {
+              while (text && text.parentElement && !text.parentElement.contains(slot ?? c)) {
                 text = text.parentElement
               }
               return {
@@ -2431,7 +2430,9 @@ export function suggestionsPane(main: CdpClient): SuggestionsPane {
                 message: c.querySelector('[data-suggestion-message]')?.textContent ?? '',
                 accepted: c.hasAttribute('data-suggestion-accepted'),
                 dimmed: c.className.split(/\\s+/).includes('opacity-50'),
-                acceptable: !!button && !button.disabled,
+                acceptable:
+                  c.hasAttribute('data-suggestion-accept') &&
+                  c.getAttribute('aria-disabled') !== 'true',
                 image: figure
                   ? {
                       file: figure.getAttribute('data-shown-image') ?? '',
@@ -2463,9 +2464,14 @@ export function suggestionsPane(main: CdpClient): SuggestionsPane {
         const card = g && [...g.querySelectorAll('[data-suggestion-index]')].find(
           (c) => c.getAttribute('data-suggestion-index') === ${JSON.stringify(String(index))}
         )
-        const button = card?.querySelector('[data-suggestion-accept]')
-        if (!button || button.disabled) return false
-        button.click()
+        if (
+          !card ||
+          !card.hasAttribute('data-suggestion-accept') ||
+          card.getAttribute('aria-disabled') === 'true'
+        ) {
+          return false
+        }
+        card.click()
         return true
       })()`),
     acceptedBubbles: () =>

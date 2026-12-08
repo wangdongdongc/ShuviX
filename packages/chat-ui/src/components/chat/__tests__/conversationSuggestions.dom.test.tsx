@@ -141,9 +141,10 @@ function render(): void {
 }
 
 const group = (): HTMLElement | null => container.querySelector<HTMLElement>('[data-suggestions]')
-const buttons = (): HTMLButtonElement[] => [
-  ...container.querySelectorAll<HTMLButtonElement>('[data-suggestion-accept]')
+const clickableCards = (): HTMLElement[] => [
+  ...container.querySelectorAll<HTMLElement>('[data-suggestion-accept]')
 ]
+const isDisabled = (el: HTMLElement): boolean => el.getAttribute('aria-disabled') === 'true'
 const cards = (): HTMLElement[] => [
   ...container.querySelectorAll<HTMLElement>('[data-suggestion-index]')
 ]
@@ -181,9 +182,9 @@ describe('C-10 卡片状态跟着会话视图走', () => {
     load(history())
     render()
     expect(group()!.getAttribute('data-suggestion-state')).toBe('open')
-    expect(buttons()).toHaveLength(2)
+    expect(clickableCards()).toHaveLength(2)
     await act(async () => {
-      buttons()[1]!.click()
+      clickableCards()[1]!.click()
       await Promise.resolve()
     })
     expect(accept.mock.calls).toStrictEqual([
@@ -194,10 +195,10 @@ describe('C-10 卡片状态跟着会话视图走', () => {
   it('C-10 之后来了一条用户消息 → 关了：没有按钮', () => {
     load(history())
     render()
-    expect(buttons()).toHaveLength(2)
+    expect(clickableCards()).toHaveLength(2)
     load(history(user('u2', 'something else', SID)))
     expect(group()!.getAttribute('data-suggestion-state')).toBe('closed')
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
   })
 
   it('C-10 之后那条用户消息的来源带着指向它的引用 → 采纳：那张卡标已采纳，另一张压淡', () => {
@@ -211,7 +212,7 @@ describe('C-10 卡片状态跟着会话视图走', () => {
       )
     )
     expect(group()!.getAttribute('data-suggestion-state')).toBe('accepted')
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
     const [first, second] = cards()
     expect(second!.hasAttribute('data-suggestion-accepted')).toBe(true)
     expect(first!.hasAttribute('data-suggestion-accepted')).toBe(false)
@@ -230,8 +231,8 @@ describe('C-10 卡片状态跟着会话视图走', () => {
     )
     render()
     expect(group()!.getAttribute('data-suggestion-state')).toBe('open')
-    expect(buttons()).toHaveLength(2)
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
+    expect(clickableCards()).toHaveLength(2)
+    expect(clickableCards().every((c) => !isDisabled(c))).toBe(true)
   })
 })
 
@@ -270,6 +271,6 @@ describe('C-12 压缩前历史里的提议只读', () => {
     expect(oldGroup!.querySelectorAll('[data-suggestion-accept]')).toHaveLength(0)
     expect(currentGroup!.getAttribute('data-suggestion-state')).toBe('open')
     expect(currentGroup!.querySelectorAll('[data-suggestion-accept]')).toHaveLength(2)
-    expect(buttons()).toHaveLength(2)
+    expect(clickableCards()).toHaveLength(2)
   })
 })

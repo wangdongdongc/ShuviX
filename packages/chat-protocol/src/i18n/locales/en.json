@@ -2121,10 +2121,6 @@
     "alt": "Image"
   },
   "suggestion": {
-    "header": "Suggestions",
-    "accept": "Accept",
-    "accepted": "Accepted",
-    "willSend": "Sends",
     "errorClosed": "This suggestion can no longer be accepted",
     "errorNotFound": "This suggestion could not be found",
     "errorFailed": "Could not send it: {{error}}"

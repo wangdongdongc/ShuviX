@@ -459,25 +459,16 @@ describe('show_image：摆给用户看的图', () => {
       }, 'suggestion cards with thumbnail slots')
       expect(group!.state).toBe('open')
       const [c0, c1] = group!.cards
-      // 上下两行、同一个 left
-      expect(c1!.rect.top).toBeGreaterThanOrEqual(c0!.rect.top + c0!.rect.height - 1)
-      expect(c1!.rect.left).toBe(c0!.rect.left)
-      // 缩略图位定宽 96、逐行对齐；图铺满这个位置
+      // 横向并排、同一行且等高
+      expect(Math.round(c1!.rect.top)).toBe(Math.round(c0!.rect.top))
+      expect(c1!.rect.left).toBeGreaterThanOrEqual(c0!.rect.left + c0!.rect.width - 1)
+      expect(Math.round(c1!.rect.height)).toBe(Math.round(c0!.rect.height))
+      // 缩略图位在卡片顶部、定高 112（h-28）、铺满卡片内容宽；图铺满这个位置
       for (const c of [c0!, c1!]) {
-        expect(Math.round(c.slot!.width)).toBe(96)
-        // 图在文字之后
-        expect(c.slot!.left).toBeGreaterThanOrEqual(c.text.left + c.text.width - 1)
+        expect(Math.round(c.slot!.height)).toBe(112)
+        expect(c.text.top).toBeGreaterThanOrEqual(c.slot!.top + c.slot!.height - 1)
         expect(c.image!.box).toStrictEqual(c.slot)
       }
-      // 文字短的那行：最矮 64，竖长的图撑不高它
-      expect(Math.round(c0!.slot!.height)).toBe(64)
-      // 文字多的那行：缩略图位随文字列变高，下方不留白
-      expect(c1!.text.height).toBeGreaterThan(64)
-      expect(c1!.slot!.top).toBe(c1!.text.top)
-      expect(Math.round(c1!.slot!.height)).toBe(Math.round(c1!.text.height))
-      expect(c1!.slot!.left).toBe(c0!.slot!.left)
-      expect(c1!.text.left).toBe(c0!.text.left)
-      expect(c1!.text.width).toBe(c0!.text.width)
       expect(group!.cards.map((c) => [c.index, c.image?.file, c.acceptable])).toStrictEqual([
         [0, layoutFiles[0], true],
         [1, layoutFiles[1], true]

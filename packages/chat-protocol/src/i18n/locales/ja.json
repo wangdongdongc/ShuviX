@@ -2121,10 +2121,6 @@
     "alt": "画像"
   },
   "suggestion": {
-    "header": "提案",
-    "accept": "採用",
-    "accepted": "採用済み",
-    "willSend": "採用すると送信",
     "errorClosed": "この提案はもう採用できません",
     "errorNotFound": "この提案が見つかりません",
     "errorFailed": "送信できませんでした：{{error}}"

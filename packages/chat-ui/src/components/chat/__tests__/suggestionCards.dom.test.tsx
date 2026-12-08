@@ -165,9 +165,10 @@ const OPEN: SuggestionGroupState = { status: 'open' }
 const cards = (): HTMLElement[] => [
   ...container.querySelectorAll<HTMLElement>('[data-suggestion-index]')
 ]
-const buttons = (): HTMLButtonElement[] => [
-  ...container.querySelectorAll<HTMLButtonElement>('[data-suggestion-accept]')
+const clickableCards = (): HTMLElement[] => [
+  ...container.querySelectorAll<HTMLElement>('[data-suggestion-accept]')
 ]
+const isDisabled = (el: HTMLElement): boolean => el.getAttribute('aria-disabled') === 'true'
 const messages = (): string[] =>
   [...container.querySelectorAll('[data-suggestion-message]')].map((el) => el.textContent ?? '')
 const errorText = (): string | null =>
@@ -198,8 +199,8 @@ const click = async (el: HTMLElement): Promise<void> => {
 
 // ─── C-1 / C-2 ─────────────────────────────────────────────
 
-describe('C-1 开着：每条一张卡、一颗按钮', () => {
-  it('C-1 三条合法提议 → 三张卡、三颗可点的按钮；标题 / detail / 要发的话全文都在', () => {
+describe('C-1 开着：每条一张极简可点击卡片（无额外标签和按钮）', () => {
+  it('C-1 三条合法提议 → 三张可点卡片；标题 / detail / 要发的话全文都在，无按钮和多余标签', () => {
     renderCards(OPEN)
     const root = container.querySelector<HTMLElement>('[data-suggestions]')!
     expect(root.getAttribute('data-suggestion-state')).toBe('open')
@@ -208,15 +209,17 @@ describe('C-1 开着：每条一张卡、一颗按钮', () => {
       '1',
       '2'
     ])
-    expect(buttons()).toHaveLength(3)
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
-    expect(buttons()[0]!.textContent).toBe(en.suggestion.accept)
+    expect(clickableCards()).toHaveLength(3)
+    expect(
+      clickableCards().every((c) => c.getAttribute('role') === 'button' && !isDisabled(c))
+    ).toBe(true)
+    expect(root.querySelectorAll('button')).toHaveLength(0)
     // 要发的那句话全文（含换行）原样在卡上
     expect(messages()).toStrictEqual(ITEMS.map((i) => i.message))
-    expect(cards()[0]!.textContent).toContain('Add tests')
-    expect(cards()[0]!.textContent).toContain('The parser has none')
-    expect(cards()[1]!.textContent).toContain('Update docs')
-    expect(container.textContent).toContain(en.suggestion.header)
+    expect(cards()[0]!.textContent).toBe(
+      `${ITEMS[0]!.title}${ITEMS[0]!.detail}${ITEMS[0]!.message}`
+    )
+    expect(cards()[1]!.textContent).toBe(`${ITEMS[1]!.title}${ITEMS[1]!.message}`)
     expect(cards().some(dimmed)).toBe(false)
     expect(errorText()).toBeNull()
   })
@@ -224,8 +227,8 @@ describe('C-1 开着：每条一张卡、一颗按钮', () => {
   it('C-2 第二条是坏项（空位）：只画两张卡，下标 0 与 2；点第三条发 index 2', async () => {
     renderCards(OPEN, [ITEMS[0], { title: '', message: 'no title' }, ITEMS[2]])
     expect(cards().map((c) => c.getAttribute('data-suggestion-index'))).toStrictEqual(['0', '2'])
-    expect(buttons()).toHaveLength(2)
-    await click(buttons()[1]!)
+    expect(clickableCards()).toHaveLength(2)
+    await click(clickableCards()[1]!)
     expect(accept.mock.calls).toStrictEqual([
       [{ sessionId: SID, messageId: MSG, toolCallId: CALL, index: 2 }]
     ])
@@ -234,26 +237,26 @@ describe('C-1 开着：每条一张卡、一颗按钮', () => {
 
 // ─── C-3 / C-4 ─────────────────────────────────────────────
 
-describe('C-3 点采纳', () => {
+describe('C-3 点卡片采纳', () => {
   it('C-3 accept({sessionId, messageId, toolCallId, index}) 恰一次；等结果时全部禁用；成功之后仍禁用', async () => {
     const pending = deferred<AcceptSuggestionResult>()
     accept.mockImplementation(() => pending.promise)
     renderCards(OPEN)
-    await click(buttons()[1]!)
+    await click(clickableCards()[1]!)
     expect(accept.mock.calls).toStrictEqual([
       [{ sessionId: SID, messageId: MSG, toolCallId: CALL, index: 1 }]
     ])
-    expect(buttons().every((b) => b.disabled)).toBe(true)
+    expect(clickableCards().every(isDisabled)).toBe(true)
     // 禁用中再点不会再发
-    await click(buttons()[0]!)
+    await click(clickableCards()[0]!)
     expect(accept).toHaveBeenCalledTimes(1)
 
     await act(async () => {
       pending.resolve({ success: true })
       await pending.promise
     })
-    expect(buttons()).toHaveLength(3)
-    expect(buttons().every((b) => b.disabled)).toBe(true)
+    expect(clickableCards()).toHaveLength(3)
+    expect(clickableCards().every(isDisabled)).toBe(true)
     expect(errorText()).toBeNull()
   })
 })
@@ -268,22 +271,22 @@ describe('C-4 采纳没成', () => {
       'Could not send it: The model refused'
     ],
     ['failed 没给原因', { success: false, reason: 'failed' }, 'Could not send it: ']
-  ])('C-4 %s → 自己的那句错误，按钮重新可点', async (_label, result, expected) => {
+  ])('C-4 %s → 自己的那句错误，卡片重新可点', async (_label, result, expected) => {
     accept.mockResolvedValue(result)
     renderCards(OPEN)
-    await click(buttons()[0]!)
+    await click(clickableCards()[0]!)
     expect(errorText()).toBe(expected)
-    expect(buttons()).toHaveLength(3)
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
+    expect(clickableCards()).toHaveLength(3)
+    expect(clickableCards().every((c) => !isDisabled(c))).toBe(true)
   })
 
-  it('C-4 promise reject → errorFailed 带上异常的原文，按钮重新可点；再点一次成功就清掉错误', async () => {
+  it('C-4 promise reject → errorFailed 带上异常的原文，卡片重新可点；再点一次成功就清掉错误', async () => {
     accept.mockRejectedValueOnce(new Error('IPC gone'))
     renderCards(OPEN)
-    await click(buttons()[2]!)
+    await click(clickableCards()[2]!)
     expect(errorText()).toBe('Could not send it: IPC gone')
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
-    await click(buttons()[2]!)
+    expect(clickableCards().every((c) => !isDisabled(c))).toBe(true)
+    await click(clickableCards()[2]!)
     expect(accept).toHaveBeenCalledTimes(2)
     expect(errorText()).toBeNull()
   })
@@ -292,15 +295,14 @@ describe('C-4 采纳没成', () => {
 // ─── C-5 / C-6 / C-7 / C-8 ────────────────────────────────
 
 describe('C-5 / C-6 采纳了 / 关了', () => {
-  it('C-5 accepted index 1：那张卡标「已采纳」、不压淡；其余压淡；没有任何按钮', () => {
+  it('C-5 accepted index 1：那张卡标 data-suggestion-accepted、不压淡；其余压淡；都不可再点', () => {
     renderCards({ status: 'accepted', index: 1 })
     expect(
       container.querySelector('[data-suggestions]')!.getAttribute('data-suggestion-state')
     ).toBe('accepted')
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
     const [first, second, third] = cards()
     expect(second!.hasAttribute('data-suggestion-accepted')).toBe(true)
-    expect(second!.textContent).toContain(en.suggestion.accepted)
     expect(dimmed(second!)).toBe(false)
     for (const other of [first!, third!]) {
       expect(other.hasAttribute('data-suggestion-accepted')).toBe(false)
@@ -310,9 +312,9 @@ describe('C-5 / C-6 采纳了 / 关了', () => {
     expect(messages()).toStrictEqual(ITEMS.map((i) => i.message))
   })
 
-  it('C-6 closed（有 Provider）：没有按钮、都压淡', () => {
+  it('C-6 closed（有 Provider）：不可点、都压淡', () => {
     renderCards({ status: 'closed' })
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
     expect(cards()).toHaveLength(3)
     expect(cards().every(dimmed)).toBe(true)
     expect(container.querySelector('[data-suggestion-accepted]')).toBeNull()
@@ -320,23 +322,23 @@ describe('C-5 / C-6 采纳了 / 关了', () => {
 })
 
 describe('C-7 只读', () => {
-  it('C-7 宿主没有 suggestion API：开着也没有按钮；卡片与要发的话照画', () => {
+  it('C-7 宿主没有 suggestion API：开着也不可点；卡片与要发的话照画', () => {
     setChatApi({} as unknown as ChatApi)
     renderCards(OPEN)
     expect(cards()).toHaveLength(3)
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
     expect(messages()).toStrictEqual(ITEMS.map((i) => i.message))
   })
 
-  it('C-7 没有 Provider：没有按钮', () => {
+  it('C-7 没有 Provider：不可点', () => {
     renderCards(undefined)
     expect(cards()).toHaveLength(3)
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
   })
 
   it('C-7 Provider 里没有这一组的状态 → 当作关了', () => {
     renderCards('missing')
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
     expect(
       container.querySelector('[data-suggestions]')!.getAttribute('data-suggestion-state')
     ).toBe('closed')
@@ -372,7 +374,7 @@ describe('C-9 在助手卡片里的位置', () => {
     ])
     const suggestions = container.querySelector('[data-suggestions]')!
     expect(suggestions).not.toBeNull()
-    expect(buttons()).toHaveLength(3)
+    expect(clickableCards()).toHaveLength(3)
     // 一个合并行，计数 3（两次 read + suggest）；卡片不在合并行里
     const groups = [...container.querySelectorAll('[data-step-group]')]
     expect(groups).toHaveLength(1)
@@ -419,7 +421,7 @@ describe('C-9 在助手卡片里的位置', () => {
       assistant('a2', [text('Final')], SID)
     ])
     expect(container.querySelector('[data-suggestions]')).toBeNull()
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
     // 出错的 suggest 已落定，会与相邻 read 折进步骤组，展开后仍可见其普通工具块
     const groupToggle = container.querySelector<HTMLButtonElement>('[data-step-group] button')
     if (groupToggle) act(() => groupToggle.click())
@@ -493,16 +495,23 @@ describe('带图的提议（C-10 … C-15）', () => {
   /** 卡片的直接容器 */
   const list = (): HTMLElement => cards()[0]!.parentElement!
   const classes = (el: HTMLElement): string[] => el.className.split(/\s+/).filter(Boolean)
-  /** 每条一行：卡片的容器是竖排，整组里没有 grid / 容器查询 */
-  const stacked = (): void => {
-    expect(classes(list())).toStrictEqual(['divide-y', 'divide-border-secondary/40'])
-    expect(container.querySelector('[data-suggestions] .grid')).toBeNull()
-    expect(container.querySelector('[data-suggestions] .\\@container')).toBeNull()
+  /** 横向网格排布，卡片无边框 */
+  const horizontalGrid = (): void => {
+    expect(classes(list())).toEqual(
+      expect.arrayContaining([
+        'grid',
+        'gap-2',
+        'grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]'
+      ])
+    )
+    for (const card of cards()) {
+      expect(classes(card)).not.toContain('border')
+    }
   }
   const isFollowing = (a: Node, b: Node): boolean =>
     !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 
-  it('C-10 带图那条：文字右边的缩略图位里有 [data-suggestion-image] + figure；没带图 / null / 坏项那一格都没有图', async () => {
+  it('C-10 带图那条：卡片顶部缩略图位里有 [data-suggestion-image] + figure；没带图 / null / 坏项那一格没有图和空位', async () => {
     await renderImageCards({
       suggestions: [...ITEMS, { title: 'Fourth', message: 'fourth one' }],
       images: [A, null, { file: 'not-a-snapshot.png', mimeType: 'image/png', source: '' }]
@@ -513,15 +522,14 @@ describe('带图的提议（C-10 … C-15）', () => {
     expect(slotOf(first!)!.contains(wrap)).toBe(true)
     expect(wrap.querySelector(`figure[data-shown-image="${HASH_A}.png"]`)).not.toBeNull()
     expect(wrap.querySelector('img')!.getAttribute('src')).toBe(`test://${SID}/shown:${HASH_A}.png`)
-    // 文字在前（标题、要发的话），缩略图位在后，采纳按钮最后
+    // 缩略图在文字（标题、要发的话）之前
     const title = [...first!.querySelectorAll('div')].find((el) => el.textContent === 'Add tests')!
     const message = first!.querySelector('[data-suggestion-message]')!
-    const button = first!.querySelector('[data-suggestion-accept]')!
-    expect(isFollowing(title, slotOf(first!)!)).toBe(true)
-    expect(isFollowing(message, slotOf(first!)!)).toBe(true)
-    expect(isFollowing(slotOf(first!)!, button)).toBe(true)
+    expect(isFollowing(slotOf(first!)!, title)).toBe(true)
+    expect(isFollowing(slotOf(first!)!, message)).toBe(true)
 
     for (const card of [second!, third!, fourth!]) {
+      expect(slotOf(card)).toBeNull()
       expect(imageOf(card)).toBeNull()
       expect(card.querySelector('figure')).toBeNull()
     }
@@ -542,36 +550,30 @@ describe('带图的提议（C-10 … C-15）', () => {
     ])
     useImageViewerStore.getState().close()
     expect(accept).not.toHaveBeenCalled()
-    expect(buttons()).toHaveLength(3)
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
+    expect(clickableCards()).toHaveLength(3)
+    expect(clickableCards().every((c) => !isDisabled(c))).toBe(true)
     expect(container.querySelector('[data-suggestion-state="open"]')).not.toBeNull()
   })
 
-  describe('C-12 以文字为主、每条一行、定宽随行高的缩略图位', () => {
-    it('C-12 都带图 → 仍然竖排；每行一个 min-h-16 w-24、随行高的缩略图位', async () => {
+  describe('C-12 横向无边框卡片与顶部缩略图位', () => {
+    it('C-12 都带图 → 横向网格；每张卡顶部有 h-28 w-full 缩略图位', async () => {
       await renderImageCards({ images: [A, B, C] })
-      stacked()
+      horizontalGrid()
       for (const card of cards()) {
         expect(classes(slotOf(card)!)).toEqual(
-          expect.arrayContaining(['min-h-16', 'w-24', 'flex-shrink-0', 'self-stretch'])
+          expect.arrayContaining(['h-28', 'w-full', 'flex-shrink-0'])
         )
         expect(imageOf(card)).not.toBeNull()
       }
     })
 
-    it('C-12 有一条没图 → 那一行也留着同样大小的空位（逐行对齐）', async () => {
+    it('C-12 有一条没图 → 仅带图的卡渲染缩略图位，没图的不留空位', async () => {
       await renderImageCards({ images: [A, null, C] })
-      stacked()
+      horizontalGrid()
       const slots = cards().map((c) => slotOf(c))
-      expect(slots.every((slot) => slot !== null)).toBe(true)
-      expect(
-        slots.map((slot) => classes(slot!).filter((c) => /^(min-h|h|w)-/.test(c)))
-      ).toStrictEqual([
-        ['min-h-16', 'w-24'],
-        ['min-h-16', 'w-24'],
-        ['min-h-16', 'w-24']
-      ])
-      expect(slots[1]!.childElementCount).toBe(0)
+      expect(slots[0]).not.toBeNull()
+      expect(slots[1]).toBeNull()
+      expect(slots[2]).not.toBeNull()
       expect(cards().filter((c) => imageOf(c) !== null)).toHaveLength(2)
     })
 
@@ -591,31 +593,19 @@ describe('带图的提议（C-10 … C-15）', () => {
       expect(classes(button)).toEqual(expect.arrayContaining(['h-full', 'w-full']))
     })
 
-    it('C-12 动作位定宽：开着、已采纳、关着都一样（缩略图位才对得齐）', async () => {
-      for (const state of [OPEN, { status: 'accepted', index: 0 }, { status: 'closed' }] as const) {
-        await renderImageCards({ state, images: [A, B, C] })
-        for (const card of cards()) {
-          const action = slotOf(card)!.nextElementSibling as HTMLElement
-          expect(classes(action)).toEqual(
-            expect.arrayContaining(['min-w-[4.5rem]', 'flex-shrink-0'])
-          )
-        }
-      }
-    })
-
-    it('C-12 touch 密度 → 竖排，缩略图位 min-h-14 w-20', async () => {
+    it('C-12 touch 密度 → 横向网格，缩略图位 h-24 w-full', async () => {
       await renderImageCards({ suggestions: ITEMS.slice(0, 2), images: [A, B], density: 'touch' })
-      stacked()
+      horizontalGrid()
       for (const card of cards()) {
-        expect(classes(slotOf(card)!)).toEqual(expect.arrayContaining(['min-h-14', 'w-20']))
+        expect(classes(slotOf(card)!)).toEqual(expect.arrayContaining(['h-24', 'w-full']))
         expect(imageOf(card)).not.toBeNull()
       }
     })
 
-    it('C-12 只有一条提议 → 竖排，有缩略图位', async () => {
+    it('C-12 只有一条提议 → 正常渲染，有缩略图位', async () => {
       await renderImageCards({ suggestions: [ITEMS[0]], images: [A] })
       expect(cards()).toHaveLength(1)
-      stacked()
+      horizontalGrid()
       expect(imageOf(cards()[0]!)).not.toBeNull()
     })
 
@@ -623,18 +613,18 @@ describe('带图的提议（C-10 … C-15）', () => {
       await renderImageCards({
         images: [null, { file: 'not-a-snapshot.png', mimeType: 'image/png', source: '' }]
       })
-      stacked()
+      horizontalGrid()
       expect(container.querySelector('[data-suggestion-thumb-slot]')).toBeNull()
     })
   })
 
-  it('C-13 没有详情 → 没有图、没有缩略图位、竖排（从前的样子）', async () => {
+  it('C-13 没有详情 → 没有图、没有缩略图位、横向网格', async () => {
     await renderImageCards({ images: undefined })
     expect(cards()).toHaveLength(3)
     expect(container.querySelector('[data-suggestion-image]')).toBeNull()
     expect(container.querySelector('[data-suggestion-thumb-slot]')).toBeNull()
     expect(container.querySelector('img')).toBeNull()
-    stacked()
+    horizontalGrid()
   })
 
   it('C-14 采纳了：采纳的那张卡留着图，压淡的卡里也有图', async () => {
@@ -648,34 +638,34 @@ describe('带图的提议（C-10 … C-15）', () => {
       expect(dimmed(card)).toBe(true)
       expect(imageOf(card)!.querySelector('img')).not.toBeNull()
     }
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
   })
 
-  it('C-15 没有 mediaUrl seam：一张图都不画、没有缩略图位、竖排；标题 / 要发的话 / 采纳按钮照旧', async () => {
+  it('C-15 没有 mediaUrl seam：一张图都不画、没有缩略图位、横向网格；标题 / 要发的话 / 卡片点击照旧', async () => {
     await renderImageCards({ suggestions: ITEMS.slice(0, 2), images: [A, B], media: false })
     expect(cards()).toHaveLength(2)
     expect(container.querySelector('[data-suggestion-image]')).toBeNull()
     expect(container.querySelector('[data-suggestion-thumb-slot]')).toBeNull()
     expect(container.querySelector('figure[data-shown-image]')).toBeNull()
     expect(container.querySelector('img')).toBeNull()
-    stacked()
+    horizontalGrid()
     expect(cards()[0]!.textContent).toContain('Add tests')
     expect(cards()[1]!.textContent).toContain('Update docs')
     expect(messages()).toStrictEqual(ITEMS.slice(0, 2).map((i) => i.message))
-    expect(buttons()).toHaveLength(2)
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
+    expect(clickableCards()).toHaveLength(2)
+    expect(clickableCards().every((c) => !isDisabled(c))).toBe(true)
   })
 })
 
 // ─── SG-UI / SG-TM：无装饰图标、加载态与流式延后展示 ─────────────
 
 describe('提议 UI 简化与回答结束后才展示（SG-UI-01…SG-UI-04, SG-TM-01…SG-TM-02）', () => {
-  it('SG-UI-01 open/accepted 态及 SuggestionOriginTag 无装饰 <svg>，并保留全部语义锚点与可选 detail', () => {
+  it('SG-UI-01 open/accepted 态及 SuggestionOriginTag 无装饰 <svg>、无标签与按钮，保留全部语义锚点与可选 detail', () => {
     renderCards(OPEN)
     const rootEl = container.querySelector<HTMLElement>('[data-suggestions]')!
-    // 标题行与静态按钮均无装饰 <svg>
+    // 静态卡片无装饰 <svg> 与按钮
     expect(rootEl.querySelectorAll('svg')).toHaveLength(0)
-    expect(rootEl.firstElementChild?.textContent).toBe(en.suggestion.header)
+    expect(rootEl.querySelectorAll('button')).toHaveLength(0)
     expect(cards().map((c) => c.getAttribute('data-suggestion-index'))).toStrictEqual([
       '0',
       '1',
@@ -687,13 +677,11 @@ describe('提议 UI 简化与回答结束后才展示（SG-UI-01…SG-UI-04, SG-
     expect(card0TextCol.children).toHaveLength(3)
     expect(card1TextCol.children).toHaveLength(2)
     expect(messages()).toStrictEqual(ITEMS.map((i) => i.message))
-    expect(buttons().every((b) => b.querySelector('svg') === null)).toBe(true)
 
-    // accepted 态：渲染 [data-suggestion-accepted] 与已采纳文本且无 <svg>
+    // accepted 态：渲染 [data-suggestion-accepted] 且无 <svg>
     renderCards({ status: 'accepted', index: 0 })
     const acceptedCard = container.querySelector<HTMLElement>('[data-suggestion-accepted]')!
     expect(acceptedCard).not.toBeNull()
-    expect(acceptedCard.textContent).toContain(en.suggestion.accepted)
     expect(container.querySelector('[data-suggestions]')!.querySelectorAll('svg')).toHaveLength(0)
 
     // SuggestionOriginTag：带 suggestion 时渲染锚点与 title 且无 <svg>；不带时返回 null
@@ -717,16 +705,16 @@ describe('提议 UI 简化与回答结束后才展示（SG-UI-01…SG-UI-04, SG-
     expect(container.innerHTML).toBe('')
   })
 
-  it('SG-UI-02 采纳未决期间仅被点击按钮显示 .animate-spin <svg> 且同组全部禁用；失败或 reject 后旋转图标消失并报错', async () => {
+  it('SG-UI-02 采纳未决期间仅被点击卡片显示 .animate-spin <svg> 且同组全部禁用；失败或 reject 后旋转图标消失并报错', async () => {
     const firstPending = deferred<AcceptSuggestionResult>()
     accept.mockImplementationOnce(() => firstPending.promise)
     renderCards(OPEN)
 
-    await click(buttons()[1]!)
-    expect(buttons().every((b) => b.disabled)).toBe(true)
-    expect(buttons()[0]!.querySelector('svg.animate-spin')).toBeNull()
-    expect(buttons()[1]!.querySelector('svg.animate-spin')).not.toBeNull()
-    expect(buttons()[2]!.querySelector('svg.animate-spin')).toBeNull()
+    await click(clickableCards()[1]!)
+    expect(clickableCards().every(isDisabled)).toBe(true)
+    expect(clickableCards()[0]!.querySelector('svg.animate-spin')).toBeNull()
+    expect(clickableCards()[1]!.querySelector('svg.animate-spin')).not.toBeNull()
+    expect(clickableCards()[2]!.querySelector('svg.animate-spin')).toBeNull()
 
     // 返回失败：加载 <svg> 消失并显示错误文案
     await act(async () => {
@@ -735,13 +723,13 @@ describe('提议 UI 简化与回答结束后才展示（SG-UI-01…SG-UI-04, SG-
     })
     expect(container.querySelector('svg.animate-spin')).toBeNull()
     expect(errorText()).toBe('Could not send it: busy')
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
+    expect(clickableCards().every((c) => !isDisabled(c))).toBe(true)
 
     // reject 抛错：加载 <svg> 同样消失并显示异常文案
     const secondPending = deferred<AcceptSuggestionResult>()
     accept.mockImplementationOnce(() => secondPending.promise)
-    await click(buttons()[0]!)
-    expect(buttons()[0]!.querySelector('svg.animate-spin')).not.toBeNull()
+    await click(clickableCards()[0]!)
+    expect(clickableCards()[0]!.querySelector('svg.animate-spin')).not.toBeNull()
 
     await act(async () => {
       secondPending.reject(new Error('timeout'))
@@ -749,19 +737,19 @@ describe('提议 UI 简化与回答结束后才展示（SG-UI-01…SG-UI-04, SG-
     })
     expect(container.querySelector('svg.animate-spin')).toBeNull()
     expect(errorText()).toBe('Could not send it: timeout')
-    expect(buttons().every((b) => !b.disabled)).toBe(true)
+    expect(clickableCards().every((c) => !isDisabled(c))).toBe(true)
   })
 
-  it('SG-UI-03 closed / 缺 Context / 缺 hostApi.suggestion.accept 不渲染采纳按钮；非法 args 返回 null', () => {
+  it('SG-UI-03 closed / 缺 Context / 缺 hostApi.suggestion.accept 卡片不可点；非法 args 返回 null', () => {
     renderCards({ status: 'closed' })
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
 
     renderCards(undefined)
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
 
     setChatApi({ suggestion: {} } as unknown as ChatApi)
     renderCards(OPEN)
-    expect(buttons()).toHaveLength(0)
+    expect(clickableCards()).toHaveLength(0)
 
     setChatApi({ suggestion: { accept } } as unknown as ChatApi)
     renderCards(OPEN, [{ title: '', message: '' }, null])
@@ -803,7 +791,7 @@ describe('提议 UI 简化与回答结束后才展示（SG-UI-01…SG-UI-04, SG-
       )
       await Promise.resolve()
     })
-    expect(container.querySelectorAll('[data-suggestion-thumb-slot]')).toHaveLength(3)
+    expect(container.querySelectorAll('[data-suggestion-thumb-slot]')).toHaveLength(1)
     expect(container.querySelectorAll('[data-suggestion-image]')).toHaveLength(1)
 
     // mediaUrl 为 null 时不渲染缩略图位

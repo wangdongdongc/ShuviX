@@ -12,7 +12,7 @@ import { suggestionImagesOf } from '@shuvix/chat-protocol/shownImages'
 import { getHostApi } from '../../api/chatApi'
 import { useChatDensity } from '../../host/chatHostContext'
 import { useResolveMediaUrl } from '../../host/mediaUrl'
-import { ShownImageView, shownThumbBoxClass } from './ShownImagesBlock'
+import { ShownImageView } from './ShownImagesBlock'
 import type { AssistantBlock } from '../../stores/chatStore'
 
 /**
@@ -35,11 +35,10 @@ function failureText(
 }
 
 /**
- * 一次 `suggest` 调用的提议卡片（画在助手卡片底部，不进步骤组）：每条是标题、理由、采纳后要发的那句话（全文）和一个
- * 「采纳」按钮。点了 → 主进程核对后把那句话作为用户回复发进会话（会话在跑就是 steer）。之后用户说了别的话，这组就关了。
- * 以文字为主、每条一行（2026-11-01 用户裁决）：带图的那条在文字右边多一个**固定大小**的缩略图位（快照在调用详情里，
- * 下标同参数），图多大都不影响文字的排布；一组里只要有一条带图，每行都留出这个位置（没图的留空），文字、缩略图、采纳
- * 按钮逐行对齐。点图是看图，不算采纳。
+ * 一次 `suggest` 调用的提议卡片（画在助手卡片底部，不进步骤组）：无边框的极简横向卡片，不含额外标签或按钮，每张展示
+ * 标题、可选说明和采纳后要发的那句话（全文）。点击卡片本身（或聚焦后按 Enter/Space）→ 主进程核对后把那句话作为用户
+ * 回复发进会话（会话在跑就是 steer）。之后用户说了别的话，这组就关了。
+ * 带图的那张在卡片顶部展示缩略图（快照在调用详情里，下标同参数）；点图是看图，不算采纳。
  *
  * 状态全从会话本身读（见 chat-protocol `suggestions.ts`）；这里只多一个「刚点过、会话里还没出现那条消息」的本地态。
  */
@@ -55,20 +54,19 @@ export function SuggestionCards({
   const [sending, setSending] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const touch = useChatDensity() === 'touch'
-  // 取不到本地文件地址的宿主（Chrome 侧栏）不画图，也就不留缩略图位
+  // 取不到本地文件地址的宿主（Chrome 侧栏）不画图
   const canShowImages = useResolveMediaUrl() !== null
   const items = suggestionsOf(block.args)
   if (!items.some(Boolean)) return null
   const images = canShowImages ? suggestionImagesOf(block.details) : []
-  const thumbSlot = items.some((item, index) => item !== undefined && images[index] !== undefined)
-  const thumbBox = shownThumbBoxClass(touch)
 
   const state: SuggestionGroupState = ctx?.states.get(
     suggestionGroupKey(messageId, block.toolCallId)
   ) ?? { status: 'closed' }
   // 宿主面（`getHostApi`）：Chrome 侧边栏只注入了会话通道，这里取到 null → 卡片只读（getChatApi 在那里会抛）
   const accept = getHostApi()?.suggestion?.accept
-  const canAccept = !!ctx && !!accept && state.status === 'open' && sending === null
+  const interactive = state.status === 'open' && !!ctx && !!accept
+  const canAccept = interactive && sending === null
 
   const onAccept = async (index: number): Promise<void> => {
     if (!ctx || !accept || !canAccept) return
@@ -85,7 +83,7 @@ export function SuggestionCards({
         setSending(null)
         setError(failureText(result, t))
       }
-      // 成功：那条消息随会话视图到达，这组随之变成「已采纳」；在那之前按钮保持忙碌，免得再点一次
+      // 成功：那条消息随会话视图到达，这组随之变成「已采纳」；在那之前卡片保持忙碌，免得再点一次
     } catch (e) {
       setSending(null)
       setError(t('suggestion.errorFailed', { error: e instanceof Error ? e.message : String(e) }))
@@ -93,81 +91,90 @@ export function SuggestionCards({
   }
 
   return (
-    <div data-suggestions data-suggestion-state={state.status} className="mt-2.5 space-y-1">
-      <div className="px-1 text-[11px] text-text-tertiary">{t('suggestion.header')}</div>
-      <div className="divide-y divide-border-secondary/40">
+    <div data-suggestions data-suggestion-state={state.status} className="mt-3 space-y-2">
+      <div className="grid gap-2 grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
         {items.map((item, index) => {
           if (!item) return null
           const accepted = state.status === 'accepted' && state.index === index
-          const dimmed = state.status !== 'open' && !accepted
+          const isSendingThis = interactive && sending === index
+          const dimmed =
+            (state.status !== 'open' && !accepted) ||
+            (interactive && sending !== null && !isSendingThis)
           const image = images[index]
+          const cardStateClass =
+            accepted || isSendingThis
+              ? 'bg-accent/[0.08]'
+              : canAccept
+                ? 'group cursor-pointer bg-bg-tertiary/35 hover:bg-bg-tertiary/75 active:bg-bg-hover/70 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40'
+                : 'bg-bg-tertiary/25'
           return (
             <div
               key={index}
               data-suggestion-index={index}
               data-suggestion-accepted={accepted || undefined}
-              className={`px-1.5 py-2 transition-colors ${
-                accepted
-                  ? 'rounded-md bg-accent/[0.06]'
-                  : state.status === 'open'
-                    ? 'hover:bg-bg-tertiary/40 rounded-md'
-                    : ''
-              } ${dimmed ? 'opacity-50' : ''}`}
+              data-suggestion-accept={interactive ? '' : undefined}
+              role={interactive ? 'button' : undefined}
+              tabIndex={interactive && canAccept ? 0 : undefined}
+              aria-disabled={interactive && !canAccept ? true : undefined}
+              onClick={
+                interactive
+                  ? () => {
+                      if (typeof window !== 'undefined' && window.getSelection()?.toString()) return
+                      void onAccept(index)
+                    }
+                  : undefined
+              }
+              onKeyDown={
+                interactive
+                  ? (e) => {
+                      if (e.target !== e.currentTarget) return
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        void onAccept(index)
+                      }
+                    }
+                  : undefined
+              }
+              className={`flex flex-col rounded-xl px-3 py-2.5 transition-all duration-150 ${cardStateClass} ${
+                dimmed ? 'opacity-50' : ''
+              }`}
             >
-              <div className="flex items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-text-primary break-words">
-                    {item.title}
-                  </div>
-                  {item.detail && (
-                    <div className="mt-0.5 text-xs text-text-secondary break-words">
-                      {item.detail}
-                    </div>
-                  )}
-                  {/* 采纳时发出去的就是这句话：全文显示，用户点之前看得见自己在同意什么 */}
-                  <div className="mt-1 text-xs text-text-tertiary">
-                    <span>{t('suggestion.willSend')}</span>
-                    <span className="mx-1">·</span>
-                    <span
-                      data-suggestion-message
-                      className="whitespace-pre-wrap break-words text-text-secondary"
-                    >
-                      {item.message}
-                    </span>
+              {image && (
+                <div
+                  data-suggestion-thumb-slot
+                  className={`relative mb-2 w-full flex-shrink-0 ${touch ? 'h-24' : 'h-28'}`}
+                >
+                  <div data-suggestion-image className="absolute inset-0">
+                    <ShownImageView image={image} variant="thumb" />
                   </div>
                 </div>
-                {/* 定宽、随行高的缩略图位：一组里有图就每行都留（没图的空着），逐行对齐 */}
-                {/* 图绝对定位：行高只由文字决定，竖长的图撑不高这一行 */}
-                {thumbSlot && (
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
                   <div
-                    data-suggestion-thumb-slot
-                    className={`relative flex-shrink-0 self-stretch ${thumbBox}`}
+                    className={`text-xs font-medium leading-snug break-words transition-colors ${
+                      accepted || isSendingThis
+                        ? 'text-text-primary'
+                        : 'text-text-secondary group-hover:text-text-primary'
+                    }`}
                   >
-                    {image && (
-                      <div data-suggestion-image className="absolute inset-0">
-                        <ShownImageView image={image} variant="thumb" />
-                      </div>
-                    )}
+                    {item.title}
+                  </div>
+                  {isSendingThis && (
+                    <Loader2 size={12} className="mt-0.5 flex-shrink-0 animate-spin text-accent" />
+                  )}
+                </div>
+                {item.detail && (
+                  <div className="mt-1 text-[11px] leading-relaxed text-text-tertiary break-words">
+                    {item.detail}
                   </div>
                 )}
-                {/* 动作位定宽：按钮、「已采纳」、空着时宽度一样，缩略图位才对得齐 */}
-                <div className="flex min-w-[4.5rem] flex-shrink-0 justify-end">
-                  {accepted ? (
-                    <span className="flex-shrink-0 px-1.5 py-0.5 text-[11px] font-medium text-accent">
-                      {t('suggestion.accepted')}
-                    </span>
-                  ) : state.status === 'open' && ctx && accept ? (
-                    <button
-                      type="button"
-                      data-suggestion-accept
-                      disabled={!canAccept}
-                      onClick={() => void onAccept(index)}
-                      className="flex flex-shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-60 disabled:cursor-default transition-colors"
-                    >
-                      {sending === index && <Loader2 size={11} className="animate-spin" />}
-                      {t('suggestion.accept')}
-                    </button>
-                  ) : null}
+                {/* 采纳时发出去的就是这句话：全文显示，用户点之前看得见自己在同意什么 */}
+                <div
+                  data-suggestion-message
+                  className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-text-tertiary/80"
+                >
+                  {item.message}
                 </div>
               </div>
             </div>
