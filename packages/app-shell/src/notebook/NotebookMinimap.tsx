@@ -8,6 +8,8 @@ import { relativeLevels, type NotebookHeading } from './notebookHeadings'
 
 /** 横线宽度（px），按相对级别取；比最后一档更深的级别沿用最后一档 */
 const DASH_WIDTHS = [16, 11, 7, 5]
+/** 刻度轨最多展示的短横线数量，避免长文档把右侧轨拉得过长 */
+const MAX_RAIL_DASHES = 15
 
 /** 把 child 滚到可滚动容器 box 的中间（只动 box 自己，不像 scrollIntoView 那样连带滚动祖先） */
 function centerIn(box: HTMLElement, child: HTMLElement): void {
@@ -29,13 +31,40 @@ export function NotebookMinimap({
   const listRef = useRef<HTMLDivElement>(null)
   const levels = relativeLevels(headings)
 
+  const railDashes = (() => {
+    const n = headings.length
+    if (n <= MAX_RAIL_DASHES) {
+      return headings.map((h, i) => ({
+        key: `${i}-${h.line}`,
+        level: levels[i],
+        active: i === activeIndex
+      }))
+    }
+    const buckets: Array<{ level: number; active: boolean }> = Array.from(
+      { length: MAX_RAIL_DASHES },
+      () => ({ level: Number.POSITIVE_INFINITY, active: false })
+    )
+    for (let i = 0; i < n; i++) {
+      const b = Math.min(MAX_RAIL_DASHES - 1, Math.floor((i * MAX_RAIL_DASHES) / n))
+      const bucket = buckets[b]!
+      if (levels[i] < bucket.level) bucket.level = levels[i]
+      if (i === activeIndex) bucket.active = true
+    }
+    return buckets.map((bucket, b) => ({
+      key: `bucket-${b}`,
+      level: bucket.level,
+      active: bucket.active
+    }))
+  })()
+  const activeDashIdx = railDashes.findIndex((d) => d.active)
+
   // 标题多到横线列被 max-h 截住时，让当前章节的横线留在可见范围里
   useEffect(() => {
     const rail = railRef.current
-    if (!rail || activeIndex < 0 || rail.scrollHeight <= rail.clientHeight) return
-    const dash = rail.children[activeIndex]
+    if (!rail || activeDashIdx < 0 || rail.scrollHeight <= rail.clientHeight) return
+    const dash = rail.children[activeDashIdx]
     if (dash instanceof HTMLElement) centerIn(rail, dash)
-  }, [activeIndex, headings])
+  }, [activeDashIdx, railDashes.length])
 
   // 卡片展开时把当前项滚到卡片中间（卡片平时只是透明，仍在排版里，此刻就能量到位置）
   const revealActive = (): void => {
@@ -63,12 +92,12 @@ export function NotebookMinimap({
         onMouseEnter={revealActive}
         className={`pointer-events-auto relative mr-1 flex max-h-[80%] flex-col items-end gap-[7px] overflow-hidden px-2 py-3 transition-opacity duration-150 ${hiddenWhenOpen}`}
       >
-        {headings.map((h, i) => (
+        {railDashes.map((dash) => (
           <span
-            key={`${i}-${h.line}`}
-            style={{ width: DASH_WIDTHS[Math.min(levels[i], DASH_WIDTHS.length - 1)] }}
+            key={dash.key}
+            style={{ width: DASH_WIDTHS[Math.min(dash.level, DASH_WIDTHS.length - 1)] }}
             className={`block h-[2px] shrink-0 rounded-full transition-colors duration-150 ${
-              i === activeIndex ? 'bg-text-primary' : 'bg-text-tertiary/50'
+              dash.active ? 'bg-text-primary' : 'bg-text-tertiary/50'
             }`}
           />
         ))}

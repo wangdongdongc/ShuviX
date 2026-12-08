@@ -12,7 +12,12 @@ import { ListTree, Loader2 } from 'lucide-react'
 import { useChatDensity } from '../../host/chatHostContext'
 import { useClickOutside } from '../../hooks/useClickOutside'
 import { TouchSheet } from '../common/TouchSheet'
-import { formatHistoryDayLabel, historyDayKey, type UserHistoryEntry } from './userHistoryIndex'
+import {
+  buildRailDashes,
+  formatHistoryDayLabel,
+  historyDayKey,
+  type UserHistoryEntry
+} from './userHistoryIndex'
 
 /** 至少这么多条用户消息才显示定位器，短对话保持干净 */
 export const MINIMAP_MIN_ENTRIES = 3
@@ -69,14 +74,16 @@ export function ConversationMinimap({
 
   const panelOpen = open || (showRail && hovered)
   const activeId = activeIndex >= 0 ? entries[activeIndex]?.id : undefined
+  const railDashes = buildRailDashes(entries, activeIndex)
+  const activeDashIdx = railDashes.findIndex((d) => d.active)
 
   // 刻度多到被 max-h 截住时，保持当前轮次的横线留在可见区中间
   useEffect(() => {
     const rail = railRef.current
-    if (!rail || activeIndex < 0 || rail.scrollHeight <= rail.clientHeight) return
-    const dash = rail.children[activeIndex]
+    if (!rail || activeDashIdx < 0 || rail.scrollHeight <= rail.clientHeight) return
+    const dash = rail.children[activeDashIdx]
     if (dash instanceof HTMLElement) centerIn(rail, dash)
-  }, [activeIndex, entries.length, showRail])
+  }, [activeDashIdx, railDashes.length, showRail])
 
   // 面板展开时：刷新当前日期基准并把当前项滚到卡片中间
   useEffect(() => {
@@ -181,6 +188,11 @@ export function ConversationMinimap({
   }
 
   const renderPanelContent = (isTouchSheet: boolean): React.JSX.Element => {
+    const todayKey = historyDayKey(now)
+    const showDayAnchors = entries.some((entry) => {
+      const key = historyDayKey(entry.createdAt)
+      return key !== null && key !== todayKey
+    })
     let prevDayKey: string | null = null
     return (
       <div
@@ -209,7 +221,7 @@ export function ConversationMinimap({
           const isCurrent = entry.id === activeId
           const isFocused = idx === cursor
           const isJumping = jumpingToId === entry.id
-          const dayKey = historyDayKey(entry.createdAt)
+          const dayKey = showDayAnchors ? historyDayKey(entry.createdAt) : null
           const showDayAnchor = dayKey !== null && dayKey !== prevDayKey
           if (dayKey !== null) prevDayKey = dayKey
           const preview =
@@ -340,24 +352,21 @@ export function ConversationMinimap({
             panelOpen ? 'opacity-0' : 'opacity-100'
           }`}
         >
-          {entries.map((entry, i) => {
-            const isCurrent = i === activeIndex
-            return (
-              <span
-                key={entry.id}
-                data-history-dash=""
-                data-history-dash-active={isCurrent ? '' : undefined}
-                style={{ width: isCurrent ? 16 : entry.compacted ? 7 : 10 }}
-                className={`block h-[2px] shrink-0 rounded-full transition-[width,background-color] duration-150 ${
-                  isCurrent
-                    ? 'bg-text-primary'
-                    : entry.compacted
-                      ? 'bg-text-tertiary/30'
-                      : 'bg-text-tertiary/55'
-                }`}
-              />
-            )
-          })}
+          {railDashes.map((dash) => (
+            <span
+              key={dash.key}
+              data-history-dash=""
+              data-history-dash-active={dash.active ? '' : undefined}
+              style={{ width: dash.active ? 16 : dash.compacted ? 7 : 10 }}
+              className={`block h-[2px] shrink-0 rounded-full transition-[width,background-color] duration-150 ${
+                dash.active
+                  ? 'bg-text-primary'
+                  : dash.compacted
+                    ? 'bg-text-tertiary/30'
+                    : 'bg-text-tertiary/55'
+              }`}
+            />
+          ))}
         </nav>
       ) : (
         <button

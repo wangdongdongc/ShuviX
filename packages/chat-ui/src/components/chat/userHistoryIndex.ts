@@ -76,6 +76,52 @@ export function buildUserHistoryEntries(
   return merged.map((entry, idx) => ({ ...entry, ordinal: idx + 1 }))
 }
 
+/** 刻度轨最多展示的短横线数量，避免长对话把右侧轨拉成一条长梯子 */
+export const MAX_RAIL_DASHES = 15
+
+export interface RailDash {
+  readonly key: string
+  readonly active: boolean
+  readonly compacted: boolean
+}
+
+/**
+ * 把全部用户消息映射为右侧刻度轨的短横线列表：
+ * - 不超过 `maxDashes` 时 1:1 映射
+ * - 超过时等比压缩到 `maxDashes` 个连续桶，保留整体进度感（头/中/尾位置一目了然）：
+ *   当前 `activeIndex` 落入的桶高亮；桶内全部条目都属压缩前历史时视为压缩刻度。
+ */
+export function buildRailDashes(
+  entries: readonly UserHistoryEntry[],
+  activeIndex: number,
+  maxDashes = MAX_RAIL_DASHES
+): RailDash[] {
+  const n = entries.length
+  if (n === 0 || maxDashes <= 0) return []
+  if (n <= maxDashes) {
+    return entries.map((entry, i) => ({
+      key: entry.id,
+      active: i === activeIndex,
+      compacted: entry.compacted
+    }))
+  }
+  const buckets: Array<{ active: boolean; allCompacted: boolean }> = Array.from(
+    { length: maxDashes },
+    () => ({ active: false, allCompacted: true })
+  )
+  for (let i = 0; i < n; i++) {
+    const b = Math.min(maxDashes - 1, Math.floor((i * maxDashes) / n))
+    const bucket = buckets[b]!
+    if (i === activeIndex) bucket.active = true
+    if (!entries[i]!.compacted) bucket.allCompacted = false
+  }
+  return buckets.map((bucket, b) => ({
+    key: `bucket-${b}`,
+    active: bucket.active,
+    compacted: bucket.allCompacted
+  }))
+}
+
 /** 本地日历零点（ms） */
 function localDayStart(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()

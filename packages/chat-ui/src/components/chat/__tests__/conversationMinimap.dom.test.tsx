@@ -17,6 +17,10 @@
  *   UHI-DOM-14 回归：键盘导航与点击交互不受日期锚点干扰
  *   UHI-DOM-15 i18n 本地化（zh/en/ja）组件接线
  *   UHI-DOM-16 时序：跨午夜后重新展开面板刷新「今天/昨天」基准
+ *   UHI-DOM-17 刻度轨上限 15 与进度高亮接线
+ *   UHI-DOM-18 压缩分桶视觉区分（全压缩 7px、混合/常规 10px）
+ *   UHI-DOM-19 回归：刻度压缩不影响完整目录卡片与交互
+ *   UHI-DOM-20 时序：条目数跨 15 边界动态增减（10 → 30 → 8）
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, useState } from 'react'
@@ -519,16 +523,16 @@ describe('ConversationMinimap', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0))
 
-    // ① 同天跨压缩：仅首条有 1 个日期锚点，分隔线下方不重复
+    // ① 同天（非今天）跨压缩：仅首条有 1 个日期锚点，分隔线下方不重复
     const sameDayEntries: UserHistoryEntry[] = [
-      makeEntry(1, 'compacted today', {
-        createdAt: new Date(2026, 5, 15, 9, 0, 0).getTime(),
+      makeEntry(1, 'compacted yesterday', {
+        createdAt: new Date(2026, 5, 14, 9, 0, 0).getTime(),
         compacted: true,
         itemIndex: -1,
         compactionId: 'c1'
       }),
-      makeEntry(2, 'live today 1', { createdAt: new Date(2026, 5, 15, 10, 0, 0).getTime() }),
-      makeEntry(3, 'live today 2', { createdAt: new Date(2026, 5, 15, 11, 0, 0).getTime() })
+      makeEntry(2, 'live yesterday 1', { createdAt: new Date(2026, 5, 14, 10, 0, 0).getTime() }),
+      makeEntry(3, 'live yesterday 2', { createdAt: new Date(2026, 5, 14, 11, 0, 0).getTime() })
     ]
     renderMinimap({ entries: sameDayEntries, open: true })
 
@@ -548,7 +552,23 @@ describe('ConversationMinimap', () => {
             ? 'divider'
             : `entry:${el.getAttribute('data-history-entry-id')}`
       )
-    ).toEqual([`anchor:${zh.library.today}`, 'entry:u1', 'divider', 'entry:u2', 'entry:u3'])
+    ).toEqual([`anchor:${zh.library.yesterday}`, 'entry:u1', 'divider', 'entry:u2', 'entry:u3'])
+
+    // ①b 全为今天的消息（即使跨压缩）：不插入日期锚点，压缩边界分隔线照常显示
+    const todayOnlyEntries: UserHistoryEntry[] = [
+      makeEntry(1, 'compacted today', {
+        createdAt: new Date(2026, 5, 15, 9, 0, 0).getTime(),
+        compacted: true,
+        itemIndex: -1,
+        compactionId: 'c1'
+      }),
+      makeEntry(2, 'live today 1', { createdAt: new Date(2026, 5, 15, 10, 0, 0).getTime() }),
+      makeEntry(3, 'live today 2', { createdAt: new Date(2026, 5, 15, 11, 0, 0).getTime() })
+    ]
+    renderMinimap({ entries: todayOnlyEntries, open: true })
+    const todayOnlyList = container.querySelector('[data-user-history-list]')!
+    expect(todayOnlyList.querySelectorAll('[data-history-day-anchor]')).toHaveLength(0)
+    expect(todayOnlyList.querySelectorAll('[data-history-compaction-divider]')).toHaveLength(1)
 
     // ② 跨天压缩：昨天锚点 → 压缩条目 → 压缩边界分隔线 → 今天锚点 → 活上下文条目
     const crossDayEntries: UserHistoryEntry[] = [
@@ -698,9 +718,9 @@ describe('ConversationMinimap', () => {
       makeEntry(3, 'morning 3', { createdAt: new Date(2026, 5, 15, 10, 10, 0).getTime() })
     ]
 
-    // 23:59:50 挂载并打开一次验证初始为「今天」，随后关闭面板
+    // 23:59:50 挂载并打开：全部是今天的消息，不渲染日期锚点；随后关闭面板
     renderMinimap({ entries, open: true })
-    expect(container.querySelector('[data-history-day-anchor]')!.textContent).toBe(zh.library.today)
+    expect(container.querySelector('[data-history-day-anchor]')).toBeNull()
     renderMinimap({ entries, open: false })
     expect(container.querySelector('[data-user-history-panel]')).toBeNull()
 
@@ -716,5 +736,120 @@ describe('ConversationMinimap', () => {
     expect(container.querySelector('[data-history-day-anchor]')!.textContent).toBe(
       zh.library.yesterday
     )
+  })
+
+  const makeEntries = (
+    count: number,
+    isCompacted: (index: number) => boolean = () => false
+  ): UserHistoryEntry[] =>
+    Array.from({ length: count }, (_, i) => {
+      const compacted = isCompacted(i)
+      return makeEntry(i + 1, `Message ${i + 1}`, {
+        compacted,
+        itemIndex: compacted ? -1 : i,
+        compactionId: compacted ? 'c1' : null
+      })
+    })
+
+  it('UHI-DOM-17 刻度轨上限 15 与进度高亮接线', () => {
+    // 15 条渲染 15 根
+    renderMinimap({ entries: makeEntries(15), activeIndex: 0, wide: true })
+    const dashes15 = [...container.querySelectorAll<HTMLSpanElement>('[data-history-dash]')]
+    expect(dashes15).toHaveLength(15)
+
+    // 30 条仍渲染 15 根；activeIndex = 0 / 15 / 29 / -1 对应第 0 / 7 / 14 根 / 不存在
+    const entries30 = makeEntries(30)
+    const cases: Array<{ activeIndex: number; expectedDashIndex: number | null }> = [
+      { activeIndex: 0, expectedDashIndex: 0 },
+      { activeIndex: 15, expectedDashIndex: 7 },
+      { activeIndex: 29, expectedDashIndex: 14 },
+      { activeIndex: -1, expectedDashIndex: null }
+    ]
+
+    for (const { activeIndex, expectedDashIndex } of cases) {
+      renderMinimap({ entries: entries30, activeIndex, wide: true })
+      const dashes = [...container.querySelectorAll<HTMLSpanElement>('[data-history-dash]')]
+      expect(dashes, `activeIndex=${activeIndex}`).toHaveLength(15)
+
+      const activeIndices = dashes
+        .map((d, idx) => (d.hasAttribute('data-history-dash-active') ? idx : -1))
+        .filter((idx) => idx >= 0)
+
+      if (expectedDashIndex === null) {
+        expect(activeIndices, `activeIndex=${activeIndex}`).toEqual([])
+      } else {
+        expect(activeIndices, `activeIndex=${activeIndex}`).toEqual([expectedDashIndex])
+        expect(dashes[expectedDashIndex]!.style.width).toBe('16px')
+      }
+    }
+  })
+
+  it('UHI-DOM-18 压缩分桶视觉区分：全压缩桶 7px，混合桶及常规桶 10px', () => {
+    // 30 条中前 5 条为压缩前历史：桶 0(0,1) 与桶 1(2,3) 全压缩，桶 2(4,5) 混合，其余常规
+    const entries30 = makeEntries(30, (i) => i < 5)
+    renderMinimap({ entries: entries30, activeIndex: -1, wide: true })
+
+    const dashes = [...container.querySelectorAll<HTMLSpanElement>('[data-history-dash]')]
+    expect(dashes).toHaveLength(15)
+    expect(dashes[0]!.style.width).toBe('7px')
+    expect(dashes[1]!.style.width).toBe('7px')
+    for (let b = 2; b < dashes.length; b++) {
+      expect(dashes[b]!.style.width, `bucket=${b}`).toBe('10px')
+    }
+  })
+
+  it('UHI-DOM-19 回归：刻度压缩不影响完整目录卡片与交互', () => {
+    const entries30 = makeEntries(30)
+    const onJump = vi.fn()
+    const onOpenChange = vi.fn()
+    renderMinimap({
+      entries: entries30,
+      activeIndex: 20,
+      open: true,
+      wide: true,
+      onJump,
+      onOpenChange
+    })
+
+    const dashes = [...container.querySelectorAll<HTMLSpanElement>('[data-history-dash]')]
+    expect(dashes).toHaveLength(15)
+
+    const panel = container.querySelector('[data-user-history-panel]')!
+    expect(panel).not.toBeNull()
+    const entryBtns = [...panel.querySelectorAll<HTMLButtonElement>('[data-history-entry-id]')]
+    expect(entryBtns).toHaveLength(30)
+
+    const currentBtns = entryBtns.filter((b) => b.getAttribute('aria-current') === 'location')
+    expect(currentBtns.map((b) => b.getAttribute('data-history-entry-id'))).toEqual(['u21'])
+
+    const lastBtn = panel.querySelector<HTMLButtonElement>('[data-history-entry-id="u30"]')!
+    act(() => {
+      lastBtn.click()
+    })
+    expect(onJump).toHaveBeenCalledTimes(1)
+    expect(onJump.mock.calls[0]![0].id).toBe('u30')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('UHI-DOM-20 时序：条目数跨 15 边界动态增减（10 → 30 → 8）无残留激活状态', () => {
+    const readDashState = (): { count: number; activeIndices: number[] } => {
+      const dashes = [...container.querySelectorAll<HTMLSpanElement>('[data-history-dash]')]
+      const activeIndices = dashes
+        .map((d, idx) => (d.hasAttribute('data-history-dash-active') ? idx : -1))
+        .filter((idx) => idx >= 0)
+      return { count: dashes.length, activeIndices }
+    }
+
+    renderMinimap({ entries: makeEntries(10), activeIndex: 9, wide: true })
+    expect(readDashState()).toEqual({ count: 10, activeIndices: [9] })
+
+    renderMinimap({ entries: makeEntries(30), activeIndex: 15, wide: true })
+    expect(readDashState()).toEqual({ count: 15, activeIndices: [7] })
+
+    renderMinimap({ entries: makeEntries(8), activeIndex: 2, wide: true })
+    expect(readDashState()).toEqual({ count: 8, activeIndices: [2] })
+
+    renderMinimap({ entries: makeEntries(8), activeIndex: -1, wide: true })
+    expect(readDashState()).toEqual({ count: 8, activeIndices: [] })
   })
 })

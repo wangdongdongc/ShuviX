@@ -86,6 +86,13 @@ const currentIndexes = (): number[] =>
   entries()
     .map((b, i) => (b.getAttribute('aria-current') === 'location' ? i : -1))
     .filter((i) => i >= 0)
+/** 与多数横线类名集合不同的那条（只有一种样式时为空） */
+const emphasised = (): number[] => {
+  const sets = dashes().map(classSet)
+  const counts = new Map<string, number>()
+  for (const s of sets) counts.set(s, (counts.get(s) ?? 0) + 1)
+  return sets.map((s, i) => (counts.get(s) === 1 ? i : -1)).filter((i) => i >= 0)
+}
 
 beforeAll(async () => {
   await i18n.use(initReactI18next).init({
@@ -199,13 +206,6 @@ describe('目录卡片', () => {
   it('C6 换 activeIndex 重渲染：aria-current 与横线的加深一起挪走，不留旧的', () => {
     render(H2_ROOTED, 0)
     expect(currentIndexes()).toEqual([0])
-    const emphasised = (): number[] => {
-      const sets = dashes().map(classSet)
-      // 与多数不同的那条（只有一种样式时为空）
-      const counts = new Map<string, number>()
-      for (const s of sets) counts.set(s, (counts.get(s) ?? 0) + 1)
-      return sets.map((s, i) => (counts.get(s) === 1 ? i : -1)).filter((i) => i >= 0)
-    }
     expect(emphasised()).toEqual([0])
 
     render(H2_ROOTED, 3)
@@ -240,5 +240,129 @@ describe('点击后的焦点', () => {
     expect(onJump).toHaveBeenCalledTimes(2)
     expect(onJump).toHaveBeenLastCalledWith(H2_ROOTED[2].line)
     expect(document.activeElement).toBe(btn)
+  })
+})
+
+describe('横线列上限与等比压缩', () => {
+  const makeHeadings = (
+    count: number,
+    levelOf: (index: number) => number = () => 2
+  ): NotebookHeading[] =>
+    Array.from({ length: count }, (_, i) => hd(levelOf(i), (i + 1) * 5, `Heading ${i + 1}`))
+
+  it('NBM-RAIL-01 ≤ 15 边界保持 1:1：15 个标题渲染 15 根，activeIndex = 0 / 14 / -1 精确对应', () => {
+    const headings15 = makeHeadings(15)
+    render(headings15, 0)
+    expect(dashes()).toHaveLength(15)
+    expect(emphasised()).toEqual([0])
+
+    render(headings15, 14)
+    expect(dashes()).toHaveLength(15)
+    expect(emphasised()).toEqual([14])
+
+    render(headings15, -1)
+    expect(dashes()).toHaveLength(15)
+    expect(emphasised()).toEqual([])
+  })
+
+  it('NBM-RAIL-02 > 15 压缩为 15 根与进度映射（16 / 30 / 50 个标题、头/中/尾及越界）', () => {
+    for (const count of [16, 30, 50]) {
+      render(makeHeadings(count), 0)
+      expect(dashes(), `count=${count}`).toHaveLength(15)
+    }
+
+    const headings30 = makeHeadings(30)
+    render(headings30, 0)
+    expect(emphasised()).toEqual([0])
+
+    render(headings30, 15)
+    expect(emphasised()).toEqual([7])
+
+    render(headings30, 29)
+    expect(emphasised()).toEqual([14])
+
+    render(headings30, -1)
+    expect(emphasised()).toEqual([])
+
+    render(headings30, 30)
+    expect(emphasised()).toEqual([])
+  })
+
+  it('NBM-RAIL-03 分桶保留最高级别（最浅层级）宽度特征', () => {
+    // 30 个标题 -> 15 桶，每桶恰好 2 条：
+    // 桶 0: [H3, H3]
+    // 桶 1: [H1, H3]
+    // 桶 2: [H3, H1]
+    // 桶 3: [H4, H2]
+    // 桶 4: [H4, H4]
+    // 其余桶: [H3, H3]
+    const prefixLevels = [3, 3, 1, 3, 3, 1, 4, 2, 4, 4]
+    const headings30 = makeHeadings(30, (i) => prefixLevels[i] ?? 3)
+    render(headings30, -1)
+
+    const w = dashes().map(widthOf)
+    expect(w).toHaveLength(15)
+    for (const x of w) expect(Number.isFinite(x) && x > 0).toBe(true)
+
+    // 含 H1 的桶（无论首尾）宽度一致，且 H1 桶 > H2+H4 桶 > 全 H3 桶 > 全 H4 桶
+    expect(w[1]).toBe(w[2])
+    expect(w[1]).toBeGreaterThan(w[3])
+    expect(w[3]).toBeGreaterThan(w[0])
+    expect(w[0]).toBeGreaterThan(w[4])
+  })
+
+  it('NBM-RAIL-04 从 H2 写起的长文档相对级别压缩：含 H2 桶宽度与从 H1 写起文档的 H1 桶一致', () => {
+    render(ALL_LEVELS, -1)
+    const h1TopWidth = widthOf(dashes()[0])
+
+    // 30 个以 H2 为最浅层级的标题（混合 H2/H3/H4）：
+    // 桶 0: [H2, H4]，桶 1: [H3, H3]，桶 2: [H4, H4]，其余交替 H2/H3/H4
+    const prefixLevels = [2, 4, 3, 3, 4, 4]
+    const h2LongDoc = makeHeadings(30, (i) => prefixLevels[i] ?? 2 + (i % 3))
+    render(h2LongDoc, -1)
+
+    const w = dashes().map(widthOf)
+    expect(w).toHaveLength(15)
+    expect(w[0]).toBe(h1TopWidth)
+    expect(w[0]).toBeGreaterThan(w[1])
+    expect(w[1]).toBeGreaterThan(w[2])
+  })
+
+  it('NBM-RAIL-05 回归：超上限时目录卡片完整渲染 30 颗按钮、aria-current 准确、点击末项传真实行号', () => {
+    const headings30 = makeHeadings(30, (i) => 1 + (i % 3))
+    render(headings30, 22)
+
+    expect(dashes()).toHaveLength(15)
+    const btns = entries()
+    expect(btns).toHaveLength(30)
+    expect(currentIndexes()).toEqual([22])
+
+    act(() => btns[29].click())
+    expect(onJump).toHaveBeenCalledTimes(1)
+    expect(onJump).toHaveBeenLastCalledWith(headings30[29].line)
+  })
+
+  it('NBM-RAIL-06 时序：长文档切换 activeIndex 无残留，且标题数跨 15 边界（10 → 30 → 5）重渲染正确', () => {
+    const headings30 = makeHeadings(30)
+    render(headings30, 0)
+    expect(emphasised()).toEqual([0])
+
+    render(headings30, 29)
+    expect(emphasised()).toEqual([14])
+
+    render(headings30, -1)
+    expect(emphasised()).toEqual([])
+
+    render(makeHeadings(10), 4)
+    expect(dashes()).toHaveLength(10)
+    expect(emphasised()).toEqual([4])
+
+    render(headings30, 15)
+    expect(dashes()).toHaveLength(15)
+    expect(emphasised()).toEqual([7])
+
+    render(makeHeadings(5), 2)
+    expect(dashes()).toHaveLength(5)
+    expect(emphasised()).toEqual([2])
   })
 })

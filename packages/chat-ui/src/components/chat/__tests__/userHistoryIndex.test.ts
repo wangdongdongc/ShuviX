@@ -11,6 +11,12 @@
  *   UHI-IDX-09 formatHistoryDayLabel 今天/昨天/同年更早/跨年核心分支
  *   UHI-IDX-10 formatHistoryDayLabel 跨年边界（1/1 看 12/31 优先昨天）与未来时间戳
  *   UHI-IDX-11 formatHistoryDayLabel 多语言（zh/en/ja）与非法 locale 降级
+ *   UHI-RAIL-01 buildRailDashes ≤ 上限 1:1 映射
+ *   UHI-RAIL-02 buildRailDashes > 上限等比压缩为 15 根且 key 唯一
+ *   UHI-RAIL-03 buildRailDashes 进度激活映射、单调性与非整除归桶不变量
+ *   UHI-RAIL-04 buildRailDashes 未定位与越界 activeIndex 安全
+ *   UHI-RAIL-05 buildRailDashes 压缩前历史分桶语义
+ *   UHI-RAIL-06 buildRailDashes 边界参数与自定义 maxDashes
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
@@ -25,9 +31,11 @@ import {
 import type { VisibleItem } from '../MessageRenderer'
 import {
   activeUserHistoryIndex,
+  buildRailDashes,
   buildUserHistoryEntries,
   formatHistoryDayLabel,
   historyDayKey,
+  MAX_RAIL_DASHES,
   type UserHistoryEntry
 } from '../userHistoryIndex'
 
@@ -420,5 +428,163 @@ describe('formatHistoryDayLabel', () => {
     expect(formatHistoryDayLabel(sameYearTs, now, invalidOpts).length).toBeGreaterThan(0)
     expect(() => formatHistoryDayLabel(prevYearTs, now, invalidOpts)).not.toThrow()
     expect(formatHistoryDayLabel(prevYearTs, now, invalidOpts)).toContain('2025')
+  })
+})
+
+describe('buildRailDashes', () => {
+  const makeRailEntries = (
+    count: number,
+    isCompacted: (index: number) => boolean = () => false
+  ): UserHistoryEntry[] =>
+    Array.from({ length: count }, (_, i) => {
+      const compacted = isCompacted(i)
+      return {
+        id: `u${i + 1}`,
+        ordinal: i + 1,
+        text: `msg ${i + 1}`,
+        imageCount: 0,
+        createdAt: (i + 1) * 1000,
+        itemIndex: compacted ? -1 : i,
+        compacted,
+        compactionId: compacted ? 'c1' : null
+      }
+    })
+
+  it('UHI-RAIL-01 ≤ 上限（1 / 3 / 15 条）1:1 映射，key/compacted/active 与原条目完全一致', () => {
+    for (const count of [1, 3, MAX_RAIL_DASHES]) {
+      const entries = makeRailEntries(count, (i) => i % 2 === 0)
+      const activeIdx = Math.floor(count / 2)
+      const dashes = buildRailDashes(entries, activeIdx)
+
+      expect(dashes, `count=${count}`).toHaveLength(count)
+      dashes.forEach((dash, i) => {
+        expect(dash).toEqual({
+          key: entries[i]!.id,
+          active: i === activeIdx,
+          compacted: entries[i]!.compacted
+        })
+      })
+    }
+  })
+
+  it('UHI-RAIL-02 > 上限（16 / 30 / 50 / 100 条）等比压缩为 MAX_RAIL_DASHES（15）根且 key 唯一', () => {
+    for (const count of [16, 30, 50, 100]) {
+      const entries = makeRailEntries(count)
+      const dashes = buildRailDashes(entries, 0)
+
+      expect(dashes, `count=${count}`).toHaveLength(MAX_RAIL_DASHES)
+      expect(MAX_RAIL_DASHES).toBe(15)
+      expect(new Set(dashes.map((d) => d.key)).size).toBe(MAX_RAIL_DASHES)
+    }
+  })
+
+  it('UHI-RAIL-03 进度激活映射、单调性与非整除条目数下激活桶与聚合桶一致不变量', () => {
+    for (const n of [30, 50, 100]) {
+      const entries = makeRailEntries(n)
+      let prevBucket = -1
+      for (let activeIdx = 0; activeIdx < n; activeIdx++) {
+        const dashes = buildRailDashes(entries, activeIdx)
+        const activeBuckets = dashes.map((d, b) => (d.active ? b : -1)).filter((b) => b >= 0)
+        expect(activeBuckets, `n=${n}, activeIdx=${activeIdx}`).toHaveLength(1)
+        const curBucket = activeBuckets[0]!
+        expect(curBucket).toBeGreaterThanOrEqual(prevBucket)
+        prevBucket = curBucket
+      }
+
+      expect(buildRailDashes(entries, 0).findIndex((d) => d.active)).toBe(0)
+      expect(buildRailDashes(entries, n - 1).findIndex((d) => d.active)).toBe(MAX_RAIL_DASHES - 1)
+    }
+
+    // 非整除场景（n = 16、n = 50）验证不变量：任意 i 激活的桶 === 聚合 entries[i] 的桶
+    for (const n of [16, 50]) {
+      for (let i = 0; i < n; i++) {
+        // 仅 entries[i] 为常规，其余全为压缩：聚合 entries[i] 的桶是唯一 compacted === false 的桶
+        const entries = makeRailEntries(n, (idx) => idx !== i)
+        const dashes = buildRailDashes(entries, i)
+        const activeIdx = dashes.findIndex((d) => d.active)
+        const nonCompactedIndices = dashes
+          .map((d, b) => (!d.compacted ? b : -1))
+          .filter((b) => b >= 0)
+        expect(nonCompactedIndices, `n=${n}, i=${i}`).toEqual([activeIdx])
+        expect(dashes[activeIdx]!.compacted, `n=${n}, i=${i}`).toBe(false)
+      }
+    }
+
+    // 具体边界回归（DEF-01）：n = 50 时 0..2 压缩、3 及之后常规，激活 3 时高亮桶必为非压缩态
+    const entries50 = makeRailEntries(50, (idx) => idx < 3)
+    const dashes50 = buildRailDashes(entries50, 3)
+    const activeBucket50 = dashes50.find((d) => d.active)
+    expect(activeBucket50).toBeDefined()
+    expect(activeBucket50!.compacted).toBe(false)
+  })
+
+  it('UHI-RAIL-04 未定位与越界 activeIndex 安全（≤ 15 与 > 15 均无激活刻度）', () => {
+    for (const n of [5, 15, 30]) {
+      const entries = makeRailEntries(n)
+      for (const activeIdx of [-1, -5, n, n + 10]) {
+        const dashes = buildRailDashes(entries, activeIdx)
+        expect(
+          dashes.every((d) => !d.active),
+          `n=${n}, activeIdx=${activeIdx}`
+        ).toBe(true)
+      }
+    }
+  })
+
+  it('UHI-RAIL-05 压缩前历史分桶语义：仅桶内全为压缩时 compacted=true，混合或全常规为 false', () => {
+    // 30 条 -> 15 桶，每桶恰好 2 条：
+    // 桶 0: [T, T] -> true
+    // 桶 1: [T, F] -> false
+    // 桶 2: [F, T] -> false
+    // 桶 3: [F, F] -> false
+    const compactedFlags = new Set([0, 1, 2, 5])
+    const mixed = makeRailEntries(30, (i) => compactedFlags.has(i))
+    const mixedDashes = buildRailDashes(mixed, -1)
+    expect(mixedDashes).toHaveLength(MAX_RAIL_DASHES)
+    expect(mixedDashes[0]!.compacted).toBe(true)
+    expect(mixedDashes[1]!.compacted).toBe(false)
+    expect(mixedDashes[2]!.compacted).toBe(false)
+    expect(mixedDashes[3]!.compacted).toBe(false)
+    expect(mixedDashes.slice(4).every((d) => !d.compacted)).toBe(true)
+
+    // 全压缩 30 条 -> 15 根全 true
+    const allCompacted = makeRailEntries(30, () => true)
+    const allCompactedDashes = buildRailDashes(allCompacted, -1)
+    expect(allCompactedDashes).toHaveLength(MAX_RAIL_DASHES)
+    expect(allCompactedDashes.every((d) => d.compacted)).toBe(true)
+  })
+
+  it('UHI-RAIL-06 边界参数：空数组、maxDashes <= 0 返回 []；maxDashes = 1 或自定义上限生效', () => {
+    const entries10 = makeRailEntries(10, (i) => i < 5)
+    expect(buildRailDashes([], 0)).toEqual([])
+    expect(buildRailDashes(entries10, 0, 0)).toEqual([])
+    expect(buildRailDashes(entries10, 0, -1)).toEqual([])
+    expect(buildRailDashes(entries10, 0, -5)).toEqual([])
+
+    // maxDashes = 1：多条压缩为 1 根
+    const singleMixed = buildRailDashes(entries10, 3, 1)
+    expect(singleMixed).toHaveLength(1)
+    expect(singleMixed[0]!.active).toBe(true)
+    expect(singleMixed[0]!.compacted).toBe(false)
+
+    const singleAllCompacted = buildRailDashes(
+      makeRailEntries(10, () => true),
+      -1,
+      1
+    )
+    expect(singleAllCompacted).toHaveLength(1)
+    expect(singleAllCompacted[0]!.active).toBe(false)
+    expect(singleAllCompacted[0]!.compacted).toBe(true)
+
+    // 自定义 maxDashes = 5
+    const exact5 = buildRailDashes(makeRailEntries(5), 2, 5)
+    expect(exact5).toHaveLength(5)
+    expect(exact5.map((d) => d.key)).toEqual(['u1', 'u2', 'u3', 'u4', 'u5'])
+    expect(exact5.findIndex((d) => d.active)).toBe(2)
+
+    const compressed5 = buildRailDashes(entries10, 9, 5)
+    expect(compressed5).toHaveLength(5)
+    expect(new Set(compressed5.map((d) => d.key)).size).toBe(5)
+    expect(compressed5.findIndex((d) => d.active)).toBe(4)
   })
 })
