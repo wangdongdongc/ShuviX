@@ -137,7 +137,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
   }, [activeId])
   /** 展开着运行中子会话的家（根会话 id） */
   const [openFamilies, setOpenFamilies] = useState<ReadonlySet<string>>(() => new Set())
-  const excerpts = useReplyExcerpts(replies)
+  const { excerpts, loading: loadingExcerpts } = useReplyExcerpts(replies)
   const now = useMinuteClock()
   const sessionApi = getChatApi().session
   const markRead = sessionApi.markRead
@@ -237,6 +237,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
         key={item.session.id}
         item={item}
         excerpts={excerpts}
+        loadingExcerpts={loadingExcerpts}
         now={now}
         indent={indent}
         trailing={trailing}
@@ -444,7 +445,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
         data-inbox-panel=""
         {...{ [OPTION_HOTKEY_SCOPE_ATTR]: '' }}
         tabIndex={-1}
-        className="group/inbox min-h-0 flex-1 overflow-y-auto px-3 pb-6 outline-none"
+        className="group/inbox min-h-0 flex-1 overflow-y-auto no-scrollbar px-3 pb-6 outline-none"
       >
         {!hasContent ? (
           <div

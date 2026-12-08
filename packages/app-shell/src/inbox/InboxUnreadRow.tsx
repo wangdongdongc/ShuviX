@@ -11,7 +11,7 @@
  * 那个请求里有任务列表的（2026-11-14）：同一份消息折出来的列表画在标题下面，替掉那一句摘录（InboxTaskList.tsx）。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, CircleDot } from 'lucide-react'
 import { getChatApi, RedactedText, RedactionSessionProvider } from '@shuvix/chat-ui'
@@ -33,10 +33,17 @@ export interface ReplyExcerpt {
 
 const NO_EXCERPT: ReplyExcerpt = { text: null, taskList: undefined }
 
+/** 「新回复」各行的摘录状态：已读到的摘录表 + 正在拉取中的 key（用于占位，防止异步回包时列表跳动） */
+export interface ReplyExcerptsState {
+  excerpts: Record<string, ReplyExcerpt>
+  loading: ReadonlySet<string>
+}
+
 /** 「新回复」各行的摘录：key（会话 + 变成未读的时刻）→ 摘录；还没读到的不在表里 */
-export function useReplyExcerpts(items: UnreadInboxItem[]): Record<string, ReplyExcerpt> {
+export function useReplyExcerpts(items: UnreadInboxItem[]): ReplyExcerptsState {
   const [excerpts, setExcerpts] = useState<Record<string, ReplyExcerpt>>({})
   const requested = useRef(new Set<string>())
+  const targetKeys = useMemo(() => items.slice(0, EXCERPT_LIMIT).map(excerptKey), [items])
   useEffect(() => {
     for (const item of items.slice(0, EXCERPT_LIMIT)) {
       const key = excerptKey(item)
@@ -53,12 +60,21 @@ export function useReplyExcerpts(items: UnreadInboxItem[]): Record<string, Reply
         .catch(() => setExcerpts((prev) => ({ ...prev, [key]: NO_EXCERPT })))
     }
   }, [items])
-  return excerpts
+  const loading = useMemo(() => {
+    const set = new Set<string>()
+    for (const key of targetKeys) {
+      if (!(key in excerpts)) set.add(key)
+    }
+    return set
+  }, [targetKeys, excerpts])
+  return { excerpts, loading }
 }
 
 export interface InboxUnreadRowProps {
   item: UnreadInboxItem
   excerpts: Record<string, ReplyExcerpt>
+  /** 正在拉取摘录的 key 集合：拉取期间先占住一行预览高度，避免逐条回包导致列表跳动 */
+  loadingExcerpts?: ReadonlySet<string>
   now: number
   /** 挂在父会话下面 */
   indent?: boolean
@@ -80,6 +96,7 @@ export interface InboxUnreadRowProps {
 export function InboxUnreadRow({
   item,
   excerpts,
+  loadingExcerpts,
   now,
   indent = false,
   trailing,
@@ -93,9 +110,18 @@ export function InboxUnreadRow({
   const { t } = useTranslation()
   const { session, unread } = item
   const isRead = !!item.read
-  const excerpt = excerpts[excerptKey(item)]
+  const key = excerptKey(item)
+  const excerpt = excerpts[key]
+  const isLoading = !excerpt && !!loadingExcerpts?.has(key)
   // 已读行不再展开计划 / 任务列表，回退展示单行回复摘录
   const taskList = isRead ? undefined : excerpt?.taskList
+  const preview = isLoading ? (
+    <span aria-hidden="true" data-inbox-preview-loading="" className="flex h-[1lh] items-center">
+      <span className="h-[0.75em] w-3/5 max-w-[180px] rounded bg-text-tertiary/12 animate-pulse motion-reduce:animate-none" />
+    </span>
+  ) : !taskList && excerpt?.text ? (
+    <RedactedText text={excerpt.text} />
+  ) : null
   return (
     <RedactionSessionProvider sessionId={session.id}>
       <InboxLine
@@ -122,7 +148,7 @@ export function InboxUnreadRow({
               : 'text-text-secondary group-hover:text-text-primary'
             : 'font-semibold text-text-primary'
         }
-        preview={!taskList && excerpt?.text ? <RedactedText text={excerpt.text} /> : null}
+        preview={preview}
         below={taskList ? <InboxReplyTaskList sessionId={session.id} snapshot={taskList} /> : null}
         meta={unreadTimeLabel(unread.since, now)}
         hoverMeta={
