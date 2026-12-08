@@ -121,7 +121,7 @@ function AclRow({
       data-acl-entry={entry.id}
       data-acl-source={entry.source}
       data-acl-access={entry.access}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl bg-bg-tertiary/30 px-3.5 py-2.5 transition-colors hover:bg-bg-tertiary/50"
     >
       <div
         className="flex min-w-0 flex-1 basis-48 items-center gap-2.5"
@@ -190,7 +190,7 @@ function TargetAclRow({
       data-acl-kind={entry.kind}
       data-acl-target={entry.target}
       data-acl-access={entry.access}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl bg-bg-tertiary/30 px-3.5 py-2.5 transition-colors hover:bg-bg-tertiary/50"
     >
       <div className="flex min-w-0 flex-1 basis-48 items-center gap-2.5">
         <Icon size={13} className="shrink-0 text-text-tertiary" />
@@ -272,7 +272,7 @@ function AclAddRow({
         type="button"
         onClick={() => setOpen(true)}
         data-acl-add=""
-        className="flex w-full items-center gap-2 px-4 py-2 text-left text-[12px] text-text-secondary transition-colors hover:bg-bg-hover/60 hover:text-text-primary"
+        className="flex w-full items-center gap-2 rounded-xl bg-bg-tertiary/20 px-3.5 py-2 text-left text-[12px] text-text-secondary transition-colors hover:bg-bg-tertiary/55 hover:text-text-primary"
       >
         <Plus size={13} />
         {t('sessionAcl.add')}
@@ -281,7 +281,7 @@ function AclAddRow({
   }
 
   return (
-    <div className="space-y-2 px-4 py-3" data-acl-add-form="">
+    <div className="space-y-2.5 rounded-xl bg-bg-tertiary/35 p-3" data-acl-add-form="">
       <input
         autoFocus
         value={path}
@@ -298,7 +298,7 @@ function AclAddRow({
         }}
         placeholder={t('sessionAcl.addPlaceholder')}
         spellCheck={false}
-        className="w-full rounded-md border border-border-secondary bg-bg-primary px-2.5 py-1.5 font-mono text-[12px] text-text-primary outline-none focus:border-accent"
+        className="w-full rounded-xl bg-bg-primary/85 px-3 py-1.5 font-mono text-[12px] text-text-primary outline-none transition-colors focus:bg-bg-primary"
       />
       {failed && <div className="text-[11px] text-red-500">{t('sessionAcl.addFailed')}</div>}
       <div className="flex flex-wrap items-center gap-2">
@@ -441,32 +441,38 @@ export function SessionAclSection({
   return (
     <>
       {(!only || only === 'paths') && (
-        <SettingsSection title={t('sessionAcl.title')} description={t('sessionAcl.description')}>
-          {shown.length > 0 && (
-            <div data-session-acl={sessionId} className="divide-y divide-border-secondary/40">
-              {shown.map((entry) => (
-                <AclRow
-                  key={entry.id}
-                  entry={entry}
-                  onAccess={(access) => setAccess(entry, access)}
-                  onRemove={() => remove(entry)}
-                />
-              ))}
-            </div>
-          )}
-          {rest.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              data-acl-toggle=""
-              className="w-full px-4 py-1.5 text-left text-[11px] text-text-tertiary transition-colors hover:bg-bg-hover/60 hover:text-text-secondary"
-            >
-              {expanded
-                ? t('sessionAcl.showLess')
-                : t('sessionAcl.showAll', { count: rest.length })}
-            </button>
-          )}
-          <AclAddRow sessionId={sessionId} onAdded={load} />
+        <SettingsSection
+          bare
+          title={t('sessionAcl.title')}
+          description={t('sessionAcl.description')}
+        >
+          <div className="space-y-1.5">
+            {shown.length > 0 && (
+              <div data-session-acl={sessionId} className="space-y-1.5">
+                {shown.map((entry) => (
+                  <AclRow
+                    key={entry.id}
+                    entry={entry}
+                    onAccess={(access) => setAccess(entry, access)}
+                    onRemove={() => remove(entry)}
+                  />
+                ))}
+              </div>
+            )}
+            {rest.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                data-acl-toggle=""
+                className="w-full rounded-xl px-3.5 py-1.5 text-left text-[11px] text-text-tertiary transition-colors hover:bg-bg-tertiary/45 hover:text-text-secondary"
+              >
+                {expanded
+                  ? t('sessionAcl.showLess')
+                  : t('sessionAcl.showAll', { count: rest.length })}
+              </button>
+            )}
+            <AclAddRow sessionId={sessionId} onAdded={load} />
+          </div>
         </SettingsSection>
       )}
       {only === 'sessions' && sessions.length === 0 && (
@@ -481,13 +487,11 @@ export function SessionAclSection({
       )}
       {(!only || only === 'sessions') && sessions.length > 0 && (
         <SettingsSection
+          bare
           title={t('sessionAcl.sessionsTitle')}
           description={t('sessionAcl.sessionsDescription')}
         >
-          <div
-            data-session-acl-sessions={sessionId}
-            className="divide-y divide-border-secondary/40"
-          >
+          <div data-session-acl-sessions={sessionId} className="space-y-1.5">
             {sessions.map((entry) => (
               <TargetAclRow
                 key={entry.id}
@@ -501,10 +505,11 @@ export function SessionAclSection({
       )}
       {(!only || only === 'widgets') && widgets.length > 0 && (
         <SettingsSection
+          bare
           title={t('sessionAcl.widgetsTitle')}
           description={t('sessionAcl.widgetsDescription')}
         >
-          <div data-session-acl-widgets={sessionId} className="divide-y divide-border-secondary/40">
+          <div data-session-acl-widgets={sessionId} className="space-y-1.5">
             {widgets.map((entry) => (
               <TargetAclRow
                 key={entry.id}

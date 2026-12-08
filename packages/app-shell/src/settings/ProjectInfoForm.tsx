@@ -6,7 +6,7 @@
  */
 import { useTranslation } from 'react-i18next'
 import { FolderOpen, Plus } from 'lucide-react'
-import { SettingsSection, SettingsRow, SettingsBlock, InlineInput } from './SettingsPrimitives'
+import { SettingsSection, SettingsRow, InlineInput } from './SettingsPrimitives'
 
 export interface ProjectInfoFormProps {
   name: string
@@ -44,70 +44,85 @@ export function ProjectInfoForm({
 
   return (
     <>
-      <SettingsSection title={hideTitle ? undefined : t('projectForm.basicInfoTitle')}>
-        <SettingsRow
-          title={t('projectForm.name')}
-          control={
-            <InlineInput
-              value={name}
-              onChange={onNameChange}
-              placeholder={t('projectForm.namePlaceholder')}
-              width={280}
+      <SettingsSection bare title={hideTitle ? undefined : t('projectForm.basicInfoTitle')}>
+        <div className="space-y-2">
+          <div className="rounded-xl bg-bg-tertiary/30 overflow-hidden divide-y divide-border-secondary/20">
+            <SettingsRow
+              title={t('projectForm.name')}
+              control={
+                <InlineInput
+                  value={name}
+                  onChange={onNameChange}
+                  placeholder={t('projectForm.namePlaceholder')}
+                  width={280}
+                />
+              }
             />
-          }
-        />
-        {showFolderRow && (
-          <SettingsRow
-            title={t('projectForm.folder')}
-            control={
-              <div className="flex items-center gap-2 min-w-0">
-                {path ? (
-                  <>
-                    <FolderOpen size={11} className="text-text-tertiary shrink-0" />
-                    <span
-                      className="text-[12px] font-mono text-text-tertiary truncate max-w-[320px]"
-                      title={path}
-                    >
-                      {folderName}
-                    </span>
-                    {onSelectFolder && (
-                      <button
-                        onClick={onSelectFolder}
-                        className="text-[11px] text-text-tertiary hover:text-accent transition-colors shrink-0"
-                      >
-                        {t('projectForm.changeFolder')}
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  onSelectFolder && (
+            {showFolderRow && (
+              <SettingsRow
+                title={t('projectForm.folder')}
+                control={
+                  onSelectFolder ? (
                     <button
+                      type="button"
                       onClick={onSelectFolder}
-                      className="inline-flex items-center gap-1 text-[11px] text-accent hover:bg-accent/10 transition-colors px-2 py-1 rounded"
+                      title={path || undefined}
+                      style={{ width: 280 }}
+                      className="group flex h-8 items-center gap-2 rounded-lg bg-bg-primary/85 px-2.5 text-left transition-colors hover:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                     >
-                      <Plus size={11} />
-                      {t('projectForm.selectFolder')}
+                      <FolderOpen
+                        size={13}
+                        className="shrink-0 text-text-tertiary transition-colors group-hover:text-text-secondary"
+                      />
+                      {path ? (
+                        <>
+                          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-primary">
+                            {folderName}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-text-tertiary transition-colors group-hover:text-accent">
+                            {t('projectForm.changeFolder')}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="inline-flex min-w-0 flex-1 items-center gap-1 truncate text-[12px] text-text-tertiary transition-colors group-hover:text-accent">
+                          <Plus size={12} className="shrink-0" />
+                          {t('projectForm.selectFolder')}
+                        </span>
+                      )}
                     </button>
+                  ) : (
+                    <div
+                      title={path || undefined}
+                      style={{ width: 280 }}
+                      className="flex h-8 items-center gap-2 rounded-lg bg-bg-primary/55 px-2.5"
+                    >
+                      <FolderOpen size={13} className="shrink-0 text-text-tertiary" />
+                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-tertiary">
+                        {folderName}
+                      </span>
+                    </div>
                   )
-                )}
+                }
+              />
+            )}
+            {defaultAgentRow}
+          </div>
+          {onSystemPromptChange && (
+            <div className="space-y-1.5 pt-2">
+              <div className="px-0.5 text-[11px] font-medium text-text-tertiary">
+                {t('projectForm.systemPrompt')}
               </div>
-            }
-          />
-        )}
-        {defaultAgentRow}
-        {onSystemPromptChange && (
-          <SettingsBlock label={t('projectForm.systemPrompt')}>
-            {/* 多行输入放不进右侧控件位：标签在上、输入框占满整行，边框与名称输入框同款 */}
-            <textarea
-              value={systemPrompt}
-              onChange={(e) => onSystemPromptChange(e.target.value)}
-              placeholder={t('projectForm.systemPromptPlaceholder')}
-              rows={5}
-              spellCheck={false}
-              className="block w-full px-2.5 py-2 rounded-md text-xs leading-relaxed bg-bg-primary text-text-primary border border-border-secondary/50 placeholder:text-text-tertiary transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 resize-none [field-sizing:content] min-h-[120px]"
-            />
-          </SettingsBlock>
-        )}
+              <textarea
+                value={systemPrompt}
+                onChange={(e) => onSystemPromptChange(e.target.value)}
+                placeholder={t('projectForm.systemPromptPlaceholder')}
+                rows={5}
+                spellCheck={false}
+                className="block w-full px-3.5 py-2.5 rounded-xl text-xs leading-relaxed bg-bg-tertiary/35 text-text-primary placeholder:text-text-tertiary/75 transition-colors hover:bg-bg-tertiary/50 focus:outline-none focus:bg-bg-tertiary/60 resize-none [field-sizing:content] min-h-[120px]"
+              />
+            </div>
+          )}
+        </div>
       </SettingsSection>
       {children}
     </>

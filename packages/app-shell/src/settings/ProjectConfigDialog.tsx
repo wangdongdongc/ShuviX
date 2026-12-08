@@ -58,19 +58,19 @@ export function ProjectConfigDialog({
   return (
     <div
       onClick={handleClose}
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/40 dialog-overlay${closing ? ' dialog-closing' : ''}`}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] dialog-overlay${closing ? ' dialog-closing' : ''}`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         data-project-config-dialog=""
-        className={`bg-bg-primary border border-border-primary rounded-xl shadow-xl w-[680px] max-w-[92vw] ${
+        className={`bg-bg-primary border border-border-secondary/35 rounded-2xl shadow-[0_20px_50px_-12px_rgba(0,0,0,0.22)] w-[680px] max-w-[92vw] ${
           hasTabs ? 'h-[520px]' : ''
         } max-h-[80vh] flex flex-col overflow-hidden dialog-panel`}
       >
         {/* 头部：标题 + X，以及多 tab 时的顶部下划线切换栏 */}
         <div
-          className={`bg-bg-secondary/40 border-b border-border-secondary/60 shrink-0 ${
-            hasTabs ? 'px-5 pt-3.5' : 'px-5 py-3'
+          className={`border-b border-border-secondary/25 shrink-0 ${
+            hasTabs ? 'px-5 pt-4' : 'px-5 py-3.5'
           }`}
         >
           <div className="flex items-center justify-between gap-3">
@@ -126,12 +126,12 @@ export function ProjectConfigDialog({
         <div className="px-5 py-4 space-y-4 overflow-y-auto flex-1 min-h-0">{current?.content}</div>
 
         {/* 底部：归档（左） + 取消/保存（右） */}
-        <div className="flex items-center justify-between gap-2 px-5 py-3 border-t border-border-secondary/60 bg-bg-secondary/30 shrink-0">
+        <div className="flex items-center justify-between gap-2 px-5 py-3 border-t border-border-secondary/25 shrink-0">
           {onArchive ? (
             <button
               onClick={() => setShowArchiveConfirm(true)}
               disabled={saving}
-              className="px-3 py-1.5 rounded-lg text-xs text-error hover:bg-error/10 transition-colors disabled:opacity-50"
+              className="px-3 py-1.5 rounded-xl text-xs text-text-tertiary hover:text-error hover:bg-error/10 transition-colors disabled:opacity-50"
             >
               {t('projectForm.archiveProject')}
             </button>
@@ -141,14 +141,14 @@ export function ProjectConfigDialog({
           <div className="flex items-center gap-2">
             <button
               onClick={handleClose}
-              className="px-4 py-1.5 rounded-lg text-xs text-text-secondary hover:bg-bg-hover transition-colors"
+              className="px-4 py-1.5 rounded-xl text-xs text-text-secondary bg-bg-tertiary/55 hover:bg-bg-tertiary/90 hover:text-text-primary transition-colors"
             >
               {t('common.cancel')}
             </button>
             <button
               onClick={() => void onSave()}
               disabled={saving}
-              className="px-4 py-1.5 rounded-lg text-xs font-medium bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="px-4 py-1.5 rounded-xl text-xs font-medium bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? t('common.saving') : t('common.save')}
             </button>

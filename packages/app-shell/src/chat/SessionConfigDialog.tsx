@@ -81,16 +81,16 @@ export function SessionConfigDialog({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/40 dialog-overlay${closing ? ' dialog-closing' : ''}`}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] dialog-overlay${closing ? ' dialog-closing' : ''}`}
       onClick={handleClose}
     >
       <div
         data-session-config-dialog=""
-        className="w-[680px] max-w-[92vw] h-[520px] max-h-[80vh] bg-bg-primary border border-border-primary rounded-xl shadow-xl flex flex-col overflow-hidden dialog-panel"
+        className="w-[680px] max-w-[92vw] h-[520px] max-h-[80vh] bg-bg-primary border border-border-secondary/35 rounded-2xl shadow-[0_20px_50px_-12px_rgba(0,0,0,0.22)] flex flex-col overflow-hidden dialog-panel"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 头部：行内可编辑会话标题 + 关闭 + 顶部下划线 Tab 栏 */}
-        <div className="bg-bg-secondary/40 border-b border-border-secondary/60 px-5 pt-3.5 shrink-0">
+        <div className="border-b border-border-secondary/25 px-5 pt-4 shrink-0">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <span className="text-[11px] font-medium text-text-tertiary shrink-0">
@@ -111,7 +111,7 @@ export function SessionConfigDialog({
                 }}
                 placeholder={t('sessionConfig.sessionTitle')}
                 aria-label={t('sessionConfig.sessionTitle')}
-                className="min-w-0 flex-1 bg-transparent px-2 py-0.5 -ml-1 rounded-md border border-transparent hover:border-border-secondary/60 focus:border-accent/60 focus:bg-bg-primary outline-none text-sm font-semibold text-text-primary placeholder:text-text-tertiary placeholder:font-normal transition-colors"
+                className="min-w-0 flex-1 bg-transparent px-2 py-0.5 -ml-1 rounded-lg hover:bg-bg-tertiary/45 focus:bg-bg-tertiary/60 outline-none text-sm font-semibold text-text-primary placeholder:text-text-tertiary placeholder:font-normal transition-colors"
               />
             </div>
             <button
@@ -168,11 +168,11 @@ export function SessionConfigDialog({
           )}
         </div>
 
-        <div className="px-5 py-3 border-t border-border-secondary/60 bg-bg-secondary/30 flex items-center justify-between shrink-0">
+        <div className="px-5 py-3 border-t border-border-secondary/25 flex items-center justify-between shrink-0">
           <button
             type="button"
             onClick={() => void handleRequestDelete()}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-text-tertiary hover:text-red-400 hover:bg-red-500/10 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs text-text-tertiary hover:text-error hover:bg-error/10 transition-colors"
           >
             <Trash2 size={12} />
             {t('common.delete')}
@@ -180,7 +180,7 @@ export function SessionConfigDialog({
           <button
             type="button"
             onClick={handleClose}
-            className="px-4 py-1.5 rounded-lg text-xs font-medium bg-bg-secondary border border-border-primary text-text-secondary hover:bg-bg-hover transition-colors"
+            className="px-4 py-1.5 rounded-xl text-xs font-medium bg-bg-tertiary/55 text-text-secondary hover:bg-bg-tertiary/90 hover:text-text-primary transition-colors"
           >
             {t('common.close')}
           </button>
