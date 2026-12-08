@@ -298,10 +298,11 @@ describe('列表的一生', () => {
       [3, 'completed', STEPS[2]]
     ])
 
-    // TLE-3e 卡片里三步（列表、ls、推进）并成一个合并行；展开后各是一行
+    // TLE-3e 卡片里三步（列表、ls、推进）并成一个合并行；折叠摘要跳过流程型 update_plan，展示实质工具 ls 的目录；展开后各是一行
     const groups = await chat.stepGroupShots()
     expect(groups.map((g) => [g.state, g.size, g.count])).toEqual([['collapsed', 3, 3]])
-    expect(groups[0].detail).toContain(STEPS[0])
+    expect(groups[0].detail).toContain('proj-task-list')
+    expect(groups[0].detail).not.toContain(STEPS[0])
     await chat.expandGroups()
     expect(await chat.toolRows()).toEqual([
       { name: PLAN, status: 'done' },

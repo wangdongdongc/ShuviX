@@ -178,7 +178,11 @@ async function emphasised(): Promise<number[]> {
  * 期望时（E1：补上第二个标题的那一刻，旧探针行号下当前仍是第 0 个），只看第一次对上就会放过真正的回归。
  */
 async function waitCurrent(i: number, what: string): Promise<void> {
-  const want = i < 0 ? [] : [i]
+  const wantCur = i < 0 ? [] : [i]
+  const n = (await outline.entries()).length
+  const dashCount = Math.min(n, 15)
+  const wantDash =
+    i < 0 ? [] : [n <= 15 ? i : Math.min(dashCount - 1, Math.floor((i * dashCount) / n))]
   const read = async (): Promise<{ cur: number[]; dash: number[] }> => ({
     cur: await outline.currentEntries(),
     dash: await emphasised()
@@ -186,13 +190,14 @@ async function waitCurrent(i: number, what: string): Promise<void> {
   await until(async () => {
     const { cur, dash } = await read()
     return (
-      JSON.stringify(cur) === JSON.stringify(want) && JSON.stringify(dash) === JSON.stringify(want)
+      JSON.stringify(cur) === JSON.stringify(wantCur) &&
+      JSON.stringify(dash) === JSON.stringify(wantDash)
     )
   }, `outline current = ${i} (${what})`)
   await sleep(300)
   expect(await read(), `outline current still ${i} after the probe settled (${what})`).toEqual({
-    cur: want,
-    dash: want
+    cur: wantCur,
+    dash: wantDash
   })
 }
 
@@ -492,7 +497,7 @@ describe('笔记本右侧目录', () => {
     await until(async () => (await outline.docText()) === original, 'long.md restored')
   })
 
-  it('E8 标题很多：当前那条横线留在横线列可见范围内；滚到底 → 最后一条加深且可见；悬停 → 当前项在卡片可见范围内', async () => {
+  it('E8 标题很多：横线列上限 15 根等比映射进度；滚到底 → 最后一根加深且可见；悬停 → 当前项在卡片可见范围内', async () => {
     await open('many.md', 'About topic 1.')
     await until(
       async () => (await outline.entries()).length === MANY_COUNT,
@@ -502,22 +507,24 @@ describe('笔记本右侧目录', () => {
     expect((await outline.scroll()).top).toBe(0)
     await waitCurrent(0, 'probe measured at mount: Topic 1 is on line 1')
     const l0 = (await outline.layout())!
-    expect(l0.railScroll!.height).toBeGreaterThan(l0.railScroll!.client)
+    expect((await outline.dashes()).length).toBe(15)
+    expect(l0.railScroll!.height).toBeLessThanOrEqual(l0.railScroll!.client)
 
     const k = 69 // Topic 70
+    const kDash = Math.floor((k * 15) / MANY_COUNT)
     await outline.placeLine(await outline.lineOf(manySrc(70)), 10)
     await waitCurrent(k, 'Topic 70 current')
     await until(async () => {
       const l = await outline.layout()
-      const dash = await outline.dashRect(k)
-      return !!l?.rail && !!dash && inside(dash, l.rail) && l.railScroll!.top > 0
-    }, 'current dash inside the rail, rail scrolled')
+      const dash = await outline.dashRect(kDash)
+      return !!l?.rail && !!dash && inside(dash, l.rail)
+    }, 'current dash inside the rail')
 
     await outline.scrollToBottom()
     await waitCurrent(MANY_COUNT - 1, 'last heading current at the bottom')
     await until(async () => {
       const l = await outline.layout()
-      const dash = await outline.dashRect(MANY_COUNT - 1)
+      const dash = await outline.dashRect(14)
       return !!l?.rail && !!dash && inside(dash, l.rail)
     }, 'last dash inside the rail')
 
