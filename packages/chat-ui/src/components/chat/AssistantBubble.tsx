@@ -270,7 +270,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   }
 
   return (
-    <div className="group relative px-4 py-3">
+    <div className="group relative px-4 pt-2 pb-3">
       {/* 内容 */}
       <div className="min-w-0">
         {/* 创建运行时期间的 MCP 惰性连接：这几秒没有任何流式内容，卡里一片空白像是出了 bug ——

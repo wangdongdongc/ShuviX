@@ -104,7 +104,7 @@ export const UserBubble = memo(function UserBubble({
   return (
     <div
       data-msg-pending={pending || undefined}
-      className={`group flex flex-col items-end gap-1 px-4 py-2 transition-opacity ${
+      className={`group flex flex-col items-end gap-1 px-4 pt-4 pb-2 transition-opacity ${
         pending ? 'opacity-60' : ''
       }`}
     >
