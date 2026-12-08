@@ -32,7 +32,6 @@ import {
 import { waitForPromptOutcome } from '../../stores/promptOutcome'
 import { useImageUpload } from '../../hooks/useImageUpload'
 import { ModelPicker } from './ModelPicker'
-import { ToolPicker } from './ToolPicker'
 import { addSessionTools } from '../../hooks/useSessionTools'
 import { SlashCommandPopover } from './SlashCommandPopover'
 import { useSlashCommands } from '../../hooks/useSlashCommands'
@@ -1318,7 +1317,6 @@ export function InputArea({
       className={`min-w-0 flex items-center ${touch ? 'gap-2' : 'gap-1.5'}`}
     >
       <ModelPicker readonly={!canEdit} />
-      {canEdit && <ToolPicker />}
     </div>
   )
 

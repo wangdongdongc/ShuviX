@@ -768,7 +768,7 @@ describe('询问卡片在对话流里（桌面）', () => {
   })
 
   /** + → 添加敏感信息（同 chat-redaction 的 addSecret） */
-  const addSecret = async (value: string, category: string): Promise<void> => {
+  const addSecret = async (value: string): Promise<void> => {
     await app.main.eval(`document.querySelector('[data-attach-button]').click()`)
     await until(
       () => app.main.eval<boolean>(`!!document.querySelector('[data-plus-secret]')`),
@@ -784,7 +784,6 @@ describe('询问卡片在对话流里（桌面）', () => {
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
       set.call(input, ${JSON.stringify(value)})
       input.dispatchEvent(new Event('input', { bubbles: true }))
-      document.querySelector('[data-secret-category=${JSON.stringify(category)}]').click()
     })()`)
     await sleep(50)
     await app.main.eval(`document.querySelector('[data-secret-add]').click()`)
@@ -793,7 +792,7 @@ describe('询问卡片在对话流里（桌面）', () => {
       'the secret form closed'
     )
   }
-  const PLACEHOLDER = /\{\{REDACTED_API_KEY_[a-z2-7]{8}\}\}/
+  const PLACEHOLDER = /\{\{REDACTED_SECRET_[a-z2-7]{8}\}\}/
 
   it('E-18 脱敏：占位符路径、人选记住：那行没有路径；message.list 与会话存储里都没有真值', async () => {
     provider.reset()
@@ -818,7 +817,7 @@ describe('询问卡片在对话流里（桌面）', () => {
       },
       { text: 'done', usage: USAGE }
     )
-    await addSecret(secret, 'API_KEY')
+    await addSecret(secret)
     await chat.type(`${await chat.inputValue()} read that folder`)
     await chat.pressEnter()
     await waitCard()

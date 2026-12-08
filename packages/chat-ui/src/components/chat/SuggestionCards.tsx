@@ -202,7 +202,7 @@ export function SuggestionOriginTag({
     <span
       data-origin-suggestion
       title={t('message.originSuggestionHint')}
-      className="inline-flex items-center rounded bg-bg-tertiary px-1.5 py-px text-[10px] font-medium text-text-secondary"
+      className="inline-flex items-center rounded-full bg-bg-tertiary/60 px-2 py-px text-[10px] font-medium text-text-secondary"
     >
       {t('message.originSuggestion')}
     </span>

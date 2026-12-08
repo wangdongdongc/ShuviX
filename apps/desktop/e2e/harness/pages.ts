@@ -4640,7 +4640,10 @@ export function modelPickerPane(main: CdpClient): ModelPickerPane {
     })()`)
   return {
     present,
-    currentModel: () => main.eval<string>(`(${TRIGGER}?.textContent ?? '').trim()`),
+    currentModel: () =>
+      main.eval<string>(
+        `(${TRIGGER}?.querySelector('[data-model-name]')?.textContent ?? ${TRIGGER}?.textContent ?? '').trim()`
+      ),
     isOpen,
     open,
     close: async () => {

@@ -151,8 +151,8 @@ export function ModelSelect({
     const el = ref.current
     if (!el) return
     const r = el.getBoundingClientRect()
-    const gap = 4
-    const panelW = 300
+    const gap = 6
+    const panelW = 288
     const estH = 340
     // inline（输入栏，靠左）向右展开，避免伸进侧边栏；boxed（设置，靠右）向左对齐
     const rawLeft = variant === 'inline' ? r.left : r.right - panelW
@@ -242,12 +242,24 @@ export function ModelSelect({
   }
 
   // ── 触发器 ──
-  const brain =
-    showThinking && thinking!.level !== 'off' ? <Brain size={14} className="flex-shrink-0" /> : null
-  // 统一舒适胶囊触发器（桌面与 iPad 共用）：高 32–36px、圆角胶囊，视觉柔和、手指直接够得着
+  const thinkingLabel =
+    showThinking && thinking!.level !== 'off'
+      ? (thinking!.levels.find((l) => l.value === thinking!.level)?.label ?? thinking!.level)
+      : null
+  const thinkingBadge = thinkingLabel ? (
+    <span
+      data-thinking-badge=""
+      className={`flex-shrink-0 rounded-full px-1.5 py-px text-[10.5px] leading-tight text-text-tertiary ${
+        readonly ? 'bg-bg-tertiary/50' : 'bg-bg-primary/75'
+      }`}
+    >
+      {thinkingLabel}
+    </span>
+  ) : null
+  // 统一无边框轻色块胶囊触发器（桌面与 iPad 共用）：高 32–36px、圆角胶囊，视觉柔和、手指直接够得着
   const inlineTriggerCls = touch
-    ? 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-border-secondary/60 text-[13px] transition-colors active:bg-bg-hover'
-    : 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-border-secondary/40 text-[13px] transition-colors hover:border-border-secondary active:bg-bg-active/70'
+    ? 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-bg-tertiary/45 text-[13px] transition-colors active:bg-bg-hover/70'
+    : 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-bg-tertiary/40 text-[12.5px] transition-colors hover:bg-bg-tertiary/75 active:bg-bg-hover/70'
   const modelNameCls = touch ? 'min-w-0 truncate' : 'min-w-0 max-w-[160px] truncate'
   const trigger =
     variant === 'inline' ? (
@@ -255,8 +267,10 @@ export function ModelSelect({
         <span className="min-w-0 inline-flex items-center gap-1.5 h-8 px-2 text-[13px] text-text-tertiary cursor-default">
           {hasSelection ? (
             <>
-              <span className={modelNameCls}>{model}</span>
-              {brain}
+              <span data-model-name="" className={modelNameCls}>
+                {model}
+              </span>
+              {thinkingBadge}
             </>
           ) : (
             <span className="text-amber-500">{t('input.selectModel')}</span>
@@ -275,8 +289,10 @@ export function ModelSelect({
         >
           {hasSelection ? (
             <>
-              <span className={modelNameCls}>{model}</span>
-              {brain}
+              <span data-model-name="" className={modelNameCls}>
+                {model}
+              </span>
+              {thinkingBadge}
             </>
           ) : (
             <span className="truncate">{t('input.selectModel')}</span>
@@ -335,27 +351,21 @@ export function ModelSelect({
       window.matchMedia('(pointer: coarse)').matches)
   const panelBody = (
     <>
-      {/* 搜索框 */}
-      <div
-        className={
-          touch
-            ? 'px-3 pb-2 border-b border-border-secondary'
-            : 'px-2.5 py-2 border-b border-border-secondary'
-        }
-      >
+      {/* 搜索框：无边框轻色块 */}
+      <div className={touch ? 'px-3 pb-2' : 'px-2.5 pt-2.5 pb-1.5'}>
         <div
-          className={`flex items-center bg-bg-primary border border-border-secondary ${
-            touch ? 'gap-2 h-10 px-3 rounded-lg' : 'gap-2 h-9 px-2.5 rounded-lg'
+          className={`flex items-center rounded-xl bg-bg-tertiary/45 transition-colors focus-within:bg-bg-tertiary/70 ${
+            touch ? 'gap-2 h-10 px-3' : 'gap-2 h-8 px-2.5'
           }`}
         >
-          <Search size={touch ? 16 : 14} className="text-text-tertiary" />
+          <Search size={touch ? 16 : 13} className="text-text-tertiary/80 shrink-0" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('input.searchModel') || 'Search models...'}
-            className={`flex-1 min-w-0 bg-transparent text-text-primary outline-none placeholder:text-text-tertiary ${
-              touch ? 'text-[16px]' : 'text-[13px]'
+            className={`flex-1 min-w-0 bg-transparent text-text-primary outline-none placeholder:text-text-tertiary/75 ${
+              touch ? 'text-[16px]' : 'text-[12.5px]'
             }`}
             autoFocus={!isCoarsePointer}
           />
@@ -365,8 +375,8 @@ export function ModelSelect({
       <div
         className={
           touch
-            ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain py-1'
-            : 'max-h-72 overflow-y-auto py-1'
+            ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1 space-y-0.5'
+            : 'thin-scrollbar max-h-72 overflow-y-auto px-1.5 py-1 space-y-0.5'
         }
       >
         {providerList.map((p) => {
@@ -375,31 +385,31 @@ export function ModelSelect({
           const isExpanded = expanded.has(p.id) || !!query
           const isActive = p.id === provider
           return (
-            <div key={p.id}>
+            <div key={p.id} className="space-y-0.5">
               <button
                 type="button"
                 onClick={() => toggleProvider(p.id)}
-                className={`w-full flex items-center transition-colors hover:bg-bg-hover active:bg-bg-active ${
-                  touch ? 'gap-2.5 min-h-11 px-4 text-[15px]' : 'gap-2 min-h-9 px-3 text-[13px]'
-                } ${isActive ? 'text-text-primary font-medium' : 'text-text-secondary'}`}
+                className={`w-full flex items-center rounded-xl transition-colors hover:bg-bg-hover/35 active:bg-bg-hover/55 ${
+                  touch ? 'gap-2.5 min-h-11 px-3 text-[15px]' : 'gap-2 min-h-8 px-2.5 text-[12.5px]'
+                } ${isActive ? 'text-text-primary font-medium' : 'text-text-secondary/90'}`}
               >
                 <ProviderIcon name={p.iconKey} />
                 <span className="truncate flex-1 text-left">{p.label}</span>
-                <span className="text-text-tertiary shrink-0">
+                <span className="text-text-tertiary/70 shrink-0">
                   {isExpanded ? (
-                    <ChevronUp size={touch ? 16 : 14} />
+                    <ChevronUp size={touch ? 16 : 13} />
                   ) : (
-                    <ChevronDown size={touch ? 16 : 14} />
+                    <ChevronDown size={touch ? 16 : 13} />
                   )}
                 </span>
               </button>
 
               {isExpanded && (
-                <div>
+                <div className="space-y-0.5">
                   {models.length === 0 ? (
                     <div
-                      className={`text-text-tertiary italic ${
-                        touch ? 'pl-10 pr-4 py-2 text-[13px]' : 'pl-7 pr-3 py-1.5 text-[12px]'
+                      className={`text-text-tertiary/75 ${
+                        touch ? 'pl-9 pr-3 py-2 text-[13px]' : 'pl-7 pr-2.5 py-1.5 text-[11.5px]'
                       }`}
                     >
                       {t('input.noModels') || 'No models available'}
@@ -408,27 +418,27 @@ export function ModelSelect({
                     models.map((m) => {
                       const caps = parseCaps(m.capabilities)
                       const isSelected = p.id === provider && m.modelId === model
-                      const capSize = touch ? 14 : 12
+                      const capSize = touch ? 14 : 11.5
                       return (
                         <button
                           key={m.id}
                           type="button"
                           data-model-item={`${p.id}/${m.modelId}`}
                           onClick={() => pick(p.id, m.modelId)}
-                          className={`w-full text-left transition-colors flex items-center hover:bg-bg-hover active:bg-bg-active ${
-                            touch ? 'gap-2.5 min-h-11 pl-10 pr-4' : 'gap-2 min-h-9 pl-7 pr-3'
+                          className={`w-full text-left rounded-xl transition-colors flex items-center ${
+                            touch ? 'gap-2.5 min-h-11 pl-9 pr-3' : 'gap-2 min-h-8 pl-7 pr-2.5'
                           } ${
                             isSelected
-                              ? 'bg-bg-hover text-text-primary font-medium'
-                              : 'text-text-secondary hover:text-text-primary'
+                              ? 'bg-bg-tertiary/65 text-text-primary font-medium'
+                              : 'text-text-secondary/85 hover:bg-bg-hover/35 hover:text-text-primary active:bg-bg-hover/55'
                           }`}
                         >
                           <span
-                            className={`truncate flex-1 ${touch ? 'text-[15px]' : 'text-[13px]'}`}
+                            className={`truncate flex-1 ${touch ? 'text-[15px]' : 'text-[12.5px]'}`}
                           >
                             {m.modelId}
                           </span>
-                          <div className="flex items-center gap-1 shrink-0 text-text-tertiary">
+                          <div className="flex items-center gap-1.5 shrink-0 text-text-tertiary/65">
                             {!!caps.vision && <Eye size={capSize} />}
                             {!!caps.functionCalling && <Wrench size={capSize} />}
                             {!!caps.reasoning && <Brain size={capSize} />}
@@ -446,27 +456,31 @@ export function ModelSelect({
         })}
       </div>
 
-      {/* 思考深度（可选，仅当前模型支持 reasoning 时） */}
+      {/* 思考深度：轻分隔线 + 分段胶囊滑轨 */}
       {showThinking && (
         <div
-          className={`flex items-center border-t border-border-secondary ${
-            touch ? 'gap-2 px-3 py-2' : 'gap-1 px-2 py-1.5'
+          className={`flex items-center border-t border-border-secondary/20 ${
+            touch ? 'gap-2 px-3 py-2.5' : 'gap-1.5 px-2.5 py-2'
           }`}
         >
-          <Brain size={touch ? 16 : 11} className="text-text-tertiary flex-shrink-0" />
-          <div className={`flex items-center flex-1 ${touch ? 'gap-1' : 'gap-0.5'}`}>
+          <Brain size={touch ? 15 : 12} className="text-text-tertiary/75 flex-shrink-0" />
+          <div
+            className={`flex items-center flex-1 rounded-lg bg-bg-tertiary/40 p-0.5 ${
+              touch ? 'gap-1' : 'gap-0.5'
+            }`}
+          >
             {thinking!.levels.map((l) => (
               <button
                 key={l.value}
                 type="button"
                 data-thinking-level={l.value}
                 onClick={() => thinking!.onChange(l.value)}
-                className={`flex-1 rounded transition-colors ${
-                  touch ? 'h-9 text-[13px] rounded-lg' : 'text-[10px] px-1 py-0.5'
+                className={`flex-1 rounded-md transition-all ${
+                  touch ? 'h-8 text-[12.5px]' : 'text-[10.5px] px-1 py-0.5'
                 } ${
                   thinking!.level === l.value
-                    ? 'bg-bg-hover text-text-primary font-medium'
-                    : 'text-text-tertiary hover:bg-bg-hover hover:text-text-secondary'
+                    ? 'bg-bg-primary/90 text-text-primary font-medium shadow-xs'
+                    : 'text-text-tertiary hover:text-text-secondary'
                 }`}
               >
                 {l.label}
@@ -489,7 +503,7 @@ export function ModelSelect({
 
       {/* 悬浮 tooltip：inline 且已选、未展开时显示完整模型名 */}
       {variant === 'inline' && !touch && !open && hasSelection && (
-        <div className="pointer-events-none absolute left-0 bottom-6 z-20 hidden rounded-md border border-border-primary bg-bg-secondary px-2 py-1 shadow-xl group-hover:block">
+        <div className="pointer-events-none absolute left-0 bottom-9 z-20 hidden rounded-lg border border-border-secondary/25 bg-bg-primary/80 px-2 py-1 shadow-sm backdrop-blur-xl group-hover:block">
           <div className="text-[11px] text-text-primary whitespace-nowrap">{model}</div>
         </div>
       )}
@@ -509,7 +523,7 @@ export function ModelSelect({
             ref={panelRef}
             data-model-panel
             style={panelStyle}
-            className="picker-panel rounded-md border border-border-primary bg-bg-secondary shadow-lg overflow-hidden flex flex-col"
+            className="picker-panel rounded-2xl border border-border-secondary/25 bg-bg-primary/70 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.12)] backdrop-blur-2xl backdrop-saturate-150 overflow-hidden flex flex-col"
           >
             {panelBody}
           </div>,

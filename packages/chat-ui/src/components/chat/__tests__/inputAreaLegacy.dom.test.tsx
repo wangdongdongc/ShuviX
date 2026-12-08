@@ -374,8 +374,8 @@ describe('P4-01-08 .. 11 other views and transitions', () => {
     await mount()
     expect(textarea().disabled).toBe(true)
     expect(sendButton().disabled).toBe(true)
-    // 对照：非 legacy 视图里工具选择器与模型名都在（expectNoComposer 的两条否定断言因此不是空转）
-    expect(toolPicker()).not.toBeNull()
+    // 对照：非 legacy 视图里模型选择器与模型名都在（expectNoComposer 的否定断言因此不是空转）
+    expect(container.querySelector('[data-model-trigger]')).not.toBeNull()
     expect(container.textContent).toContain(M)
     expect(legacyBanner()).toBeNull()
   })

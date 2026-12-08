@@ -212,13 +212,12 @@ async function key(el: Element, keyName: string): Promise<void> {
   await flush()
 }
 
-async function fillSecret(value: string, category?: string): Promise<void> {
+async function fillSecret(value: string): Promise<void> {
   const input = q<HTMLInputElement>('[data-secret-input]')!
   await act(async () => {
     setNative(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  if (category) await click(q(`[data-secret-category="${category}"]`)!)
   await click(q('[data-secret-add]')!)
 }
 
@@ -276,14 +275,10 @@ describe('+ 添加敏感信息', () => {
     await click(q('[data-plus-secret]')!)
     const input = q<HTMLInputElement>('[data-secret-input]')!
     expect(input.type).toBe('password')
-    expect(
-      [...document.body.querySelectorAll('[data-secret-category]')].map(
-        (b) => (b as HTMLElement).dataset.secretCategory
-      )
-    ).toEqual(['PASSWORD', 'API_KEY', 'SECRET'])
-    await fillSecret(PASSWORD, 'API_KEY')
+    expect(document.body.querySelectorAll('[data-secret-category]')).toHaveLength(0)
+    await fillSecret(PASSWORD)
 
-    const chipText = 'API key #1'
+    const chipText = 'Secret #1'
     expect(q('[data-plus-panel]')).toBeNull()
     expect(textarea().value).toBe(`use ${chipText}`)
     expect(textarea().value).not.toContain(PASSWORD)
@@ -299,7 +294,7 @@ describe('+ 添加敏感信息', () => {
     expect(prompt.mock.calls[0]![0]).toEqual({
       sessionId: 's1',
       text: `use ${PASSWORD}`,
-      secrets: [{ value: PASSWORD, category: 'API_KEY' }]
+      secrets: [{ value: PASSWORD, category: 'SECRET' }]
     })
     const pending = JSON.stringify(useChatStore.getState().sessionPendingPrompt.s1)
     expect(pending).toContain(chipText)
@@ -319,13 +314,13 @@ describe('+ 添加敏感信息', () => {
     await click(q('[data-plus-secret]')!)
     expect(q<HTMLInputElement>('[data-secret-input]')!.value).toBe(PASSWORD)
     await click(q('[data-secret-add]')!)
-    expect(textarea().value).toBe('root / Password #1 ok')
+    expect(textarea().value).toBe('root / Secret #1 ok')
 
     await click(plus())
     await click(q('[data-plus-secret]')!)
     await key(q('[data-secret-input]')!, 'Escape')
     expect(q('[data-secret-form]')).toBeNull()
-    expect(textarea().value).toBe('root / Password #1 ok')
+    expect(textarea().value).toBe('root / Secret #1 ok')
   })
 })
 
@@ -420,18 +415,18 @@ describe('胶囊的编辑与触屏', () => {
     expect(q('[data-secret-input]')!.className).toContain('text-[16px]')
     await fillSecret(PASSWORD)
     expect(q('[data-touch-sheet="secret"]')).toBeNull()
-    expect(textarea().value).toBe('Password #1')
+    expect(textarea().value).toBe('Secret #1')
   })
 })
 
 describe('话没发出去，放回输入框', () => {
   const ALSO = 'Second#Value9'
-  const chipOf = (seq: number): string => `Password #${seq}`
+  const chipOf = (seq: number): string => `Secret #${seq}`
   const hidden = (...values: string[]): Array<{ value: string; category: string }> =>
-    values.map((value) => ({ value, category: 'PASSWORD' }))
+    values.map((value) => ({ value, category: 'SECRET' }))
   const hintEverywhere = (text: string): RedactionHint[] => {
     const i = text.indexOf(PASSWORD)
-    return i === -1 ? [] : [{ start: i, end: i + PASSWORD.length, category: 'PASSWORD' }]
+    return i === -1 ? [] : [{ start: i, end: i + PASSWORD.length, category: 'SECRET' }]
   }
 
   async function addChip(value: string): Promise<void> {
@@ -573,7 +568,7 @@ describe('话没发出去，放回输入框', () => {
 
   it('SC-12 放回之后改了占位里的字 → 胶囊没了，下一次发送不带它', async () => {
     await sendAndRestore()
-    const edited = `use ${chipOf(1).replace('Password', 'Pasword')}`
+    const edited = `use ${chipOf(1).replace('Secret', 'Secrt')}`
     await type(edited)
     expect(container.querySelector('[data-token-kind="secret"]')).toBeNull()
     await key(textarea(), 'Enter')
@@ -693,8 +688,8 @@ describe('胶囊的画法', () => {
 
     const chip = container.querySelector<HTMLElement>('[data-token-kind="secret"]')!
     expect(chip.getAttribute('role')).toBe('button')
-    expect(chip.dataset.tokenDisplay).toBe('Password #1')
-    expect(chip.textContent).toBe('Password #1')
+    expect(chip.dataset.tokenDisplay).toBe('Secret #1')
+    expect(chip.textContent).toBe('Secret #1')
     // inline 变体：只动颜色，没有内边距；不再是单独的黄底
     expect(chip.className).toContain('box-decoration-clone')
     expect(chip.className).not.toContain('px-')
@@ -815,7 +810,7 @@ describe('回退放回输入框', () => {
     await type('draft ')
     await click(plus())
     await click(q('[data-plus-secret]')!)
-    await fillSecret(OLD, 'SECRET')
+    await fillSecret(OLD)
     expect(textarea().value).toBe('draft Secret #1')
 
     await rollbackTo(`login with ${PLACEHOLDER}`)
@@ -844,7 +839,7 @@ describe('胶囊的字没有括号', () => {
     await click(plus())
     await click(q('[data-plus-secret]')!)
     await fillSecret(PASSWORD)
-    expect(textarea().value).toBe('password: Password #1')
+    expect(textarea().value).toBe('password: Secret #1')
     await flush(HINT_DEBOUNCE_MS + 50)
     expect(inspect).toHaveBeenCalled()
     expect(q('[data-redaction-hints]')).toBeNull()
@@ -886,7 +881,7 @@ describe('换会话、重新挂上：草稿里的胶囊跟着会话走', () => {
     await mountInput()
     await type('use ')
     await addSecret(PASSWORD)
-    expect(textarea().value).toBe('use Password #1')
+    expect(textarea().value).toBe('use Secret #1')
 
     await openSession('s2')
     expect(textarea().value).toBe('')
@@ -895,15 +890,15 @@ describe('换会话、重新挂上：草稿里的胶囊跟着会话走', () => {
     await type('something else')
     await openSession('s1')
 
-    expect(textarea().value).toBe('use Password #1')
-    expect(secretChips()).toEqual(['Password #1'])
+    expect(textarea().value).toBe('use Secret #1')
+    expect(secretChips()).toEqual(['Secret #1'])
     expect(document.body.innerHTML).not.toContain(PASSWORD)
     await key(textarea(), 'Enter')
     expect(prompt).toHaveBeenCalledTimes(1)
     expect(prompt.mock.calls[0]![0]).toEqual({
       sessionId: 's1',
       text: `use ${PASSWORD}`,
-      secrets: [{ value: PASSWORD, category: 'PASSWORD' }]
+      secrets: [{ value: PASSWORD, category: 'SECRET' }]
     })
   })
 
@@ -913,17 +908,17 @@ describe('换会话、重新挂上：草稿里的胶囊跟着会话走', () => {
     await addSecret(PASSWORD)
     await openSession('s2')
     await addSecret(OTHER)
-    expect(textarea().value).toBe('Password #1')
+    expect(textarea().value).toBe('Secret #1')
     await openSession('s1')
-    expect(secretChips()).toEqual(['Password #1'])
+    expect(secretChips()).toEqual(['Secret #1'])
     await openSession('s2')
-    expect(secretChips()).toEqual(['Password #1'])
+    expect(secretChips()).toEqual(['Secret #1'])
 
     await key(textarea(), 'Enter')
     expect(prompt.mock.calls[0]![0]).toEqual({
       sessionId: 's2',
       text: OTHER,
-      secrets: [{ value: OTHER, category: 'PASSWORD' }]
+      secrets: [{ value: OTHER, category: 'SECRET' }]
     })
   })
 
@@ -952,12 +947,12 @@ describe('换会话、重新挂上：草稿里的胶囊跟着会话走', () => {
     await act(async () => root.render(null))
     await mountInput()
 
-    expect(textarea().value).toBe('use Password #1')
-    expect(secretChips()).toEqual(['Password #1'])
+    expect(textarea().value).toBe('use Secret #1')
+    expect(secretChips()).toEqual(['Secret #1'])
     await key(textarea(), 'Enter')
     expect(prompt.mock.calls[0]![0]).toMatchObject({
       text: `use ${PASSWORD}`,
-      secrets: [{ value: PASSWORD, category: 'PASSWORD' }]
+      secrets: [{ value: PASSWORD, category: 'SECRET' }]
     })
   })
 })

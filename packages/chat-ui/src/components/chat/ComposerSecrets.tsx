@@ -4,12 +4,11 @@
  *  - AddSecretForm：添加敏感信息的表单（类别 + 不回显的输入框）；
  *  - RedactionHintBar：提示行 —— 认出来的可能是敏感信息，点了才藏；不理会的照原样发。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Eye, EyeOff, ImageIcon, KeyRound, Lock, Paperclip, Plus, X } from 'lucide-react'
-import { USER_SECRET_CATEGORIES } from '@shuvix/chat-protocol/utils/redactionPlaceholders'
 import { TouchSheet } from '../common/TouchSheet'
-import { useClickOutside } from '../../hooks/useClickOutside'
 import type { RedactionHintItem } from '../../hooks/useRedactionHints'
 
 /** 提示行里露出的开头几个字符（其余打点）：认得出是哪一处，又不把整个值摆在屏幕上 */
@@ -18,7 +17,7 @@ export function previewOf(value: string): string {
   return `${head}…`
 }
 
-/** 添加敏感信息：类别 + 不回显的输入框。initialValue = 打开时输入框里选中的那段 */
+/** 添加敏感信息：不回显的输入框（统一归为 SECRET）。initialValue = 打开时输入框里选中的那段 */
 export function AddSecretForm({
   initialValue = '',
   touch,
@@ -32,44 +31,24 @@ export function AddSecretForm({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [value, setValue] = useState(initialValue)
-  const [category, setCategory] = useState<string>('PASSWORD')
   const [shown, setShown] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
   const submit = (): void => {
-    if (value.length > 0) onAdd(value, category)
+    if (value.length > 0) onAdd(value, 'SECRET')
   }
   const rowH = touch ? 'h-11' : 'h-8'
   return (
-    <div data-secret-form="" className={touch ? 'px-4 pb-4 pt-1' : 'p-3 w-[300px]'}>
+    <div data-secret-form="" className={touch ? 'px-4 pb-4 pt-1' : 'p-3 w-[288px]'}>
       {!touch && (
-        <div className="mb-2 text-[13px] font-medium text-text-primary">
+        <div className="mb-2 text-[12.5px] font-medium text-text-primary">
           {t('input.secretTitle')}
         </div>
       )}
-      <div className="mb-2 flex gap-1" role="radiogroup" aria-label={t('input.secretKind')}>
-        {USER_SECRET_CATEGORIES.map((c) => (
-          <button
-            key={c}
-            type="button"
-            role="radio"
-            aria-checked={category === c}
-            data-secret-category={c}
-            onClick={() => setCategory(c)}
-            className={`flex-1 rounded-md border ${touch ? 'h-9 text-[14px]' : 'h-7 text-[12px]'} transition-colors ${
-              category === c
-                ? 'border-accent bg-accent/10 text-accent'
-                : 'border-border-secondary text-text-secondary hover:bg-bg-hover'
-            }`}
-          >
-            {t(`redaction.category.${c}`, { defaultValue: c })}
-          </button>
-        ))}
-      </div>
       <div
-        className={`flex items-center rounded-md border border-border-secondary bg-bg-primary ${rowH}`}
+        className={`flex items-center rounded-xl bg-bg-tertiary/45 transition-colors focus-within:bg-bg-tertiary/70 ${rowH}`}
       >
         <input
           ref={inputRef}
@@ -152,19 +131,56 @@ export function ComposerPlusMenu({
   const { t } = useTranslation()
   const [view, setView] = useState<'closed' | 'menu' | 'form'>('closed')
   const [range, setRange] = useState<{ start: number; end: number; text: string } | null>(null)
+  const [panelStyle, setPanelStyle] = useState<React.CSSProperties | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const close = (): void => setView('closed')
-  useClickOutside(ref, close, view !== 'closed' && !touch)
+
+  // portal 到 body，逃离输入卡片的 backdrop-blur-md（嵌套 backdrop-filter 会导致毛玻璃失效、显得过透）
+  const reposition = useCallback(() => {
+    const el = ref.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    const gap = 6
+    const left = Math.max(8, r.left)
+    setPanelStyle({
+      position: 'fixed',
+      left,
+      bottom: window.innerHeight - r.top + gap,
+      zIndex: 50
+    })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (view === 'closed' || touch) return
+    window.addEventListener('scroll', reposition, true)
+    window.addEventListener('resize', reposition)
+    return () => {
+      window.removeEventListener('scroll', reposition, true)
+      window.removeEventListener('resize', reposition)
+    }
+  }, [view, touch, reposition])
+
+  useEffect(() => {
+    if (view === 'closed' || touch) return
+    const onDown = (e: MouseEvent): void => {
+      const target = e.target as Node
+      if (ref.current?.contains(target) || panelRef.current?.contains(target)) return
+      setView('closed')
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [view, touch])
 
   const openForm = (): void => {
     setRange(selection())
     setView('form')
   }
   const menuRow = touch
-    ? 'flex w-full items-center gap-3 px-4 h-12 text-[15px] text-text-primary active:bg-bg-hover'
-    : 'flex w-full items-center gap-2.5 px-3.5 h-10 text-[13.5px] text-text-primary hover:bg-bg-hover active:bg-bg-active'
+    ? 'flex w-full items-center gap-3 rounded-xl px-3 h-11 text-[15px] text-text-primary active:bg-bg-hover/55 transition-colors'
+    : 'flex w-full items-center gap-2.5 rounded-xl px-2.5 h-8 text-[12.5px] text-text-secondary/90 hover:bg-bg-hover/35 hover:text-text-primary active:bg-bg-hover/55 transition-colors'
   const menu = (
-    <div className={touch ? 'pb-3' : 'py-1 w-[220px]'} role="menu">
+    <div className={touch ? 'px-2 pb-3 space-y-0.5' : 'p-1.5 w-[200px] space-y-0.5'} role="menu">
       {files && (
         <button
           type="button"
@@ -176,7 +192,7 @@ export function ComposerPlusMenu({
             onImages()
           }}
         >
-          <Paperclip size={touch ? 18 : 14} className="text-text-secondary" />
+          <Paperclip size={touch ? 17 : 13.5} className="text-text-tertiary" />
           {t('input.attachFiles')}
         </button>
       )}
@@ -191,7 +207,7 @@ export function ComposerPlusMenu({
             onImages()
           }}
         >
-          <ImageIcon size={touch ? 18 : 14} className="text-text-secondary" />
+          <ImageIcon size={touch ? 17 : 13.5} className="text-text-tertiary" />
           {t('input.attach')}
         </button>
       )}
@@ -202,7 +218,7 @@ export function ComposerPlusMenu({
         className={menuRow}
         onClick={openForm}
       >
-        <KeyRound size={touch ? 18 : 14} className="text-text-secondary" />
+        <KeyRound size={touch ? 17 : 13.5} className="text-text-tertiary" />
         {t('input.secretTitle')}
       </button>
     </div>
@@ -224,13 +240,22 @@ export function ComposerPlusMenu({
       <button
         type="button"
         data-attach-button=""
-        onClick={() => setView((v) => (v === 'closed' ? 'menu' : 'closed'))}
+        onClick={() => {
+          if (view === 'closed') {
+            if (!touch) reposition()
+            setView('menu')
+          } else {
+            setView('closed')
+          }
+        }}
         title={t('input.plus')}
         aria-label={t('input.plus')}
         aria-expanded={view !== 'closed'}
-        className="h-9 w-9 rounded-full border border-border-secondary/50 flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-border-secondary hover:bg-bg-hover/60 active:bg-bg-active transition-colors"
+        className={`${
+          touch ? 'h-9 w-9 bg-bg-tertiary/45' : 'h-8 w-8 bg-bg-tertiary/40 hover:bg-bg-tertiary/75'
+        } rounded-full flex items-center justify-center text-text-secondary hover:text-text-primary active:bg-bg-hover/70 transition-colors`}
       >
-        <Plus size={17} />
+        <Plus size={touch ? 17 : 15} />
       </button>
       {view !== 'closed' && touch && (
         <TouchSheet
@@ -241,15 +266,20 @@ export function ComposerPlusMenu({
           {view === 'form' ? form : menu}
         </TouchSheet>
       )}
-      {/* 工具行是 whitespace-nowrap：弹层里的说明要换回能换行 */}
-      {view !== 'closed' && !touch && (
-        <div
-          data-plus-panel=""
-          className="picker-panel absolute left-0 bottom-8 z-30 whitespace-normal rounded-lg border border-border-primary bg-bg-secondary shadow-2xl overflow-hidden"
-        >
-          {view === 'form' ? form : menu}
-        </div>
-      )}
+      {view !== 'closed' &&
+        !touch &&
+        panelStyle &&
+        createPortal(
+          <div
+            ref={panelRef}
+            data-plus-panel=""
+            style={panelStyle}
+            className="picker-panel whitespace-normal rounded-2xl border border-border-secondary/25 bg-bg-primary/70 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.12)] backdrop-blur-2xl backdrop-saturate-150 overflow-hidden"
+          >
+            {view === 'form' ? form : menu}
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

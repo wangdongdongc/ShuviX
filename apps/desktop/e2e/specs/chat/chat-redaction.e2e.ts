@@ -98,8 +98,8 @@ const hideHinted = async (): Promise<void> => {
   await until(async () => (await hintCategories()).length === 0, 'hints gone after hiding')
 }
 
-/** + → 添加敏感信息 → 填值、选类别、添加（真的点按钮，React 的受控输入框用原生 setter + input 事件） */
-const addSecret = async (value: string, category: string): Promise<void> => {
+/** + → 添加敏感信息 → 填值、添加（真的点按钮，React 的受控输入框用原生 setter + input 事件） */
+const addSecret = async (value: string): Promise<void> => {
   await app.main.eval(`document.querySelector('[data-attach-button]').click()`)
   await until(
     () => app.main.eval<boolean>(`!!document.querySelector('[data-plus-secret]')`),
@@ -115,7 +115,6 @@ const addSecret = async (value: string, category: string): Promise<void> => {
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
     set.call(input, ${JSON.stringify(value)})
     input.dispatchEvent(new Event('input', { bubbles: true }))
-    document.querySelector('[data-secret-category=${JSON.stringify(category)}]').click()
   })()`)
   await new Promise((r) => setTimeout(r, 50))
   await app.main.eval(`document.querySelector('[data-secret-add]').click()`)
@@ -329,7 +328,7 @@ describe('自动脱敏', () => {
     await new Promise((r) => setTimeout(r, 700))
     expect(await hintCategories()).toEqual([])
     await chat.type('read the notes, the password is ')
-    await addSecret(PW, 'PASSWORD')
+    await addSecret(PW)
     await chat.clickSend()
     await events.waitFor('agent_end', { sessionId: sids.trust })
     await chat.waitIdle()
@@ -338,7 +337,7 @@ describe('自动脱敏', () => {
     const first = provider.requests()
     expect(first).toHaveLength(2)
     expect(first[0]!.lastUserText).toMatch(
-      /^read the notes, the password is \{\{REDACTED_PASSWORD_[a-z2-7]{8}\}\}$/
+      /^read the notes, the password is \{\{REDACTED_SECRET_[a-z2-7]{8}\}\}$/
     )
     expect(first[1]!.raw).toContain(`OPENAI_API_KEY=${KEY}`)
     expect(first[1]!.raw).not.toMatch(PLACEHOLDER)
@@ -442,7 +441,7 @@ describe('自动脱敏', () => {
     provider.script(
       {
         build: (req) => {
-          const hit = /\{\{REDACTED_PASSWORD_[a-z2-7]{8}\}\}/.exec(req.lastUserText)
+          const hit = /\{\{REDACTED_SECRET_[a-z2-7]{8}\}\}/.exec(req.lastUserText)
           if (!hit) throw new Error(`no placeholder in: ${req.lastUserText}`)
           const p = hit[0]
           return {
@@ -465,8 +464,8 @@ describe('自动脱敏', () => {
     expect(await sidebar.openSession('R-quote')).toBe(true)
     await chat.ready()
     await chat.type('the password is ')
-    await addSecret(PASSWORD, 'PASSWORD')
-    expect(await composerText()).toBe('the password is Password #1')
+    await addSecret(PASSWORD)
+    expect(await composerText()).toBe('the password is Secret #1')
     await chat.clickSend()
     await events.waitFor('agent_end', { sessionId: sids.quote })
     await chat.waitIdle()
@@ -550,9 +549,9 @@ describe('自动脱敏', () => {
 
   it('RD-7 回退：占位符在输入框里换回胶囊，再发还是同一个占位符', async () => {
     const PASSWORD = 'Xk9#mP2q-e2e'
-    const PASSWORD_PLACEHOLDER = /\{\{REDACTED_PASSWORD_[a-z2-7]{8}\}\}/
+    const PASSWORD_PLACEHOLDER = /\{\{REDACTED_SECRET_[a-z2-7]{8}\}\}/
     const LONG = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n')
-    const SECRET_CHIP = 'Password #1'
+    const SECRET_CHIP = 'Secret #1'
     const PASTE_CHIP = 'Pasted text #1 · 12 lines'
     writeFileSync(join(projDir, 'deploy.md'), '# deploy\n')
     provider.reset()
@@ -579,7 +578,7 @@ describe('自动脱敏', () => {
     expect(mention).toBe('@deploy.md')
     // + 加的值、一段长粘贴
     await chat.type(`${mention} log in with `)
-    await addSecret(PASSWORD, 'PASSWORD')
+    await addSecret(PASSWORD)
     await chat.type(`${mention} log in with ${SECRET_CHIP} then run `)
     await pasteText(LONG)
     const DRAFT = `${mention} log in with ${SECRET_CHIP} then run ${PASTE_CHIP}`

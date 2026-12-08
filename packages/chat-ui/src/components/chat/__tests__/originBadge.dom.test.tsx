@@ -40,7 +40,7 @@ vi.mock('@shuvix/chat-ui', () => ({ getHostApi: () => null }))
 
 import { ChatHostContext, type ChatHostValue } from '../../../host/chatHostContext'
 import { UserBubble } from '../UserBubble'
-import { originTone } from '../OriginBadge'
+import { hasOriginBadge } from '../OriginBadge'
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
@@ -244,46 +244,46 @@ describe('OB-02 宿主能切会话（ChatHostContext 给了 openSession）', () 
   })
 })
 
-describe('OB-03 气泡与标签按来源配色', () => {
+describe('OB-03 气泡与标签采用统一中性配色', () => {
   const bubble = (): HTMLElement => {
-    const el = container.querySelector<HTMLElement>('.rounded-lg')
+    const el = container.querySelector<HTMLElement>('[data-user-bubble]')
     expect(el).not.toBeNull()
     return el!
   }
 
   it.each([
-    ['remote', REMOTE, 3],
-    ['chrome', { kind: 'chrome', installId: 'i' }, 4],
-    ['telegram', { kind: 'telegram', botId: 'b', userId: 'u', chatId: 'c' }, 2],
-    ['parent-session', { kind: 'parent-session', sessionId: 'P1', title: 'Parent' }, 7],
-    ['session', { kind: 'session', sessionId: 'S1' }, 5]
-  ] as const)('OB-03 %s → 气泡与标签都是 --viz-%s 的浅底，标签是同色深字', (kind, origin, slot) => {
+    ['remote', REMOTE],
+    ['chrome', { kind: 'chrome', installId: 'i' }],
+    ['telegram', { kind: 'telegram', botId: 'b', userId: 'u', chatId: 'c' }],
+    ['parent-session', { kind: 'parent-session', sessionId: 'P1', title: 'Parent' }],
+    ['session', { kind: 'session', sessionId: 'S1' }]
+  ] as const)('OB-03 %s → 气泡与标签均为中性底色、无彩色内联样式，保留来源标记', (kind, origin) => {
     renderBubble(origin)
     const el = bubble()
     expect(el.getAttribute('data-origin-tone')).toBe(kind)
-    expect(el.className).not.toContain('bg-accent/10')
-    expect(el.style.backgroundColor).toBe(`var(--viz-${slot}-tint)`)
+    expect(el.className).toContain('bg-bg-tertiary/55')
+    expect(el.getAttribute('style')).toBeNull()
     const chip = tag()
-    expect(chip.style.backgroundColor).toBe(`var(--viz-${slot}-tint)`)
-    expect(chip.style.color).toBe(`var(--viz-${slot}-ink)`)
+    expect(chip.getAttribute('style')).toBeNull()
+    expect(chip.className).toContain('bg-bg-tertiary/60')
   })
 
-  it('OB-03 有宿主时 session 的按钮同样配色', () => {
+  it('OB-03 有宿主时 session 的按钮同样中性配色', () => {
     renderBubble({ kind: 'session', sessionId: 'S1' }, { openSession: vi.fn() })
     const chip = tag()
     expect(chip.tagName).toBe('BUTTON')
-    expect(chip.style.backgroundColor).toBe('var(--viz-5-tint)')
-    expect(chip.style.color).toBe('var(--viz-5-ink)')
+    expect(chip.getAttribute('style')).toBeNull()
+    expect(chip.className).toContain('bg-bg-tertiary/60')
   })
 
   it.each([
     ['本机窗口', { kind: 'local' }],
     ['没有来源', undefined],
     ['认不出的种类', { kind: 'hook', sessionId: 'H' }]
-  ] as const)('OB-03 %s → 强调色的气泡，没有内联底色、没有配色标记', (_label, origin) => {
+  ] as const)('OB-03 %s → 中性底色气泡，没有内联底色、没有来源标记', (_label, origin) => {
     renderBubble(origin)
     const el = bubble()
-    expect(el.className).toContain('bg-accent/10')
+    expect(el.className).toContain('bg-bg-tertiary/55')
     expect(el.getAttribute('style')).toBeNull()
     expect(el.hasAttribute('data-origin-tone')).toBe(false)
   })
@@ -332,22 +332,17 @@ describe('OB-04 trigger 来源标签', () => {
   })
 })
 
-describe('OB-05 trigger 的配色', () => {
-  it('OB-05 originTone(trigger) = parent-session 的 viz-7 浅底 / 深字', () => {
-    const tone = originTone(TRIGGER)
-    expect(tone).toEqual({ tint: 'var(--viz-7-tint)', ink: 'var(--viz-7-ink)' })
-    expect(tone).toEqual(originTone({ kind: 'parent-session', sessionId: 'P1' }))
-  })
-
-  it('OB-05 气泡与标签都用 viz-7', () => {
+describe('OB-05 trigger 的来源标记', () => {
+  it('OB-05 hasOriginBadge(trigger) 为 true，气泡与标签采用中性配色', () => {
+    expect(hasOriginBadge(TRIGGER)).toBe(true)
     renderBubble(TRIGGER)
-    const el = container.querySelector<HTMLElement>('.rounded-lg')!
+    const el = container.querySelector<HTMLElement>('[data-user-bubble]')!
     expect(el.getAttribute('data-origin-tone')).toBe('trigger')
-    expect(el.className).not.toContain('bg-accent/10')
-    expect(el.style.backgroundColor).toBe('var(--viz-7-tint)')
+    expect(el.className).toContain('bg-bg-tertiary/55')
+    expect(el.getAttribute('style')).toBeNull()
     const chip = tag()
-    expect(chip.style.backgroundColor).toBe('var(--viz-7-tint)')
-    expect(chip.style.color).toBe('var(--viz-7-ink)')
+    expect(chip.getAttribute('style')).toBeNull()
+    expect(chip.className).toContain('bg-bg-tertiary/60')
   })
 })
 
@@ -356,14 +351,14 @@ describe('OB-06 采纳提议的标签', () => {
   const suggestionTag = (): HTMLElement | null =>
     container.querySelector<HTMLElement>('[data-origin-suggestion]')
 
-  it('OB-06 本机窗口 + 引用：有「Accepted suggestion」标签、悬停说明；没有来源标签；气泡仍是强调色', () => {
+  it('OB-06 本机窗口 + 引用：有「Accepted suggestion」标签、悬停说明；没有来源标签；气泡为中性色', () => {
     renderBubble({ kind: 'local', suggestion: REF })
     const el = suggestionTag()!
     expect(el).not.toBeNull()
     expect(el.textContent).toBe(en.message.originSuggestion)
     expect(el.getAttribute('title')).toBe(en.message.originSuggestionHint)
     expect(tags()).toHaveLength(0)
-    expect(container.querySelector('.rounded-lg')!.className).toContain('bg-accent/10')
+    expect(container.querySelector('[data-user-bubble]')!.className).toContain('bg-bg-tertiary/55')
   })
 
   it('OB-06 远程连接 + 引用：来源标签与提议标签都在', () => {

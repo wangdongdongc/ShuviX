@@ -129,7 +129,7 @@ function UserBubble({
   const segments = segmentContent(content, inlineTokens)
   return (
     <div className="flex justify-end">
-      <div className="max-w-[85%] rounded-lg bg-accent/10 text-text-primary text-xs px-2 py-1 whitespace-pre-wrap break-words">
+      <div className="max-w-[85%] rounded-xl bg-bg-tertiary/55 text-text-primary text-xs px-2.5 py-1.5 whitespace-pre-wrap break-words">
         {segments.map((seg, idx) => {
           if (seg.type === 'text') {
             return (

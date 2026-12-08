@@ -7,7 +7,7 @@ import { segmentContent, resolveTokensForCopy } from '@shuvix/chat-protocol/util
 import { imageSrc } from '@shuvix/chat-protocol/utils/imageSrc'
 import { openImageViewer } from '../../stores/imageViewerStore'
 import { TokenBadge, InvalidTokenBadge } from './InlineTokenBadge'
-import { OriginBadge, originTone } from './OriginBadge'
+import { OriginBadge, hasOriginBadge } from './OriginBadge'
 import { SuggestionOriginTag } from './SuggestionCards'
 import { InlineDateNotice } from './DateNoticeRow'
 import { RedactedText } from './RedactedText'
@@ -88,16 +88,16 @@ export const UserBubble = memo(function UserBubble({
   const fadeMask = `linear-gradient(to bottom, #000 calc(100% - ${COLLAPSE_FADE_HEIGHT}px), transparent)`
 
   const origin = msg.metadata?.origin
-  const tone = originTone(origin)
-  // 右上方那行有没有东西：来源只标非本机的（originTone 认得的种类，同 OriginBadge），提议只标采纳来的
+  const showOrigin = hasOriginBadge(origin)
+  // 右上方那行有没有东西：来源只标非本机的（同 OriginBadge），提议只标采纳来的
   const fromSuggestion = !!origin && 'suggestion' in origin && !!origin.suggestion
-  const hasMeta = !!tone || fromSuggestion || !!metaSlot
+  const hasMeta = showOrigin || fromSuggestion || !!metaSlot
   // 操作图标：统一 32×32px 热区；触屏/点击气泡可切出（不依赖 hover），桌面仍可悬停直接显现
   const iconCls = showActions
-    ? 'h-8 w-8 flex items-center justify-center rounded-md hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-colors'
+    ? 'h-8 w-8 flex items-center justify-center rounded-lg hover:text-text-primary hover:bg-bg-hover/50 active:bg-bg-active transition-colors'
     : touch
-      ? 'h-8 w-8 flex items-center justify-center rounded-md active:bg-bg-hover'
-      : 'opacity-0 group-hover:opacity-100 h-8 w-8 flex items-center justify-center rounded-md hover:text-text-primary hover:bg-bg-hover/60 active:bg-bg-active transition-all'
+      ? 'h-8 w-8 flex items-center justify-center rounded-lg active:bg-bg-hover'
+      : 'opacity-0 group-hover:opacity-100 h-8 w-8 flex items-center justify-center rounded-lg hover:text-text-primary hover:bg-bg-hover/50 active:bg-bg-active transition-all'
   const iconSize = 15
   const actionsShown = !touch || showActions
 
@@ -143,8 +143,8 @@ export const UserBubble = memo(function UserBubble({
               <img
                 src={imageSrc(img)}
                 alt={t('message.attachment', { index: idx + 1 })}
-                className={`max-w-[240px] max-h-[180px] rounded-lg border border-border-primary object-contain transition-shadow duration-500 ${
-                  highlighted && !msg.content && !emptyText ? 'ring-2 ring-accent/70' : ''
+                className={`max-w-[240px] max-h-[180px] rounded-xl border border-border-secondary/35 object-contain transition-shadow duration-500 ${
+                  highlighted && !msg.content && !emptyText ? 'ring-2 ring-accent/50' : ''
                 }`}
               />
             </button>
@@ -162,11 +162,10 @@ export const UserBubble = memo(function UserBubble({
             if (window.getSelection()?.toString()) return
             setShowActions((v) => !v)
           }}
-          className={`max-w-[85%] rounded-lg text-text-primary px-3 py-1.5 transition-[box-shadow,background-color] duration-500 ${
-            tone ? '' : highlighted ? 'bg-accent/20' : 'bg-accent/10'
-          } ${highlighted ? 'ring-2 ring-accent/70 shadow-sm' : ''}`}
-          style={tone ? { backgroundColor: tone.tint } : undefined}
-          data-origin-tone={origin && tone ? origin.kind : undefined}
+          className={`max-w-[85%] rounded-2xl text-text-primary px-3.5 py-2 transition-[box-shadow,background-color] duration-500 ${
+            highlighted ? 'bg-bg-tertiary/90 ring-2 ring-accent/45 shadow-sm' : 'bg-bg-tertiary/55'
+          }`}
+          data-origin-tone={origin && showOrigin ? origin.kind : undefined}
         >
           <div
             className="whitespace-pre-wrap break-words leading-relaxed"
@@ -198,13 +197,15 @@ export const UserBubble = memo(function UserBubble({
         </div>
       </div>
 
-      {/* 气泡下方的操作行：展开常驻；图标按钮桌面悬浮才显形（常驻占位，避免布局跳动），触屏点过气泡才有 */}
+      {/* 气泡下方的操作行：桌面端展开键与操作图标一同随悬浮/点击显隐；触屏端展开键常驻，操作图标点过气泡才出 */}
       <div data-user-actions="" className="flex items-center gap-1 text-text-tertiary">
         {isLong && (
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="mr-1 flex items-center gap-1 text-xs hover:text-text-secondary transition-colors"
+            className={`${
+              !touch && !showActions ? 'opacity-0 group-hover:opacity-100 ' : ''
+            }mr-1 flex items-center gap-1 text-xs hover:text-text-secondary transition-all`}
           >
             {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             {expanded ? t('message.collapseLines') : t('message.expandLines', { lines: lineCount })}

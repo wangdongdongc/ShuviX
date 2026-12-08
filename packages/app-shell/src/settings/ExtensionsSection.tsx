@@ -22,7 +22,7 @@
  *  - 两行的组名列按最宽的那个对齐（subgrid）：「MCP」「Knowledge bases」长短不一，标签列照样齐。
  */
 import { useTranslation } from 'react-i18next'
-import { Puzzle, Library, WifiOff, Lock, Package, Wrench } from 'lucide-react'
+import { Check, WifiOff, Lock, Package, Wrench } from 'lucide-react'
 import { isToolSelected, setToolSelected } from '@shuvix/chat-protocol/toolSelection'
 import {
   builtinKnowledgeCopy,
@@ -52,63 +52,34 @@ interface ExtItem {
 /** 内置项排前、其余保序（Array.prototype.sort 是稳定排序） */
 const builtinFirst = (a: ExtItem, b: ExtItem): number => Number(!!b.builtin) - Number(!!a.builtin)
 
-/** 组配色（MCP 紫 / 知识库蓝）—— 写成完整类名，Tailwind 才扫得到 */
-const EXT_TONES = {
-  purple: {
-    title: 'text-purple-400',
-    checked: 'border-purple-400/55 bg-purple-400/12',
-    dot: 'bg-purple-400 shadow-[0_0_8px_rgba(192,132,252,0.55)]'
-  },
-  sky: {
-    title: 'text-sky-400',
-    checked: 'border-sky-400/55 bg-sky-400/12',
-    dot: 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.55)]'
-  }
-} as const
-
-type ExtTone = keyof typeof EXT_TONES
-
-/** 按来源分组的网格区块：顶部组名 + 计数，下方等宽网格卡片 */
+/** 按来源分组的无边框网格区块：简洁组名 + 等宽无边框卡片 */
 function ExtGridGroup({
   groupKey,
   title,
-  icon,
-  tone,
-  count,
   locked,
   colsClass,
   children
 }: {
   groupKey: string
   title: string
-  icon: React.ReactNode
-  tone: ExtTone
-  count: number
   /** 组名旁挂把锁：整排压暗之外再给一个明确的「锁住了」信号 */
   locked: boolean
   colsClass: string
   children?: React.ReactNode
 }): React.JSX.Element {
   return (
-    <div data-ext-group={groupKey} className="px-3.5 py-3 space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div
-          className={`flex items-center gap-1.5 text-[11px] font-medium ${EXT_TONES[tone].title}`}
-        >
-          {icon}
-          <span data-ext-group-title="">{title}</span>
-          {locked && <Lock size={10} data-ext-lock className="text-text-tertiary" />}
-        </div>
-        <span className="text-[10px] text-text-tertiary tabular-nums">{count}</span>
+    <div data-ext-group={groupKey} className="space-y-2">
+      <div className="flex items-center gap-1.5 px-0.5 text-[11px] font-medium text-text-tertiary">
+        <span data-ext-group-title="">{title}</span>
+        {locked && <Lock size={10} data-ext-lock className="text-text-tertiary" />}
       </div>
-      {children && <div className={`grid ${colsClass} gap-1.5`}>{children}</div>}
+      {children && <div className={`grid ${colsClass} gap-2`}>{children}</div>}
     </div>
   )
 }
 
-/** 一个等宽网格勾选卡片。`attrs` 是给 e2e 与调用方认条目的 data-* 锚点（扩展能力与知识库各用各的） */
+/** 一个无边框极简勾选卡片。`attrs` 是给 e2e 与调用方认条目的 data-* 锚点（扩展能力与知识库各用各的） */
 function ExtChip({
-  tone,
   checked,
   readonly,
   title,
@@ -120,7 +91,6 @@ function ExtChip({
   offline,
   attrs
 }: {
-  tone: ExtTone
   checked: boolean
   readonly: boolean
   title?: string
@@ -136,20 +106,17 @@ function ExtChip({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const showIdentifier = Boolean(label && !sameAsIdentifier(label, display))
-  // 只读时整排按禁用态画（压暗 + 禁用光标）；正常态下未选中项呈专注模式半隐藏，悬停唤醒，选中项点亮状态灯
   const stateCls = checked
-    ? EXT_TONES[tone].checked
+    ? 'bg-accent/[0.11] text-text-primary'
     : readonly
-      ? 'border-border-secondary/40 bg-transparent'
-      : 'border-border-secondary/35 bg-transparent opacity-55 hover:opacity-100 hover:bg-bg-hover/50 hover:border-border-secondary/80'
+      ? 'bg-bg-tertiary/25'
+      : 'bg-bg-tertiary/35 hover:bg-bg-tertiary/70 active:scale-[0.99]'
   return (
     <label
       {...attrs}
       aria-disabled={readonly || undefined}
       title={title}
-      className={`group flex items-center justify-between gap-2 w-full min-w-0 px-2.5 ${
-        showIdentifier ? 'py-2' : 'py-1.5'
-      } rounded-lg border transition-all has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-accent/60 ${
+      className={`group flex items-center justify-between gap-2 w-full min-w-0 px-3 py-2 rounded-xl transition-all duration-150 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/40 ${
         readonly ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'
       } ${stateCls}`}
     >
@@ -166,14 +133,13 @@ function ExtChip({
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 min-w-0">
-          {/* 内置记号：琥珀色小包裹（随应用一起来的），悬停与读屏说「内置」—— 不用锁，锁在这张卡上是只读的意思 */}
           {widget && (
             <span
               data-widget-mark
               role="img"
               aria-label={t('input.extensionWidgetBadge')}
               title={t('input.extensionWidgetBadge')}
-              className="flex shrink-0 text-amber-500"
+              className="flex shrink-0 text-text-tertiary/60"
             >
               <Wrench size={11} aria-hidden />
             </span>
@@ -184,19 +150,19 @@ function ExtChip({
               role="img"
               aria-label={t('input.skillBuiltinBadge')}
               title={t('input.skillBuiltinBadge')}
-              className="flex shrink-0 text-amber-500"
+              className="flex shrink-0 text-text-tertiary/60"
             >
               <Package size={11} aria-hidden />
             </span>
           )}
           <span
             data-chip-name
-            className={`text-[12px] leading-snug ${label ? '' : 'font-mono '}truncate ${
+            className={`text-[12px] leading-snug ${label ? '' : 'font-mono '}truncate transition-colors ${
               offline
                 ? 'text-error'
                 : checked
                   ? 'text-text-primary font-medium'
-                  : 'text-text-secondary'
+                  : 'text-text-secondary/85 group-hover:text-text-primary'
             }`}
           >
             {label ?? display}
@@ -212,21 +178,13 @@ function ExtChip({
         {showIdentifier && (
           <div
             data-chip-identifier
-            className="text-[10px] leading-tight font-mono text-text-tertiary truncate mt-0.5"
+            className="text-[10px] leading-tight font-mono text-text-tertiary/65 truncate mt-0.5"
           >
             {display}
           </div>
         )}
       </div>
-      {/* 右侧状态灯：选中时点亮主色圆点，未选中时仅淡描边（悬停微显） */}
-      <span
-        aria-hidden
-        className={`w-2 h-2 rounded-full shrink-0 transition-all ${
-          checked
-            ? EXT_TONES[tone].dot
-            : 'border border-border-secondary/70 opacity-45 group-hover:opacity-85'
-        }`}
-      />
+      {checked && <Check size={13} aria-hidden className="shrink-0 text-accent" />}
     </label>
   )
 }
@@ -300,7 +258,7 @@ export function ExtensionsSection({
     })
     .sort(builtinFirst)
 
-  const extChips = (items: ExtItem[], tone: ExtTone): React.ReactNode =>
+  const extChips = (items: ExtItem[]): React.ReactNode =>
     items.length > 0 &&
     items.map((it) => {
       const declared = !!it.declaredBy
@@ -308,7 +266,6 @@ export function ExtensionsSection({
       return (
         <ExtChip
           key={it.key}
-          tone={tone}
           checked={checked}
           readonly={readonly}
           title={
@@ -346,21 +303,18 @@ export function ExtensionsSection({
     {
       key: 'builtin',
       title: t('sessionConfig.builtinGroup'),
-      icon: <Package size={12} />,
       items: builtinItems,
       colsClass: 'grid-cols-2 sm:grid-cols-3'
     },
     {
       key: 'external',
       title: t('sessionConfig.mcpServersGroup'),
-      icon: <Puzzle size={12} />,
       items: externalItems,
       colsClass: 'grid-cols-2 sm:grid-cols-3'
     },
     {
       key: 'widgets',
       title: t('sessionConfig.widgetsGroup'),
-      icon: <Wrench size={12} />,
       items: widgetItems,
       colsClass: 'grid-cols-1 sm:grid-cols-2'
     }
@@ -370,6 +324,7 @@ export function ExtensionsSection({
     // 卡片说明与知识库那一段叠成气泡里的两段（SettingsSection 把 description 与 footer 按先后叠起来）；
     // 知识库那段带锚点，e2e 按它单独读「还没选过 / 已明确设过」是哪一句
     <SettingsSection
+      bare
       title={title}
       description={footer}
       footer={
@@ -378,7 +333,7 @@ export function ExtensionsSection({
         ) : undefined
       }
     >
-      <div className="divide-y divide-border-secondary/40">
+      <div className="space-y-5">
         {only !== 'knowledge' &&
           (mcpGroups.length > 0 ? (
             mcpGroups.map((group, idx) => (
@@ -386,23 +341,17 @@ export function ExtensionsSection({
                 key={group.key}
                 groupKey={group.key}
                 title={group.title}
-                icon={group.icon}
-                tone="purple"
-                count={group.items.length}
                 // 只在首个 MCP 分组上挂一把只读锁（与既有一卡一锁的语义及测试保持一致）
                 locked={readonly && idx === 0}
                 colsClass={group.colsClass}
               >
-                {extChips(group.items, 'purple')}
+                {extChips(group.items)}
               </ExtGridGroup>
             ))
           ) : (
             <ExtGridGroup
               groupKey="external"
               title={t('sessionConfig.mcpServersGroup')}
-              icon={<Puzzle size={12} />}
-              tone="purple"
-              count={0}
               locked={readonly}
               colsClass="grid-cols-2 sm:grid-cols-3"
             />
@@ -411,9 +360,6 @@ export function ExtensionsSection({
           <ExtGridGroup
             groupKey="knowledge"
             title={t('sessionConfig.knowledgeGroup')}
-            icon={<Library size={12} />}
-            tone="sky"
-            count={kbOptions.length}
             locked={false}
             colsClass="grid-cols-2 sm:grid-cols-3"
           >
@@ -422,7 +368,6 @@ export function ExtensionsSection({
               return (
                 <ExtChip
                   key={option.name}
-                  tone="sky"
                   checked={knowledge.selected.includes(option.name)}
                   readonly={false}
                   title={copy?.hint ?? (option.label || undefined)}

@@ -194,6 +194,7 @@ export function SettingsSection({
   headerAction,
   preamble,
   footer,
+  bare = false,
   children
 }: {
   title?: ReactNode
@@ -204,6 +205,8 @@ export function SettingsSection({
   preamble?: ReactNode
   /** 卡片的补充说明 —— 与 description 同进一个气泡（两者都给时按先后叠成两段） */
   footer?: ReactNode
+  /** 去掉外层圆角描边卡片外壳，直接呈现内容（适合自带卡片网格的区块） */
+  bare?: boolean
   children: ReactNode
 }): React.JSX.Element {
   // 两个都是「这一节的说明」，只是历史上落在标题下方与卡片下方；收进气泡之后没有理由再分两处
@@ -236,12 +239,16 @@ export function SettingsSection({
         </div>
       )}
       {preamble && <div className="mb-2">{preamble}</div>}
-      <div
-        data-settings-card=""
-        className="rounded-xl border border-border-secondary/60 bg-bg-secondary/30 overflow-hidden divide-y divide-border-secondary/40"
-      >
-        {children}
-      </div>
+      {bare ? (
+        <div>{children}</div>
+      ) : (
+        <div
+          data-settings-card=""
+          className="rounded-xl border border-border-secondary/60 bg-bg-secondary/30 overflow-hidden divide-y divide-border-secondary/40"
+        >
+          {children}
+        </div>
+      )}
       {!hasTitle && !headerAction && hint && (
         <div className="mt-1.5 flex justify-end px-1">
           <InfoHint hint={hint} />

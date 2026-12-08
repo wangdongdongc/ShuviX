@@ -259,7 +259,7 @@ describe('入口', () => {
       await act(async () => {
         container.querySelector<HTMLElement>('[data-attach-button]')!.click()
       })
-      expect(container.querySelector('[data-plus-files]')?.textContent).toContain(
+      expect(document.querySelector('[data-plus-files]')?.textContent).toContain(
         en.input.attachFiles
       )
       expect(container.querySelector('[data-plus-images]')).toBeNull()
@@ -275,8 +275,8 @@ describe('入口', () => {
     await act(async () => {
       container.querySelector<HTMLElement>('[data-attach-button]')!.click()
     })
-    expect(container.querySelector('[data-plus-files]')).toBeNull()
-    expect(container.querySelector('[data-plus-images]')).not.toBeNull()
+    expect(document.querySelector('[data-plus-files]')).toBeNull()
+    expect(document.querySelector('[data-plus-images]')).not.toBeNull()
     expect(attachInput()?.getAttribute('accept')).toBe('image/*')
     expect(textarea().placeholder).toBe(en.input.placeholderVision)
     await mount(false)
