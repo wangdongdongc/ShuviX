@@ -2177,6 +2177,40 @@
       "bot_profile": "Bot 人设与记忆"
     }
   },
+  "context": {
+    "title": "上下文",
+    "estimated": "估算",
+    "compactedCount": "已压缩 {{count}} 次",
+    "autoCompactAt": "自动压缩线 {{threshold}}",
+    "autoCompactRemaining": "距自动压缩还剩 {{remaining}}",
+    "autoCompactReached": "已达自动压缩阈值",
+    "breakdown": {
+      "systemPrompt": "系统提示词",
+      "tools": "工具定义",
+      "toolsWithCount": "工具定义 ({{count}})",
+      "messages": "对话消息",
+      "toolResults": "工具输出"
+    },
+    "cacheHitRate": "前缀缓存命中 {{rate}}%",
+    "cacheDetail": "命中 {{read}} · 新算 {{input}}",
+    "sourcesTitle": "系统提示词来源",
+    "sourcesStaleBadge": "{{count}} 项已变更",
+    "sourceStale": "已变更",
+    "sourcePending": "待加入",
+    "source": {
+      "document": "当前文档",
+      "drawing": "绘图指南",
+      "extensions": "扩展能力目录",
+      "environment": "运行环境"
+    },
+    "compactAction": "压缩上下文",
+    "compacting": "压缩中…",
+    "compactNothing": "当前对话较短，暂无需压缩。",
+    "compactBusy": "会话正在运行，请等待结束后再压缩。",
+    "compactFailed": "无法触发压缩，请稍后重试。",
+    "rebuildAction": "重建提示词",
+    "rebuilding": "重建中…"
+  },
   "agentApi": {
     "cardName": "名称",
     "cardCommand": "命令",

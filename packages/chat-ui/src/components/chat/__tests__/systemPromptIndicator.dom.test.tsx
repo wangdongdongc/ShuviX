@@ -884,6 +884,22 @@ describe('UI-17 inside InputArea', () => {
         abort: vi.fn(async () => ({ success: true })),
         respondToInput: async () => ({ success: true }),
         systemPromptStatus,
+        contextStatus: async (sessionId: string) => {
+          const sp = await systemPromptStatus(sessionId)
+          return {
+            usedTokens: 0,
+            measured: false,
+            contextWindow: 128_000,
+            autoCompactThreshold: 96_000,
+            breakdown: { systemPrompt: 0, tools: 0, messages: 0, toolResults: 0 },
+            cache: null,
+            compactionCount: 0,
+            toolCount: 0,
+            promptFrozen: sp.frozen,
+            promptSections: sp.stale.map((s) => ({ ...s, stale: true, tokens: 0 })),
+            systemPrompt: sp
+          }
+        },
         rebuildSystemPrompt
       },
       tools: { list: async () => [] },
@@ -935,7 +951,7 @@ describe('UI-17 inside InputArea', () => {
     await flush()
   }
 
-  it('UI-17 the indicator sits in the bottom tool row, right before the context-usage ring', async () => {
+  it('UI-17 the unified context indicator sits in the bottom tool row and shows the stale dot', async () => {
     const sid = fresh('ui17')
     ;(window as unknown as { api: unknown }).api = areaApi()
     prepare(sid)
@@ -943,16 +959,13 @@ describe('UI-17 inside InputArea', () => {
     await act(async () => applySessionView(sid, idleView(sid)))
     await mountArea()
 
-    const shown = indicator()
     const ring = container.querySelector('[data-context-ring]')
-    expect(shown).not.toBeNull()
     expect(ring).not.toBeNull()
     expect(systemPromptStatus).toHaveBeenCalledWith(sid)
-    expect(shown!.nextElementSibling).toBe(ring)
-    expect(shown!.parentElement).toBe(ring!.parentElement)
+    expect(ring!.querySelector('[data-context-stale-dot]')).not.toBeNull()
     // 不占输入区：在输入框之后（底部工具行），不是卡片顶上的一条
     const textarea = container.querySelector('textarea')!
-    expect(textarea.compareDocumentPosition(shown!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(textarea.compareDocumentPosition(ring!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   // 渠道端的注入不能撤回（模块级）：这一条放在文件最后

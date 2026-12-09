@@ -88,6 +88,7 @@ export const API_TABLE = {
     previewChange: invoke('agent:previewChange', 1),
     newSessionDefaults: invoke('agent:newSessionDefaults', 1),
     systemPromptStatus: invoke('agent:systemPromptStatus', 1),
+    contextStatus: invoke('agent:contextStatus', 1),
     rebuildSystemPrompt: invoke('agent:rebuildSystemPrompt', 1),
     compact: invoke('agent:compact', 1),
     askCounts: invoke('agent:askCounts', 0),

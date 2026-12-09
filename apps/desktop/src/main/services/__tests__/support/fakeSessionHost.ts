@@ -30,6 +30,10 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
+import {
+  emptySessionContextStatus,
+  type SessionContextStatus
+} from '@shuvix/chat-protocol/contextStatus'
 import { vi } from 'vitest'
 import type {
   AdmitOptions,
@@ -499,6 +503,14 @@ export class FakeDurableSession implements DurableSession {
   async systemPromptStatus(): Promise<SystemPromptStatus> {
     this.calls.push(['systemPromptStatus'])
     return this.promptStatus
+  }
+
+  /** 完整上下文状态的脚本；缺省 = 空快照 */
+  contextStatusResult: SessionContextStatus = emptySessionContextStatus()
+
+  async contextStatus(): Promise<SessionContextStatus> {
+    this.calls.push(['contextStatus'])
+    return this.contextStatusResult
   }
 
   /** 重建系统提示词的结果脚本；缺省 = 成功（并像真的那样销毁 agent） */

@@ -2177,6 +2177,40 @@
       "bot_profile": "bot persona and memory"
     }
   },
+  "context": {
+    "title": "Context",
+    "estimated": "est.",
+    "compactedCount": "Compacted {{count}}×",
+    "autoCompactAt": "Auto-compact at {{threshold}}",
+    "autoCompactRemaining": "{{remaining}} until auto-compact",
+    "autoCompactReached": "Auto-compact threshold reached",
+    "breakdown": {
+      "systemPrompt": "System prompt",
+      "tools": "Tools",
+      "toolsWithCount": "Tools ({{count}})",
+      "messages": "Messages",
+      "toolResults": "Tool results"
+    },
+    "cacheHitRate": "Prompt cache {{rate}}%",
+    "cacheDetail": "{{read}} cached · {{input}} new",
+    "sourcesTitle": "System prompt sources",
+    "sourcesStaleBadge": "{{count}} changed",
+    "sourceStale": "Changed",
+    "sourcePending": "Pending",
+    "source": {
+      "document": "Active document",
+      "drawing": "Drawing guide",
+      "extensions": "Extensions index",
+      "environment": "Environment"
+    },
+    "compactAction": "Compact",
+    "compacting": "Compacting…",
+    "compactNothing": "Conversation is too short to compact yet.",
+    "compactBusy": "Wait for the current turn to finish before compacting.",
+    "compactFailed": "Could not start compaction. Try again later.",
+    "rebuildAction": "Rebuild prompt",
+    "rebuilding": "Rebuilding…"
+  },
   "agentApi": {
     "cardName": "Name",
     "cardCommand": "Command",

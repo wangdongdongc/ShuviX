@@ -3,7 +3,7 @@ import { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } fr
 import { useTranslation } from 'react-i18next'
 import { Send, Square, X, Zap, CornerDownLeft, CirclePause, Lock } from 'lucide-react'
 import { TokenChip } from './TokenChip'
-import { SystemPromptIndicator } from './SystemPromptIndicator'
+import { ContextIndicator } from './ContextIndicator'
 import {
   expandCommandTemplate,
   buildCommandToken,
@@ -221,11 +221,6 @@ export function InputArea({
   const queueMenuRef = useRef<HTMLDivElement>(null)
   const closeQueueMenu = useCallback(() => setQueueMenuFor(null), [])
   useClickOutside(queueMenuRef, closeQueueMenu, queueMenuOpen)
-  // 上下文用量环的数字：悬停之外点一下也出（触屏没有悬停）
-  const [ctxOpen, setCtxOpen] = useState(false)
-  const ctxRef = useRef<HTMLSpanElement>(null)
-  const closeCtx = useCallback(() => setCtxOpen(false), [])
-  useClickOutside(ctxRef, closeCtx, ctxOpen)
 
   // 斜杠命令自动补全
   const slash = useSlashCommands(commands, inputText)
@@ -1281,32 +1276,6 @@ export function InputArea({
     !sendBlocked &&
     (!!activeModel || isCompactDraft)
 
-  // ─── 上下文用量环形指示器（普通会话）──
-  // 合并原「文本计数 + Agent 信息按钮」：环的填充 = 已用占比，hover 出精确数字，点击打开 Agent 信息弹窗
-  const ctxFraction =
-    maxContextTokens > 0 && usedContextTokens !== null
-      ? Math.min(usedContextTokens / maxContextTokens, 1)
-      : null
-  const ctxNearLimit = ctxFraction !== null && ctxFraction >= 0.75
-  // hover 背景（bg-hover）与灰色环对比不足 → hover 时轨道/中性弧同步加深一档保持可读
-  const ctxRingColor =
-    ctxFraction !== null && ctxFraction >= 0.9
-      ? 'text-error'
-      : ctxNearLimit
-        ? 'text-warning'
-        : 'text-text-secondary group-hover/token:text-text-primary'
-  const ctxTooltip =
-    maxContextTokens > 0
-      ? t('input.contextUsage', {
-          used: usedContextTokens !== null ? usedContextTokens.toLocaleString() : '-',
-          max: maxContextTokens.toLocaleString()
-        })
-      : t('input.contextUsageUnknownMax', {
-          used: usedContextTokens !== null ? usedContextTokens.toLocaleString() : '-'
-        })
-  // 环参数：r=6 → 周长 2πr；dasharray 首段为填充弧长
-  const CTX_RING_C = 2 * Math.PI * 6
-
   // ─── 复用片段：模型/工具选择器 + 麦克风 + 发送/停止 ──
   // 统一布局：全部收纳进卡片底部同一行（普通会话另在右侧追加上下文用量 / Agent 信息 / 压缩入口）。
   // 窄卡片（手机）里位置不够时选择器先让：模型名继续截短；右侧的用量环与发送 / 停止从不收缩，
@@ -1749,64 +1718,13 @@ export function InputArea({
                 {/* 弹性空白 → 把右侧按钮簇推到最右 */}
                 <span className="flex-1" />
 
-                {/* 系统提示词的来源改了（2026-11-06）：用量环左边一个暗色小图标，放着不管什么都不受影响；
-                  点开说哪几样改了，用户点了才重建 */}
-                <SystemPromptIndicator sessionId={activeSessionId} />
-
-                {/* 上下文用量环：填充 = 已用占比（≥75% 警示、≥90% 告警）；hover 出精确数字。
-                  纯只读指示器 —— 运行时 Agent 快照归设置页的「监视器 → 智能体」，这里不再是入口。 */}
-                {(maxContextTokens > 0 || usedContextTokens !== null) && (
-                  <span
-                    ref={ctxRef}
-                    aria-label={ctxTooltip}
-                    data-context-ring=""
-                    onClick={() => setCtxOpen((v) => !v)}
-                    className={`relative group/token flex-shrink-0 rounded flex items-center cursor-default ${
-                      // 触屏：点按区 36px，但左右各 8px 伸进两侧的间距里，排版上只占 20px（把宽度留给模型名）
-                      touch ? 'h-9 w-9 -mx-2 justify-center' : 'p-1'
-                    }`}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 16 16" className="flex-shrink-0">
-                      {/* 轨道 */}
-                      <circle
-                        cx="8"
-                        cy="8"
-                        r="6"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.5"
-                        className="text-border-secondary group-hover/token:text-text-tertiary transition-colors"
-                      />
-                      {/* 填充弧（自顶部起顺时针；上限未知或零用量时不画） */}
-                      {ctxFraction !== null && ctxFraction > 0 && (
-                        <circle
-                          cx="8"
-                          cy="8"
-                          r="6"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                          strokeDasharray={`${ctxFraction * CTX_RING_C} ${CTX_RING_C}`}
-                          transform="rotate(-90 8 8)"
-                          className={`${ctxRingColor} transition-colors`}
-                        />
-                      )}
-                    </svg>
-                    {/* 悬浮 tooltip：精确用量 + 占比 */}
-                    <div
-                      data-context-tooltip=""
-                      className={`pointer-events-none absolute right-0 bottom-7 z-20 rounded-md border border-border-primary bg-bg-secondary px-2 py-1 shadow-xl group-hover/token:block whitespace-nowrap text-left ${
-                        ctxOpen ? 'block' : 'hidden'
-                      }`}
-                    >
-                      <div className="text-[11px] text-text-primary">
-                        {ctxTooltip}
-                        {ctxFraction !== null ? ` · ${Math.round(ctxFraction * 100)}%` : ''}
-                      </div>
-                    </div>
-                  </span>
-                )}
+                {/* 统一上下文入口（用量环 + 百分比 + 变更提示点；点击展开磨砂详情浮窗） */}
+                <ContextIndicator
+                  sessionId={activeSessionId}
+                  fallbackMaxContextTokens={maxContextTokens}
+                  fallbackUsedContextTokens={usedContextTokens}
+                  modelKey={activeModel || undefined}
+                />
 
                 {sendStopButtons}
               </div>

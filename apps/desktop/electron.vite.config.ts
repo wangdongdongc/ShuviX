@@ -49,6 +49,8 @@ export default defineConfig({
           // （工作区 devDependency 的依赖不会被 electron-builder 收进 asar），同样内联
           '@equationalapplications/core-okf',
           'okf-minisearch',
+          // 上下文 BPE token 计数（仅按需导入 encoding/o200k_base，agent-runtime 依赖，内联进 out/main）
+          'gpt-tokenizer',
           // 组件宿主（widgetHost 入口）的 QuickJS：singlefile 变体把 wasm 内联在 JS 里，整个打进 out/main/widgetHost.js，
           // 运行时不用再找 .wasm 文件（同样记为 devDependencies，不进 asar）
           'quickjs-emscripten-core',

@@ -3,6 +3,10 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
+import {
+  emptySessionContextStatus,
+  type SessionContextStatus
+} from '@shuvix/chat-protocol/contextStatus'
 import { v7 as uuidv7 } from 'uuid'
 import {
   isSessionScopedToolName,
@@ -963,6 +967,25 @@ export class SessionService {
       return await durable.systemPromptStatus()
     } catch (error) {
       if (error instanceof SessionClosedError) return none
+      throw error
+    }
+  }
+
+  /**
+   * 单个会话的完整上下文快照（`agent.contextStatus`）：会话存储在才打开（peek，从不创建），
+   * 不连服务器、什么也不写。没有存储 / 旧格式 / 读的途中关了 → 空快照。
+   */
+  async contextStatus(sessionId: string): Promise<SessionContextStatus> {
+    const empty = emptySessionContextStatus()
+    const durable = await this.peekDurableSession(sessionId).catch((err: unknown) => {
+      log.warn(`打开会话失败 session=${sessionId}: ${err}`)
+      return undefined
+    })
+    if (!durable) return empty
+    try {
+      return await durable.contextStatus()
+    } catch (error) {
+      if (error instanceof SessionClosedError) return empty
       throw error
     }
   }

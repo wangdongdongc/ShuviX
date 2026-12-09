@@ -750,3 +750,23 @@ describe('TC-08 手动触发上下文压缩（agent:compact）', () => {
     expect(Object.hasOwn(DESKTOP_ONLY_CHANNELS, 'agent:compact')).toBe(false)
   })
 })
+
+describe('CA-CS-01 会话上下文快照（agent:contextStatus）', () => {
+  it('CA-CS-01 agent:contextStatus 是 1 参 invoke、read、sessions scope，非 desktop-only、非 chrome-panel', () => {
+    expect(API_TABLE.agent.contextStatus).toEqual({
+      kind: 'invoke',
+      channel: 'agent:contextStatus',
+      args: 1
+    })
+    expect(REQUEST_CHANNELS.has('agent:contextStatus')).toBe(true)
+    expect(CHANNEL_ACCESS['agent:contextStatus']).toBe('read')
+    expect(channelAccessOf('agent:contextStatus')).toBe('read')
+    expect(channelScopeOf('agent:contextStatus')).toBe('sessions')
+    expect(channelCallFactsOf('agent:contextStatus', ['s1'])).toEqual({
+      scope: 'sessions',
+      access: 'read'
+    })
+    expect(Object.hasOwn(DESKTOP_ONLY_CHANNELS, 'agent:contextStatus')).toBe(false)
+    expect(CHROME_PANEL_CHANNEL_PATHS).not.toContain('agent.contextStatus')
+  })
+})

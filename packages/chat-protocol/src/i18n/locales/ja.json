@@ -2177,6 +2177,40 @@
       "bot_profile": "Bot のペルソナと記憶"
     }
   },
+  "context": {
+    "title": "コンテキスト",
+    "estimated": "推定",
+    "compactedCount": "{{count}}回圧縮済み",
+    "autoCompactAt": "自動圧縮ライン {{threshold}}",
+    "autoCompactRemaining": "自動圧縮まで残り {{remaining}}",
+    "autoCompactReached": "自動圧縮しきい値に到達",
+    "breakdown": {
+      "systemPrompt": "システムプロンプト",
+      "tools": "ツール定義",
+      "toolsWithCount": "ツール定義 ({{count}})",
+      "messages": "会話メッセージ",
+      "toolResults": "ツール出力"
+    },
+    "cacheHitRate": "キャッシュヒット {{rate}}%",
+    "cacheDetail": "ヒット {{read}} · 新規 {{input}}",
+    "sourcesTitle": "システムプロンプトのソース",
+    "sourcesStaleBadge": "{{count}}件変更",
+    "sourceStale": "変更あり",
+    "sourcePending": "追加予定",
+    "source": {
+      "document": "開いているドキュメント",
+      "drawing": "作図ガイド",
+      "extensions": "拡張機能カタログ",
+      "environment": "実行環境"
+    },
+    "compactAction": "コンテキストを圧縮",
+    "compacting": "圧縮中…",
+    "compactNothing": "会話がまだ短いため圧縮は不要です。",
+    "compactBusy": "実行完了後に圧縮してください。",
+    "compactFailed": "圧縮を開始できませんでした。",
+    "rebuildAction": "プロンプトを再構築",
+    "rebuilding": "再構築中…"
+  },
   "agentApi": {
     "cardName": "名前",
     "cardCommand": "コマンド",

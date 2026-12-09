@@ -806,44 +806,39 @@ describe('触屏运行中：一颗「立即」，长按出两档', () => {
 
 describe('上下文用量环：点一下出数字', () => {
   const ring = (): HTMLElement | null => container.querySelector<HTMLElement>('[data-context-ring]')
-  const tip = (): HTMLElement => {
-    const el = ring()?.querySelector<HTMLElement>('[data-context-tooltip]')
-    if (!el) throw new Error('context tooltip not rendered')
-    return el
-  }
-  const shown = (): boolean => {
-    const cls = tip().classList
-    if (cls.contains('block') === cls.contains('hidden')) {
-      throw new Error(`ambiguous tooltip state: ${tip().className}`)
-    }
-    return cls.contains('block')
+  const popover = (): HTMLElement | null =>
+    document.body.querySelector<HTMLElement>('[data-context-popover]')
+  const pointerdown = async (el: EventTarget): Promise<void> => {
+    await act(async () => {
+      el.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
   }
 
   it.each<['compact' | 'touch']>([['compact'], ['touch']])(
-    'TC-IA-R1 %s：收着 → 点 → 出（带百分比）→ 再点收；开着时 mousedown 在外面收、在环上不收',
+    'TC-IA-R1 %s：收着 → 点 → 出（带百分比）→ 再点收；开着时 pointerdown 在外面收、在环上不收',
     async (density) => {
       useChatStore.setState({ maxContextTokens: 100_000 })
       idle({ context: { usedTokens: 25_000 } })
       await mountInput(density === 'touch' ? TOUCH : {})
       expect(ring()).not.toBeNull()
-      expect(shown()).toBe(false)
+      expect(popover()).toBeNull()
 
       await click(ring()!)
-      expect(shown()).toBe(true)
-      expect(tip().textContent).toContain(' · 25%')
+      expect(popover()).not.toBeNull()
+      expect(popover()!.textContent).toContain('25%')
 
       await click(ring()!)
-      expect(shown()).toBe(false)
+      expect(popover()).toBeNull()
 
       await click(ring()!)
-      expect(shown()).toBe(true)
-      await mousedown(document.body)
-      expect(shown()).toBe(false)
+      expect(popover()).not.toBeNull()
+      await pointerdown(document.body)
+      expect(popover()).toBeNull()
 
       await click(ring()!)
-      expect(shown()).toBe(true)
-      await mousedown(ring()!)
-      expect(shown()).toBe(true)
+      expect(popover()).not.toBeNull()
+      await pointerdown(ring()!)
+      expect(popover()).not.toBeNull()
     }
   )
 

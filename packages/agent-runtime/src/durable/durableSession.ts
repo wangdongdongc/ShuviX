@@ -106,6 +106,8 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
+import type { SessionContextStatus } from '@shuvix/chat-protocol/contextStatus'
+import { computeSessionContextStatus } from './contextStatus'
 import { isUnattendedOrigin, type InputOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
@@ -543,6 +545,11 @@ export interface DurableSession {
    * 冻结的系统提示词与此刻的来源比一比（只读，2026-11-06）：哪几段的来源改了。界面据此提醒用户
    */
   systemPromptStatus(): Promise<SystemPromptStatus>
+  /**
+   * 单个会话的完整上下文快照（只读）：容量占用、自动压缩阈值、构成拆解、Prompt Cache 命中率、
+   * 压缩次数及系统提示词段落冻结/变更状态
+   */
+  contextStatus(): Promise<SessionContextStatus>
   /**
    * 用户点了「重建系统提示词」：删掉这段对话冻结的系统提示词（有 agent 就一并销毁它），下一次发送按此刻的来源
    * 重新渲染。会话在跑 / 被中断 → `busy`，什么都不动（不中止别人的工作）。
@@ -2587,6 +2594,53 @@ export class DurableSessionImpl implements DurableSession {
 
   async systemPromptStatus(): Promise<SystemPromptStatus> {
     return this.op(() => this.agentLock.promptStatus())
+  }
+
+  async contextStatus(): Promise<SessionContextStatus> {
+    return this.op(async () => {
+      const conversation = await this.currentConversation()
+      const promptStatus = await this.agentLock.promptStatus()
+      const lock = this.agentLock.current
+      let contextWindow = 0
+      let fallbackTools: readonly ToolRegistration[] | undefined
+      if (lock !== undefined) {
+        contextWindow = this.modelInfo(lock.model).contextWindow
+      } else {
+        try {
+          const cfg = await this.deps.resolveAgentConfig(this.sessionId)
+          if (cfg.model) {
+            contextWindow = this.modelInfo({
+              provider: cfg.model.provider,
+              modelId: cfg.model.modelId
+            }).contextWindow
+          }
+          // 纯内存组装内置工具定义用于估算历史会话工具开销（不连 MCP、不建锁）
+          try {
+            fallbackTools = await this.deps.toolHost.buildBuiltinTools({
+              sessionId: this.sessionId
+            })
+          } catch {
+            fallbackTools = undefined
+          }
+        } catch {
+          contextWindow = 0
+        }
+      }
+      const compaction = this.effectiveSettings.compaction
+      return computeSessionContextStatus({
+        harness: this.harness,
+        conversationId: conversation.id,
+        registry: this.deps.registry,
+        lock,
+        promptStatus,
+        contextWindow,
+        compactionEnabled: compaction?.enabled !== false,
+        // 未锁定时 effectiveSettings.compaction.reserveTokens 按无窗口兜底为 32768，
+        // 留空交由 computeSessionContextStatus 按实际解析出的 contextWindow 计算
+        ...(lock !== undefined ? { reserveTokens: compaction?.reserveTokens } : {}),
+        ...(fallbackTools !== undefined ? { fallbackTools } : {})
+      })
+    })
   }
 
   async rebuildSystemPrompt(): Promise<RebuildSystemPromptResult> {

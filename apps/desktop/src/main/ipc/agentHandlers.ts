@@ -169,6 +169,11 @@ export function registerAgentHandlers(): void {
     chatGateway.systemPromptStatus(sessionId)
   )
 
+  /** 单个会话的完整上下文快照（只读）：容量、构成、缓存、压缩与系统提示词来源 */
+  defineHandler('agent:contextStatus', (_ctx, sessionId: string) =>
+    chatGateway.contextStatus(sessionId)
+  )
+
   /** 用户点了「重建系统提示词」：会话在跑 → busy；否则删掉冻结的那份，下一条消息按此刻的来源重新渲染 */
   defineHandler('agent:rebuildSystemPrompt', (ctx, sessionId: string) =>
     operationContext.run(createClientContext(ctx, sessionId), () =>

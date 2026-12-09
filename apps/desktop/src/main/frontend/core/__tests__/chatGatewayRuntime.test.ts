@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   invalidateAgent: vi.fn<(sessionId: string) => Promise<void>>(),
   systemPromptStatus: vi.fn<(sessionId: string) => Promise<unknown>>(),
   rebuildSystemPrompt: vi.fn<(sessionId: string) => Promise<unknown>>(),
+  contextStatus: vi.fn<(sessionId: string) => Promise<unknown>>(),
   getAgentSession: vi.fn(),
   peekAgentSession: vi.fn(),
   resolveRunConfig: vi.fn(),
@@ -90,6 +91,7 @@ vi.mock('../../../services/sessionService', () => ({
     invalidateAgent: mocks.invalidateAgent,
     systemPromptStatus: mocks.systemPromptStatus,
     rebuildSystemPrompt: mocks.rebuildSystemPrompt,
+    contextStatus: mocks.contextStatus,
     unattendedSessions: mocks.unattendedSessions
   }
 }))
@@ -166,6 +168,7 @@ beforeEach(() => {
     mocks.invalidateAgent,
     mocks.systemPromptStatus,
     mocks.rebuildSystemPrompt,
+    mocks.contextStatus,
     mocks.getAgentSession,
     mocks.recordSessionModel,
     mocks.recordSessionThinkingLevel,
@@ -497,6 +500,33 @@ describe('DefaultChatGateway 冻结的系统提示词 —— 原样交给 sessio
       expect(mocks.broadcast).not.toHaveBeenCalled()
     }
   )
+
+  it('GW-CS-01 contextStatus：sessionId 原样交给 sessionService.contextStatus，结果原样交回，reject 原样上抛，不碰运行时、不广播', async () => {
+    const snapshot = {
+      usedTokens: 12_000,
+      measured: true,
+      contextWindow: 200_000,
+      autoCompactThreshold: 167_232,
+      breakdown: { systemPrompt: 2000, tools: 3000, messages: 5000, toolResults: 2000 },
+      cache: { input: 2000, cacheRead: 8000, cacheWrite: 0, hitRate: 0.8 },
+      compactionCount: 1,
+      toolCount: 4,
+      promptFrozen: true,
+      promptSections: [{ key: 'persona', stale: false, tokens: 2000 }],
+      systemPrompt: { frozen: true, stale: [] }
+    }
+    mocks.contextStatus.mockResolvedValue(snapshot)
+
+    await expect(chatGateway.contextStatus(SID)).resolves.toBe(snapshot)
+    expect(mocks.contextStatus.mock.calls).toEqual([[SID]])
+    expect(mocks.invalidateAgent).not.toHaveBeenCalled()
+    expect(mocks.rebuildSystemPrompt).not.toHaveBeenCalled()
+    expect(mocks.broadcast).not.toHaveBeenCalled()
+
+    mocks.contextStatus.mockRejectedValue(new Error('context status failed'))
+    await expect(chatGateway.contextStatus('s2')).rejects.toThrow('context status failed')
+    expect(mocks.contextStatus).toHaveBeenLastCalledWith('s2')
+  })
 })
 
 describe('P3-08-45 DefaultChatGateway.respondToInput —— 没人认领什么都不广播', () => {

@@ -2,6 +2,7 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
+import type { SessionContextStatus } from '@shuvix/chat-protocol/contextStatus'
 import type { AgentPreviewChange, ChatGateway } from './ChatGateway'
 import type { RuntimeStatus } from '@shuvix/chat-protocol/events'
 import { redactionDecision } from '../../services/redactionPolicySeam'
@@ -445,6 +446,10 @@ export class DefaultChatGateway implements ChatGateway {
 
   async systemPromptStatus(sessionId: string): Promise<SystemPromptStatus> {
     return sessionService.systemPromptStatus(sessionId)
+  }
+
+  async contextStatus(sessionId: string): Promise<SessionContextStatus> {
+    return sessionService.contextStatus(sessionId)
   }
 
   async rebuildSystemPrompt(sessionId: string): Promise<RebuildSystemPromptResult> {

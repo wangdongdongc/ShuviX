@@ -62,6 +62,7 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
   // 设目标 = fork 出管理员会话、以人的来源往里发一条消息（与 agent:prompt、session:fork 同级）
   'agent:goalStart': 'write',
   'agent:systemPromptStatus': 'read', // 冻结的系统提示词与此刻的来源比一比：只读（可能把会话打开来读）
+  'agent:contextStatus': 'read', // 单个会话的完整上下文快照：只读（可能把会话打开来读）
   'agent:rebuildSystemPrompt': 'write', // 删掉冻结的系统提示词，下一条消息重新渲染
   'agent:compact': 'write', // 手动触发上下文压缩（仅空闲态）
   'agent:destroy': 'write',

@@ -2,6 +2,7 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
+import type { SessionContextStatus } from '@shuvix/chat-protocol/contextStatus'
 import type { UserWordsQuote } from '@shuvix/chat-protocol/userWords'
 import type {
   AgentChangePreview,
@@ -151,6 +152,8 @@ export interface ChatGateway {
   newSessionDefaults(params: AgentNewSessionDefaultsParams): AgentNewSessionDefaults
   /** 冻结的系统提示词与此刻的来源比一比（只读；会话没有存储 / 没冻结 → `frozen: false`） */
   systemPromptStatus(sessionId: string): Promise<SystemPromptStatus>
+  /** 单个会话的完整上下文快照（只读） */
+  contextStatus(sessionId: string): Promise<SessionContextStatus>
   /** 重建系统提示词（会话在跑 → busy） */
   rebuildSystemPrompt(sessionId: string): Promise<RebuildSystemPromptResult>
   /** 手动触发上下文压缩（仅空闲态可用） */
