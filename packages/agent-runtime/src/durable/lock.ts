@@ -80,6 +80,8 @@ import {
   type SystemPromptSectionKey,
   type SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
+import type { SystemPromptSectionDiff } from '@shuvix/chat-protocol/contextStatus'
+import { generateDiffString, normalizeToLF } from '../fileTools/editDiff'
 import { withoutKnowledgeOutline } from '../knowledge/knowledgeGuide'
 import {
   PROMPT_EXTENSION,
@@ -1321,6 +1323,101 @@ export class AgentLock {
     }
     this.deps.promptExtensions.noteSectionsCurrent(sessionId, current)
     return stale
+  }
+
+  /**
+   * 按需计算单个系统提示词段落的「冻结 vs 最新」文本与行级 diff（只读：不连服务器、不写、不记已读）。
+   * 未冻结或目标段落渲染失败时返回 null。
+   */
+  async promptSectionDiff(key: SystemPromptSectionKey): Promise<SystemPromptSectionDiff | null> {
+    const { sessionId } = this.deps
+    const conversation = await this.deps.currentConversation()
+    const stored = await this.deps.harness.snapshot(AgentStateDoc, conversation.id, BG)
+    if (stored?.persona === undefined || stored.sections === undefined) {
+      return null
+    }
+    const config = await this.deps.resolveAgentConfig(sessionId)
+    const cwd = config.cwd ?? ''
+    const requested = normalizeToolNames('root', config.profile.tools, config.toolOverlay)
+
+    let frozen: string | null = null
+    let current: string | null = null
+
+    if (key === PROMPT_SECTION_KEY.persona) {
+      frozen = stored.persona.length > 0 ? stored.persona : null
+      try {
+        const livePersona = await computeFrozenAgentPrompt(
+          { promptBlocks: this.deps.promptBlocks, logger: this.deps.logger },
+          {
+            kind: 'root',
+            sessionId,
+            rootSessionId: sessionId,
+            cwd,
+            toolNames: requested,
+            profile: config.profile
+          }
+        )
+        current = livePersona.persona.length > 0 ? livePersona.persona : null
+      } catch (error) {
+        this.deps.logger.warn(
+          `session ${sessionId}: rendering diff for system prompt section ${key} failed: ${errorText(error)}`
+        )
+        return null
+      }
+    } else {
+      frozen = Object.prototype.hasOwnProperty.call(stored.sections, key)
+        ? (stored.sections[key] ?? null)
+        : null
+      const selectedNow = this.deps.promptExtensions
+        .select({ kind: 'root', profile: config.profile, toolNames: requested })
+        .map((extension) => extension.name as PromptExtensionName)
+        .filter((name) => name !== PROMPT_EXTENSION.persona)
+      const extName = selectedNow.find((name) => sectionKeyOf(name) === key)
+      if (extName !== undefined) {
+        let renderFailed = false
+        const live = await this.deps.promptExtensions.renderSections({
+          names: [extName],
+          rootSessionId: sessionId,
+          cwd,
+          promptBlocks: config.profile.promptBlocks ?? [],
+          compare: true,
+          onError: (failedKey, error) => {
+            renderFailed = true
+            this.deps.logger.warn(
+              `session ${sessionId}: rendering diff for system prompt section ${failedKey} failed: ${errorText(error)}`
+            )
+          }
+        })
+        if (renderFailed || !Object.prototype.hasOwnProperty.call(live, key)) return null
+        current = live[key] ?? null
+      } else {
+        current = null
+      }
+    }
+
+    const oldText = frozen === null ? '' : normalizeToLF(frozen)
+    const newText = current === null ? '' : normalizeToLF(current)
+    let diff = ''
+    let addedLines = 0
+    let removedLines = 0
+    if (oldText !== newText) {
+      diff = generateDiffString(oldText, newText, 3).diff
+      for (const line of diff.split('\n')) {
+        if (line.startsWith('+')) addedLines++
+        else if (line.startsWith('-')) removedLines++
+      }
+    }
+
+    const file = instructionFileOfKey(key)
+    return {
+      key,
+      ...(file === undefined ? {} : { file }),
+      frozen,
+      current,
+      diff,
+      addedLines,
+      removedLines
+    }
   }
 
   // ─── 销毁 ───────────────────────────────────────

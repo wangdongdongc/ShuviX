@@ -5,7 +5,8 @@ import type {
 } from '@shuvix/chat-protocol/systemPromptStatus'
 import {
   emptySessionContextStatus,
-  type SessionContextStatus
+  type SessionContextStatus,
+  type SystemPromptSectionDiff
 } from '@shuvix/chat-protocol/contextStatus'
 import { v7 as uuidv7 } from 'uuid'
 import {
@@ -986,6 +987,27 @@ export class SessionService {
       return await durable.contextStatus()
     } catch (error) {
       if (error instanceof SessionClosedError) return empty
+      throw error
+    }
+  }
+
+  /**
+   * 按需读取单个系统提示词段落的冻结/最新差异（`agent.systemPromptDiff`）：只读，不连服务器、什么也不写。
+   * 会话没有存储 / 未冻结 / 读的途中关了 → null。
+   */
+  async systemPromptDiff(
+    sessionId: string,
+    key: import('@shuvix/chat-protocol/systemPromptStatus').SystemPromptSectionKey
+  ): Promise<SystemPromptSectionDiff | null> {
+    const durable = await this.peekDurableSession(sessionId).catch((err: unknown) => {
+      log.warn(`打开会话失败 session=${sessionId}: ${err}`)
+      return undefined
+    })
+    if (!durable) return null
+    try {
+      return await durable.systemPromptDiff(key)
+    } catch (error) {
+      if (error instanceof SessionClosedError) return null
       throw error
     }
   }

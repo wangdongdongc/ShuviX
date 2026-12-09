@@ -106,7 +106,11 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
-import type { SessionContextStatus } from '@shuvix/chat-protocol/contextStatus'
+import type {
+  SessionContextStatus,
+  SystemPromptSectionDiff
+} from '@shuvix/chat-protocol/contextStatus'
+import type { SystemPromptSectionKey } from '@shuvix/chat-protocol/systemPromptStatus'
 import { computeSessionContextStatus } from './contextStatus'
 import { isUnattendedOrigin, type InputOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
@@ -550,6 +554,10 @@ export interface DurableSession {
    * 压缩次数及系统提示词段落冻结/变更状态
    */
   contextStatus(): Promise<SessionContextStatus>
+  /**
+   * 按需读取单个系统提示词段落的冻结/最新差异（只读）。未冻结或渲染失败时返回 null。
+   */
+  systemPromptDiff(key: SystemPromptSectionKey): Promise<SystemPromptSectionDiff | null>
   /**
    * 用户点了「重建系统提示词」：删掉这段对话冻结的系统提示词（有 agent 就一并销毁它），下一次发送按此刻的来源
    * 重新渲染。会话在跑 / 被中断 → `busy`，什么都不动（不中止别人的工作）。
@@ -2594,6 +2602,10 @@ export class DurableSessionImpl implements DurableSession {
 
   async systemPromptStatus(): Promise<SystemPromptStatus> {
     return this.op(() => this.agentLock.promptStatus())
+  }
+
+  async systemPromptDiff(key: SystemPromptSectionKey): Promise<SystemPromptSectionDiff | null> {
+    return this.op(() => this.agentLock.promptSectionDiff(key))
   }
 
   async contextStatus(): Promise<SessionContextStatus> {

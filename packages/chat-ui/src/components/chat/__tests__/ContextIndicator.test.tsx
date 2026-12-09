@@ -21,9 +21,13 @@ import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import {
   emptySessionContextStatus,
-  type SessionContextStatus
+  type SessionContextStatus,
+  type SystemPromptSectionDiff
 } from '@shuvix/chat-protocol/contextStatus'
-import type { RebuildSystemPromptResult } from '@shuvix/chat-protocol/systemPromptStatus'
+import type {
+  RebuildSystemPromptResult,
+  SystemPromptSectionKey
+} from '@shuvix/chat-protocol/systemPromptStatus'
 import type { AgentCompactResult } from '@shuvix/chat-protocol/chatApi'
 import {
   ChatHostContext,
@@ -103,6 +107,14 @@ function makeHostValue(density: ChatDensity): ChatHostValue {
 
 let answers: Record<string, SessionContextStatus>
 let held: { sessionId: string; reply: Deferred<SessionContextStatus> }[] | null
+let diffHeld:
+  | {
+      sessionId: string
+      key: SystemPromptSectionKey
+      reply: Deferred<SystemPromptSectionDiff | null>
+    }[]
+  | null
+let diffReply: Deferred<SystemPromptSectionDiff | null>
 let compactReply: Deferred<AgentCompactResult>
 let rebuildReply: Deferred<RebuildSystemPromptResult>
 
@@ -115,6 +127,17 @@ const contextStatus = vi.fn((sessionId: string): Promise<SessionContextStatus> =
   return Promise.resolve(answers[sessionId] ?? emptySessionContextStatus())
 })
 
+const systemPromptDiff = vi.fn(
+  (sessionId: string, key: SystemPromptSectionKey): Promise<SystemPromptSectionDiff | null> => {
+    if (diffHeld) {
+      const reply = deferred<SystemPromptSectionDiff | null>()
+      diffHeld.push({ sessionId, key, reply })
+      return reply.promise
+    }
+    return diffReply.promise
+  }
+)
+
 const compact = vi.fn(
   (_params: { sessionId: string }): Promise<AgentCompactResult> => compactReply.promise
 )
@@ -124,7 +147,12 @@ const rebuildSystemPrompt = vi.fn(
 )
 
 function installHost(
-  agent: Record<string, unknown> = { contextStatus, compact, rebuildSystemPrompt }
+  agent: Record<string, unknown> = {
+    contextStatus,
+    systemPromptDiff,
+    compact,
+    rebuildSystemPrompt
+  }
 ): void {
   ;(window as unknown as { api: unknown }).api = { agent }
 }
@@ -177,6 +205,23 @@ const compactBtn = (): HTMLButtonElement | null =>
   popover()?.querySelector<HTMLButtonElement>('[data-context-compact]') ?? null
 const rebuildBtn = (): HTMLButtonElement | null =>
   popover()?.querySelector<HTMLButtonElement>('[data-context-rebuild]') ?? null
+const viewDiffBtn = (key: string): HTMLButtonElement | null =>
+  popover()?.querySelector<HTMLButtonElement>(`[data-context-view-diff="${key}"]`) ?? null
+const diffBackdrop = (): HTMLElement | null =>
+  document.body.querySelector<HTMLElement>('[data-context-diff-backdrop]')
+const diffDialog = (): HTMLElement | null =>
+  document.body.querySelector<HTMLElement>('[data-context-diff-dialog]')
+const diffCloseBtn = (): HTMLButtonElement | null =>
+  diffDialog()?.querySelector<HTMLButtonElement>('[data-context-diff-close]') ?? null
+const diffRebuildBtn = (): HTMLButtonElement | null =>
+  diffDialog()?.querySelector<HTMLButtonElement>('[data-context-diff-rebuild]') ?? null
+
+async function mouseDown(el: Element): Promise<void> {
+  await act(async () => {
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  })
+  await flush()
+}
 
 async function click(el: Element): Promise<void> {
   await act(async () => {
@@ -245,10 +290,13 @@ beforeAll(async () => {
 beforeEach(() => {
   answers = {}
   held = null
+  diffHeld = null
+  diffReply = deferred()
   compactReply = deferred()
   rebuildReply = deferred()
   visibility = 'visible'
   contextStatus.mockClear()
+  systemPromptDiff.mockClear()
   compact.mockClear()
   rebuildSystemPrompt.mockClear()
   installHost()
@@ -746,5 +794,412 @@ describe('ContextIndicator · 降级、切换会话竞态与自动刷新', () =>
     // isStreaming 结束 → 自动刷新一次
     await setRunState(sid, 'idle')
     expect(contextStatus).toHaveBeenCalledTimes(5)
+  })
+})
+
+describe('ContextIndicator · 系统提示词段落 Diff 对话框（SPD-UI-01..07）', () => {
+  function makeStaleStatus(): SessionContextStatus {
+    return makeStatus({
+      promptFrozen: true,
+      promptSections: [
+        { key: 'persona', stale: false, tokens: 1200 },
+        { key: 'claude_md', file: 'CLAUDE.md', stale: true, tokens: 800 },
+        { key: 'bot_profile', stale: true, tokens: 0 }
+      ],
+      systemPrompt: {
+        frozen: true,
+        stale: [{ key: 'claude_md', file: 'CLAUDE.md' }, { key: 'bot_profile' }]
+      }
+    })
+  }
+
+  it('SPD-UI-01 有 systemPromptDiff 时 stale 段落渲染可点击按钮（Changed / Pending + title）；无 systemPromptDiff 时退回纯文本', async () => {
+    const sid = fresh('spd01')
+    answers[sid] = makeStaleStatus()
+    await renderIndicator({ sessionId: sid })
+    await openPopover()
+
+    // 非 stale 段落无按钮
+    expect(viewDiffBtn('persona')).toBeNull()
+
+    // stale 且 tokens > 0 → Changed 按钮
+    const claudeBtn = viewDiffBtn('claude_md')
+    expect(claudeBtn).not.toBeNull()
+    expect(claudeBtn!.tagName).toBe('BUTTON')
+    expect(claudeBtn!.textContent).toBe(en.context.sourceStale)
+    expect(claudeBtn!.getAttribute('title')).toBe(en.context.viewDiff)
+
+    // stale 且 tokens === 0 → Pending 按钮
+    const botBtn = viewDiffBtn('bot_profile')
+    expect(botBtn).not.toBeNull()
+    expect(botBtn!.tagName).toBe('BUTTON')
+    expect(botBtn!.textContent).toBe(en.context.sourcePending)
+    expect(botBtn!.getAttribute('title')).toBe(en.context.viewDiff)
+
+    // 无 systemPromptDiff 时退回不可点击纯文本
+    await pressKey('Escape')
+    installHost({ contextStatus, compact, rebuildSystemPrompt })
+    await renderIndicator({ sessionId: sid })
+    const popNoDiff = await openPopover()
+    expect(popNoDiff.querySelector('[data-context-view-diff]')).toBeNull()
+    const claudeRow = popNoDiff.querySelector('[data-context-source="claude_md"]')!
+    const botRow = popNoDiff.querySelector('[data-context-source="bot_profile"]')!
+    expect(claudeRow.textContent).toContain(en.context.sourceStale)
+    expect(botRow.textContent).toContain(en.context.sourcePending)
+  })
+
+  it('SPD-UI-02 点击「已变更」收起浮窗并 Portal 弹出对话框：加载态 → 成功渲染 DiffViewer、+N/-M 与副标题', async () => {
+    const sid = fresh('spd02')
+    answers[sid] = makeStaleStatus()
+    await renderIndicator({ sessionId: sid })
+    await openPopover()
+
+    diffReply = deferred()
+    await click(viewDiffBtn('claude_md')!)
+
+    // 浮窗收起，对话框 Portal 到 document.body
+    expect(popover()).toBeNull()
+    expect(diffBackdrop()).not.toBeNull()
+    expect(diffBackdrop()!.parentElement).toBe(document.body)
+    expect(diffDialog()).not.toBeNull()
+    expect(container.contains(diffDialog())).toBe(false)
+    expect(systemPromptDiff).toHaveBeenCalledWith(sid, 'claude_md')
+
+    // 加载态
+    expect(diffDialog()!.querySelector('[data-context-diff-loading]')!.textContent).toContain(
+      en.context.diffLoading
+    )
+    expect(diffDialog()!.querySelector('table')).toBeNull()
+
+    // 成功回包
+    await act(async () =>
+      diffReply.resolve({
+        key: 'claude_md',
+        file: 'CLAUDE.md',
+        frozen: 'old line',
+        current: 'new line 1\nnew line 2',
+        diff: '-1 old line\n+1 new line 1\n+2 new line 2',
+        addedLines: 2,
+        removedLines: 1
+      })
+    )
+    await flush()
+
+    expect(diffDialog()!.querySelector('[data-context-diff-loading]')).toBeNull()
+    expect(diffDialog()!.querySelector('[data-context-diff-added]')!.textContent).toBe('+2')
+    expect(diffDialog()!.querySelector('[data-context-diff-removed]')!.textContent).toBe('-1')
+    expect(diffDialog()!.textContent).toContain(en.context.diffSubtitle)
+    expect(diffDialog()!.querySelector('table')).not.toBeNull()
+    expect(diffDialog()!.textContent).toContain('old line')
+    expect(diffDialog()!.textContent).toContain('new line 1')
+    expect(diffDialog()!.textContent).toContain('new line 2')
+  })
+
+  it('SPD-UI-03 新增段落（frozen: null）与移除段落（current: null）的副标题与单侧计数标签', async () => {
+    const sid = fresh('spd03')
+    answers[sid] = makeStaleStatus()
+    await renderIndicator({ sessionId: sid })
+
+    // 1. 新增段落
+    await openPopover()
+    diffReply = deferred()
+    await click(viewDiffBtn('bot_profile')!)
+    await act(async () =>
+      diffReply.resolve({
+        key: 'bot_profile',
+        frozen: null,
+        current: 'line A\nline B',
+        diff: '+1 line A\n+2 line B',
+        addedLines: 2,
+        removedLines: 0
+      })
+    )
+    await flush()
+    expect(diffDialog()!.textContent).toContain(en.context.diffAdded)
+    expect(diffDialog()!.querySelector('[data-context-diff-added]')!.textContent).toBe('+2')
+    expect(diffDialog()!.querySelector('[data-context-diff-removed]')).toBeNull()
+    await click(diffCloseBtn()!)
+
+    // 2. 移除段落
+    await openPopover()
+    diffReply = deferred()
+    await click(viewDiffBtn('claude_md')!)
+    await act(async () =>
+      diffReply.resolve({
+        key: 'claude_md',
+        file: 'CLAUDE.md',
+        frozen: 'gone 1\ngone 2\ngone 3',
+        current: null,
+        diff: '-1 gone 1\n-2 gone 2\n-3 gone 3',
+        addedLines: 0,
+        removedLines: 3
+      })
+    )
+    await flush()
+    expect(diffDialog()!.textContent).toContain(en.context.diffRemoved)
+    expect(diffDialog()!.querySelector('[data-context-diff-removed]')!.textContent).toBe('-3')
+    expect(diffDialog()!.querySelector('[data-context-diff-added]')).toBeNull()
+  })
+
+  it('SPD-UI-04 返回 null / reject 显示错误态；diff 为空串显示无差异态', async () => {
+    const sid = fresh('spd04')
+    answers[sid] = makeStaleStatus()
+    await renderIndicator({ sessionId: sid })
+
+    // 1. 返回 null → 错误态
+    await openPopover()
+    diffReply = deferred()
+    await click(viewDiffBtn('claude_md')!)
+    await act(async () => diffReply.resolve(null))
+    await flush()
+    expect(diffDialog()!.querySelector('[data-context-diff-error]')!.textContent).toBe(
+      en.context.diffError
+    )
+    await click(diffCloseBtn()!)
+
+    // 2. reject → 错误态
+    await openPopover()
+    diffReply = deferred()
+    await click(viewDiffBtn('claude_md')!)
+    await act(async () => diffReply.reject(new Error('ipc diff failed')))
+    await flush()
+    expect(diffDialog()!.querySelector('[data-context-diff-error]')!.textContent).toBe(
+      en.context.diffError
+    )
+    await click(diffCloseBtn()!)
+
+    // 3. diff: '' → 无差异态
+    await openPopover()
+    diffReply = deferred()
+    await click(viewDiffBtn('claude_md')!)
+    await act(async () =>
+      diffReply.resolve({
+        key: 'claude_md',
+        file: 'CLAUDE.md',
+        frozen: 'same',
+        current: 'same',
+        diff: '',
+        addedLines: 0,
+        removedLines: 0
+      })
+    )
+    await flush()
+    expect(diffDialog()!.querySelector('[data-context-diff-empty]')!.textContent).toBe(
+      en.context.diffEmpty
+    )
+    expect(diffDialog()!.querySelector('[data-context-diff-added]')).toBeNull()
+    expect(diffDialog()!.querySelector('[data-context-diff-removed]')).toBeNull()
+  })
+
+  it('SPD-UI-05 关闭按钮、遮罩点击（内容区点击不关）、Escape 键均可关闭对话框', async () => {
+    const sid = fresh('spd05')
+    answers[sid] = makeStaleStatus()
+    await renderIndicator({ sessionId: sid })
+
+    const openDialog = async (): Promise<void> => {
+      await openPopover()
+      diffReply = deferred()
+      await click(viewDiffBtn('claude_md')!)
+      await act(async () =>
+        diffReply.resolve({
+          key: 'claude_md',
+          file: 'CLAUDE.md',
+          frozen: 'a',
+          current: 'b',
+          diff: '-1 a\n+1 b',
+          addedLines: 1,
+          removedLines: 1
+        })
+      )
+      await flush()
+      expect(diffDialog()).not.toBeNull()
+    }
+
+    // 1. 右上角关闭按钮
+    await openDialog()
+    await click(diffCloseBtn()!)
+    expect(diffDialog()).toBeNull()
+
+    // 2. 内容区 mousedown 不关，遮罩 mousedown 关闭
+    await openDialog()
+    await mouseDown(diffDialog()!)
+    expect(diffDialog()).not.toBeNull()
+    await mouseDown(diffBackdrop()!)
+    expect(diffDialog()).toBeNull()
+
+    // 3. Escape 关闭
+    await openDialog()
+    await pressKey('Escape')
+    expect(diffDialog()).toBeNull()
+  })
+
+  it('SPD-UI-06 对话框底部「重建提示词」：空闲可点 / 运行中禁用 / 无能力隐藏 / busy 保持打开并提示 / 成功关闭并刷新', async () => {
+    const sid = fresh('spd06')
+    resetStore(sid)
+    answers[sid] = makeStaleStatus()
+
+    // 无 rebuildSystemPrompt 时隐藏
+    installHost({ contextStatus, systemPromptDiff, compact })
+    await renderIndicator({ sessionId: sid })
+    await openPopover()
+    diffReply = deferred()
+    await click(viewDiffBtn('claude_md')!)
+    expect(diffRebuildBtn()).toBeNull()
+    await click(diffCloseBtn()!)
+
+    // 恢复 rebuildSystemPrompt
+    installHost({ contextStatus, systemPromptDiff, compact, rebuildSystemPrompt })
+    await renderIndicator({ sessionId: sid })
+    await openPopover()
+    diffReply = deferred()
+    await click(viewDiffBtn('claude_md')!)
+    await act(async () =>
+      diffReply.resolve({
+        key: 'claude_md',
+        file: 'CLAUDE.md',
+        frozen: 'a',
+        current: 'b',
+        diff: '-1 a\n+1 b',
+        addedLines: 1,
+        removedLines: 1
+      })
+    )
+    await flush()
+
+    // 空闲可点
+    expect(diffRebuildBtn()).not.toBeNull()
+    expect(diffRebuildBtn()!.disabled).toBe(false)
+
+    // 运行中禁用
+    await setRunState(sid, 'busy')
+    expect(diffRebuildBtn()!.disabled).toBe(true)
+    expect(diffDialog()!.textContent).toContain(en.systemPrompt.rebuildBusy)
+    await setRunState(sid, 'idle')
+    expect(diffRebuildBtn()!.disabled).toBe(false)
+
+    // busy 响应 → 保持打开并提示，不刷新 contextStatus
+    const callsBeforeBusy = contextStatus.mock.calls.length
+    rebuildReply = deferred()
+    await click(diffRebuildBtn()!)
+    await act(async () => rebuildReply.resolve({ success: false, reason: 'busy' }))
+    await flush()
+    expect(diffDialog()).not.toBeNull()
+    expect(diffDialog()!.textContent).toContain(en.systemPrompt.rebuildBusy)
+    expect(contextStatus.mock.calls.length).toBe(callsBeforeBusy)
+
+    // success → 关闭对话框并刷新 contextStatus
+    const callsBeforeSuccess = contextStatus.mock.calls.length
+    rebuildReply = deferred()
+    await click(diffRebuildBtn()!)
+    await act(async () => rebuildReply.resolve({ success: true }))
+    await flush()
+    expect(rebuildSystemPrompt).toHaveBeenCalledWith(sid)
+    expect(diffDialog()).toBeNull()
+    expect(contextStatus.mock.calls.length).toBe(callsBeforeSuccess + 1)
+  })
+
+  it('SPD-UI-07 异步竞态防护：切会话关闭并忽略慢回包、连点不同段落不被旧请求覆盖、关闭后慢回包不复活对话框（D-2）', async () => {
+    const a = fresh('spd07-a')
+    const b = fresh('spd07-b')
+    answers[a] = makeStaleStatus()
+    answers[b] = makeStaleStatus()
+
+    // 1. 切换会话关闭并忽略旧会话慢回包
+    diffHeld = []
+    await renderIndicator({ sessionId: a })
+    await openPopover()
+    await click(viewDiffBtn('claude_md')!)
+    expect(diffDialog()).not.toBeNull()
+    expect(diffHeld).toHaveLength(1)
+
+    await renderIndicator({ sessionId: b })
+    expect(diffDialog()).toBeNull()
+
+    await act(async () =>
+      diffHeld![0]!.reply.resolve({
+        key: 'claude_md',
+        file: 'CLAUDE.md',
+        frozen: 'old a',
+        current: 'new a',
+        diff: '-1 old a\n+1 new a',
+        addedLines: 1,
+        removedLines: 1
+      })
+    )
+    await flush()
+    expect(diffDialog()).toBeNull()
+
+    // 2. 快速连点不同段落：先点 claude_md（慢），再开浮窗点 bot_profile（快），旧请求迟到不覆盖新请求
+    diffHeld = []
+    await openPopover()
+    await click(viewDiffBtn('claude_md')!)
+    expect(diffHeld).toHaveLength(1)
+    expect(diffHeld[0]!.key).toBe('claude_md')
+
+    await openPopover()
+    await click(viewDiffBtn('bot_profile')!)
+    expect(diffHeld).toHaveLength(2)
+    expect(diffHeld[1]!.key).toBe('bot_profile')
+
+    await act(async () =>
+      diffHeld![1]!.reply.resolve({
+        key: 'bot_profile',
+        frozen: null,
+        current: 'bot content',
+        diff: '+1 bot content',
+        addedLines: 1,
+        removedLines: 0
+      })
+    )
+    await flush()
+    expect(diffDialog()!.textContent).toContain('bot content')
+
+    await act(async () =>
+      diffHeld![0]!.reply.resolve({
+        key: 'claude_md',
+        file: 'CLAUDE.md',
+        frozen: 'stale old',
+        current: 'stale new',
+        diff: '-1 stale old\n+1 stale new',
+        addedLines: 1,
+        removedLines: 1
+      })
+    )
+    await flush()
+    expect(diffDialog()!.textContent).toContain('bot content')
+    expect(diffDialog()!.textContent).not.toContain('stale new')
+    await click(diffCloseBtn()!)
+
+    // 3. D-2：关闭对话框后在途慢回包（resolve 与 reject）不复活对话框
+    diffHeld = []
+    await openPopover()
+    await click(viewDiffBtn('claude_md')!)
+    expect(diffDialog()).not.toBeNull()
+    await click(diffCloseBtn()!)
+    expect(diffDialog()).toBeNull()
+
+    await act(async () =>
+      diffHeld![0]!.reply.resolve({
+        key: 'claude_md',
+        file: 'CLAUDE.md',
+        frozen: 'a',
+        current: 'b',
+        diff: '-1 a\n+1 b',
+        addedLines: 1,
+        removedLines: 1
+      })
+    )
+    await flush()
+    expect(diffDialog()).toBeNull()
+
+    // 同样验证 reject 不复活
+    diffHeld = []
+    await openPopover()
+    await click(viewDiffBtn('claude_md')!)
+    await pressKey('Escape')
+    expect(diffDialog()).toBeNull()
+    await act(async () => diffHeld![0]!.reply.reject(new Error('late failure')))
+    await flush()
+    expect(diffDialog()).toBeNull()
   })
 })

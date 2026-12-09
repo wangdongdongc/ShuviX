@@ -3,7 +3,10 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
-import type { SessionContextStatus } from '@shuvix/chat-protocol/contextStatus'
+import type {
+  SessionContextStatus,
+  SystemPromptSectionDiff
+} from '@shuvix/chat-protocol/contextStatus'
 import type { ChromeExtensionStatus } from '@shuvix/chat-protocol/chromeBridge'
 import type { TriggerLogEntry, TriggerSourceStatus } from '@shuvix/chat-protocol/triggerSources'
 import type { TrackingItem, TrackingStatus } from '@shuvix/chat-protocol/trackingNotes'
@@ -433,6 +436,11 @@ declare global {
       systemPromptStatus: (sessionId: string) => Promise<SystemPromptStatus>
       /** 单个会话的完整上下文快照（只读）：容量、构成、缓存、压缩与系统提示词来源 */
       contextStatus: (sessionId: string) => Promise<SessionContextStatus>
+      /** 按需读取单个系统提示词段落的冻结/最新差异（只读） */
+      systemPromptDiff: (
+        sessionId: string,
+        key: import('@shuvix/chat-protocol/systemPromptStatus').SystemPromptSectionKey
+      ) => Promise<SystemPromptSectionDiff | null>
       /** 重建系统提示词：删掉冻结的那份，下一条消息重新渲染（会话在跑 → busy） */
       rebuildSystemPrompt: (sessionId: string) => Promise<RebuildSystemPromptResult>
       /** 手动触发上下文压缩（`/compact [重点]`）：仅空闲态可用 */

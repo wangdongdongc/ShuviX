@@ -83,6 +83,23 @@ export interface SessionContextStatus {
   systemPrompt: SystemPromptStatus
 }
 
+/** 单个已变更系统提示词段落的对比结果（按需查询） */
+export interface SystemPromptSectionDiff {
+  key: SystemPromptSectionKey
+  /** 指令文件段落对应的文件名，如 `CLAUDE.md` */
+  file?: string
+  /** 当前会话冻结的文本（新增段落时为 null） */
+  frozen: string | null
+  /** 磁盘/配置此刻渲染出的最新文本（被移除段落时为 null） */
+  current: string | null
+  /** `generateDiffString` 产出的行级统一差异文本（无差异时为空串） */
+  diff: string
+  /** 新增行数 */
+  addedLines: number
+  /** 删除行数 */
+  removedLines: number
+}
+
 /** 空会话/尚未创建存储时的默认上下文快照 */
 export function emptySessionContextStatus(
   contextWindow = 0,

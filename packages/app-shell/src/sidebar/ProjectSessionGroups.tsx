@@ -863,7 +863,11 @@ export function ProjectSessionGroups({
               <FileText
                 className={`sb-icon ${isFileActive ? 'text-accent' : 'text-text-tertiary'}`}
               />
-              <span className="flex-1 min-w-0 truncate">{bot.fileName}</span>
+              <span className="flex-1 min-w-0 truncate">
+                {t('context.source.bot_profile', {
+                  defaultValue: t('systemPrompt.source.bot_profile')
+                })}
+              </span>
             </div>
           )}
           {projectKnowledge && bot.knowledgeBundle && !hideEmptyGroups && (
@@ -1185,7 +1189,11 @@ export function ProjectSessionGroups({
                 className="group relative sb-row cursor-pointer text-text-primary hover:bg-bg-hover/60"
               >
                 <FileText className="sb-icon text-text-tertiary" />
-                <span className="flex-1 min-w-0 truncate">{bot.fileName}</span>
+                <span className="flex-1 min-w-0 truncate">
+                  {t('context.source.bot_profile', {
+                    defaultValue: t('systemPrompt.source.bot_profile')
+                  })}
+                </span>
               </div>
             )}
             {projectKnowledge && bot?.knowledgeBundle && (

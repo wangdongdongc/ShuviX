@@ -11,7 +11,7 @@
  */
 import type { GoalStartResult } from '@shuvix/chat-protocol/types/goal'
 import type { RebuildSystemPromptResult, SystemPromptStatus } from './systemPromptStatus'
-import type { SessionContextStatus } from './contextStatus'
+import type { SessionContextStatus, SystemPromptSectionDiff } from './contextStatus'
 import type { LucideIconName, ThemeColor } from './theme'
 import type { AppEvent } from './appEvents'
 import type { ShuvixMdValidation } from './shuvixMdContract'
@@ -939,6 +939,14 @@ export interface HostApi {
      * Prompt Cache 命中率、压缩次数以及系统提示词各段落的冻结/变更状态。可选：没有的宿主回退到基础用量环
      */
     contextStatus?: (sessionId: string) => Promise<SessionContextStatus>
+    /**
+     * 按需读取单个系统提示词段落的「冻结 vs 最新」文本与行级 diff（只读）。
+     * 未冻结或会话不存在时返回 null。
+     */
+    systemPromptDiff?: (
+      sessionId: string,
+      key: import('./systemPromptStatus').SystemPromptSectionKey
+    ) => Promise<SystemPromptSectionDiff | null>
     /**
      * 用户点了「重建系统提示词」：删掉冻结的那份（有 agent 一并销毁），下一条消息按此刻的来源重新渲染。会话在跑
      * → `{ success: false, reason: 'busy' }`，什么都不动

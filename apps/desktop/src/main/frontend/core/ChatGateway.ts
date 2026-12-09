@@ -2,7 +2,10 @@ import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
-import type { SessionContextStatus } from '@shuvix/chat-protocol/contextStatus'
+import type {
+  SessionContextStatus,
+  SystemPromptSectionDiff
+} from '@shuvix/chat-protocol/contextStatus'
 import type { UserWordsQuote } from '@shuvix/chat-protocol/userWords'
 import type {
   AgentChangePreview,
@@ -154,6 +157,11 @@ export interface ChatGateway {
   systemPromptStatus(sessionId: string): Promise<SystemPromptStatus>
   /** 单个会话的完整上下文快照（只读） */
   contextStatus(sessionId: string): Promise<SessionContextStatus>
+  /** 按需读取单个系统提示词段落的冻结/最新差异（只读） */
+  systemPromptDiff(
+    sessionId: string,
+    key: import('@shuvix/chat-protocol/systemPromptStatus').SystemPromptSectionKey
+  ): Promise<SystemPromptSectionDiff | null>
   /** 重建系统提示词（会话在跑 → busy） */
   rebuildSystemPrompt(sessionId: string): Promise<RebuildSystemPromptResult>
   /** 手动触发上下文压缩（仅空闲态可用） */

@@ -770,3 +770,23 @@ describe('CA-CS-01 会话上下文快照（agent:contextStatus）', () => {
     expect(CHROME_PANEL_CHANNEL_PATHS).not.toContain('agent.contextStatus')
   })
 })
+
+describe('SPD-CA-01 系统提示词段落差异查询（agent:systemPromptDiff）', () => {
+  it('SPD-CA-01 agent:systemPromptDiff 是 2 参 invoke、read、sessions scope，非 desktop-only、非 chrome-panel', () => {
+    expect(API_TABLE.agent.systemPromptDiff).toEqual({
+      kind: 'invoke',
+      channel: 'agent:systemPromptDiff',
+      args: 2
+    })
+    expect(REQUEST_CHANNELS.has('agent:systemPromptDiff')).toBe(true)
+    expect(CHANNEL_ACCESS['agent:systemPromptDiff']).toBe('read')
+    expect(channelAccessOf('agent:systemPromptDiff')).toBe('read')
+    expect(channelScopeOf('agent:systemPromptDiff')).toBe('sessions')
+    expect(channelCallFactsOf('agent:systemPromptDiff', ['s1', 'claude_md'])).toEqual({
+      scope: 'sessions',
+      access: 'read'
+    })
+    expect(Object.hasOwn(DESKTOP_ONLY_CHANNELS, 'agent:systemPromptDiff')).toBe(false)
+    expect(CHROME_PANEL_CHANNEL_PATHS).not.toContain('agent.systemPromptDiff')
+  })
+})

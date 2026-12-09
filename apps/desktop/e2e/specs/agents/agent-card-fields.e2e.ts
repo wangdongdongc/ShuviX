@@ -995,12 +995,12 @@ describe('E 组 · 宿主差异', () => {
           `(${rowSelector('shuvix-tools')}?.querySelector('.cm-shuvix-fmcard-slot')?.textContent ?? '').trim()`
         )
       ).toContain('bash, read')
-      // 提示词块清单与工具同一种触发器（固定词表的多选弹层）：触发器上是当前清单，只读时禁用
+      // 提示词块清单与工具同一种触发器（固定词表的多选弹层）：触发器上显示与上下文浮窗一致的本地化标签，只读时禁用
       expect(
         await inWin<string>(
           `(${rowSelector('shuvix-prompt-blocks')}?.querySelector('.cm-shuvix-fmcard-slot')?.textContent ?? '').trim()`
         )
-      ).toBe('environment')
+      ).toBe('Environment')
       expect(
         await inWin<boolean>(
           `${rowSelector('shuvix-prompt-blocks')}?.querySelector('button')?.disabled ?? false`

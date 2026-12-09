@@ -2201,7 +2201,9 @@
       "document": "当前文档",
       "drawing": "绘图指南",
       "extensions": "扩展能力目录",
-      "environment": "运行环境"
+      "environment": "运行环境",
+      "project_prompt": "项目提示词",
+      "bot_profile": "Bot 人设与记忆"
     },
     "compactAction": "压缩上下文",
     "compacting": "压缩中…",
@@ -2209,7 +2211,15 @@
     "compactBusy": "会话正在运行，请等待结束后再压缩。",
     "compactFailed": "无法触发压缩，请稍后重试。",
     "rebuildAction": "重建提示词",
-    "rebuilding": "重建中…"
+    "rebuilding": "重建中…",
+    "viewDiff": "点击查看变更差异",
+    "diffTitle": "{{name}} 变更详情",
+    "diffSubtitle": "当前会话冻结版本 → 最新版本",
+    "diffAdded": "新增段落，重建提示词后生效",
+    "diffRemoved": "已从当前配置移除，重建提示词后生效",
+    "diffLoading": "正在对比差异…",
+    "diffEmpty": "与当前会话冻结版本无内容差异。",
+    "diffError": "暂时无法获取变更差异。"
   },
   "agentApi": {
     "cardName": "名称",

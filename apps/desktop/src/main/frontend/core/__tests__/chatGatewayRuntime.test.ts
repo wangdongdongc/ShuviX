@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   previewAgentChange: vi.fn<(sessionId: string, change: unknown) => Promise<unknown>>(),
   invalidateAgent: vi.fn<(sessionId: string) => Promise<void>>(),
   systemPromptStatus: vi.fn<(sessionId: string) => Promise<unknown>>(),
+  systemPromptDiff: vi.fn<(sessionId: string, key: string) => Promise<unknown>>(),
   rebuildSystemPrompt: vi.fn<(sessionId: string) => Promise<unknown>>(),
   contextStatus: vi.fn<(sessionId: string) => Promise<unknown>>(),
   getAgentSession: vi.fn(),
@@ -90,6 +91,7 @@ vi.mock('../../../services/sessionService', () => ({
     previewAgentChange: mocks.previewAgentChange,
     invalidateAgent: mocks.invalidateAgent,
     systemPromptStatus: mocks.systemPromptStatus,
+    systemPromptDiff: mocks.systemPromptDiff,
     rebuildSystemPrompt: mocks.rebuildSystemPrompt,
     contextStatus: mocks.contextStatus,
     unattendedSessions: mocks.unattendedSessions
@@ -167,6 +169,7 @@ beforeEach(() => {
     mocks.previewAgentChange,
     mocks.invalidateAgent,
     mocks.systemPromptStatus,
+    mocks.systemPromptDiff,
     mocks.rebuildSystemPrompt,
     mocks.contextStatus,
     mocks.getAgentSession,
@@ -526,6 +529,40 @@ describe('DefaultChatGateway 冻结的系统提示词 —— 原样交给 sessio
     mocks.contextStatus.mockRejectedValue(new Error('context status failed'))
     await expect(chatGateway.contextStatus('s2')).rejects.toThrow('context status failed')
     expect(mocks.contextStatus).toHaveBeenLastCalledWith('s2')
+  })
+
+  it('SPD-GW-01 systemPromptDiff：(sessionId, key) 原样交给 sessionService.systemPromptDiff，diff 对象与 null 均原样返回，不触发运行时操作或广播', async () => {
+    const diff = {
+      key: 'claude_md' as const,
+      file: 'CLAUDE.md',
+      frozen: 'old line',
+      current: 'new line',
+      diff: '-1 old line\n+1 new line',
+      addedLines: 1,
+      removedLines: 1
+    }
+    mocks.systemPromptDiff.mockResolvedValueOnce(diff).mockResolvedValueOnce(null)
+
+    await expect(chatGateway.systemPromptDiff(SID, 'claude_md')).resolves.toBe(diff)
+    await expect(chatGateway.systemPromptDiff(SID, 'project_prompt')).resolves.toBeNull()
+    expect(mocks.systemPromptDiff.mock.calls).toEqual([
+      [SID, 'claude_md'],
+      [SID, 'project_prompt']
+    ])
+    expect(mocks.invalidateAgent).not.toHaveBeenCalled()
+    expect(mocks.rebuildSystemPrompt).not.toHaveBeenCalled()
+    expect(mocks.systemPromptStatus).not.toHaveBeenCalled()
+    expect(mocks.contextStatus).not.toHaveBeenCalled()
+    expect(mocks.broadcast).not.toHaveBeenCalled()
+  })
+
+  it('SPD-GW-02 systemPromptDiff：sessionService.systemPromptDiff reject 时原样上抛', async () => {
+    const err = new Error('diff failed')
+    mocks.systemPromptDiff.mockRejectedValue(err)
+
+    await expect(chatGateway.systemPromptDiff('s2', 'persona')).rejects.toBe(err)
+    expect(mocks.systemPromptDiff).toHaveBeenLastCalledWith('s2', 'persona')
+    expect(mocks.broadcast).not.toHaveBeenCalled()
   })
 })
 

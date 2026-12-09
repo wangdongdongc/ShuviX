@@ -32,7 +32,8 @@ import type {
 } from '@shuvix/chat-protocol/systemPromptStatus'
 import {
   emptySessionContextStatus,
-  type SessionContextStatus
+  type SessionContextStatus,
+  type SystemPromptSectionDiff
 } from '@shuvix/chat-protocol/contextStatus'
 import { vi } from 'vitest'
 import type {
@@ -511,6 +512,16 @@ export class FakeDurableSession implements DurableSession {
   async contextStatus(): Promise<SessionContextStatus> {
     this.calls.push(['contextStatus'])
     return this.contextStatusResult
+  }
+
+  /** 段落差异的脚本；缺省 = null */
+  promptDiffResult: SystemPromptSectionDiff | null = null
+
+  async systemPromptDiff(
+    key: import('@shuvix/chat-protocol/systemPromptStatus').SystemPromptSectionKey
+  ): Promise<SystemPromptSectionDiff | null> {
+    this.calls.push(['systemPromptDiff', key])
+    return this.promptDiffResult
   }
 
   /** 重建系统提示词的结果脚本；缺省 = 成功（并像真的那样销毁 agent） */

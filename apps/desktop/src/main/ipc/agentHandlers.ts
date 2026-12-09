@@ -174,6 +174,16 @@ export function registerAgentHandlers(): void {
     chatGateway.contextStatus(sessionId)
   )
 
+  /** 按需读取单个系统提示词段落的冻结/最新差异（只读） */
+  defineHandler(
+    'agent:systemPromptDiff',
+    (
+      _ctx,
+      sessionId: string,
+      key: import('@shuvix/chat-protocol/systemPromptStatus').SystemPromptSectionKey
+    ) => chatGateway.systemPromptDiff(sessionId, key)
+  )
+
   /** 用户点了「重建系统提示词」：会话在跑 → busy；否则删掉冻结的那份，下一条消息按此刻的来源重新渲染 */
   defineHandler('agent:rebuildSystemPrompt', (ctx, sessionId: string) =>
     operationContext.run(createClientContext(ctx, sessionId), () =>

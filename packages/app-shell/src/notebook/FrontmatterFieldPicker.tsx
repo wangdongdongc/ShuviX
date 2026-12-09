@@ -90,7 +90,13 @@ const FLAT_CONTROL =
  * 「两行」是量出来的，不是数出来的（工具名有长有短）：每次渲染后看各枚标签落在第几行，从末尾一枚一枚藏起来、
  * 直到连同「+N」都在两行之内。藏与显直接写 DOM（`hidden`）—— 量完再 setState 会先画出一帧没收的。
  */
-function ChipList({ entries }: { entries: string[] }): React.JSX.Element {
+function ChipList({
+  entries,
+  formatEntry
+}: {
+  entries: string[]
+  formatEntry?: (entry: string) => string
+}): React.JSX.Element {
   const boxRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
   useLayoutEffect(() => {
@@ -128,9 +134,11 @@ function ChipList({ entries }: { entries: string[] }): React.JSX.Element {
           // 清单里可能有重复项（手写的 `read, read`）：键带上位置
           key={`${index}:${entry}`}
           data-chip={entry}
-          className="cm-shuvix-fmcard-chip rounded-md bg-bg-tertiary px-1.5 py-0.5 font-mono text-[12px] leading-5 text-text-secondary"
+          className={`cm-shuvix-fmcard-chip rounded-md bg-bg-tertiary px-1.5 py-0.5 text-[12px] leading-5 text-text-secondary ${
+            formatEntry ? '' : 'font-mono'
+          }`}
         >
-          {entry}
+          {formatEntry ? formatEntry(entry) : entry}
         </span>
       ))}
       <button
@@ -167,6 +175,7 @@ function PopoverListField({
   width = 300,
   onOpened,
   normalize,
+  formatEntry,
   children
 }: FieldControlProps & {
   /** 弹层的标识 class（e2e 与样式按它找） */
@@ -176,6 +185,8 @@ function PopoverListField({
   onOpened?: () => void
   /** 写回前整理草稿（如按固定次序排）；缺省原样 */
   normalize?: (draft: string[]) => string[]
+  /** 仅用于展示的条目格式化（如将提示词块键名译为与上下文浮窗一致的本地化标签）；写回仍保留原始键名 */
+  formatEntry?: (entry: string) => string
   /** 弹层内容：当前草稿 + 改草稿 */
   children: (selected: string[], setSelected: (next: string[]) => void) => React.ReactNode
 }): React.JSX.Element {
@@ -276,7 +287,7 @@ function PopoverListField({
           className="flex w-full items-start gap-2 px-2 py-0.5"
         >
           {enabled.length > 0 ? (
-            <ChipList entries={enabled} />
+            <ChipList entries={enabled} formatEntry={formatEntry} />
           ) : (
             <span className="min-w-0 flex-1 text-[12px] leading-6 text-text-tertiary/70">
               {t('notebook.frontmatter.unset')}
@@ -296,8 +307,14 @@ function PopoverListField({
           }}
           className={`${FLAT_CONTROL} border-transparent flex items-start gap-1.5 max-w-full px-2 py-px text-left text-[12px] leading-5 text-text-primary disabled:cursor-default disabled:text-text-secondary`}
         >
-          <span className="min-w-0 whitespace-normal break-words font-mono">
-            {enabled.length > 0 ? enabled.join(', ') : t('notebook.frontmatter.unset')}
+          <span
+            className={`min-w-0 whitespace-normal break-words ${formatEntry ? '' : 'font-mono'}`}
+          >
+            {enabled.length > 0
+              ? formatEntry
+                ? enabled.map(formatEntry).join(t('systemPrompt.listSeparator'))
+                : enabled.join(', ')
+              : t('notebook.frontmatter.unset')}
           </span>
           <ChevronDown size={12} className="mt-1 shrink-0 text-text-tertiary" />
         </button>
@@ -376,6 +393,16 @@ function PromptBlocksField({
   compact
 }: FieldControlProps): React.JSX.Element {
   const { t } = useTranslation()
+  const formatBlockLabel = useCallback(
+    (raw: string): string => {
+      const key = raw.toLowerCase()
+      if (!isAgentPromptBlock(key)) return raw
+      return t(`context.source.${key}`, {
+        defaultValue: t(`systemPrompt.source.${key}`, { defaultValue: raw })
+      })
+    },
+    [t]
+  )
   return (
     <PopoverListField
       value={value}
@@ -385,6 +412,7 @@ function PromptBlocksField({
       panelClassName="cm-shuvix-fmcard-blocks-panel"
       width={340}
       normalize={normalizePromptBlocks}
+      formatEntry={formatBlockLabel}
     >
       {(selected, setSelected) => {
         const on = new Set(selected.map((name) => name.toLowerCase()))
@@ -394,26 +422,34 @@ function PromptBlocksField({
               ? selected.filter((entry) => entry.toLowerCase() !== name)
               : [...selected, name]
           )
-        return AGENT_PROMPT_BLOCKS.map((name) => (
-          <label
-            key={name}
-            data-prompt-block={name}
-            className="flex items-start gap-1.5 w-full px-2 py-1 rounded-md hover:bg-bg-hover transition-colors cursor-pointer"
-          >
-            <input
-              type="checkbox"
-              checked={on.has(name)}
-              onChange={() => toggle(name)}
-              className="mt-0.5 rounded border-border-primary accent-accent w-3.5 h-3.5 flex-shrink-0"
-            />
-            <span className="min-w-0">
-              <span className="block text-[11px] font-mono text-accent">{name}</span>
-              <span className="block text-[10px] leading-4 text-text-tertiary">
-                {t(`tool.promptBlock.${name}`)}
+        return AGENT_PROMPT_BLOCKS.map((name) => {
+          const label = formatBlockLabel(name)
+          return (
+            <label
+              key={name}
+              data-prompt-block={name}
+              className="flex items-start gap-1.5 w-full px-2 py-1 rounded-md hover:bg-bg-hover transition-colors cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                checked={on.has(name)}
+                onChange={() => toggle(name)}
+                className="mt-0.5 rounded border-border-primary accent-accent w-3.5 h-3.5 flex-shrink-0"
+              />
+              <span className="min-w-0">
+                <span className="flex items-baseline gap-1.5">
+                  <span className="text-[11.5px] font-medium text-text-primary">{label}</span>
+                  {label !== name && (
+                    <span className="text-[10px] font-mono text-text-tertiary/80">{name}</span>
+                  )}
+                </span>
+                <span className="block text-[10px] leading-4 text-text-tertiary">
+                  {t(`tool.promptBlock.${name}`)}
+                </span>
               </span>
-            </span>
-          </label>
-        ))
+            </label>
+          )
+        })
       }}
     </PopoverListField>
   )

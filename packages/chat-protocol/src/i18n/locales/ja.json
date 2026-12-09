@@ -2201,7 +2201,9 @@
       "document": "開いているドキュメント",
       "drawing": "作図ガイド",
       "extensions": "拡張機能カタログ",
-      "environment": "実行環境"
+      "environment": "実行環境",
+      "project_prompt": "プロジェクトプロンプト",
+      "bot_profile": "Bot のペルソナと記憶"
     },
     "compactAction": "コンテキストを圧縮",
     "compacting": "圧縮中…",
@@ -2209,7 +2211,15 @@
     "compactBusy": "実行完了後に圧縮してください。",
     "compactFailed": "圧縮を開始できませんでした。",
     "rebuildAction": "プロンプトを再構築",
-    "rebuilding": "再構築中…"
+    "rebuilding": "再構築中…",
+    "viewDiff": "クリックして差分を表示",
+    "diffTitle": "{{name}} の変更内容",
+    "diffSubtitle": "このセッションの固定版 → 最新版",
+    "diffAdded": "新規セクション（プロンプト再構築後に反映）",
+    "diffRemoved": "現在の設定から除外済み（プロンプト再構築後に反映）",
+    "diffLoading": "差分を読み込み中…",
+    "diffEmpty": "固定版との内容差分はありません。",
+    "diffError": "このセクションの差分を取得できませんでした。"
   },
   "agentApi": {
     "cardName": "名前",

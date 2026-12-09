@@ -720,7 +720,8 @@ describe('PG-6 菜单', () => {
     const fileRow = groupEl('scout').querySelector<HTMLElement>('[data-bot-file="scout"]')!
     const kbRow = groupEl('scout').querySelector<HTMLElement>('[data-bot-knowledge="scout"]')!
     expect(fileRow).not.toBeNull()
-    expect(fileRow.textContent).toBe('scout-file.md')
+    expect(fileRow.textContent).toBe(en.context.source.bot_profile)
+    expect(fileRow.getAttribute('title')).toBe('scout-file.md')
     expect(fileRow.querySelector('svg')!.getAttribute('class')).toContain('lucide-file-text')
     expect(fileRow.compareDocumentPosition(kbRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await click(fileRow)

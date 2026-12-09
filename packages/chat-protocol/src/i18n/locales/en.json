@@ -2201,7 +2201,9 @@
       "document": "Active document",
       "drawing": "Drawing guide",
       "extensions": "Extensions index",
-      "environment": "Environment"
+      "environment": "Environment",
+      "project_prompt": "Project prompt",
+      "bot_profile": "Bot persona & memory"
     },
     "compactAction": "Compact",
     "compacting": "Compacting…",
@@ -2209,7 +2211,15 @@
     "compactBusy": "Wait for the current turn to finish before compacting.",
     "compactFailed": "Could not start compaction. Try again later.",
     "rebuildAction": "Rebuild prompt",
-    "rebuilding": "Rebuilding…"
+    "rebuilding": "Rebuilding…",
+    "viewDiff": "Click to view diff",
+    "diffTitle": "{{name}} changes",
+    "diffSubtitle": "Frozen in this session → Latest",
+    "diffAdded": "New section — will be included after rebuilding",
+    "diffRemoved": "Removed from current config — will be omitted after rebuilding",
+    "diffLoading": "Loading diff…",
+    "diffEmpty": "No content differences from the frozen version.",
+    "diffError": "Could not load diff for this section."
   },
   "agentApi": {
     "cardName": "Name",

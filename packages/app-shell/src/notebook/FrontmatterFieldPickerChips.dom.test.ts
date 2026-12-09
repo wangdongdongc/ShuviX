@@ -153,7 +153,8 @@ describe('FrontmatterFieldPicker —— 手机上的清单', () => {
       compact: true
     })
     expect(trigger()?.tagName).toBe('DIV')
-    expect(chipNames()).toEqual(['environment', 'agents_md'])
+    expect(chipNames()).toEqual([en.context.source.environment, en.systemPrompt.source.agents_md])
+    expect(chips().map((chip) => chip.dataset.chip)).toEqual(['environment', 'agents_md'])
     await mouseDown(trigger()!)
     expect(panel(BLOCKS_PANEL)).not.toBeNull()
     expect(panel(TOOLS_PANEL)).toBeNull()

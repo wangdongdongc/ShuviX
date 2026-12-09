@@ -2,10 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Loader2, Minimize2, RefreshCw } from 'lucide-react'
-import type { SessionContextStatus } from '@shuvix/chat-protocol/contextStatus'
+import type {
+  SessionContextStatus,
+  SystemPromptSectionDiff
+} from '@shuvix/chat-protocol/contextStatus'
+import type { SystemPromptSectionKey } from '@shuvix/chat-protocol/systemPromptStatus'
 import { getHostApi } from '../../api/chatApi'
 import { selectIsStreaming, selectSessionRun, useChatStore } from '../../stores/chatStore'
 import { useChatDensity } from '../../host/chatHostContext'
+import { SystemPromptDiffDialog } from './SystemPromptDiffDialog'
 
 const CTX_RING_R = 6
 const CTX_RING_C = 2 * Math.PI * CTX_RING_R
@@ -57,6 +62,7 @@ export function ContextIndicator({
   const touch = useChatDensity() === 'touch'
   const host = getHostApi()
   const queryContext = host?.agent.contextStatus
+  const queryPromptDiff = host?.agent.systemPromptDiff
   const rebuildPrompt = host?.agent.rebuildSystemPrompt
   const compactAgent = host?.agent.compact
 
@@ -79,10 +85,18 @@ export function ContextIndicator({
   const [compactNotice, setCompactNotice] = useState<{ sessionId: string; text: string } | null>(
     null
   )
+  const [diffDialog, setDiffDialog] = useState<{
+    sessionId: string
+    label: string
+    loading: boolean
+    error: boolean
+    data: SystemPromptSectionDiff | null
+  } | null>(null)
 
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const requestRef = useRef(0)
+  const diffRequestRef = useRef(0)
   const currentRef = useRef(sessionId)
   const streamingRef = useRef(isStreaming)
 
@@ -286,7 +300,36 @@ export function ContextIndicator({
       return
     }
     setOpenFor(null)
+    setDiffDialog((cur) => (cur?.sessionId === target ? null : cur))
     refresh()
+  }
+
+  const handleCloseDiff = (): void => {
+    diffRequestRef.current++
+    setDiffDialog(null)
+  }
+
+  const handleOpenDiff = (key: SystemPromptSectionKey, label: string): void => {
+    if (!sessionId || !queryPromptDiff) return
+    const target = sessionId
+    const req = ++diffRequestRef.current
+    setOpenFor(null)
+    setDiffDialog({ sessionId: target, label, loading: true, error: false, data: null })
+    queryPromptDiff(target, key)
+      .then((result) => {
+        if (diffRequestRef.current !== req || currentRef.current !== target) return
+        setDiffDialog({
+          sessionId: target,
+          label,
+          loading: false,
+          error: result === null,
+          data: result
+        })
+      })
+      .catch(() => {
+        if (diffRequestRef.current !== req || currentRef.current !== target) return
+        setDiffDialog({ sessionId: target, label, loading: false, error: true, data: null })
+      })
   }
 
   const handleCompact = async (): Promise<void> => {
@@ -375,9 +418,11 @@ export function ContextIndicator({
           <span
             data-context-stale-dot=""
             aria-hidden="true"
-            className={`absolute rounded-full bg-accent ${
-              touch ? 'top-1.5 right-1.5 w-1.5 h-1.5' : 'top-0.5 right-0.5 w-1.5 h-1.5'
-            }`}
+            className={
+              touch
+                ? 'absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-accent'
+                : 'w-[5px] h-[5px] rounded-full bg-accent/85 flex-shrink-0'
+            }
           />
         )}
       </button>
@@ -567,13 +612,28 @@ export function ContextIndicator({
                           >
                             {label}
                           </span>
-                          {sec.stale && (
-                            <span className="text-[10px] text-accent flex-shrink-0">
-                              {sec.tokens === 0
-                                ? t('context.sourcePending')
-                                : t('context.sourceStale')}
-                            </span>
-                          )}
+                          {sec.stale &&
+                            (queryPromptDiff ? (
+                              <button
+                                type="button"
+                                data-context-view-diff={sec.key}
+                                title={t('context.viewDiff')}
+                                onClick={() =>
+                                  handleOpenDiff(sec.key as SystemPromptSectionKey, label)
+                                }
+                                className="rounded-md bg-accent/10 hover:bg-accent/20 px-1.5 py-0.5 text-[10px] leading-none text-accent font-medium transition-colors cursor-pointer flex-shrink-0"
+                              >
+                                {sec.tokens === 0
+                                  ? t('context.sourcePending')
+                                  : t('context.sourceStale')}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-accent flex-shrink-0">
+                                {sec.tokens === 0
+                                  ? t('context.sourcePending')
+                                  : t('context.sourceStale')}
+                              </span>
+                            ))}
                         </span>
                         <span className="text-[10.5px] text-text-tertiary tabular-nums flex-shrink-0">
                           {sec.tokens > 0 ? formatCompactTokens(sec.tokens) : '—'}
@@ -651,6 +711,19 @@ export function ContextIndicator({
           </div>,
           document.body
         )}
+
+      <SystemPromptDiffDialog
+        open={diffDialog !== null && diffDialog.sessionId === sessionId}
+        label={diffDialog?.label ?? ''}
+        loading={diffDialog?.loading ?? false}
+        error={diffDialog?.error ?? false}
+        diffData={diffDialog?.data ?? null}
+        canRebuild={!isStreaming}
+        rebuilding={rebuilding}
+        rebuildBusy={rebuildBusy}
+        onClose={handleCloseDiff}
+        onRebuild={rebuildPrompt ? () => void handleRebuild() : undefined}
+      />
     </>
   )
 }
