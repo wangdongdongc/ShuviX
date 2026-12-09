@@ -173,13 +173,13 @@ describe('收件箱里的任务列表', () => {
     expect(done.selected).toBe(false)
     await inbox.screenshot(join(SHOT_DIR, 'inbox-task-list-done.png'))
 
-    // 点列表 = 打开 B：它成了选中的那一行（作为新回复打开，留在原处）
+    // 点列表 = 打开 B：它成了选中的那一行（作为新回复打开，留在原处；已读行不再展开任务列表）
     await inbox.clickTaskList(sids.b)
     const opened = await until(async () => {
       const row = await inbox.row(sids.b)
       return row?.selected ? row : null
     }, 'B opened from its task list')
     expect(opened.kind).toBe('unread')
-    expect(opened.taskList?.phase).toBe('done')
+    expect(opened.taskList).toBeNull()
   }, 180_000)
 })

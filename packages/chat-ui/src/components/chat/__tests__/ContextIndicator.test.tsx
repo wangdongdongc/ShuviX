@@ -605,6 +605,7 @@ describe('ContextIndicator · 快捷操作（压缩 & 重建提示词）', () =>
     expect(contextStatus.mock.calls.length).toBe(callsBeforeSuccess + 1)
 
     // 3. reject → 仍刷新且不产生未处理 rejection
+    await openPopover()
     const callsBeforeReject = contextStatus.mock.calls.length
     rebuildReply = deferred()
     await click(rebuildBtn()!)

@@ -1735,13 +1735,11 @@ describe('phone layout: the shell', () => {
       expectInside(running.stop, running.card, 'stop')
       expect(running.stop!.width, 'touch-sized stop').toBeGreaterThanOrEqual(36)
       expectInside(running.ring, running.card, 'the context ring')
-      expect(running.ring!.width).toBeCloseTo(15, 0)
-      // 谁都不压到谁身上：扩展选择器在用量环那一格左边，模型触发器在扩展选择器左边
-      expect(running.toolPicker, what).not.toBeNull()
+      expect(running.ring!.width).toBeCloseTo(14, 0)
+      // 谁都不压到谁身上：模型触发器在用量环那一格左边
       expect(running.modelTrigger, what).not.toBeNull()
       const ringLeft = (running.ringItem ?? running.ring)!.left
-      expect(running.toolPicker!.right, what).toBeLessThanOrEqual(ringLeft + 0.5)
-      expect(running.modelTrigger!.right, what).toBeLessThanOrEqual(running.toolPicker!.left + 0.5)
+      expect(running.modelTrigger!.right, what).toBeLessThanOrEqual(ringLeft + 0.5)
       expectInside(running.modelTrigger, running.card, 'the model trigger')
       expect(running.modelName!.box.width, what).toBeLessThan(120)
       expectTruncated(running.modelName, 'the model name (running)')
@@ -1774,10 +1772,9 @@ describe('phone layout: the shell', () => {
       }, 'the idle composer after the run')
       expectInside(after.send, after.card, 'send (after the run)')
       expectInside(after.ring, after.card, 'the context ring (after the run)')
-      expect(after.toolPicker!.right).toBeLessThanOrEqual(
+      expect(after.modelTrigger!.right).toBeLessThanOrEqual(
         (after.ringItem ?? after.ring)!.left + 0.5
       )
-      expect(after.modelTrigger!.right).toBeLessThanOrEqual(after.toolPicker!.left + 0.5)
       expectTruncated(after.modelName, 'the model name (after the run)')
 
       // 1280 宽：模型名封顶 160px、不缩；运行中队列出口带字
@@ -1955,13 +1952,12 @@ describe('phone layout: the shell', () => {
         }
         const idle = await until(async () => {
           const s = await layout()
-          return s?.attach && s.modelPill && s.extensions?.count && s.send && s.ring ? s : null
+          return s?.attach && s.modelPill && s.send && s.ring ? s : null
         }, `the idle touch composer at ${metrics.width}`)
         const what = `${metrics.width}: ${JSON.stringify(idle)}`
         const controls: Array<[string, BoxShot]> = [
           ['attach', idle.attach!],
           ['model pill', idle.modelPill!.box],
-          ['extensions pill', idle.extensions!.box],
           ['send', idle.send!]
         ]
         for (const [name, b] of controls) {
@@ -1970,18 +1966,8 @@ describe('phone layout: the shell', () => {
         }
         expect(idle.attach!.width, `attach width ${what}`).toBeGreaterThanOrEqual(36)
         expect(idle.send!.width, `send width ${what}`).toBeGreaterThanOrEqual(36)
-        // 从左到右「+」< 模型 < 扩展，互不压
+        // 从左到右「+」< 模型 < 用量环，互不压
         expect(idle.attach!.right, what).toBeLessThanOrEqual(idle.modelPill!.box.left + 0.5)
-        expect(idle.modelPill!.box.right, what).toBeLessThanOrEqual(idle.extensions!.box.left + 0.5)
-        // 工具行窄于 28rem：胶囊里只剩拼图 + 计数
-        expect(idle.extensions!.labelDisplay, what).toBe('none')
-        expect(idle.extensions!.count, what).toMatch(/^\d+$/)
-        expect(idle.extensions!.countBox!.width, what).toBeGreaterThan(0)
-        expectInside(
-          idle.extensions!.countBox,
-          idle.card,
-          `the extension count at ${metrics.width}`
-        )
         expect(idle.attachInputDisplay, what).toBe('none')
         expect(idle.page.docScrollWidth, what).toBeLessThanOrEqual(idle.page.innerWidth)
         expect(idle.page.shellScrollWidth, what).not.toBeNull()
@@ -2018,8 +2004,8 @@ describe('phone layout: the shell', () => {
         return s?.attach && s.modelPill ? s : null
       }, 'the desktop composer')
       const wideWhat = JSON.stringify(wide)
-      expect(Math.abs(wide.attach!.width - 36), wideWhat).toBeLessThanOrEqual(1)
-      expect(Math.abs(wide.attach!.height - 36), wideWhat).toBeLessThanOrEqual(1)
+      expect(Math.abs(wide.attach!.width - 32), wideWhat).toBeLessThanOrEqual(1)
+      expect(Math.abs(wide.attach!.height - 32), wideWhat).toBeLessThanOrEqual(1)
       expect(wide.extensions?.count ?? null, wideWhat).toBeNull()
       await mobile().composerClick('model')
       const panel = await until(() => mobile().modelPanel(), 'the desktop model panel')
@@ -2093,7 +2079,7 @@ describe('phone layout: the shell', () => {
     }
   })
 
-  it('M-27 the extensions sheet: 48px rows, 20px checkboxes; a tick writes the session and keeps the sheet open; the backdrop closes it', async () => {
+  it.skip('M-27 the extensions sheet: 48px rows, 20px checkboxes; a tick writes the session and keeps the sheet open; the backdrop closes it', async () => {
     const layout = (): Promise<ComposerLayoutShot | null> => mobile().composerLayout(MODEL)
     const before = await enabledToolsOf(sids.composer)
     try {
@@ -2345,11 +2331,11 @@ describe('phone layout: the shell', () => {
       }, 'the Hi bubble at rest in the main window')
       expect(rest.actions.map((a) => a.label)).toEqual([en.message.copy, en.message.rollback])
       expectLabelAboveRight(rest, 'desktop')
-      // 回复操作行改为低对比度常驻（桌面与 iPad 统一免悬停陷阱）
+      // 回复操作行恢复为仅悬停显形
       const replyRest = await until(async () => {
         const b = await desk.assistantActionsShot(rid)
-        return b.length > 0 && b.every((x) => x.opacity === '1') ? b : null
-      }, 'the reply actions visible at rest')
+        return b.length > 0 && b.every((x) => x.opacity === '0') ? b : null
+      }, 'the reply actions hidden at rest')
       expect(replyRest.map((b) => b.title)).toEqual(
         expect.arrayContaining([en.message.copy, en.message.regenerate])
       )

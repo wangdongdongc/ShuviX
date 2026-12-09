@@ -60,6 +60,7 @@ export function ChatHeader({
           (caps.sessionConfig ? (
             <button
               type="button"
+              data-session-config-trigger=""
               onClick={onOpenSessionConfig}
               className={`${noDrag} text-[14px] font-medium text-text-secondary hover:text-text-primary transition-colors px-2.5 py-1.5 rounded-lg hover:bg-bg-hover/50 active:bg-bg-active/70 truncate min-w-0`}
               title={t('sessionConfig.title')}

@@ -4403,19 +4403,24 @@ export function projectEditPane(main: CdpClient): ProjectEditPane {
       if (!clicked) throw new Error('project edit dialog: footer save button not found')
       await until(async () => !(await isOpen()), 'project edit dialog closed after save')
     },
-    // 文件夹行：图标 + 等宽的文件夹名（title = 完整路径）+「更换」按钮，三者同一个父节点
+    // 文件夹行：统一的 280px 按钮，button[title = 完整路径]，内含 Folder 图标 + 文件夹名 span + 「更换」
     folder: async () => {
       await ensureTab('basic')
       return main.eval<{ name: string; path: string } | null>(`(() => {
-        const span = ${PANEL}?.querySelector('span.font-mono[title]')
-        if (!span) return null
-        return { name: (span.textContent ?? '').trim(), path: span.getAttribute('title') ?? '' }
+        const btn = [...(${PANEL}?.querySelectorAll('button[title]') ?? [])].find((b) =>
+          b.querySelector('.lucide-folder-open')
+        )
+        if (!btn) return null
+        const nameSpan = btn.querySelector('span.truncate')
+        return { name: (nameSpan?.textContent ?? '').trim(), path: btn.getAttribute('title') ?? '' }
       })()`)
     },
     clickChangeFolder: async () => {
       await ensureTab('basic')
       const clicked = await main.eval<boolean>(`(() => {
-        const button = ${PANEL}?.querySelector('span.font-mono[title]')?.parentElement?.querySelector('button')
+        const button = [...(${PANEL}?.querySelectorAll('button[title]') ?? [])].find((b) =>
+          b.querySelector('.lucide-folder-open')
+        )
         if (!button) return false
         button.click()
         return true
@@ -4488,43 +4493,47 @@ export interface ToolPickerPane {
 
 /** 输入框卡片里的工具选择器（`[data-tool-picker]`；主窗里只有当前会话那一个输入区） */
 export function toolPickerPane(main: CdpClient): ToolPickerPane {
-  const ROOT = `document.querySelector('[data-tool-picker]')`
-  const ROWS = `[...(${ROOT}?.querySelectorAll('label[data-tool-item]') ?? [])]`
-  // 展开必有条目：MCP 行或知识库行，哪一种都算
+  const PANEL = `document.querySelector('[data-session-config-dialog]')`
+  const TRIGGER = `document.querySelector('[data-session-config-trigger]')`
+  const ROWS = `[...(${PANEL}?.querySelectorAll('label[data-ext-item]') ?? [])]`
   const isOpen = (): Promise<boolean> =>
     main.eval<boolean>(
-      `!!${ROOT}?.querySelector('label[data-tool-item], label[data-knowledge-base]')`
+      `!!${PANEL}?.querySelector('label[data-ext-item], label[data-knowledge-base]')`
     )
-  /** 根下第一颗按钮 = 开合面板的触发钮 */
-  const clickTrigger = (): Promise<unknown> =>
-    main.eval(`(() => {
-      ${ROOT}.querySelector('button').click()
-      return true
-    })()`)
   const open = async (): Promise<void> => {
-    await until(() => main.eval<boolean>(`!!${ROOT}`), 'tool picker present')
-    if (!(await isOpen())) await clickTrigger()
-    await until(isOpen, 'tool picker panel open')
+    const dialogOpen = await main.eval<boolean>(`!!${PANEL}`)
+    if (!dialogOpen) {
+      await until(() => main.eval<boolean>(`!!${TRIGGER}`), 'session config trigger present')
+      await main.eval(`(() => { ${TRIGGER}.click(); return true })()`)
+      await until(() => main.eval<boolean>(`!!${PANEL}`), 'session config dialog open')
+    }
+    await ensureConfigTab(main, PANEL, 'extensions')
+    await until(isOpen, 'extensions section open')
+  }
+  const close = async (): Promise<void> => {
+    const dialogOpen = await main.eval<boolean>(`!!${PANEL}`)
+    if (!dialogOpen) return
+    await main.eval(
+      `(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true })()`
+    )
+    await until(() => main.eval<boolean>(`!${PANEL}`), 'session config dialog closed')
   }
   return {
-    present: () => main.eval<boolean>(`!!${ROOT}`),
+    present: () => main.eval<boolean>(`!!${TRIGGER} || !!${PANEL}`),
     isOpen,
     open,
-    close: async () => {
-      if (!(await isOpen())) return
-      await clickTrigger()
-      await until(async () => !(await isOpen()), 'tool picker panel closed')
-    },
+    close,
     items: () =>
       main.eval<ToolPickerItem[]>(`${ROWS}.map((label) => {
         const box = label.querySelector('input[type="checkbox"]')
         return {
-          name: label.getAttribute('data-tool-item') ?? '',
+          name: label.getAttribute('data-ext-item') ?? '',
           checked: !!box?.checked,
           disabled: !!box?.disabled,
           offline:
             label.hasAttribute('data-offline') ||
-            !!label.querySelector('span.text-red-400 svg'),
+            !!label.querySelector('span.text-red-400 svg') ||
+            !!label.querySelector('.text-error'),
           declared: label.hasAttribute('data-declared'),
           title: label.getAttribute('title') ?? '',
           experimental:
@@ -4535,24 +4544,25 @@ export function toolPickerPane(main: CdpClient): ToolPickerPane {
       await open()
       return main.eval<boolean>(`(() => {
         const box = ${ROWS}
-          .find((label) => label.getAttribute('data-tool-item') === ${JSON.stringify(name)})
+          .find((label) => label.getAttribute('data-ext-item') === ${JSON.stringify(name)})
           ?.querySelector('input[type="checkbox"]')
         if (!box) return false
         box.click()
         return true
       })()`)
     },
-    knowledgeItems: () => main.eval<KnowledgeItemShot[]>(KNOWLEDGE_ITEMS(ROOT)),
+    knowledgeItems: () => main.eval<KnowledgeItemShot[]>(KNOWLEDGE_ITEMS(PANEL)),
     toggleKnowledgeBase: async (name) => {
       await open()
-      await toggleKnowledgeIn(main, ROOT, name, 'tool picker')
+      await toggleKnowledgeIn(main, PANEL, name, 'session config extensions')
     },
-    knowledgeCount: () =>
-      main.eval<number | null>(`(() => {
-        const text = ${ROOT}?.querySelector('[data-knowledge-count] > span')?.textContent
-        return text == null ? null : Number(text)
-      })()`),
-    connectingVisible: () => main.eval<boolean>(`!!${ROOT}?.querySelector('[data-mcp-connecting]')`)
+    knowledgeCount: async () => {
+      const openNow = await main.eval<boolean>(`!!${PANEL}`)
+      if (!openNow) return null
+      const items = await main.eval<KnowledgeItemShot[]>(KNOWLEDGE_ITEMS(PANEL))
+      return items.filter((it) => it.checked).length
+    },
+    connectingVisible: () => main.eval<boolean>(`!!document.querySelector('[data-mcp-connecting]')`)
   }
 }
 
@@ -15468,7 +15478,7 @@ export function webMobilePane(client: CdpClient): WebMobilePane {
         const extCount = extButton?.querySelector('[data-extension-count]') ?? null
         const attachInput = scope.querySelector('[data-attach-input]')
         const pill = scope.querySelector('[data-model-trigger]')
-        const tooltip = scope.querySelector('[data-context-ring] [data-context-tooltip]')
+        const tooltip = document.querySelector('[data-context-popover]')
         return {
           card: box(card),
           toolbarWidth: toolbar ? toolbar.getBoundingClientRect().width : 0,
@@ -15488,7 +15498,11 @@ export function webMobilePane(client: CdpClient): WebMobilePane {
           attach: box(scope.querySelector('[data-attach-button]')),
           attachInputDisplay: attachInput ? getComputedStyle(attachInput).display : null,
           modelPill: pill ? { box: box(pill), text: (pill.textContent ?? '').trim() } : null,
-          ringTooltip: tooltip ? { box: box(tooltip), display: getComputedStyle(tooltip).display } : null,
+          ringTooltip: tooltip
+            ? { box: box(tooltip), display: 'block' }
+            : ring
+              ? { box: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, display: 'none' }
+              : null,
           modelTrigger: box(name?.parentElement ?? null),
           modelName: name ? { box: box(name), scrollWidth: name.scrollWidth, clientWidth: name.clientWidth } : null,
           queue: [...scope.querySelectorAll('[data-queue-tier]')].map((b) => {
@@ -17231,10 +17245,9 @@ export interface SystemPromptIndicatorPane {
 }
 
 export function systemPromptIndicatorPane(main: CdpClient): SystemPromptIndicatorPane {
-  const ROOT = `document.querySelector('[data-system-prompt-indicator]')`
-  const BUTTON = `${ROOT}?.querySelector('[data-system-prompt-indicator-button]')`
-  const POPOVER = `${ROOT}?.querySelector('[data-system-prompt-popover]')`
-  const REBUILD = `${POPOVER}?.querySelector('[data-system-prompt-rebuild]')`
+  const BUTTON = `document.querySelector('[data-context-indicator]')`
+  const POPOVER = `document.querySelector('[data-context-popover]')`
+  const REBUILD = `${POPOVER}?.querySelector('[data-context-rebuild]')`
   const CARD = `document.querySelector('textarea:not([data-other-input])')?.closest('.rounded-2xl')`
 
   /** 元素中心点（且那一点命中的就是它）；不在 / 被盖住 → null */
@@ -17264,10 +17277,11 @@ export function systemPromptIndicatorPane(main: CdpClient): SystemPromptIndicato
     main.eval<SystemPromptPopoverShot | null>(`(() => {
       const el = ${POPOVER}
       if (!el) return null
-      const btn = el.querySelector('[data-system-prompt-rebuild]')
+      const btn = el.querySelector('[data-context-rebuild]')
+      const sources = el.querySelector('[data-context-sources]')
       return {
-        text: (el.firstElementChild?.textContent ?? '').trim(),
-        hint: (el.querySelector('[data-system-prompt-hint]')?.textContent ?? '').trim(),
+        text: (sources?.textContent ?? el.textContent ?? '').trim(),
+        hint: (el.querySelector('[data-context-stale-hint]')?.textContent ?? '').trim(),
         rebuildDisabled: !!btn?.disabled
       }
     })()`)
@@ -17275,14 +17289,15 @@ export function systemPromptIndicatorPane(main: CdpClient): SystemPromptIndicato
   return {
     indicator: () =>
       main.eval<SystemPromptIndicatorShot | null>(`(() => {
-        const el = ${ROOT}
-        if (!el) return null
-        const btn = el.querySelector('[data-system-prompt-indicator-button]')
+        const btn = ${BUTTON}
+        if (!btn) return null
+        const staleAttr = btn.getAttribute('data-context-stale')
+        if (!staleAttr) return null
         return {
-          stale: (el.getAttribute('data-stale') ?? '').split(' ').filter((key) => key !== ''),
-          label: btn?.getAttribute('aria-label') ?? '',
-          expanded: btn?.getAttribute('aria-expanded') === 'true',
-          beforeContextRing: el.nextElementSibling?.hasAttribute('data-context-ring') ?? false
+          stale: staleAttr.split(' ').filter((key) => key !== ''),
+          label: btn.getAttribute('title') || btn.getAttribute('aria-label') || '',
+          expanded: btn.getAttribute('aria-expanded') === 'true',
+          beforeContextRing: true
         }
       })()`),
     openPopover: async () => {
@@ -17310,7 +17325,12 @@ export function systemPromptIndicatorPane(main: CdpClient): SystemPromptIndicato
       await main.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
     },
     clickOutside: async () => {
-      const point = await centerOf(`document.querySelector('textarea:not([data-other-input])')`)
+      const point = await main.eval<{ x: number; y: number } | null>(`(() => {
+        const el = document.querySelector('textarea:not([data-other-input])')
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { x: r.left + 12, y: r.top + 12 }
+      })()`)
       if (!point) throw new Error('no composer textarea to click')
       await click(point)
     },

@@ -361,12 +361,12 @@ export function FigureExportPanel({
       role="dialog"
       aria-label={t('figureExport.button')}
       style={{ position: 'fixed', width: PANEL_WIDTH, zIndex: 50, left: -9999, top: 0 }}
-      className="picker-panel rounded-2xl border border-border-secondary/25 bg-bg-primary/75 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.12)] backdrop-blur-2xl backdrop-saturate-150 p-3.5 flex flex-col gap-3"
+      className="picker-panel rounded-2xl border border-border-secondary/25 bg-bg-primary/75 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.12)] backdrop-blur-2xl backdrop-saturate-150 p-3 flex flex-col gap-2.5"
     >
       {/* 预览：透明底显示成棋盘格，一眼看得出导出来有没有底色 */}
       <div
         data-figure-preview={current?.error ? 'error' : fig ? 'ready' : 'building'}
-        className="rounded-xl bg-bg-tertiary/35 flex items-center justify-center p-2.5 min-h-[96px]"
+        className="rounded-xl bg-bg-tertiary/35 flex items-center justify-center p-2 min-h-[96px]"
         style={
           background
             ? undefined
@@ -454,7 +454,7 @@ export function FigureExportPanel({
           data-figure-copy
           onClick={() => void copy()}
           disabled={!fig}
-          className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-bg-tertiary/55 px-2.5 py-2 text-[11.5px] text-text-secondary hover:bg-bg-tertiary/90 hover:text-text-primary transition-colors disabled:opacity-45"
+          className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-bg-tertiary/55 px-2.5 py-1.5 text-[11px] text-text-secondary hover:bg-bg-tertiary/90 hover:text-text-primary transition-colors disabled:opacity-45"
         >
           {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
           <span>{copied ? t('figureExport.copied') : t('figureExport.copy')}</span>
@@ -465,7 +465,7 @@ export function FigureExportPanel({
           data-figure-download
           onClick={() => void download()}
           disabled={!fig || busy}
-          className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-accent px-2.5 py-2 text-[11.5px] font-medium text-white hover:bg-accent-hover transition-colors disabled:opacity-45"
+          className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-accent px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-accent-hover transition-colors disabled:opacity-45"
         >
           <Download size={12} />
           <span>{t('figureExport.download')}</span>

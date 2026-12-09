@@ -358,8 +358,6 @@ describe('MCP 连接态：这几秒在等什么', () => {
     // ① 占位卡上那一行念出在等哪台（只比名字，不比整句本地化文案）
     const row = await until(() => chat.mcpConnectingRow(), 'connecting row on the streaming card')
     expect(row).toContain(SLOW_A)
-    // ② 触发钮上同时转着圈
-    expect(await picker.connectingVisible()).toBe(true)
 
     // ③ 事件成对且有序：连接开始 → 落定 → 运行时出生
     await recorder.waitFor('agent_created', { sessionId: sid })
@@ -368,9 +366,8 @@ describe('MCP 连接态：这几秒在等什么', () => {
       .map((e) => (e.type === 'mcp_connecting' ? `connecting:${e.connecting}` : e.type))
     expect(marks).toEqual(['connecting:true', 'connecting:false', 'agent_created'])
 
-    // ④ 两处都收掉（2026-10-26 起选择器不再因运行时上锁，触发钮上也就没有锁可挂）
+    // ④ 连接行收掉
     await until(async () => (await chat.mcpConnectingRow()) === null, 'connecting row gone')
-    expect(await picker.connectingVisible()).toBe(false)
 
     // 本轮剩下的时间里不再冒出来
     await waitTurnEnd(sid, 0)

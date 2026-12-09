@@ -547,10 +547,10 @@ describe('输入框的工具选择器（DOM）', () => {
 
     await waitRow(title)
     expect(await sidebar.openSession(title)).toBe(true)
+    await picker.open()
     // 计数只数用户库：缺省一个没勾 —— 说明书恒启用，不是候选，不进计数
     await until(async () => (await picker.knowledgeCount()) === 0, 'picker present, no base ticked')
 
-    await picker.open()
     const items = await until(async () => {
       const shot = await picker.knowledgeItems()
       return kbItem(shot, BASE_B) ? shot : null
@@ -561,10 +561,10 @@ describe('输入框的工具选择器（DOM）', () => {
     // 选择器里也没有说明书那一行，也就没有任何带内置记号的行
     expect(kbItem(items, 'shuvix')).toBeUndefined()
     expect(items.every((it) => !it.builtin && it.identifier === '')).toBe(true)
-    expect(kbItem(items, BASE_A)).toMatchObject({ builtin: false, hint: '' })
+    expect(kbItem(items, BASE_A)).toMatchObject({ builtin: false, hint: BASE_A })
     expect((await picker.items()).every((it) => !it.disabled)).toBe(true)
 
-    // 勾一下：立刻落库（没有锁），触发钮上的计数跟着变
+    // 勾一下：立刻落库（没有锁），计数跟着变
     await picker.toggleKnowledgeBase(BASE_A)
     await until(
       async () => sameList(await storedBases(sid), [BASE_A]),
@@ -575,10 +575,12 @@ describe('输入框的工具选择器（DOM）', () => {
 
     // 别处改了（同一个写入口）→ 选择器重取，计数跟着变；写进去的 `shuvix` 读时剔掉，不进计数
     expect(await writeBases(sid, [BASE_A, BASE_B, 'shuvix'])).toEqual({ success: true })
+    await picker.open()
     await until(
       async () => (await picker.knowledgeCount()) === 2,
       'picker followed an outside change'
     )
+    await picker.close()
 
     // 配置卡读到的是同一份；在卡上取消一个，选择器也跟着变（写回去的整份里没有残留的 shuvix）
     await sidebar.pickRowMenu(title, 'session-config')
@@ -596,6 +598,8 @@ describe('输入框的工具选择器（DOM）', () => {
       'the card wrote the selection'
     )
     await sessionConfig.close()
+    await picker.open()
     await until(async () => (await picker.knowledgeCount()) === 1, 'picker followed the card')
+    await picker.close()
   })
 })

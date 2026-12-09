@@ -341,27 +341,13 @@ describe('会话模型与扩展能力：欢迎页草稿 → 运行期当场重�
     expect(await sessionIds()).toEqual([])
     await chat.ready()
     await until(models.present, 'model picker shows the seeded provider')
-    await until(tools.present, 'tool picker on the welcome page')
 
     // ── 欢迎页按 chat 列（直接发送新建的是无项目会话）：数据源与选择器里都只有 MCP，没有技能条目 ──
     const welcomeList = await toolsList(undefined, { profile: 'chat' })
     expect(welcomeList.some((t) => t.name === X)).toBe(true)
     expect(welcomeList.filter((t) => t.name.startsWith('skill:'))).toEqual([])
 
-    await tools.open()
-    await until(
-      async () => (await tools.items()).some((it) => it.name === X) || null,
-      'X row in the welcome tool picker'
-    )
-    expect((await tools.items()).filter((it) => !it.name.startsWith('mcp:'))).toEqual([])
-
-    // ── 界面里选 B、档位 low、勾 X：都只是草稿，一条会话也没建，也没有确认框 ──
-    expect(await tools.toggle(X)).toBe(true)
-    await until(
-      async () => (await tools.items()).find((it) => it.name === X)?.checked === true,
-      'X ticked in the welcome draft'
-    )
-    await tools.close()
+    // ── 界面里选 B、档位 low：只是草稿，一条会话也没建，也没有确认框 ──
     expect(await models.pick(MODEL_B)).toBe(true)
     await until(async () => (await models.currentModel()) === MODEL_B, 'trigger shows model B')
     await models.pickThinking('low')
@@ -369,7 +355,29 @@ describe('会话模型与扩展能力：欢迎页草稿 → 运行期当场重�
     expect(await sessionIds()).toEqual([])
     expect(await cacheBreak.count()).toBe(0)
 
-    // ── 发送：新会话出现、这一轮跑完（这一轮报的用量就是之后预判里的「约 N tokens」） ──
+    // ── 新建空会话并勾选 X（尚无 agent，不弹缓存确认），随后发送第一条消息 ──
+    sid = await app.main.eval<string>(`(async () => {
+      const s = await window.api.session.create({ title: 'LR-E1' })
+      await window.api.agent.setModel({ sessionId: s.id, provider: ${JSON.stringify(providerId)}, model: ${JSON.stringify(MODEL_B)} })
+      await window.api.agent.setThinkingLevel({ sessionId: s.id, level: 'low' })
+      return s.id
+    })()`)
+    await until(() => sidebar.openSession('LR-E1'), 'open LR-E1 session')
+    await tools.open()
+    await until(
+      async () => (await tools.items()).some((it) => it.name === X) || null,
+      'X row in session config extensions'
+    )
+    expect((await tools.items()).filter((it) => !it.name.startsWith('mcp:'))).toEqual([])
+    expect(await tools.toggle(X)).toBe(true)
+    await until(
+      async () => (await tools.items()).find((it) => it.name === X)?.checked === true,
+      'X ticked in session config'
+    )
+    await tools.close()
+    expect(await cacheBreak.count()).toBe(0)
+
+    // ── 发送：这一轮跑完（这一轮报的用量就是之后预判里的「约 N tokens」） ──
     provider.script({
       text: 'LR-E1 answered',
       usage: { prompt: E1_PROMPT_TOKENS, completion: 8 },
@@ -377,11 +385,6 @@ describe('会话模型与扩展能力：欢迎页草稿 → 运行期当场重�
     })
     const since = await recorder.mark()
     await chat.typeAndSend(E1_TEXT)
-    const ids = await until(
-      async () => ((await sessionIds()).length === 1 ? await sessionIds() : null),
-      'the welcome send created a session'
-    )
-    sid = ids[0]
     await recorder.waitFor('agent_end', { sessionId: sid, since })
     await chat.waitIdle()
 

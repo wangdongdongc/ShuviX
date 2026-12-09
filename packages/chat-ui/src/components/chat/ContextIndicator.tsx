@@ -137,9 +137,11 @@ export function ContextIndicator({
     const update = (): void => {
       const rect = triggerRef.current?.getBoundingClientRect()
       if (!rect) return
+      const panelWidth = Math.min(332, window.innerWidth - 16)
+      const maxRight = Math.max(8, window.innerWidth - panelWidth - 8)
       setPopoverPos({
         bottom: Math.max(8, window.innerHeight - rect.top + 8),
-        right: Math.max(8, window.innerWidth - rect.right)
+        right: Math.min(Math.max(8, window.innerWidth - rect.right), maxRight)
       })
     }
     update()
@@ -283,6 +285,7 @@ export function ContextIndicator({
       setRebuildBusyFor(target)
       return
     }
+    setOpenFor(null)
     refresh()
   }
 
