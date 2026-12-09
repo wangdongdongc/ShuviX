@@ -358,7 +358,7 @@ export function ToolCallBlock({
     <div {...rowData}>
       {/* 展开态 — 摘要行原位不动，详情从下方长出（与思考 / 分组同一形态，避免展开时跳版） */}
       <StepRow {...rowProps} expandable onClick={() => setExpanded(false)} />
-      <div className="mt-0.5 mb-1 ml-3 pl-2 border-l border-border-secondary/50">
+      <div data-tool-detail="" className="mt-1 mb-1.5 rounded-xl bg-bg-tertiary/30 px-3 py-2">
         {/* 外层不限高：diff / 代码 / 裸文本各自是自己那块的唯一滚动主（见 detailViewport.ts） */}
         <div className="py-1 space-y-1.5">
           {/* 流式生成中的参数文本 */}
@@ -689,7 +689,7 @@ function CodemodeCallsList({ items }: { items: readonly CodemodeCallItem[] }): R
       <div className="text-[10px] text-text-tertiary mb-0.5">
         {t('toolCall.codemodeCalls', { count: items.length })}
       </div>
-      <div className="space-y-0.5 rounded border border-border-secondary/40 px-2 py-1 text-[11px]">
+      <div className="space-y-0.5 rounded-lg bg-bg-tertiary/35 px-2.5 py-1.5 text-[11px]">
         {items.map((item) => (
           <div key={item.key} className="flex items-start gap-1.5 leading-snug">
             <span className="mt-0.5 flex-shrink-0">

@@ -62,7 +62,7 @@ export function ThinkingBlock({
         e.preventDefault()
         setExpanded(!expanded)
       }}
-      className="block w-full my-0.5 px-1 py-1 rounded-md text-left font-serif text-[13.5px] leading-relaxed text-text-tertiary select-text cursor-pointer transition-colors hover:text-text-secondary hover:bg-bg-tertiary/40"
+      className="block w-full my-0.5 px-1.5 py-1 rounded-lg text-left font-serif text-[13.5px] leading-relaxed text-text-tertiary select-text cursor-pointer transition-colors hover:text-text-secondary hover:bg-bg-tertiary/45"
     >
       {expanded ? (
         // 首尾的空行去掉：不少模型的思考以几个换行收尾，pre-wrap 下就是展开后一截空白

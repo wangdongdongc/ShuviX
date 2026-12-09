@@ -119,7 +119,7 @@ describe('Codemode Phase 1 · D. ToolCallBlock 嵌套调用 DOM 渲染', () => {
     renderBlock({ status: 'running' })
     expand()
 
-    const panel = rowEl().querySelector('.border-l')!
+    const panel = rowEl().querySelector('[data-tool-detail]')!
     expect(panel).not.toBeNull()
     expect(panel.textContent).toContain('Nested tool calls (3)')
     expect(panel.textContent).toContain('read')
@@ -155,7 +155,7 @@ describe('Codemode Phase 1 · D. ToolCallBlock 嵌套调用 DOM 渲染', () => {
     renderBlock({ status: 'done', details })
     expand()
 
-    const panel = rowEl().querySelector('.border-l')!
+    const panel = rowEl().querySelector('[data-tool-detail]')!
     expect(panel).not.toBeNull()
     expect(panel.textContent).toContain('Nested tool calls (2)')
     expect(panel.textContent).toContain('read')
@@ -190,7 +190,7 @@ describe('Codemode Phase 1 · D. ToolCallBlock 嵌套调用 DOM 渲染', () => {
     renderBlock({ status: 'running', details: persistedDetails })
     expand()
 
-    const panel = rowEl().querySelector('.border-l')!
+    const panel = rowEl().querySelector('[data-tool-detail]')!
     expect(panel.textContent).toContain('Nested tool calls (1)')
     expect(panel.textContent).toContain('live_tool')
     expect(panel.textContent).not.toContain('persisted_tool')
@@ -214,7 +214,7 @@ describe('Codemode Phase 1 · D. ToolCallBlock 嵌套调用 DOM 渲染', () => {
     } as unknown as ToolResultDetails
 
     renderBlock({ status: 'done', details: malformedDetails })
-    const panelAfter = rowEl().querySelector('.border-l')!
+    const panelAfter = rowEl().querySelector('[data-tool-detail]')!
     expect(panelAfter.textContent).toContain('Nested tool calls (1)')
     expect(panelAfter.textContent).toContain('valid_tool')
     expect(panelAfter.textContent).toContain('7ms')
@@ -237,7 +237,7 @@ describe('Codemode Phase 1 · D. ToolCallBlock 嵌套调用 DOM 渲染', () => {
         calls: [{ id: 'c1', name: 'only_details_call', status: 'ok', durationMs: 3 }]
       } as unknown as ToolResultDetails
     })
-    expect(rowEl().querySelector('.border-l')).toBeNull()
+    expect(rowEl().querySelector('[data-tool-detail]')).toBeNull()
     expect(rowEl().textContent).not.toContain('Nested tool calls')
     expect(rowEl().textContent).not.toContain('only_details_call')
     // 可展开（StepRow 渲染为 button）
@@ -262,7 +262,7 @@ describe('Codemode Phase 1 · D. ToolCallBlock 嵌套调用 DOM 渲染', () => {
       result: undefined,
       details: undefined
     })
-    expect(rowEl().querySelector('.border-l')).toBeNull()
+    expect(rowEl().querySelector('[data-tool-detail]')).toBeNull()
     expect(rowEl().textContent).not.toContain('only_live_call')
     expect(toggleButton()).not.toBeNull()
     expand()

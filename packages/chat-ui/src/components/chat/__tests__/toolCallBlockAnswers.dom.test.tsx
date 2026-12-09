@@ -161,7 +161,7 @@ describe('记录的位置', () => {
 
     act(() => rowButton().click())
     // 展开的详情（参数 / 结果）确实出来了
-    expect(row().querySelector('.border-l')).not.toBeNull()
+    expect(row().querySelector('[data-tool-detail]')).not.toBeNull()
     expect(answerLines()).toEqual(['allowed'])
   })
 
@@ -377,7 +377,7 @@ describe('审批决定单行内联展示与步骤组集成（TA-UI-01…TA-UI-06
     expect(rowButton().querySelectorAll('[data-tool-answer="remembered"]')).toHaveLength(1)
 
     act(() => rowButton().click())
-    expect(row().querySelector('.border-l')).not.toBeNull()
+    expect(row().querySelector('[data-tool-detail]')).not.toBeNull()
     expect(container.querySelectorAll('[data-tool-answer]')).toHaveLength(1)
     expect(rowButton().querySelectorAll('[data-tool-answer="remembered"]')).toHaveLength(1)
   })

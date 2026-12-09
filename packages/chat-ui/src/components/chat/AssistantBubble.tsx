@@ -293,7 +293,7 @@ export const AssistantBubble = memo(function AssistantBubble({
                 data-process-rail=""
                 className={`space-y-0.5 transition-opacity ${
                   hasFinalAnswer
-                    ? `mb-3.5${!isStreaming ? ' opacity-85 hover:opacity-100' : ''}`
+                    ? `mb-3.5${!isStreaming ? ' opacity-70 hover:opacity-100' : ''}`
                     : 'mb-1'
                 }`}
               >

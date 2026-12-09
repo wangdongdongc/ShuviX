@@ -55,22 +55,22 @@ export function StepRow({
     <button
       type="button"
       onClick={onClick}
-      className={`w-full flex items-center gap-1.5 px-1 py-1 rounded-md text-left text-[11px] text-text-tertiary transition-colors ${
+      className={`w-full flex items-center gap-2 px-1.5 py-1 rounded-lg text-left text-[11px] text-text-tertiary/80 transition-colors ${
         expandable
-          ? 'hover:bg-bg-tertiary/60 hover:text-text-secondary cursor-pointer'
+          ? 'hover:bg-bg-tertiary/45 hover:text-text-secondary cursor-pointer'
           : 'cursor-default'
       } ${className}`}
     >
       {glyph != null && <span className={ICON_SLOT}>{glyph}</span>}
       {badge}
       {label && (
-        <span data-step-label="" className="font-medium text-text-secondary min-w-0 truncate">
+        <span data-step-label="" className="font-medium text-text-secondary/85 min-w-0 truncate">
           {label}
         </span>
       )}
       <span className="flex-1 min-w-0 flex items-center gap-1.5">
         {detail != null && detail !== '' && (
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 truncate text-text-tertiary/65">
             {typeof detail === 'string' ? <RedactedText text={detail} /> : detail}
           </span>
         )}
@@ -92,7 +92,7 @@ export function CountBadge({
   return (
     <span
       {...rest}
-      className="flex-shrink-0 rounded-full bg-bg-tertiary/70 px-1.5 text-[10px] leading-4 tabular-nums"
+      className="flex-shrink-0 rounded-full bg-bg-tertiary/45 text-text-tertiary/85 px-1.5 text-[10px] leading-4 tabular-nums"
     >
       {count}
     </span>

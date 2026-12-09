@@ -219,7 +219,7 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
   return (
     <div {...rootData}>
       <StepRow {...rowProps} trailing={trailing} expandable onClick={() => setExpanded(false)} />
-      <div className="ml-3 pl-2 border-l border-border-secondary/50 space-y-0.5">
+      <div className="mt-1 mb-1.5 rounded-xl bg-bg-tertiary/30 px-2.5 py-1.5 space-y-0.5">
         {blocks.map((b, idx) => {
           if (b.type === 'thinking') {
             return (

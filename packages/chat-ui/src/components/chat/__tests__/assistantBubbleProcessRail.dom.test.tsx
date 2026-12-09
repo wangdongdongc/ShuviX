@@ -2,12 +2,12 @@
 /**
  * `AssistantBubble` 过程区引导轨（`[data-process-rail]`）与终答降噪（jsdom）：
  *
- *  - DOM-AB-1 已落定且有终答正文：`border-l-2`、`opacity-85`、`hover:opacity-100`、`mb-3.5`；
- *  - DOM-AB-2 流式运行中（即使已有 `streamingContent`）不降噪：有 `border-l-2`，无 `opacity-85`；
- *  - DOM-AB-3 已落定但无终答正文（含纯空白终答 `'   \n'`）不降噪：无 `opacity-85`，有 `mb-1`；
+ *  - DOM-AB-1 已落定且有终答正文：`border-l-2`、`opacity-70`、`hover:opacity-100`、`mb-3.5`；
+ *  - DOM-AB-2 流式运行中（即使已有 `streamingContent`）不降噪：有 `border-l-2`，无 `opacity-70`；
+ *  - DOM-AB-3 已落定但无终答正文（含纯空白终答 `'   \n'`）不降噪：无 `opacity-70`，有 `mb-1`；
  *  - DOM-AB-4 仅有终答正文、无过程块且无流式思考：`[data-process-rail]` 不存在；
  *  - DOM-AB-5 `leadParts`（`suggest` 前导正文）触发终答降噪；
- *  - DOM-AB-6 流式仅含 `liveThinking`：`[data-process-rail]` 存在、无 `opacity-85`、有 `mb-1`。
+ *  - DOM-AB-6 流式仅含 `liveThinking`：`[data-process-rail]` 存在、无 `opacity-70`、有 `mb-1`。
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -98,7 +98,7 @@ describe('AssistantBubble —— 过程区引导轨与终答降噪（DOM-AB-1…
     expect(rail).not.toBeNull()
     const cls = classesOf(rail!)
     expect(cls).not.toContain('border-l-2')
-    expect(cls).toContain('opacity-85')
+    expect(cls).toContain('opacity-70')
     expect(cls).toContain('hover:opacity-100')
     expect(cls).toContain('mb-3.5')
     expect(cls).not.toContain('mb-1')
@@ -117,7 +117,7 @@ describe('AssistantBubble —— 过程区引导轨与终答降噪（DOM-AB-1…
     expect(rail).not.toBeNull()
     const cls = classesOf(rail!)
     expect(cls).not.toContain('border-l-2')
-    expect(cls).not.toContain('opacity-85')
+    expect(cls).not.toContain('opacity-70')
     expect(cls).not.toContain('hover:opacity-100')
   })
 
@@ -129,7 +129,7 @@ describe('AssistantBubble —— 过程区引导轨与终答降噪（DOM-AB-1…
     const railNoAnswer = processRail()
     expect(railNoAnswer).not.toBeNull()
     expect(classesOf(railNoAnswer!)).toContain('mb-1')
-    expect(classesOf(railNoAnswer!)).not.toContain('opacity-85')
+    expect(classesOf(railNoAnswer!)).not.toContain('opacity-70')
     expect(classesOf(railNoAnswer!)).not.toContain('mb-3.5')
 
     // 纯空白终答文本 '   \n' 不误触发降噪
@@ -140,7 +140,7 @@ describe('AssistantBubble —— 过程区引导轨与终答降噪（DOM-AB-1…
     const railWhitespace = processRail()
     expect(railWhitespace).not.toBeNull()
     expect(classesOf(railWhitespace!)).toContain('mb-1')
-    expect(classesOf(railWhitespace!)).not.toContain('opacity-85')
+    expect(classesOf(railWhitespace!)).not.toContain('opacity-70')
     expect(classesOf(railWhitespace!)).not.toContain('mb-3.5')
   })
 
@@ -170,7 +170,7 @@ describe('AssistantBubble —— 过程区引导轨与终答降噪（DOM-AB-1…
     expect(rail).not.toBeNull()
     const cls = classesOf(rail!)
     expect(cls).not.toContain('border-l-2')
-    expect(cls).toContain('opacity-85')
+    expect(cls).toContain('opacity-70')
     expect(cls).toContain('hover:opacity-100')
     expect(cls).toContain('mb-3.5')
   })
@@ -183,6 +183,6 @@ describe('AssistantBubble —— 过程区引导轨与终答降噪（DOM-AB-1…
     const cls = classesOf(rail!)
     expect(cls).not.toContain('border-l-2')
     expect(cls).toContain('mb-1')
-    expect(cls).not.toContain('opacity-85')
+    expect(cls).not.toContain('opacity-70')
   })
 })
