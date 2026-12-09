@@ -165,6 +165,9 @@ const runtimeStatuses = (sid: string): Promise<Record<string, unknown>> =>
   app.main.eval(`window.api.runtime.statuses(${JSON.stringify(sid)})`)
 /** 建一条勾了 mcp:database 的会话，让运行时起来，回会话 id */
 const tickedSession = async (title: string): Promise<string> => {
+  // DBE-F / DBE-R 通过 driver 关闭 codemode 直接调用顶层 mcp__database__*，测试档案显式声明 mcp:database
+  writeAgentMd(app, 'chat', { tools: 'read, bash, mcp:database' })
+  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
   const sid = await createSession({ title })
   expect((await writeTools(sid, ['mcp:database'])).success).toBe(true)
   expect(dbToolsOf(await ensureRuntime(sid))).toEqual(ALL_DB_TOOLS)

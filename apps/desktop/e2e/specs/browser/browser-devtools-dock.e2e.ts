@@ -21,7 +21,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { listTargets, sleep, until, type CdpClient } from '../../harness/cdp'
 import { launchApp, type E2EApp } from '../../harness/launch'
 import { startFakeProvider, type FakeProvider } from '../../harness/fakeProvider'
-import { eventRecorder, seedFakeProvider, waitRendererReady } from '../../harness/seed'
+import {
+  eventRecorder,
+  seedFakeProvider,
+  waitRendererReady,
+  writeAgentMd
+} from '../../harness/seed'
 import { browserShellPane, type BrowserShellPane } from '../../harness/pages'
 import {
   browserDriver,
@@ -156,6 +161,8 @@ beforeAll(async () => {
   await events.install()
   fixture = await startFixtureServer()
   driver = browserDriver({ main: app.main, provider, events })
+  // browserDriver 关闭 codemode 直接调用顶层 mcp__browser__*，测试档案显式声明 mcp:browser
+  writeAgentMd(app, 'chat', { tools: 'read, bash, mcp:browser' })
 
   await app.main.eval('window.api.browserView.openWindow()')
   await until(() => app.main.eval<boolean>('window.api.browserView.isWindowOpen()'), 'window open')

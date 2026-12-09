@@ -184,7 +184,7 @@ describe('frozen system prompt: indicator and rebuild', () => {
     expect(await indicator.popover()).toBeNull()
 
     const popover = await indicator.openPopover()
-    expect(popover.text).toContain('project prompt')
+    expect(popover.text).toContain('Project prompt')
     expect(popover.text).not.toContain('instruction')
     expect(popover.hint).not.toBe(BUSY_HINT)
     expect(popover.rebuildDisabled).toBe(false)
@@ -223,7 +223,7 @@ describe('frozen system prompt: indicator and rebuild', () => {
 
     const popover = await indicator.openPopover()
     expect(popover.text).toContain('CLAUDE.md')
-    expect(popover.text).toContain('project prompt')
+    expect(popover.text).toContain('Project prompt')
     expect(popover.text).toContain('AGENTS.md')
     if (SHOT) await indicator.screenshotComposer(SHOT, 16)
 
