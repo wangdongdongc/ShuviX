@@ -922,6 +922,7 @@ export interface DurableSessionDeps {
     readonly extension: Extension
     readonly isEnabled: () => boolean
     readonly mcpToolsOnly?: () => boolean
+    readonly defaultMcpServers?: readonly string[]
   }
 }
 

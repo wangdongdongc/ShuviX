@@ -50,6 +50,7 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { installSessionSignals } from './sessionSignals'
 import { createElectronImageProcessor } from './nativeImageProcessor'
 import { CODEMODE_ENABLED_KEY, CODEMODE_MCP_ONLY_KEY, getCodemodeSandbox } from './codemode/sandbox'
+import { CODEMODE_BUILTIN_MCP_SERVERS } from './builtinMcp/names'
 import { getModelRegistry, providerCredentialPort } from './models'
 import { writeSessionMirror } from './sessionMirror'
 import { sessionRecords } from './sessionRecords'
@@ -188,7 +189,8 @@ export function buildSessionHostDeps(
       sandbox: getCodemodeSandbox(),
       models: false,
       isEnabled: () => settingsService.get(CODEMODE_ENABLED_KEY) !== 'false',
-      mcpToolsOnly: () => settingsService.get(CODEMODE_MCP_ONLY_KEY) === 'true'
+      mcpToolsOnly: () => settingsService.get(CODEMODE_MCP_ONLY_KEY) === 'true',
+      defaultMcpServers: CODEMODE_BUILTIN_MCP_SERVERS
     },
     // Prompt Cache 后台保活（pi-ai cache-warming）：实验开关开启时按成本模型续期长对话缓存
     cacheWarming: {

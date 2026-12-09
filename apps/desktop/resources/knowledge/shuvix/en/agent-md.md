@@ -81,8 +81,9 @@ A comma-separated string. Each entry is one of:
   case is kept after the prefix; the server is connected lazily when the agent is created). Three
   servers ship inside ShuviX and run in-process: `mcp:browser` (ShuviX's own browser panel),
   `mcp:ssh` (the hosts in your `~/.ssh/config`) and `mcp:database` (the database connections saved
-  in ShuviX's settings). No builtin agent declares them — a session ticks them when it needs them —
-  so an agent that should always drive the browser lists `mcp:browser`;
+  in ShuviX's settings). They do not need to be declared in `shuvix-tools`: whenever `codemode` is
+  enabled and the server is enabled in Settings, it is mounted automatically and discoverable via
+  `searchTools()`;
 - `skill` — the `skill` tool. Its shelf is **every skill that is switched on** in the sidebar's
   Skills group (the ones shipped with ShuviX included) plus the session project's
   `.claude/skills`, minus any whose `SKILL.md` says `disable-model-invocation: true`; the model
@@ -107,7 +108,7 @@ off in the sidebar — that applies to agents created from then on; a running ag
 shelf it was created with until you rebuild it (the X on the agent chip). Narrowing a list is
 **not** how a role is expressed in ShuviX: an agent without `grep` just greps through `bash`.
 The builtin `work`, `chat` and `coding` agents deliberately share one list (`bash, powershell, read, write,
-edit, ask, suggest, update_plan, show_image, web_search, ls, grep, glob, agent, session, knowledge, artifact, widget, tool_search, shuvix, skill, mcp:browser, mcp:ssh, mcp:database`) and differ only in their bodies. `tool_search` and `update_plan` are only given to a session's root agent: a dispatched agent does not get them even if its file lists them, because what `tool_search` turns on belongs to the session, and the task list `update_plan` keeps is shown only for the session's own conversation.
+edit, ask, suggest, update_plan, show_image, web_search, ls, grep, glob, agent, session, knowledge, artifact, widget, tool_search, shuvix, skill`) and differ only in their bodies. Built-in capability MCP servers (`mcp:browser`, `mcp:ssh`, `mcp:database`) do not need to be declared in `shuvix-tools`: whenever `codemode` is enabled and those servers are enabled in MCP settings, they are mounted automatically and discoverable via `searchTools()`. `tool_search` and `update_plan` are only given to a session's root agent: a dispatched agent does not get them even if its file lists them, because what `tool_search` turns on belongs to the session, and the task list `update_plan` keeps is shown only for the session's own conversation.
 
 ### The body — the system prompt
 

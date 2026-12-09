@@ -87,6 +87,7 @@ vi.mock('../../frontend/sync/syncWiring', () => ({
 
 import { wrapDurableTool } from '../../services/wrapToolOutput'
 import { buildSessionHostDeps } from '../../services/sessionHost'
+import { CODEMODE_BUILTIN_MCP_SERVERS } from '../../services/builtinMcp/names'
 
 beforeEach(() => {
   mocks.settingsGet.mockReset()
@@ -233,5 +234,12 @@ describe('Codemode Phase 2 · 桌面宿主接线', () => {
     expect(deps.cacheWarming!.isEnabled()).toBe(false)
 
     expect(mocks.settingsGet).toHaveBeenCalledWith('session.cacheWarming')
+  })
+
+  it('CM-DM-06 buildSessionHostDeps 装配 defaultMcpServers 精确等于 CODEMODE_BUILTIN_MCP_SERVERS（browser/ssh/database）且不含 chrome', () => {
+    const deps = buildSessionHostDeps({}, () => undefined)
+    expect(deps.codemode?.defaultMcpServers).toEqual(CODEMODE_BUILTIN_MCP_SERVERS)
+    expect(deps.codemode?.defaultMcpServers).toEqual(['browser', 'ssh', 'database'])
+    expect(deps.codemode?.defaultMcpServers).not.toContain('chrome')
   })
 })

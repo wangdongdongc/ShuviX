@@ -248,8 +248,8 @@ bot 会话**只归属于它的 bot，不归属项目**：它只列在 bot 名下
 干活的地方干活）与后台自动续跑一应照常。
 
 它的根人格是内置的 **`bot`** 基座，工具列表是：`bash, powershell, read, ls, grep, glob, ask, suggest, update_plan, show_image, web_search, write, edit, session,
-agent, knowledge, artifact, widget, tool_search, skill, mcp:browser, mcp:ssh, mcp:database` —— 没有 `git` 和 `shuvix`，内置能力服务器
-`mcp:ssh` / `mcp:browser` / `mcp:database` 默认挂载并收拢进 `codemode` 调用。bot 自己动手干活，命令也自己跑（按平台用命令工具：macOS 与 Linux 是 `bash`，Windows 是 `powershell`）；人设只管它怎么跟你说话，它写的文件、笔记、代码用平实的写法。
+agent, knowledge, artifact, widget, tool_search, skill` —— 没有 `git` 和 `shuvix`，内置能力服务器
+`mcp:ssh` / `mcp:browser` / `mcp:database` 在开启 `codemode` 且设置中启用时会自动挂载并收拢进 `codemode` 调用。bot 自己动手干活，命令也自己跑（按平台用命令工具：macOS 与 Linux 是 `bash`，Windows 是 `powershell`）；人设只管它怎么跟你说话，它写的文件、笔记、代码用平实的写法。
 bot 自己那份文件是这条会话权限表里的一行（**Bot 文件**，缺省可读写；会话设置的「文件访问」里可以改成只读），所以它更新记忆不用问。它自己的知识库也是可读写的一行，往里记东西从不询问，定时运行也一样；每次改动都提交进那个库自己的 git。
 `~/.shuvix/bots/` 下别的写入是一次会话权限表以外的普通写入：按内置策略 **ask-on-external-path** 询问，开着
 自动审查时可能由审查员回答（想让每次这样的写入 —— 包括 bot 自己那份文件 —— 都摆到用户面前，就写一份针对 `vars.botsDir` 的 `force-ask`

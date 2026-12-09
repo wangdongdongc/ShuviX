@@ -76,8 +76,8 @@ correctness risks first, then style, each with file and line. Never modify files
 - `mcp:<server>` —— 该 MCP 服务器的全部工具（服务器名按设置里配置的写；前缀后的大小写保留；创建
   agent 时才惰性连接）。ShuviX 自带三台跑在进程内的：`mcp:browser`（ShuviX 自己的浏览器面板）、
   `mcp:ssh`（你 `~/.ssh/config` 里的主机）与 `mcp:database`（在 ShuviX 设置里保存的数据库连接）。
-  内置 agent 都不声明它们 —— 会话需要时自己勾 —— 所以一个应当始终能用浏览器的 agent 要在列表里写上
-  `mcp:browser`；
+  它们无需在 `shuvix-tools` 里显式声明：只要开启了 `codemode` 且在设置中启用了对应服务器，就会自动挂载
+  并可通过 `searchTools()` 发现；
 - `skill` —— `skill` 工具。它的货架是侧栏「技能」里**开着的全部技能**（ShuviX 自带的也在内），加上会话
   所在项目的 `.claude/skills`，去掉 `SKILL.md` 写了 `disable-model-invocation: true` 的；任务对得上某个
   技能的描述时，模型自己加载它。agent 文件不逐个挑技能，会话也不挑 —— 与 Claude Code、Codex 一样。
@@ -96,8 +96,8 @@ correctness risks first, then style, each with file and line. Never modify files
 对之后新建的 agent 生效；正在运行的 agent 保持它创建时的那批技能，直到你重建它（agent 标签上的 X）。
 **收窄工具列表不是 ShuviX 表达角色的方式**：一个没有 `grep` 的 agent 只会拿
 `bash` 去 grep。内置的 `work`、`chat`、`coding` 三者刻意共用一份列表（`bash, powershell, read, write, edit, ask,
-suggest, update_plan, show_image, web_search, ls, grep, glob, agent, session, knowledge, artifact, widget, tool_search, shuvix, skill, mcp:browser, mcp:ssh, mcp:database`），
-只在正文上有区别。`tool_search` 与 `update_plan` 只给会话的根 agent：派发出去的 agent 即使文件里写了也拿不到 —— `tool_search` 开启的是整条会话的选择，`update_plan` 维护的任务列表只显示在这条会话自己的对话里。
+suggest, update_plan, show_image, web_search, ls, grep, glob, agent, session, knowledge, artifact, widget, tool_search, shuvix, skill`），
+只在正文上有区别。内置能力 MCP 服务器（`mcp:browser`、`mcp:ssh`、`mcp:database`）无需在 `shuvix-tools` 中显式声明：只要开启了 `codemode` 且在设置中启用了对应服务器，它们就会自动挂载并可通过 `searchTools()` 发现。`tool_search` 与 `update_plan` 只给会话的根 agent：派发出去的 agent 即使文件里写了也拿不到 —— `tool_search` 开启的是整条会话的选择，`update_plan` 维护的任务列表只显示在这条会话自己的对话里。
 
 ### 正文 —— 系统提示词
 

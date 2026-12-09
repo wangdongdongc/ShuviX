@@ -499,6 +499,8 @@ describe('K5 spawned agents through the real desktop ToolHost', () => {
 
       const p2 = await crash({ spyToolHost: true })
       rig.broadcasts.length = 0
+      // 进程 1 创建根 agent 时开启 codemode 会尝试挂载默认内置 MCP（browser/ssh/database）；这里只验证进程 2 重建时不连 MCP
+      rig.ensureServerByName.length = 0
       const facade = await p2.sessionService.ensureAgentSession('s1')
       const spawnedRebuilds = p2.toolHostCalls.rebuild.filter((c) => c.record.kind === 'spawned')
       expect(spawnedRebuilds).toHaveLength(1)

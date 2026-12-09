@@ -324,6 +324,27 @@ function prefixed(names: readonly string[], prefix: 'mcp:'): string[] {
   return names.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length))
 }
 
+/**
+ * 启用代码模式时补齐宿主声明的默认内置 MCP（如 `browser` / `ssh` / `database`），保序去重。
+ * 档案 `shuvix-tools` 中无需再显式列出它们；若用户手动写了，也不会重复。
+ */
+function withCodemodeDefaultMcp(
+  names: readonly string[],
+  servers: readonly string[] | undefined
+): string[] {
+  if (!servers || servers.length === 0) return [...names]
+  const seen = new Set(names)
+  const merged = [...names]
+  for (const server of servers) {
+    const entry = `mcp:${server}`
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      merged.push(entry)
+    }
+  }
+  return merged
+}
+
 /** 两个指令文件段落各自读的文件名（提醒里直接说文件名）；别的段落 → undefined */
 function instructionFileOfKey(key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(INSTRUCTION_FILE_OF_BLOCK, key)
@@ -375,11 +396,12 @@ export interface AgentLockDeps {
   processRecord: SessionProcessRecord
   /** 内置扩展再带上的 hook（自动脱敏的 afterTool） */
   extraHooks?: readonly HookRegistration[]
-  /** 持久化代码模式扩展与现读开关（已安装到 registry；创建 agent 时按 isEnabled / mcpToolsOnly 决定是否纳入与收拢 MCP） */
+  /** 持久化代码模式扩展与现读开关（已安装到 registry；创建 agent 时按 isEnabled / mcpToolsOnly / defaultMcpServers 决定是否纳入与自动挂载内置 MCP） */
   codemode?: {
     readonly extension: Extension
     readonly isEnabled: () => boolean
     readonly mcpToolsOnly?: () => boolean
+    readonly defaultMcpServers?: readonly string[]
   }
 }
 
@@ -663,15 +685,17 @@ export class AgentLock {
     const conversation = await this.deps.currentConversation()
     const kind: AgentKind = 'root'
     const { profile } = config
-    const requested = normalizeToolNames(kind, profile.tools, config.toolOverlay)
-    const thinkingLevel = resolveThinkingLevel(kind, profile, config.thinkingLevel)
-    const cwd = config.cwd ?? ''
-
     const codemodeActive = this.deps.codemode?.isEnabled() === true
     const codemodeMcpOnly = codemodeActive && this.deps.codemode?.mcpToolsOnly?.() === true
     const mcpCallers: ToolRegistration['callers'] | undefined = codemodeMcpOnly
       ? ['tools']
       : undefined
+    const requested = withCodemodeDefaultMcp(
+      normalizeToolNames(kind, profile.tools, config.toolOverlay),
+      codemodeActive ? this.deps.codemode?.defaultMcpServers : undefined
+    )
+    const thinkingLevel = resolveThinkingLevel(kind, profile, config.thinkingLevel)
+    const cwd = config.cwd ?? ''
 
     const resolved = await toolHost.resolveAgentTools(
       {
@@ -1091,24 +1115,46 @@ export class AgentLock {
   }> {
     const { sessionId, registry, toolHost } = this.deps
     const { profile } = config
-    const names = normalizeToolNames('root', profile.tools, config.toolOverlay)
+    const codemodeActiveInLock =
+      this.deps.codemode !== undefined &&
+      lock.extensions.includes(this.deps.codemode.extension.name)
+    const defaultMcpServers = codemodeActiveInLock
+      ? this.deps.codemode?.defaultMcpServers
+      : undefined
+    const names = withCodemodeDefaultMcp(
+      normalizeToolNames('root', profile.tools, config.toolOverlay),
+      defaultMcpServers
+    )
     // 上一次（创建 / 重配）要过的名单；锁里没记勾选（旧锁）就按锁里接上了的那些算
     const before =
       lock.selection === undefined
         ? undefined
-        : normalizeToolNames('root', profile.tools, lock.selection)
+        : withCodemodeDefaultMcp(
+            normalizeToolNames('root', profile.tools, lock.selection),
+            defaultMcpServers
+          )
     const lockServers = Object.keys(lock.mcp)
     const desiredServers = prefixed(names, 'mcp:')
     const removedServers = new Set(lockServers.filter((server) => !desiredServers.includes(server)))
     // 只接这一次新要的服务器：上一次就要过、没连上的（不在锁里）不跟着别的改动反复重试、反复报错 —— 想重试就
     // 取消再勾上，或者销毁 agent（与「锁住期间连不上的下次创建再试」同一口径）
-    const requestedBefore = new Set(before === undefined ? lockServers : prefixed(before, 'mcp:'))
+    const requestedBefore = new Set(
+      before === undefined
+        ? [
+            ...lockServers,
+            ...prefixed(
+              withCodemodeDefaultMcp(
+                normalizeToolNames('root', profile.tools, undefined),
+                defaultMcpServers
+              ),
+              'mcp:'
+            )
+          ]
+        : prefixed(before, 'mcp:')
+    )
     const servers = desiredServers.filter(
       (server) => !lockServers.includes(server) && !requestedBefore.has(server)
     )
-    const codemodeActiveInLock =
-      this.deps.codemode !== undefined &&
-      lock.extensions.includes(this.deps.codemode.extension.name)
     const mcpCallers: ToolRegistration['callers'] | undefined = lock.codemodeMcpOnly
       ? ['tools']
       : undefined

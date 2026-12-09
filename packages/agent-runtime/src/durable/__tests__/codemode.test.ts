@@ -21,12 +21,12 @@ import { backgroundContext as BG } from '../context'
 import { SessionStateDoc } from '../docs'
 import type { DurableSession } from '../durableSession'
 import { parseLockRecord, type LockRecord } from '../lock'
-import type { ToolHost } from '../seams'
-import { defaultAgentConfig } from './support/agentConfig'
-import { answer, callTool, fauxKit, requestTools } from './support/faux'
+import type { AgentToolsRequest, ToolHost } from '../seams'
+import { defaultAgentConfig, testProfile } from './support/agentConfig'
+import { answer, callTool, fauxKit, requestTools, stalled } from './support/faux'
 import { makeHost, registerHostCleanup } from './support/host'
 import { mcpDecl } from './support/mcpFake'
-import { makeTestToolHost } from './support/toolHost'
+import { makeTestToolHost, type TestToolHost, type TestToolHostOptions } from './support/toolHost'
 import { allEntries } from './support/transcript'
 import { withTimeout } from './support/wait'
 
@@ -1531,6 +1531,746 @@ describe('Codemode · 精简段落与命名空间描述集成（CC-10..CC-11）'
       expect(sys3).toContain(expectedSrv1)
       expect(sys3).toContain(expectedSrv2)
       expect(sys3).toContain(expectedSrv3)
+    },
+    TIMEOUT
+  )
+})
+
+describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..13）', () => {
+  const DEFAULT_SERVERS = ['browser', 'ssh', 'database'] as const
+  const BUILTIN_SET = new Set<string>(DEFAULT_SERVERS)
+
+  const builtinMcpDecls = (): NonNullable<TestToolHostOptions['mcp']> => ({
+    browser: [mcpDecl('open', 'Open URL in built-in browser')],
+    ssh: [mcpDecl('exec', 'Execute command on SSH host')],
+    database: [mcpDecl('query', 'Query configured SQL database')]
+  })
+
+  /**
+   * 模拟桌面端 callers 分流语义：
+   *  - codemode 启用（resolve/reconfigure 收到 codemodeActive: true，或 root 锁含 codemode 扩展）时，
+   *    browser / ssh / database 收拢为 callers: ['tools']，其余按 mcpCallers / codemodeMcpOnly。
+   */
+  function makeDesktopLikeToolHost(
+    options: TestToolHostOptions,
+    onBuild?: (base: TestToolHost) => void
+  ): { toolHost: ToolHost; base: TestToolHost } {
+    const base = makeTestToolHost(options, () => {})
+    onBuild?.(base)
+    const applyCallers = <T extends { server: string; tools: readonly ToolRegistration[] }>(
+      entries: readonly T[] | undefined,
+      codemodeActive: boolean,
+      mcpCallers?: ToolRegistration['callers']
+    ): T[] | undefined =>
+      entries?.map((entry) => {
+        const callers =
+          mcpCallers ?? (codemodeActive && BUILTIN_SET.has(entry.server) ? ['tools'] : undefined)
+        if (callers === undefined) return entry
+        return {
+          ...entry,
+          tools: entry.tools.map((tool) => ({ ...tool, callers }))
+        }
+      })
+
+    const toolHost: ToolHost = {
+      buildBuiltinTools: (req) => base.buildBuiltinTools(req),
+      resolveAgentTools: async (req, ctx) => {
+        const resolved = await base.resolveAgentTools(req, ctx)
+        return {
+          ...resolved,
+          mcp: applyCallers(resolved.mcp, req.codemodeActive === true, req.mcpCallers)
+        }
+      },
+      reconfigureAgentTools: async (req, ctx) => {
+        const reconfigured = await base.reconfigureAgentTools!(req, ctx)
+        return {
+          ...reconfigured,
+          mcp: applyCallers(reconfigured.mcp, req.codemodeActive === true, req.mcpCallers) ?? []
+        }
+      },
+      rebuildAgentTools: async (record, ctx) => {
+        const rebuilt = await base.rebuildAgentTools(record, ctx)
+        const active = record.kind === 'root' && record.extensions.includes('codemode')
+        const callers: ToolRegistration['callers'] | undefined = record.codemodeMcpOnly
+          ? ['tools']
+          : undefined
+        return {
+          ...rebuilt,
+          mcp: applyCallers(rebuilt.mcp, active, callers)
+        }
+      }
+    }
+    return { toolHost, base }
+  }
+
+  it(
+    'CM-DM-01 开启 codemode 自动挂载 defaultMcpServers 并收拢进沙箱：names 含三台内置 MCP、顶层不暴露、codemode 段落列出命名空间且沙箱可发现调用',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = []
+
+      let desktopBase!: TestToolHost
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        makeToolHost: () => {
+          const built = makeDesktopLikeToolHost({
+            scenario: 'w',
+            mcp: builtinMcpDecls()
+          })
+          desktopBase = built.base
+          return built.toolHost
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          mcpToolsOnly: () => false,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const session = await t.open(SID)
+
+      const code = `
+        const found = await searchTools('Open URL');
+        const ns = await describeNamespace('browser');
+        const res = await tools.mcp__browser__open({ url: 'https://example.com' });
+        return { foundNames: found.map((x) => x.name), nsTools: ns?.tools, res };
+      `
+      t.kit.queue(callTool('codemode', { code }, 'cm-dm-01'), answer('done'))
+      expect(await withTimeout(session.submitUser('open page'), TIMEOUT, 'submit')).toEqual({})
+
+      // 1) resolveAgentTools 收到 defaultMcpServers 与 codemodeActive: true
+      expect(desktopBase.resolveCalls).toHaveLength(1)
+      const resolveReq = desktopBase.resolveCalls[0]!
+      expect(resolveReq.codemodeActive).toBe(true)
+      expect(resolveReq.names).toContain('mcp:browser')
+      expect(resolveReq.names).toContain('mcp:ssh')
+      expect(resolveReq.names).toContain('mcp:database')
+
+      // 2) 顶层 req.tools 不含三台内置 MCP 工具；<codemode> 段落列出三个命名空间
+      const req0 = t.kit.requests[0]!
+      const topLevel = req0.tools.map((tool) => tool.name)
+      expect(topLevel).toContain('codemode')
+      expect(topLevel).toContain('read')
+      expect(topLevel.some((name) => name.startsWith('mcp__browser__'))).toBe(false)
+      expect(topLevel.some((name) => name.startsWith('mcp__ssh__'))).toBe(false)
+      expect(topLevel.some((name) => name.startsWith('mcp__database__'))).toBe(false)
+
+      const codemodeBlock = req0.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+      expect(codemodeBlock).toContain('## browser')
+      expect(codemodeBlock).toContain('## ssh')
+      expect(codemodeBlock).toContain('## database')
+
+      // 3) 锁记录包含三台内置 MCP 及各自命名空间扩展
+      const lock = await storedLockOf(session)
+      expect(Object.keys(lock?.mcp ?? {})).toEqual(['browser', 'ssh', 'database'])
+      expect(lock?.extensions).toContain(`shuvix.mcp.${lock!.conversationId}.browser`)
+      expect(lock?.extensions).toContain(`shuvix.mcp.${lock!.conversationId}.ssh`)
+      expect(lock?.extensions).toContain(`shuvix.mcp.${lock!.conversationId}.database`)
+
+      // 4) 沙箱内 searchTools / describeNamespace / tools.mcp__browser__open 均可发现并执行成功
+      const results = await toolResultEntries(session)
+      expect(results).toHaveLength(1)
+      const text = toolResultText(results[0]!)
+      expect(text).toContain('mcp__browser__open')
+      expect(text).toContain('browser.open:')
+      expect(toolResultDetails(results[0]!)?.calls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'mcp__browser__open', status: 'ok' })
+        ])
+      )
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-02 mcpToolsOnly: false 下自动挂载内置 MCP 与第三方 MCP 分流共存：内置收拢仅沙箱、第三方保持顶层直调且沙箱可调',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = ['mcp:github']
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        makeToolHost: () =>
+          makeDesktopLikeToolHost({
+            scenario: 'w',
+            mcp: {
+              ...builtinMcpDecls(),
+              github: [mcpDecl('list_issues', 'List GitHub issues')]
+            }
+          }).toolHost,
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          mcpToolsOnly: () => false,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const session = await t.open(SID)
+
+      const code = `
+        const ns = await describeNamespace('browser');
+        const b = await tools.mcp__browser__open({});
+        const g = await tools.mcp__github__list_issues({});
+        return { nsTools: ns?.tools, b, g };
+      `
+      t.kit.queue(callTool('codemode', { code }, 'cm-dm-02'), answer('done'))
+      expect(await withTimeout(session.submitUser('mix mcp'), TIMEOUT, 'submit')).toEqual({})
+
+      const topLevel = t.kit.requests[0]!.tools.map((tool) => tool.name)
+      expect(topLevel).toContain('mcp__github__list_issues')
+      expect(topLevel.some((name) => name.startsWith('mcp__browser__'))).toBe(false)
+      expect(topLevel.some((name) => name.startsWith('mcp__ssh__'))).toBe(false)
+      expect(topLevel.some((name) => name.startsWith('mcp__database__'))).toBe(false)
+
+      const results = await toolResultEntries(session)
+      expect(results).toHaveLength(1)
+      const text = toolResultText(results[0]!)
+      expect(text).toContain('mcp__browser__open')
+      expect(text).toContain('browser.open:')
+      expect(text).toContain('github.list_issues:')
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-03 部分内置 MCP 在设置中停用时静默跳过：browser/database 正常挂载、ssh 不在 lock 中、无 error 广播',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = []
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        toolHost: {
+          scenario: 'w',
+          // 仅启用 browser 和 database；ssh 未启用（不在 servers 中 → 静默跳过）
+          mcp: {
+            browser: [mcpDecl('open', 'Open URL')],
+            database: [mcpDecl('query', 'Query DB')]
+          }
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          mcpToolsOnly: () => false,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const session = await t.open(SID)
+
+      t.kit.queue(answer('ok'))
+      expect(await withTimeout(session.submitUser('hi'), TIMEOUT, 'submit')).toEqual({})
+
+      const lock = await storedLockOf(session)
+      expect(Object.keys(lock?.mcp ?? {})).toEqual(['browser', 'database'])
+      expect(lock?.extensions).toContain(`shuvix.mcp.${lock!.conversationId}.browser`)
+      expect(lock?.extensions).toContain(`shuvix.mcp.${lock!.conversationId}.database`)
+      expect(lock?.extensions.some((name) => name.endsWith('.ssh'))).toBe(false)
+      expect(t.broadcastsOf('error')).toEqual([])
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-05 关闭 codemode 时不自动挂载 defaultMcpServers；自定义档案显式声明 mcp:browser 时仅连 browser 且顶层直调',
+    async () => {
+      // (1) 档案未声明 mcp:* → 不自动挂载 defaultMcpServers
+      const configPlain = defaultAgentConfig()
+      configPlain.profile = testProfile({ name: 'work', tools: ['read'] })
+      configPlain.toolOverlay = []
+
+      const tPlain = await makeHost({
+        ephemeral: ['cm-dm-05-a'],
+        agentConfig: configPlain,
+        toolHost: {
+          scenario: 'w',
+          mcp: builtinMcpDecls()
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => false,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const sPlain = await tPlain.open('cm-dm-05-a')
+      tPlain.kit.queue(answer('plain ok'))
+      expect(await withTimeout(sPlain.submitUser('hi'), TIMEOUT, 'plain')).toEqual({})
+
+      expect(tPlain.toolHost.resolveCalls).toHaveLength(1)
+      expect(tPlain.toolHost.resolveCalls[0]!.codemodeActive).toBeUndefined()
+      expect(tPlain.toolHost.resolveCalls[0]!.names).not.toContain('mcp:browser')
+      expect(tPlain.toolHost.resolveCalls[0]!.names).not.toContain('mcp:ssh')
+      expect(tPlain.toolHost.resolveCalls[0]!.names).not.toContain('mcp:database')
+      expect(Object.keys((await storedLockOf(sPlain))?.mcp ?? {})).toEqual([])
+
+      // (2) 自定义档案显式声明 mcp:browser → 仅连接 browser，直调进顶层 req.tools
+      const configExplicit = defaultAgentConfig()
+      configExplicit.profile = testProfile({ name: 'custom', tools: ['read', 'mcp:browser'] })
+      configExplicit.toolOverlay = []
+
+      const tExplicit = await makeHost({
+        ephemeral: ['cm-dm-05-b'],
+        agentConfig: configExplicit,
+        toolHost: {
+          scenario: 'w',
+          mcp: builtinMcpDecls()
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => false,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const sExplicit = await tExplicit.open('cm-dm-05-b')
+      tExplicit.kit.queue(answer('explicit ok'))
+      expect(await withTimeout(sExplicit.submitUser('hi'), TIMEOUT, 'explicit')).toEqual({})
+
+      expect(tExplicit.toolHost.resolveCalls).toHaveLength(1)
+      expect(tExplicit.toolHost.resolveCalls[0]!.codemodeActive).toBeUndefined()
+      expect(tExplicit.toolHost.resolveCalls[0]!.names).toContain('mcp:browser')
+      expect(tExplicit.toolHost.resolveCalls[0]!.names).not.toContain('mcp:ssh')
+      expect(tExplicit.toolHost.resolveCalls[0]!.names).not.toContain('mcp:database')
+      expect(Object.keys((await storedLockOf(sExplicit))?.mcp ?? {})).toEqual(['browser'])
+      expect(tExplicit.kit.requests[0]!.tools.map((tool) => tool.name)).toContain(
+        'mcp__browser__open'
+      )
+      expect(tExplicit.kit.requests[0]!.tools.map((tool) => tool.name)).not.toContain('codemode')
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-07 派生 agent（spawned）不自动挂载 defaultMcpServers，且 codemodeActive 为 undefined',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = []
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        toolHost: {
+          scenario: 'w',
+          mcp: builtinMcpDecls()
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const session = await t.open(SID)
+
+      // 先让根会话落锁
+      t.kit.queue(answer('root ok'))
+      expect(await withTimeout(session.submitUser('init root'), TIMEOUT, 'root')).toEqual({})
+
+      // 派生一个未声明 mcp:* 的子 agent
+      t.kit.queue(answer('child ok'))
+      const outcome = await withTimeout(
+        session.agents.spawn(
+          {
+            owner: { anchor: true },
+            profile: testProfile({ name: 'explore', tools: ['read'] }),
+            prompt: 'inspect repo',
+            description: 'inspect'
+          },
+          BG
+        ),
+        TIMEOUT,
+        'spawn'
+      )
+      expect(outcome.error).toBeUndefined()
+
+      const spawnedReq = t.toolHost.resolveCalls.find(
+        (call): call is AgentToolsRequest => call.kind === 'spawned'
+      )
+      expect(spawnedReq).toBeDefined()
+      expect(spawnedReq!.kind).toBe('spawned')
+      expect(spawnedReq!.codemodeActive).toBeUndefined()
+      expect(spawnedReq!.names).not.toContain('mcp:browser')
+      expect(spawnedReq!.names).not.toContain('mcp:ssh')
+      expect(spawnedReq!.names).not.toContain('mcp:database')
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-08 兼容自定义 md 手动声明 mcp:ssh / mcp:browser：保序去重（ssh → browser → database）、每台只连一次、锁与提示词无重复',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'custom', tools: ['read', 'mcp:ssh', 'mcp:browser'] })
+      config.toolOverlay = []
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        toolHost: {
+          scenario: 'w',
+          mcp: builtinMcpDecls()
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const session = await t.open(SID)
+
+      t.kit.queue(answer('ok'))
+      expect(await withTimeout(session.submitUser('check dedup'), TIMEOUT, 'submit')).toEqual({})
+
+      // 1) resolveAgentTools 收到的 mcp:* 各仅一次且保留顺序：ssh → browser → database
+      const mcpNames = t.toolHost.resolveCalls[0]!.names.filter((n) => n.startsWith('mcp:'))
+      expect(mcpNames).toEqual(['mcp:ssh', 'mcp:browser', 'mcp:database'])
+
+      // 2) 每台服务器只连一次
+      expect(t.toolHost.mcp('ssh').connects).toBe(1)
+      expect(t.toolHost.mcp('browser').connects).toBe(1)
+      expect(t.toolHost.mcp('database').connects).toBe(1)
+
+      // 3) lock.toolNames / lock.extensions / <codemode> 均无重复
+      const lock = (await storedLockOf(session))!
+      expect(new Set(lock.toolNames).size).toBe(lock.toolNames.length)
+      expect(new Set(lock.extensions).size).toBe(lock.extensions.length)
+      expect(Object.keys(lock.mcp)).toEqual(['ssh', 'browser', 'database'])
+
+      const codemodeBlock =
+        t.kit.requests[0]!.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+      expect(codemodeBlock.match(/## ssh\b/g)).toHaveLength(1)
+      expect(codemodeBlock.match(/## browser\b/g)).toHaveLength(1)
+      expect(codemodeBlock.match(/## database\b/g)).toHaveLength(1)
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-09 中途重配（切模型 / 增删第三方 MCP）不误移除自动挂载的内置 MCP，下一轮提示词与沙箱调用正常',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = []
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        makeKit: () => fauxKit({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] }),
+        agentConfig: config,
+        toolHost: {
+          scenario: 'w',
+          mcp: {
+            ...builtinMcpDecls(),
+            srv1: [mcpDecl('one', 'One')]
+          }
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const session = await t.open(SID)
+
+      t.kit.queue(answer('t1'))
+      expect(await withTimeout(session.submitUser('turn 1'), TIMEOUT, 't1')).toEqual({})
+
+      const assertDefaultsIntact = (lock: LockRecord | undefined): void => {
+        expect(lock).toBeDefined()
+        for (const s of DEFAULT_SERVERS) {
+          expect(lock!.mcp[s]).toBeDefined()
+          expect(lock!.extensions).toContain(`shuvix.mcp.${lock!.conversationId}.${s}`)
+        }
+        expect(lock!.toolNames).toContain('mcp__browser__open')
+        expect(lock!.toolNames).toContain('mcp__ssh__exec')
+        expect(lock!.toolNames).toContain('mcp__database__query')
+      }
+
+      assertDefaultsIntact(await storedLockOf(session))
+
+      // 1) 切模型
+      config.model = { provider: 'faux', modelId: 'faux-2' }
+      const r1 = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig model')
+      expect(r1.applied).toBe(true)
+      assertDefaultsIntact(await storedLockOf(session))
+
+      // 2) 新增第三方 MCP srv1
+      config.toolOverlay = ['mcp:srv1']
+      const r2 = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig add srv1')
+      expect(r2.applied).toBe(true)
+      const lockWithSrv1 = await storedLockOf(session)
+      assertDefaultsIntact(lockWithSrv1)
+      expect(lockWithSrv1?.mcp.srv1).toBeDefined()
+
+      // 3) 移除第三方 MCP srv1
+      config.toolOverlay = []
+      const r3 = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig drop srv1')
+      expect(r3.applied).toBe(true)
+      const lockAfterDrop = await storedLockOf(session)
+      assertDefaultsIntact(lockAfterDrop)
+      expect(lockAfterDrop?.mcp.srv1).toBeUndefined()
+
+      // 4) 下一轮 <codemode> 仍含三台内置 MCP，且沙箱内可正常调用
+      const code = `return await tools.mcp__browser__open({});`
+      t.kit.queue(callTool('codemode', { code }, 'cm-dm-09'), answer('t2'))
+      expect(await withTimeout(session.submitUser('turn 2'), TIMEOUT, 't2')).toEqual({})
+
+      const req = t.kit.requests[1]!
+      expect(req.modelId).toBe('faux-2')
+      const codemodeBlock = req.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+      expect(codemodeBlock).toContain('## browser')
+      expect(codemodeBlock).toContain('## ssh')
+      expect(codemodeBlock).toContain('## database')
+      expect(codemodeBlock).not.toContain('## srv1')
+
+      const results = await toolResultEntries(session)
+      expect(results).toHaveLength(1)
+      expect(toolResultText(results[0]!)).toContain('browser.open:')
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-10 未连上的内置 MCP 在无关重配与预判时不反复重试：reconfigureCalls.servers 与 preview.pending 均不含 ssh',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = []
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        makeKit: () => fauxKit({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] }),
+        agentConfig: config,
+        toolHost: {
+          scenario: 'w',
+          mcp: {
+            ...builtinMcpDecls(),
+            srv1: [mcpDecl('one', 'One')]
+          }
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      // 模拟 ssh 在创建时连不上 / 停用未挂载
+      t.toolHost.mcp('ssh').failConnect('ssh disabled')
+      const session = await t.open(SID)
+
+      t.kit.queue(answer('t1'))
+      expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
+      expect(Object.keys((await storedLockOf(session))?.mcp ?? {})).toEqual(['browser', 'database'])
+      expect(t.toolHost.mcp('ssh').connects).toBe(1)
+
+      // 1) 切模型预判与重配：不应把 ssh 放进 servers（也不应因 ssh 误报 tools 变更）
+      const modelNext = { ...config, model: { provider: 'faux', modelId: 'faux-2' } }
+      const previewModel = await withTimeout(
+        session.previewAgentChange(modelNext),
+        TIMEOUT,
+        'preview model'
+      )
+      expect(previewModel.locked).toBe(true)
+      expect(previewModel.reasons).not.toContain('tools')
+
+      config.model = { provider: 'faux', modelId: 'faux-2' }
+      const reconfigModel = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig model')
+      expect(reconfigModel.applied).toBe(true)
+
+      // 2) 新增第三方 srv1 预判与重配：servers 仅含 srv1，不含 ssh
+      const addSrv1Next = { ...config, toolOverlay: ['mcp:srv1'] }
+      const previewAdd = await withTimeout(
+        session.previewAgentChange(addSrv1Next),
+        TIMEOUT,
+        'preview add srv1'
+      )
+      expect(previewAdd.locked).toBe(true)
+
+      config.toolOverlay = ['mcp:srv1']
+      const reconfigAdd = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig add')
+      expect(reconfigAdd.applied).toBe(true)
+
+      const previewCalls = t.toolHost.reconfigureCalls.filter((c) => !c.connect)
+      expect(previewCalls.some((c) => c.request.servers.includes('srv1'))).toBe(true)
+      for (const call of t.toolHost.reconfigureCalls) {
+        expect(call.request.servers).not.toContain('ssh')
+      }
+      expect(t.toolHost.mcp('ssh').connects).toBe(1)
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-11 边界：toolOverlay 为 undefined（lock.selection === undefined）时仅切模型触发 preview / reconfigure 不重试未连上的内置 MCP',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = undefined
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        makeKit: () => fauxKit({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] }),
+        agentConfig: config,
+        toolHost: {
+          scenario: 'w',
+          mcp: builtinMcpDecls()
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      t.toolHost.mcp('ssh').failConnect('ssh disabled')
+      const session = await t.open(SID)
+
+      t.kit.queue(answer('t1'))
+      expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
+      const lock = await storedLockOf(session)
+      expect(lock?.selection).toBeUndefined()
+      expect(Object.keys(lock?.mcp ?? {})).toEqual(['browser', 'database'])
+      expect(t.toolHost.mcp('ssh').connects).toBe(1)
+
+      const modelNext = { ...config, model: { provider: 'faux', modelId: 'faux-2' } }
+      const preview = await withTimeout(session.previewAgentChange(modelNext), TIMEOUT, 'preview')
+      expect(preview.locked).toBe(true)
+      expect(preview.reasons).not.toContain('tools')
+
+      config.model = { provider: 'faux', modelId: 'faux-2' }
+      const reconfig = await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconfig')
+      expect(reconfig.applied).toBe(true)
+
+      for (const call of t.toolHost.reconfigureCalls) {
+        expect(call.request.servers).toEqual([])
+      }
+      expect(t.toolHost.mcp('ssh').connects).toBe(1)
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-12 同进程重开（LRU reopen）与重启后有可续工作（resumable: true）按锁重建：保持 callers: ["tools"] 与 shuvix.mcp.<cid>.*，沙箱可用且顶层不泄漏',
+    async () => {
+      const sid = 'cm-dm-12-sqlite'
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = []
+
+      const t = await makeHost({
+        agentConfig: config,
+        makeToolHost: () =>
+          makeDesktopLikeToolHost({
+            scenario: 'w',
+            mcp: builtinMcpDecls()
+          }).toolHost,
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          mcpToolsOnly: () => false,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+
+      // 1) 首轮创建锁
+      const s1 = await t.open(sid)
+      t.kit.queue(answer('t1'))
+      expect(await withTimeout(s1.submitUser('turn 1'), TIMEOUT, 't1')).toEqual({})
+
+      // 2) 同进程 close + reopen（LRU reopen）
+      await withTimeout(t.host.close(sid), TIMEOUT, 'close for reopen')
+      const reopened = await t.open(sid)
+      const reopenLock = await storedLockOf(reopened)
+      expect(Object.keys(reopenLock?.mcp ?? {})).toEqual(['browser', 'ssh', 'database'])
+      for (const s of DEFAULT_SERVERS) {
+        expect(reopenLock?.extensions).toContain(`shuvix.mcp.${reopenLock!.conversationId}.${s}`)
+      }
+
+      const probeCode = `
+        const ns = await describeNamespace('browser');
+        const found = await searchTools('Open URL');
+        const res = await tools.mcp__browser__open({});
+        return { nsTools: ns?.tools, foundNames: found.map((x) => x.name), res };
+      `
+      t.kit.queue(callTool('codemode', { code: probeCode }, 'cm-dm-12-reopen'), answer('t2'))
+      expect(await withTimeout(reopened.submitUser('turn 2'), TIMEOUT, 't2')).toEqual({})
+
+      const reqReopen = t.kit.requests[1]!
+      const topReopen = reqReopen.tools.map((tool) => tool.name)
+      expect(topReopen.some((name) => name.startsWith('mcp__browser__'))).toBe(false)
+      expect(topReopen.some((name) => name.startsWith('mcp__ssh__'))).toBe(false)
+      expect(topReopen.some((name) => name.startsWith('mcp__database__'))).toBe(false)
+      const resultsReopen = await toolResultEntries(reopened)
+      expect(toolResultText(resultsReopen.at(-1)!)).toContain('browser.open:')
+
+      // 3) 模拟进程崩溃重启（制造未完成 run → resumable: true）
+      const stall = stalled()
+      t.kit.queue(stall.step)
+      void reopened.submitUser('interrupted turn')
+      await stall.reached
+
+      const t2 = await t.restart()
+      const resumed = await t2.open(sid)
+      expect(resumed.isInterrupted()).toBe(true)
+
+      const restartLock = await storedLockOf(resumed)
+      expect(Object.keys(restartLock?.mcp ?? {})).toEqual(['browser', 'ssh', 'database'])
+      for (const s of DEFAULT_SERVERS) {
+        expect(restartLock?.extensions).toContain(`shuvix.mcp.${restartLock!.conversationId}.${s}`)
+      }
+
+      t2.kit.queue(callTool('codemode', { code: probeCode }, 'cm-dm-12-restart'), answer('resumed'))
+      expect(await withTimeout(resumed.continue(), TIMEOUT, 'continue after restart')).toEqual({})
+
+      const reqRestart = t2.kit.requests[0]!
+      const topRestart = reqRestart.tools.map((tool) => tool.name)
+      expect(topRestart).toContain('codemode')
+      expect(topRestart.some((name) => name.startsWith('mcp__browser__'))).toBe(false)
+      expect(topRestart.some((name) => name.startsWith('mcp__ssh__'))).toBe(false)
+      expect(topRestart.some((name) => name.startsWith('mcp__database__'))).toBe(false)
+      const codemodeBlock =
+        reqRestart.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+      expect(codemodeBlock).toContain('## browser')
+      expect(codemodeBlock).toContain('## ssh')
+      expect(codemodeBlock).toContain('## database')
+
+      const resultsRestart = await toolResultEntries(resumed)
+      const lastText = toolResultText(resultsRestart.at(-1)!)
+      expect(lastText).toContain('mcp__browser__open')
+      expect(lastText).toContain('browser.open:')
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-DM-13 冻结系统提示词比对（systemPromptStatus）不因自动挂载 defaultMcpServers 误报 persona stale',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ name: 'work', tools: ['read'] })
+      config.toolOverlay = []
+
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        toolHost: {
+          scenario: 'w',
+          mcp: builtinMcpDecls()
+        },
+        codemode: {
+          sandbox: makeSandbox(),
+          isEnabled: () => true,
+          defaultMcpServers: DEFAULT_SERVERS
+        }
+      })
+      const session = await t.open(SID)
+
+      t.kit.queue(answer('ok'))
+      expect(await withTimeout(session.submitUser('freeze prompt'), TIMEOUT, 'submit')).toEqual({})
+
+      const status = await withTimeout(session.systemPromptStatus(), TIMEOUT, 'promptStatus')
+      expect(status).toEqual({ frozen: true, stale: [] })
     },
     TIMEOUT
   )

@@ -30,6 +30,7 @@ export const BUILTIN_MCP_FACTORIES: Record<string, BuiltinMcpFactory<DesktopBuil
 export { CHROME_MCP_SERVER_NAME }
 export {
   FIXED_BUILTIN_MCP_SERVERS,
+  CODEMODE_BUILTIN_MCP_SERVERS,
   isFixedBuiltinMcpServer,
   isCodemodeBuiltinMcpServer,
   isFixedBuiltinMcpToolEntry

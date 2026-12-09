@@ -284,10 +284,7 @@ const SHARED_BASE_TOOLS = [
   'widget',
   'tool_search',
   'shuvix',
-  'skill',
-  'mcp:browser',
-  'mcp:ssh',
-  'mcp:database'
+  'skill'
 ]
 
 describe('work 档案钉板(项目会话基座：工具集/环境段的唯一事实源)', () => {
@@ -321,10 +318,7 @@ describe('work 档案钉板(项目会话基座：工具集/环境段的唯一事
       'widget',
       'tool_search',
       'shuvix',
-      'skill',
-      'mcp:browser',
-      'mcp:ssh',
-      'mcp:database'
+      'skill'
     ])
     expect(built.tools).toEqual(SHARED_BASE_TOOLS)
     // git 不进任何基座（见 allTools.ts 的注释：主 Agent 默认无，用户可覆盖
@@ -409,10 +403,7 @@ describe('chat 档案钉板(不归属项目的会话的创建基座)', () => {
       'widget',
       'tool_search',
       'shuvix',
-      'skill',
-      'mcp:browser',
-      'mcp:ssh',
-      'mcp:database'
+      'skill'
     ])
     expect(profile(CHAT_PROFILE_NAME).tools).toEqual(SHARED_BASE_TOOLS)
     // 这是裁决过的形态：两个基座工具面完全相同，差异全靠正文表达（2026-11-22 起两者
@@ -512,10 +503,7 @@ describe('coding 档案钉板(从 work 拆出的工程人格)', () => {
       'widget',
       'tool_search',
       'shuvix',
-      'skill',
-      'mcp:browser',
-      'mcp:ssh',
-      'mcp:database'
+      'skill'
     ])
     expect(built.tools).toEqual(SHARED_BASE_TOOLS)
     // 拆分之初 coding 的卖点之一是「基座让出的 ssh/database 在这里」，那条理由已经
@@ -823,7 +811,7 @@ describe('notebook 档案钉板(笔记本会话根 Agent 的基座)', () => {
  * 两处一致（RPer-3）。
  */
 describe('bot 档案钉板（bot 会话的基座）', () => {
-  it('REG-4 三语工具清单恰为二十三件（含 bash / powershell 及三台内置能力服务器）、不含 git、不声明模型', () => {
+  it('REG-4 三语工具清单恰为二十件（含 bash / powershell，不显式声明 MCP）、不含 git、不声明模型', () => {
     for (const language of LANGS) {
       const built = profile(BOT_PROFILE_NAME, language)
       expect(built.tools, `bot.${language}`).toEqual([
@@ -846,20 +834,17 @@ describe('bot 档案钉板（bot 会话的基座）', () => {
         'artifact',
         'widget',
         'tool_search',
-        'skill',
-        'mcp:browser',
-        'mcp:ssh',
-        'mcp:database'
+        'skill'
       ])
-      expect(built.tools, `bot.${language}`).toHaveLength(23)
+      expect(built.tools, `bot.${language}`).toHaveLength(20)
       for (const forbidden of ['database', 'browser', 'ssh', 'git', 'shuvix']) {
         expect(built.tools, `bot.${language} 不得持有 ${forbidden}`).not.toContain(forbidden)
       }
-      // 仅声明三台桌面内置能力服务器，不含第三方 mcp: 或逐个点名的 skill: 条目
+      // 不声明任何 mcp: 或逐个点名的 skill: 条目（内置 MCP 由 codemode 默认挂载）
       expect(
         built.tools.filter((n) => n.startsWith('mcp:') || n.startsWith('skill:')),
         `bot.${language}`
-      ).toEqual(['mcp:browser', 'mcp:ssh', 'mcp:database'])
+      ).toEqual([])
       // 不声明 shuvix-model：模型是**会话**的事（用户在模型选择器里选），不是档案的事
       expect(built.model, `bot.${language}`).toBeUndefined()
     }
@@ -1020,8 +1005,7 @@ describe('内置档案的能力面：浏览器 / ssh 是按会话勾选的内置
     return tools.length >= 2 ? tools : null
   }
 
-  it('REG-6 没有任何内置档案（任何语言）列裸 browser / ssh / database；仅 work/chat/coding/bot 声明三台桌面内置能力服务器', () => {
-    const withDesktopBuiltinMcp = new Set(['work', 'chat', 'coding', 'bot'])
+  it('REG-6 / CM-DM-14 没有任何内置档案（任何语言）列裸 browser / ssh / database 或 mcp:browser / mcp:ssh / mcp:database；work/chat/coding 三语工具集合一致；仅 tab（三语）保留 mcp:chrome', () => {
     for (const language of LANGS) {
       const built = buildBuiltinProfiles({ ...ALL_PARAMS, language })
       // 全集都在（缺一份，下面那圈就少查一份）
@@ -1033,17 +1017,18 @@ describe('内置档案的能力面：浏览器 / ssh 是按会话勾选的内置
         for (const name of ['browser', 'ssh', 'database']) {
           expect(tools, `${p.name}.${language} 不该有裸 ${name}`).not.toContain(name)
         }
-        const desktopMcp = ['mcp:browser', 'mcp:ssh', 'mcp:database']
-        if (withDesktopBuiltinMcp.has(p.name)) {
-          for (const name of desktopMcp) {
-            expect(tools, `${p.name}.${language} 应声明 ${name}`).toContain(name)
-          }
+        for (const name of ['mcp:browser', 'mcp:ssh', 'mcp:database']) {
+          expect(tools, `${p.name}.${language} 不该声明 ${name}`).not.toContain(name)
+        }
+        if (p.name === TAB_PROFILE_NAME) {
+          expect(tools, `${p.name}.${language} 应保留 mcp:chrome`).toContain('mcp:chrome')
         } else {
-          for (const name of desktopMcp) {
-            expect(tools, `${p.name}.${language} 不该有 ${name}`).not.toContain(name)
-          }
+          expect(tools, `${p.name}.${language} 不该声明 mcp:chrome`).not.toContain('mcp:chrome')
         }
       }
+      const workTools = profile(WORK_PROFILE_NAME, language).tools
+      expect(profile(CHAT_PROFILE_NAME, language).tools, `chat.${language}`).toEqual(workTools)
+      expect(profile('coding', language).tools, `coding.${language}`).toEqual(workTools)
     }
   })
 

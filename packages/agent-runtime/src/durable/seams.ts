@@ -69,6 +69,11 @@ export interface CodemodeHostConfig {
   readonly isEnabled?: () => boolean
   /** 现读开关：返回 true 且 `isEnabled()` 为真时，新创建的 root agent 将 MCP 工具标为 `callers: ['tools']`（仅在代码模式内调用） */
   readonly mcpToolsOnly?: () => boolean
+  /**
+   * 启用代码模式时自动挂载的内置 MCP 服务器名（如桌面端的 `['browser', 'ssh', 'database']`）。
+   * 无需在 agent md 的 `shuvix-tools` 中显式声明；只要该服务器在设置中启用，就会随 `codemode` 一并挂载供 `searchTools()` 发现。
+   */
+  readonly defaultMcpServers?: readonly string[]
 }
 
 /** 宿主注入的 Prompt Cache 后台保活配置（`pi-ai` `cache-warming`） */

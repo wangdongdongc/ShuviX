@@ -1754,7 +1754,7 @@ describe('resolveAgentTools (spawned)', () => {
     expect(sessionOf).not.toHaveBeenCalled()
   })
 
-  it("P2-04-03 派生 agent 的技能货架同根：会话勾选（pickSettings，连同里面的 `skill:other` / `mcp:custom`）一眼不看；coding 归一名单写了 `skill` → SkillTool 一次（'enabled'），货架是模型可调用的全部；仅带档案声明的三台桌面内置 MCP", async () => {
+  it("P2-04-03 派生 agent 的技能货架同根：会话勾选（pickSettings，连同里面的 `skill:other` / `mcp:custom`）一眼不看；coding 归一名单写了 `skill` → SkillTool 一次（'enabled'），货架是模型可调用的全部；不带未声明的 MCP", async () => {
     mocks.pickSettings.mockReturnValue({ enabledTools: ['skill:other', 'mcp:custom'] })
     const names = normalizeToolNames('spawned', profileOf('coding').tools, undefined)
     expect(names).toContain('skill')
@@ -1764,7 +1764,7 @@ describe('resolveAgentTools (spawned)', () => {
     expect(mocks.skillToolCalls[0].args[0]).toBe('enabled')
     // 架上 = findModelInvocable 的假数据（只许用户调用的 other 不在其中）
     expect(resolved.skills).toEqual(['builtin:drawing', 'pdf'])
-    expect(resolved.mcp?.map((m) => m.server)).toEqual(['browser', 'ssh', 'database'])
+    expect(resolved.mcp?.map((m) => m.server)).toEqual([])
     expect(mocks.pickSettings).not.toHaveBeenCalled()
   })
 
@@ -2705,4 +2705,76 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
       })
     }
   )
+
+  it('CM-DM-04 resolveAgentTools 内置 MCP 静默通知与停用/报错语义：browser/ssh/database 不广播 mcp_connecting（chrome 与第三方照常）；停用静默跳过不报错；真实报错仍广播 error 且其余照常返回', async () => {
+    // 1) 静默通知：即使 statusByName !== 'connected'，browser/ssh/database 不发 mcp_connecting，
+    //    而 chrome 与第三方 github 仍发 connecting: true → false
+    mocks.statusByName.mockReturnValue('disconnected')
+    mocks.broadcast.mockClear()
+
+    await host.resolveAgentTools(
+      requestD({
+        names: ['mcp:browser', 'mcp:ssh', 'mcp:database', 'mcp:chrome', 'mcp:github'],
+        codemodeActive: true
+      }),
+      { signal: signal() }
+    )
+
+    const connectingEvents = mocks.broadcast.mock.calls
+      .map(([event]) => event)
+      .filter((e) => e.type === 'mcp_connecting')
+    expect(
+      connectingEvents.filter((e) => ['browser', 'ssh', 'database'].includes(e.server))
+    ).toEqual([])
+    expect(connectingEvents.filter((e) => e.server === 'chrome').map((e) => e.connecting)).toEqual([
+      true,
+      false
+    ])
+    expect(connectingEvents.filter((e) => e.server === 'github').map((e) => e.connecting)).toEqual([
+      true,
+      false
+    ])
+    expect(mocks.broadcast.mock.calls.filter(([e]) => e.type === 'error')).toEqual([])
+
+    // 2) 停用（{ ok: false } 无 error）：静默跳过、不广播 error，其余内置 MCP 照常返回
+    mocks.broadcast.mockClear()
+    mocks.ensureServerByName.mockImplementation(async (server: string) =>
+      server === 'ssh' ? { ok: false } : { ok: true }
+    )
+
+    const disabledRes = await host.resolveAgentTools(
+      requestD({
+        names: ['mcp:browser', 'mcp:ssh', 'mcp:database'],
+        codemodeActive: true
+      }),
+      { signal: signal() }
+    )
+
+    expect(disabledRes.mcp?.map((m) => m.server)).toEqual(['browser', 'database'])
+    expect(mocks.broadcast.mock.calls.filter(([e]) => e.type === 'error')).toEqual([])
+    expect(mocks.broadcast.mock.calls.filter(([e]) => e.type === 'mcp_connecting')).toEqual([])
+
+    // 3) 真实连接报错（{ ok: false, error: 'boom' }）：仍广播 error，且其余内置 MCP 照常返回
+    mocks.broadcast.mockClear()
+    mocks.ensureServerByName.mockImplementation(async (server: string) =>
+      server === 'ssh' ? { ok: false, error: 'boom' } : { ok: true }
+    )
+
+    const failedRes = await host.resolveAgentTools(
+      requestD({
+        names: ['mcp:browser', 'mcp:ssh', 'mcp:database'],
+        codemodeActive: true
+      }),
+      { signal: signal() }
+    )
+
+    expect(failedRes.mcp?.map((m) => m.server)).toEqual(['browser', 'database'])
+    const errors = mocks.broadcast.mock.calls
+      .map(([event]) => event)
+      .filter((e) => e.type === 'error')
+    expect(errors).toHaveLength(1)
+    expect(errors[0].sessionId).toBe('s1')
+    expect(errors[0].error).toContain('ssh')
+    expect(errors[0].error).toContain('boom')
+  })
 })
