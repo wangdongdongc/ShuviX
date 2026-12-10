@@ -69,6 +69,7 @@ import {
   WIDGET_LIST_ROUTE
 } from '../../../shared/widgetRoutes'
 import { widgetReadyNowScript, widgetReadyScript } from '../../../shared/widgetReady'
+import { widgetActivityScript } from '../../../shared/widgetActivity'
 
 const log = createLogger('WidgetServer')
 
@@ -118,6 +119,7 @@ function hostHTML(baseHref: string, title: string, forced: WidgetScheme | null):
   <meta name="color-scheme" content="light dark" />
   <script>${themeBootScript(currentWidgetTheme(), forced)}</script>
   <script>${widgetReadyScript()}</script>
+  <script>${widgetActivityScript()}</script>
   <base href="${baseHref}" />
   <script type="importmap">${JSON.stringify(widgetImportMap(baseHref))}</script>
   <title>${title}</title>

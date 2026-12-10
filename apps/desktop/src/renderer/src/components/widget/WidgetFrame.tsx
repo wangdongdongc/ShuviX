@@ -4,6 +4,7 @@ import { Loader2 } from 'lucide-react'
 import { isWebHost } from '../../host/hostMedia'
 import { widgetFrameUrl } from '../../host/hostUrls'
 import { isWidgetReadyMessage, WIDGET_READY_MAX_WAIT_MS } from '../../../../shared/widgetReady'
+import { widgetActivityMessage } from '../../../../shared/widgetActivity'
 
 /**
  * 浏览器里的 web 客户端（server mode phase D）：widget 经网络服务转发，与 web 客户端同源 —— iframe 加沙箱、
@@ -146,11 +147,44 @@ export function WidgetFrame({
     },
     []
   )
+  // 把「这一页有没有人在看」告诉 widget 页面（它据此给 requestAnimationFrame 降频，见 shared/widgetActivity.ts）：
+  // 窗口失焦 / 隐藏、或 iframe 滚出视口都算不活跃。被盖住的窗口 Chromium 不会自己降频（主进程关了遮挡降级）。
+  const inViewRef = useRef(true)
+  const postActivity = useCallback((): void => {
+    const win = iframeRef.current?.contentWindow
+    if (!win) return
+    const active =
+      inViewRef.current && document.visibilityState === 'visible' && document.hasFocus()
+    win.postMessage(widgetActivityMessage(active), '*')
+  }, [])
+  useEffect(() => {
+    const onChange = (): void => postActivity()
+    window.addEventListener('focus', onChange)
+    window.addEventListener('blur', onChange)
+    document.addEventListener('visibilitychange', onChange)
+    const frame = iframeRef.current
+    let observer: IntersectionObserver | null = null
+    if (frame && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver((entries) => {
+        inViewRef.current = entries.some((e) => e.isIntersecting)
+        postActivity()
+      })
+      observer.observe(frame)
+    }
+    return () => {
+      window.removeEventListener('focus', onChange)
+      window.removeEventListener('blur', onChange)
+      document.removeEventListener('visibilitychange', onChange)
+      observer?.disconnect()
+    }
+  }, [postActivity, frameKey, phase.status])
+
   const onFrameLoad = useCallback((): void => {
+    postActivity()
     const key = frameKey
     if (loadFallback.current) clearTimeout(loadFallback.current)
     loadFallback.current = setTimeout(() => setRevealedKey(key), REVEAL_AFTER_LOAD_MS)
-  }, [frameKey])
+  }, [frameKey, postActivity])
 
   // 转圈：这一次打开（拿地址 + iframe 还没揭开，算一段 —— 拿到地址时转圈不能断一下再出来）超过 SPINNER_DELAY_MS 才出
   const waiting = phase.status === 'loading' || (ready && !revealed)
