@@ -10,6 +10,7 @@
  * 绿色不动 = 只剩后台命令开着（预览写那条命令）。
  *
  * - **只有列表这一种看法**（L1）：在等你回答的询问就是列表的行，开着的那一条就地变成会话里那张卡片（InboxAsks.tsx）。
+ *   宽屏并排显示的当前会话只在对话区回答，收件箱里的行保留摘要。
  * - **父子会话一家只出现一次**（P3）：按家里最急的那一类排位，子会话缩进挂在父会话下面（不画竖线）；父会话行尾一排
  *   小圆点，一个子会话一个，在运行的那几条折在圆点后面，点圆点展开。家的归拢在 `inboxFamiliesOf`。
  * - 宿主给了跟踪项（`tracking`，桌面）时最上面一节「跟踪中」（InboxTracking.tsx，T1），不计入侧栏那一行的数字。
@@ -64,6 +65,12 @@ export interface InboxPanelProps {
    * 而且点的是此刻已经活跃的那一条也要推（store 里 id 没变，订阅看不到）
    */
   onSelectSession?: (id: string) => void
+  /**
+   * 主对话区是否与收件箱并排同步显示且可直接操作（宽屏桌面侧栏且当前会话未悬浮占位 = true；
+   * 手机单屏、中屏抽屉遮罩或当前会话已悬浮到独立窗 = false）。
+   * 为 true 时，当前选中会话不再在收件箱内展开询问卡片 / 同步对话区操作，避免两处重复操作。
+   */
+  chatVisible?: boolean
 }
 
 /** 底部那一句：归档了一项（带「撤销」） */
@@ -86,7 +93,11 @@ function useMinuteClock(): number {
   return now
 }
 
-export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}): React.JSX.Element {
+export function InboxPanel({
+  tracking,
+  onSelectSession,
+  chatVisible = false
+}: InboxPanelProps = {}): React.JSX.Element {
   const { t } = useTranslation()
   const { dim } = useFocusDim()
   const sections = useInboxSections()
@@ -126,15 +137,19 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
   const pending = usePendingInputs(typeof getChatApi().agent.pendingInputs === 'function')
   const [toast, setToast] = useState<ArchivedToast | null>(null)
   const toastSeq = useRef(0)
+  const liveSessionId = chatVisible ? activeId : null
   // 答出去的那一条自己收起、下一条展开，就是回执 —— 不另弹「已发送」
-  const answering = useInboxAnswering(families.waiting, pending, undefined, rootRef)
+  const answering = useInboxAnswering(families.waiting, pending, undefined, rootRef, liveSessionId)
 
-  // 打开了一条会话（不管从哪里打开）而焦点还在面板里：交还出去，数字键归中间那条会话的卡（见文件头）
-  useEffect(() => {
+  // 将数字键交还给对话区：切换会话和点击当前会话的询问行时都要释放收件箱焦点
+  const releasePanelFocus = useCallback(() => {
     const root = rootRef.current
     const focused = document.activeElement
     if (root && focused instanceof HTMLElement && root.contains(focused)) focused.blur()
-  }, [activeId])
+  }, [])
+  useEffect(() => {
+    releasePanelFocus()
+  }, [activeId, releasePanelFocus])
   /** 展开着运行中子会话的家（根会话 id） */
   const [openFamilies, setOpenFamilies] = useState<ReadonlySet<string>>(() => new Set())
   const { excerpts, loading: loadingExcerpts } = useReplyExcerpts(replies)
@@ -309,6 +324,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
   const renderAsk = (ask: InboxAsk, indent: boolean): React.JSX.Element => {
     const key = askKeyOf(ask)
     const waited = answering.waited(ask.request.createdAt)
+    const live = ask.session.id === liveSessionId
     return key === answering.openKey ? (
       <InboxAskCard
         key={key}
@@ -326,7 +342,7 @@ export function InboxPanel({ tracking, onSelectSession }: InboxPanelProps = {}):
         waited={waited}
         indent={indent}
         selected={ask.session.id === activeId}
-        onOpen={() => answering.open(key)}
+        onOpen={live ? releasePanelFocus : () => answering.open(key)}
       />
     )
   }

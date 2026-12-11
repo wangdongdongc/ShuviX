@@ -58,7 +58,7 @@ function isActionTarget(e: KeyboardEvent): boolean {
 }
 
 export interface InboxAnswering {
-  /** 页面上从上到下的询问（J / K 的次序） */
+  /** 页面上从上到下的询问，包含当前会话里只显示摘要的项 */
   items: InboxAsk[]
   /** 此刻展开的那一条；全都收起为 null */
   openKey: string | null
@@ -78,7 +78,12 @@ export function useInboxAnswering(
   /**
    * J / K / ⏎ 只在焦点落在这个元素里时生效：收件箱在会话旁边的面板里，按键不该从会话那边被它截走
    */
-  scope?: React.RefObject<HTMLElement | null>
+  scope?: React.RefObject<HTMLElement | null>,
+  /**
+   * 此刻已选中并同步显示在主对话区、用户可直接操作的会话 id：它的询问保留在 `items` 里画成收起行，
+   * 但不在收件箱内展开成卡片，也不参与 J / K / ⏎ 与答完自动切下一条
+   */
+  suppressedSessionId?: string | null
 ): InboxAnswering {
   const { t } = useTranslation()
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
@@ -88,18 +93,22 @@ export function useInboxAnswering(
   const [context, setContext] = useState<{ key: string; text: string | null } | null>(null)
 
   const items = useMemo(() => askItemsOf(families, pending, hidden), [families, pending, hidden])
-  // 开着的那条没了（在别处答掉、会话停了）：回到第一条
-  const firstKey = items[0] ? askKeyOf(items[0]) : null
+  const cardItems = useMemo(
+    () => (suppressedSessionId ? items.filter((i) => i.session.id !== suppressedSessionId) : items),
+    [items, suppressedSessionId]
+  )
+  // 开着的那条没了（在别处答掉、会话停了、或已切到对话区同步显示）：回到第一条可展开项
+  const firstKey = cardItems[0] ? askKeyOf(cardItems[0]) : null
   const openKey =
     chosen === null
       ? null
-      : items.some((i) => askKeyOf(i) === chosen)
+      : cardItems.some((i) => askKeyOf(i) === chosen)
         ? (chosen as string)
         : firstKey
   // 自动开的那一条记下来：之后新来一条排到它前面，也不把正在看的卡换掉
   if (openKey !== null && openKey !== chosen) setChosen(openKey)
 
-  const openAsk = openKey ? items.find((i) => askKeyOf(i) === openKey) : undefined
+  const openAsk = openKey ? cardItems.find((i) => askKeyOf(i) === openKey) : undefined
 
   // 「等了多久」每半分钟走一格
   useEffect(() => {
@@ -128,19 +137,30 @@ export function useInboxAnswering(
 
   const step = useCallback(
     (delta: number) => {
-      if (items.length === 0) return
-      const at = items.findIndex((i) => askKeyOf(i) === openKey)
+      if (cardItems.length === 0) return
+      const at = cardItems.findIndex((i) => askKeyOf(i) === openKey)
       // 全都收起时：J 从第一条开始，K 从最后一条开始
       const index =
-        at < 0 ? (delta > 0 ? 0 : items.length - 1) : (at + delta + items.length) % items.length
-      setChosen(askKeyOf(items[index]))
+        at < 0
+          ? delta > 0
+            ? 0
+            : cardItems.length - 1
+          : (at + delta + cardItems.length) % cardItems.length
+      setChosen(askKeyOf(cardItems[index]))
     },
-    [items, openKey]
+    [cardItems, openKey]
+  )
+
+  const open = useCallback(
+    (key: string) => {
+      if (cardItems.some((i) => askKeyOf(i) === key)) setChosen(key)
+    },
+    [cardItems]
   )
 
   // J / K：下一条 / 上一条；都收起时 ⏎ 打开第一条
   useEffect(() => {
-    if (items.length === 0) return
+    if (cardItems.length === 0) return
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.repeat || e.isComposing) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -160,7 +180,7 @@ export function useInboxAnswering(
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [items.length, openKey, step, scope])
+  }, [cardItems.length, openKey, step, scope])
 
   const respond = async (ask: InboxAsk, response: InputResponse): Promise<void> => {
     const result = await getSessionChannelApi().agent.respondToInput({
@@ -168,9 +188,9 @@ export function useInboxAnswering(
       requestId: ask.request.id,
       response
     })
-    // 答出去了，或者它已经在别处落定：都收起这一条，换到它后面那条（没有就前面那条）
-    const at = items.findIndex((i) => askKeyOf(i) === askKeyOf(ask))
-    const next = items[at + 1] ?? items[at - 1]
+    // 答出去了，或者它已经在别处落定：都收起这一条，换到它后面那条可展开项（没有就前面那条）
+    const at = cardItems.findIndex((i) => askKeyOf(i) === askKeyOf(ask))
+    const next = cardItems[at + 1] ?? cardItems[at - 1]
     setHidden((prev) => new Set(prev).add(askKeyOf(ask)))
     setChosen(next ? askKeyOf(next) : undefined)
     if (result.success) onSent?.(ask.session.title)
@@ -186,7 +206,7 @@ export function useInboxAnswering(
   return {
     items,
     openKey,
-    open: setChosen,
+    open,
     collapse: () => setChosen(null),
     respond,
     context: context && context.key === openKey ? context.text : null,

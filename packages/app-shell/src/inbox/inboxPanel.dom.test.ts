@@ -52,7 +52,11 @@ import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import type { TaskInfo, TaskSubject } from '@shuvix/chat-protocol/types/task'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
-import type { ChoiceInputRequest, InputRequest } from '@shuvix/chat-protocol/types/inputRequest'
+import type {
+  ChoiceInputRequest,
+  InputRequest,
+  InputResponse
+} from '@shuvix/chat-protocol/types/inputRequest'
 import type {
   AssistantBlock,
   AssistantMessage,
@@ -144,9 +148,28 @@ vi.mock('@shuvix/chat-ui', async () => {
       agent: { respondToInput: (arg: unknown) => store.respondToInput(arg) }
     }),
     // 卡片里的表单：真的数字键 hook（两行），面板的 guard / 区域上下文要传得到这里
-    InputRequestForm: ({ request }: { request: InputRequest }) => {
+    InputRequestForm: ({
+      request,
+      onResponse
+    }: {
+      request: InputRequest
+      onResponse: (response: InputResponse) => Promise<void>
+    }) => {
       optionRows.useOptionHotkeys(2, (i) => store.picks.push([request.id, i]))
-      return h('div', { 'data-stub-form': request.id }, h('textarea', { 'data-stub-textarea': '' }))
+      return h(
+        'div',
+        { 'data-stub-form': request.id },
+        h('textarea', { 'data-stub-textarea': '' }),
+        h(
+          'button',
+          {
+            type: 'button',
+            'data-stub-submit': '',
+            onClick: () => void onResponse({ kind: 'choice', selections: ['A'] })
+          },
+          'Send'
+        )
+      )
     },
     useChatHost: () => ({ appearance: { focusMode: false } }),
     useAppEvent: () => {},
@@ -158,7 +181,7 @@ vi.mock('@shuvix/chat-ui', async () => {
   }
 })
 
-import { InboxPanel } from './InboxPanel'
+import { InboxPanel, type InboxPanelProps } from './InboxPanel'
 import { ContextMenuProvider } from '../contextmenu/ContextMenuProvider'
 import { SidebarViewSwitch } from '../sidebar/SidebarViewSwitch'
 import { useInboxSections } from './inboxStore'
@@ -302,8 +325,8 @@ async function flush(): Promise<void> {
   }
 }
 
-async function mountPage(): Promise<void> {
-  act(() => root.render(createElement(InboxPanel)))
+async function mountPage(props?: InboxPanelProps): Promise<void> {
+  act(() => root.render(createElement<InboxPanelProps>(InboxPanel, props)))
   await flush()
 }
 /** 替身的 hook 不重渲染：store 改了之后手动再画一遍 */
@@ -1204,6 +1227,116 @@ describe('INK-8 focus is handed back when another session opens', () => {
     } finally {
       outside.remove()
     }
+  })
+})
+
+describe('inbox asks beside the main conversation', () => {
+  async function mountAsks(pending: Record<string, ChoiceInputRequest[]>): Promise<void> {
+    const entries = Object.entries(pending)
+    store.sessions = entries.map(([id], index) =>
+      session(id, { lastActiveAt: entries.length - index })
+    )
+    store.pending = Object.fromEntries(entries.map(([id, requests]) => [id, requests.length]))
+    store.activeSessionId = 'A'
+    store.api.agent.pendingInputs = async () => pending
+    await mountPage({ chatVisible: true })
+  }
+
+  const summaries = (id: string): HTMLElement[] => [
+    ...container.querySelectorAll<HTMLElement>(`[data-inbox-ask-session="${id}"]`)
+  ]
+
+  it('summarizes every ask from the active session and opens the first other ask, including after collapse', async () => {
+    await mountAsks({ A: [choice('a1'), choice('a2')], B: [choice('b1')] })
+
+    expect(summaries('A').map((row) => row.textContent)).toEqual([
+      expect.stringContaining('Question a1?'),
+      expect.stringContaining('Question a2?')
+    ])
+    expect(openCard()).toBe('B')
+
+    act(() => container.querySelector<HTMLButtonElement>('[data-inbox-collapse]')!.click())
+    expect(openCard()).toBeNull()
+
+    panelRoot().focus()
+    expect(pressKey('Enter')).toBe(true)
+    expect(openCard()).toBe('B')
+    await flush()
+  })
+
+  it('skips the active session when stepping or submitting and leaves no card when only that session remains', async () => {
+    await mountAsks({ B: [choice('b1')], A: [choice('a1')], C: [choice('c1')] })
+    expect(openCard()).toBe('B')
+
+    panelRoot().focus()
+    expect(pressKey('j')).toBe(true)
+    expect(openCard()).toBe('C')
+    expect(pressKey('k')).toBe(true)
+    expect(openCard()).toBe('B')
+
+    const submit = async (): Promise<void> => {
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-stub-submit]')!.click()
+      )
+    }
+    await submit()
+    expect(store.respondToInput).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'B',
+      requestId: 'b1',
+      response: { kind: 'choice', selections: ['A'] }
+    })
+    expect(openCard()).toBe('C')
+    await submit()
+    expect(store.respondToInput).toHaveBeenNthCalledWith(2, {
+      sessionId: 'C',
+      requestId: 'c1',
+      response: { kind: 'choice', selections: ['A'] }
+    })
+    expect(container.querySelectorAll('[data-inbox-ask-session]')).toHaveLength(1)
+    expect(summaries('A')).toHaveLength(1)
+    expect(openCard()).toBeNull()
+
+    panelRoot().focus()
+    for (const key of ['j', 'k', 'Enter']) {
+      expect(pressKey(key)).toBe(false)
+      expect(openCard()).toBeNull()
+    }
+  })
+
+  it('updates the summary when the active session or conversation visibility changes', async () => {
+    await mountAsks({ A: [choice('a1')], B: [choice('b1')] })
+    expect(summaries('A')).toHaveLength(1)
+    expect(openCard()).toBe('B')
+
+    act(() => setActive('B'))
+    await mountPage({ chatVisible: true })
+    expect(summaries('B')).toHaveLength(1)
+    expect(openCard()).toBe('A')
+
+    await mountPage({ chatVisible: false })
+    act(() => openButtonOf(summaries('B')[0]).click())
+    expect(openCard()).toBe('B')
+    expect(summaries('B')).toHaveLength(0)
+    await flush()
+
+    await mountPage({ chatVisible: true })
+    expect(summaries('B')).toHaveLength(1)
+    expect(openCard()).toBe('A')
+  })
+
+  it('releases inbox focus on a click of the already-active summary, so digits leave the open ask alone', async () => {
+    await mountAsks({ A: [choice('a1')], B: [choice('b1')] })
+    expect(openCard()).toBe('B')
+
+    const summary = openButtonOf(summaries('A')[0])
+    summary.focus()
+    expect(document.activeElement).toBe(summary)
+    act(() => summary.click())
+    expect(panelRoot().contains(document.activeElement)).toBe(false)
+    expect(openCard()).toBe('B')
+    expect(pressKey('1')).toBe(false)
+    expect(store.picks).toEqual([])
+    expect(store.respondToInput).not.toHaveBeenCalled()
   })
 })
 

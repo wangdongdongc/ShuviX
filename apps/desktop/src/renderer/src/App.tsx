@@ -240,7 +240,7 @@ function MainOrSettings(): React.JSX.Element {
             style={{ width: isSidebarOpen ? sidebarWidth : 0 }}
           >
             <div className="h-full" style={{ width: sidebarWidth }}>
-              <Sidebar />
+              <Sidebar chatVisible={pinnedMode !== 'placeholder'} />
             </div>
           </div>
           {isSidebarOpen && <SidebarResizeHandle />}

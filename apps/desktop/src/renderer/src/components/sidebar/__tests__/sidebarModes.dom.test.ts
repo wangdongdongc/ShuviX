@@ -581,7 +581,8 @@ describe('DS-V the three sidebar views (full only)', () => {
     expect(inboxPane.querySelector('[data-stub-inbox-panel]')).not.toBeNull()
     expect(rec.inboxPanel.at(-1)!.tracking).toBe(rec.trackingAdapter)
     expect('onSelectSession' in rec.inboxPanel.at(-1)!).toBe(false)
-    expect(Object.keys(rec.inboxPanel.at(-1)!)).toEqual(['tracking'])
+    expect(Object.keys(rec.inboxPanel.at(-1)!)).toEqual(['tracking', 'chatVisible'])
+    expect(rec.inboxPanel.at(-1)!.chatVisible).toBe(false)
     expect(rec.calendarPanel).toHaveLength(0)
     // V8
     expect(rec.trackingSelects.length).toBeGreaterThan(0)
@@ -626,6 +627,15 @@ describe('DS-V the three sidebar views (full only)', () => {
     expect(panes()).toEqual(['inbox'])
     expect(pane('inbox')!.style.display).toBe('')
     expect(rec.calendarPanel).toHaveLength(0)
+    expect(rec.inboxMounts).toBe(1)
+  })
+
+  it('updates conversation visibility in the mounted inbox', () => {
+    switchTo('inbox', { chatVisible: true })
+    expect(rec.inboxPanel.at(-1)!.chatVisible).toBe(true)
+
+    render({ chatVisible: false })
+    expect(rec.inboxPanel.at(-1)!.chatVisible).toBe(false)
     expect(rec.inboxMounts).toBe(1)
   })
 

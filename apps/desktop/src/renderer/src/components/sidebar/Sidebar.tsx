@@ -96,6 +96,11 @@ export interface SidebarProps {
    * 「项目配置」换一种开法（手机布局：整屏推入的项目设置页）；缺省 = 桌面那个居中的对话框
    */
   onEditProject?: (projectId: string) => void
+  /**
+   * 主对话区是否与侧栏并排同步显示且可直接操作（宽屏桌面且当前会话未悬浮占位 = true；
+   * 抽屉遮罩 / 手机布局 / 当前会话悬浮占位 = false）。透传给收件箱以抑制当前会话的重复交互卡片
+   */
+  chatVisible?: boolean
 }
 
 const LIBRARY_TABS: readonly { key: SidebarLibraryTab; labelKey: string }[] = [
@@ -229,11 +234,13 @@ function SidebarLibraryPane({
 function SidebarExtraViews({
   view,
   library,
-  onSelectSession
+  onSelectSession,
+  chatVisible
 }: {
   view: SidebarView
   library: React.ReactNode
   onSelectSession: (id: string) => void
+  chatVisible?: boolean
 }): React.JSX.Element {
   const selectSession = useChatStore((s) => s.setActiveSessionId)
   const trackingAdapter = useTrackingAdapter(selectSession)
@@ -251,7 +258,7 @@ function SidebarExtraViews({
     )
   return (
     <>
-      {pane('inbox', <InboxPanel tracking={trackingAdapter} />)}
+      {pane('inbox', <InboxPanel tracking={trackingAdapter} chatVisible={chatVisible} />)}
       {pane('calendar', <CalendarPanel />)}
       {pane(
         'library',
@@ -270,7 +277,8 @@ export function Sidebar({
   onOpenSession,
   drill,
   libraryDrill,
-  onEditProject
+  onEditProject,
+  chatVisible = false
 }: SidebarProps = {}): React.JSX.Element {
   const { t } = useTranslation()
   const full = mode === 'full'
@@ -1072,7 +1080,12 @@ export function Sidebar({
       hideList={full && view !== 'sessions'}
       extraViews={
         full ? (
-          <SidebarExtraViews view={view} library={groups} onSelectSession={handleSelectSession} />
+          <SidebarExtraViews
+            view={view}
+            library={groups}
+            onSelectSession={handleSelectSession}
+            chatVisible={chatVisible}
+          />
         ) : undefined
       }
       drill={full ? undefined : drill}
