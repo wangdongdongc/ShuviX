@@ -35,11 +35,16 @@ import { randomUUID } from 'crypto'
 import { createLogger } from '../../logger'
 import { t } from '../../i18n'
 import { settingsDao } from '../../dao/settingsDao'
-import { browserCdpManager } from './browserCdpService'
+import { browserCdpManager, captureCompositedFrame } from './browserCdpService'
 import { clipUrl, externalOpenDecision, routeExternalUrl } from '../externalOpen'
 import { appEventBus } from '../../utils/appEventBus'
 import { rendersOffscreen } from '../../utils/headless'
-import { destroyStagingWindow, getStagingWindow, STAGING_SIZE } from './stagingWindow'
+import {
+  destroyStagingWindow,
+  getStagingWindow,
+  isStagingWindow,
+  STAGING_SIZE
+} from './stagingWindow'
 import { agentActing, agentOpInFlight, hasAgentGuards, uninstallAgentGuards } from './agentGuards'
 import { browserShortcutFor, nextZoomPercent, type BrowserShortcut } from './shortcuts'
 import { anchoredRect, scaledRect, type Rect, type Viewport } from './layoutAnchors'
@@ -1235,8 +1240,23 @@ export async function captureTab(tabId: string, maxWidth = 480): Promise<string>
   const view = tabs.get(tabId)
   if (!view || view.webContents.isDestroyed()) return ''
   try {
-    const image = await view.webContents.capturePage()
-    if (image.isEmpty()) return ''
+    const wc = view.webContents
+    const url = wc.getURL()
+    const image = await wc.capturePage().catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        error.message === 'Current display surface not available for capture' &&
+        isStagingWindow(parentOf.get(tabId)) &&
+        !wc.isDestroyed() &&
+        !wc.isCrashed() &&
+        wc.getURL() === url
+      ) {
+        return captureCompositedFrame(wc)
+      }
+      throw error
+    })
+    // 远程入口按截图前的地址授权，不把导航到别的地址后得到的帧返回。
+    if (image.isEmpty() || wc.isDestroyed() || wc.getURL() !== url) return ''
     const { width } = image.getSize()
     const scaled = width > maxWidth ? image.resize({ width: maxWidth }) : image
     return scaled.toDataURL()

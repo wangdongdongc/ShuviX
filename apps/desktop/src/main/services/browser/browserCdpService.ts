@@ -10,6 +10,7 @@
  */
 
 import { CdpAttachManager, type CdpTabTransportFactory } from '@shuvix/agent-runtime'
+import { nativeImage, type NativeImage, type WebContents } from 'electron'
 import { getBrowserHostWindow, getTabView, noteTabStateChanged } from './browserViewService'
 import { installAgentGuards, uninstallAgentGuards } from './agentGuards'
 import { noteAgentCaptureChange } from './agentDevtools'
@@ -21,6 +22,38 @@ const log = createLogger('BrowserCDP')
 export type { AXNode, NetworkEntry, ConsoleEntry } from '@shuvix/agent-runtime'
 
 const CDP_VERSION = '1.3'
+const pendingSnapshots = new WeakMap<WebContents, { url: string; image: Promise<NativeImage> }>()
+const snapshotOwnedDebuggers = new WeakSet<WebContents>()
+
+/** Electron 45 在从未显示的宿主上可能没有原生截图表面；改从页面的合成帧取图。 */
+export function captureCompositedFrame(wc: WebContents): Promise<NativeImage> {
+  const url = wc.getURL()
+  const pending = pendingSnapshots.get(wc)
+  if (pending)
+    return pending.url === url ? pending.image : Promise.resolve(nativeImage.createEmpty())
+
+  const capture = Promise.resolve().then(async () => {
+    try {
+      if (!wc.debugger.isAttached()) {
+        wc.debugger.attach(CDP_VERSION)
+        snapshotOwnedDebuggers.add(wc)
+      }
+      const { data } = (await wc.debugger.sendCommand('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true
+      })) as { data: string }
+      return nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
+    } finally {
+      pendingSnapshots.delete(wc)
+      // 若 agent 在截取中接手了同一个 debugger，它归常规的 per-tab 生命周期。
+      if (snapshotOwnedDebuggers.delete(wc) && !wc.isDestroyed() && wc.debugger.isAttached()) {
+        wc.debugger.detach()
+      }
+    }
+  })
+  pendingSnapshots.set(wc, { url, image: capture })
+  return capture
+}
 
 const factory: CdpTabTransportFactory = {
   async attach(tabId) {
@@ -38,6 +71,8 @@ const factory: CdpTabTransportFactory = {
         throw new Error(`Failed to attach CDP debugger: ${(err as Error).message}`)
       }
     }
+
+    snapshotOwnedDebuggers.delete(wc)
 
     // 后台节流在 browserViewService 建 view 时就关掉了（构造时设，见那里的注释）。
     // 这里**不要**再调 setBackgroundThrottling —— 浏览器窗口以隐藏态起步，在它第一次

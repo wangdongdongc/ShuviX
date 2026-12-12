@@ -147,7 +147,8 @@ describe('裸 HTML 只允许变成排版', () => {
 
     const after = await chat.windowMarkup()
     expect(after.styleSheets).toBe(before.styleSheets)
-    expect(after.bodyOutlineWidth).toBe('0px')
+    // 新版 Chromium 即使不画轮廓也会报告默认宽度；是否绘制由 outline-style 决定。
+    expect(after.bodyOutlineStyle).toBe('none')
     expect(shot.executable).toBe(0)
     expect(shot.tags).not.toContain('style')
     expect(shot.tags).not.toContain('link')

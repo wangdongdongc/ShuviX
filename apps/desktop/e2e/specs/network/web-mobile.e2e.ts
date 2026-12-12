@@ -1106,7 +1106,11 @@ describe('phone layout: the shell', () => {
       expect.arrayContaining(['paths', 'sessions', 'widgets'])
     )
     // 文件访问那一行的数 = 权限表里的路径行数（工作目录至少一行）
-    expect(index.rows.find((r) => r.section === 'paths')?.count ?? 0).toBeGreaterThan(0)
+    await until(
+      async () =>
+        ((await mobile().details())?.rows.find((r) => r.section === 'paths')?.count ?? 0) > 0,
+      'the file access row shows the working-directory permission'
+    )
     // 压了一条历史，对话页的标记还在
     expect(await mobile().history()).toEqual({ mark: true, length: before.length + 1 })
 
@@ -3287,11 +3291,11 @@ describe('phone layout: the shell', () => {
       const pane = mobile()
       const url = fx.localhostUrl('/counter.html?close=me')
       const doomed = await openTabInMain(url)
+      const title = 'E2E Counter'
       await until(
-        async () => !!(await tabsInMain()).find((t) => t.id === doomed)?.title,
-        'the page to close loaded'
+        async () => (await tabsInMain()).find((t) => t.id === doomed)?.title === title,
+        'the counter fixture title has replaced the provisional tab title'
       )
-      const title = (await tabsInMain()).find((t) => t.id === doomed)!.title
       await openBrowserPages()
       await until(
         async () => (await pane.browserTabs()).find((r) => r.id === doomed)?.title === title,

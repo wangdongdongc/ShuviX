@@ -213,7 +213,7 @@ export interface WindowMarkup {
   /** `document.styleSheets.length`（气泡里的 `<style>` 活下来就会 +1） */
   styleSheets: number
   /** `getComputedStyle(document.body).outlineWidth` —— 全局 CSS 注入的可见信号 */
-  bodyOutlineWidth: string
+  bodyOutlineStyle: string
   /** 输入框正中 `elementFromPoint` 命中的元素名（遮罩存在时命中的是遮罩） */
   composerHitTag: string
   /** 那一击是不是落在输入框自己身上 */
@@ -1192,7 +1192,7 @@ export function chatPane(main: CdpClient): ChatPane {
           : null
         return {
           styleSheets: document.styleSheets.length,
-          bodyOutlineWidth: getComputedStyle(document.body).outlineWidth,
+                     bodyOutlineStyle: getComputedStyle(document.body).outlineStyle,
           composerHitTag: (hit?.tagName ?? 'none').toLowerCase(),
           composerReachable: !!hit && !!ta && (hit === ta || ta.contains(hit) || hit.contains(ta))
         }
