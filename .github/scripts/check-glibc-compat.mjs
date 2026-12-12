@@ -59,12 +59,9 @@ console.log(`系统 glibc: ${systemGlibc}`)
 // （@rollup/rollup-linux-x64-gnu、@tailwindcss/oxide-linux-x64-gnu、lightningcss-linux-x64-gnu …）。
 // 它们由上游打好二进制直接分发，glibc 门槛不对就只能靠 overrides 钉版本，正是要拦的场景。
 //
-// 反过来，better-sqlite3 / node-pty 这类**本地编译**的原生模块必须排除：
-// npm ci 阶段 prebuild-install 拉下来的是 Node ABI 预编译件（可能是在更新的 glibc 上打的），
-// 但 electron-builder 配了 npmRebuild + buildDependenciesFromSource，打包时会在本容器里
-// 用容器自己的 glibc 从源码重编，那个临时件根本不会进产物。扫它只会误报。
-// （前提是容器里带着 CI=true：否则根 postinstall 的 electron-rebuild 先装上游的 Electron 预编译件并写下
-// .forge-meta，electron-builder 就不重编了 —— v0.2.13 及以前即如此。产物由 check-packaged-glibc.mjs 兜底。）
+// 打包时才从源码重编的原生模块不属于这里的构建工具链。
+// better-sqlite3 13 把各平台的预编译件直接放在 prebuilds/，文件名也含平台 token；
+// Linux 打包会丢掉该目录并使用本地重编的绑定，最终 ELF 由 check-packaged-glibc.mjs 校验。
 // --target 只为自测用（CI 里不传，默认就是当前平台）
 const platformToken = argOf('target', `${process.platform}-${process.arch}`)
 
@@ -78,6 +75,7 @@ const walk = (dir, depth = 0) => {
     return
   }
   for (const e of entries) {
+    if (e.name === 'prebuilds' && path.basename(dir) === 'better-sqlite3') continue
     const full = path.join(dir, e.name)
     if (e.isDirectory()) walk(full, depth + 1)
     else if (e.isFile() && e.name.endsWith('.node') && full.includes(platformToken)) {

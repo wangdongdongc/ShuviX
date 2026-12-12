@@ -45,6 +45,9 @@ export function popoverWindowOpen(
     if (url !== 'about:blank' || frameName !== BROWSER_POPOVER_FRAME) return null
     return {
       action: 'allow',
+      // Electron 45 默认把子窗口放进沙箱，和非沙箱外壳不同进程时 window.open 会返回 null。
+      // 仅让这个禁止导航的内部 about:blank 弹层匹配外壳，保留原有的同源 DOM 访问。
+      overrideBrowserWindowOptions: { webPreferences: { sandbox: false } },
       createWindow: (options) => {
         destroyBrowserPopover()
         // options 实际带着 Electron 为这次 window.open 建好的 webContents（类型里没写）

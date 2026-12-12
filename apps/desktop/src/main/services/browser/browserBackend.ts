@@ -364,7 +364,7 @@ class DesktopBrowserBackend implements BrowserBackend {
       landscape: p.landscape === true,
       printBackground: true,
       pageSize,
-      margins: { marginType: 'custom', top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
+      margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
       // 尊重 HTML 里的 @page 规则（size / margin）——对把 @page 精心布局过的模板，
       // 这能避免 Chrome 用外层 margin 覆盖导致的 1-3mm 溢出、多出一空白页
       preferCSSPageSize: true

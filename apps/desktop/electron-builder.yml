@@ -2,7 +2,7 @@ appId: com.shuvix.app
 productName: ShuviX
 # monorepo: electron 被 npm workspaces hoist 到仓库根 node_modules，
 # electron-builder 从 apps/desktop 跑时算不出版本，这里显式钉死（与 devDependencies.electron 对应）
-electronVersion: 39.8.2
+electronVersion: 45.7.0
 directories:
   buildResources: build
 files:
@@ -77,6 +77,8 @@ asarUnpack:
 npmRebuild: true
 # 从源码编译原生模块，避免 prebuild-install 下载的预编译二进制依赖更高版本 GLIBC
 buildDependenciesFromSource: true
+# SQLite 13 在 GYP 中默认跳过已有预编译件的源码构建；Linux 发布仍须遵守 glibc 2.31 下限。
+beforeBuild: build/beforeBuild.cjs
 # macOS 无开发者证书时，afterPack 钩子 fallback 到 ad-hoc 签名
 afterPack: build/afterPack.cjs
 win:
@@ -112,6 +114,9 @@ mac:
 dmg:
   artifactName: ${name}-${version}-${arch}.${ext}
 linux:
+  files:
+    # SQLite 13 附带的 Linux 预编译件要求 glibc 2.34；只带本次打包重编的绑定。
+    - '!**/node_modules/better-sqlite3/prebuilds/**'
   icon: build/icons
   target:
     - target: AppImage

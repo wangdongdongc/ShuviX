@@ -3,7 +3,15 @@
  * 所以交给主进程 —— 复制进系统剪贴板，下载弹系统的另存为对话框。路径与引用的解析与打开文件同一份（resolveOpenTarget）。
  * web 客户端的图走同源 HTTP 路由，页面自己 fetch，不用这里。
  */
-import { BrowserWindow, app, clipboard, dialog, nativeImage, type WebContents } from 'electron'
+import {
+  BrowserWindow,
+  ClipboardItem,
+  app,
+  clipboard,
+  dialog,
+  nativeImage,
+  type WebContents
+} from 'electron'
 import { copyFile, readFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
@@ -30,7 +38,8 @@ export async function copyImageFile(params: ImageFileParams): Promise<boolean> {
       log.info(`复制图片：系统解不了这张图 ${target.absolute}`)
       return false
     }
-    clipboard.writeImage(image)
+    const png = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' })
+    await clipboard.write([new ClipboardItem({ 'image/png': png })])
     return true
   } catch (err) {
     log.warn(`复制图片失败 ${target.absolute}: ${(err as Error).message}`)

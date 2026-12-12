@@ -1158,7 +1158,12 @@ function showPageMenu(tabId: string, wc: WebContents, params: ContextMenuParams)
           if (tabs.size < MAX_TABS) createTab(link)
         }
       },
-      { label: t('browser.pageMenu.copyLinkAddress'), click: () => clipboard.writeText(link) },
+      {
+        label: t('browser.pageMenu.copyLinkAddress'),
+        click: () => {
+          void clipboard.writeText(link).catch((err) => log.warn('copy link address failed', err))
+        }
+      },
       sep
     )
   }

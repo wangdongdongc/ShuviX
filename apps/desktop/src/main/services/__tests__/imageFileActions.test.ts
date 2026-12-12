@@ -1,7 +1,7 @@
 /**
  * imageFileActions —— 看图层在桌面上的「复制」与「下载」（主进程读文件：页面拿不到 `shuvix-preview://` 的字节）。
  *
- *   IFA-1 copyImageFile：解析出路径、系统解得了 → true，writeImage 那张图（createFromBuffer 收到文件的字节）；
+ *   IFA-1 copyImageFile：解析出路径、系统解得了 → true，把 PNG 写进剪贴板（createFromBuffer 收到文件的字节）；
  *         解不了（isEmpty）→ false、不写剪贴板；文件不在 → false + warn；解析不出（null）→ false、不读文件
  *   IFA-2 saveNameOf：非法字符 / 控制字符换成 `_`；空白、空串、undefined、全是点 → 兜底名
  *   IFA-3 saveImageFile：解析不出 → 'failed' 不弹框；源文件不在（含回收站的库文件解成 `.missing`）→ 'failed' 不弹框；
@@ -16,11 +16,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const fx = vi.hoisted(() => {
-  const image = { isEmpty: vi.fn(() => false) }
+  const image = { isEmpty: vi.fn(() => false), toPNG: vi.fn(() => Buffer.from([1, 2, 3])) }
   return {
     image,
     createFromBuffer: vi.fn((_buf: Buffer) => image),
-    writeImage: vi.fn(),
+    writeClipboard: vi.fn<(items: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
     showSaveDialog: vi.fn(),
     downloads: '',
     fromWebContents: vi.fn(),
@@ -32,7 +32,10 @@ const fx = vi.hoisted(() => {
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: fx.fromWebContents },
   app: { getPath: (name: string) => (name === 'downloads' ? fx.downloads : '/nowhere') },
-  clipboard: { writeImage: fx.writeImage },
+  ClipboardItem: class {
+    constructor(readonly data: Record<string, Blob>) {}
+  },
+  clipboard: { write: fx.writeClipboard },
   dialog: { showSaveDialog: fx.showSaveDialog },
   nativeImage: { createFromBuffer: fx.createFromBuffer }
 }))
@@ -67,19 +70,23 @@ describe('IFA-1 copyImageFile', () => {
     expect(fx.resolveOpenTarget).toHaveBeenCalledWith(PARAMS)
     expect(fx.createFromBuffer).toHaveBeenCalledTimes(1)
     expect(Buffer.compare(fx.createFromBuffer.mock.calls[0][0], BYTES)).toBe(0)
-    expect(fx.writeImage).toHaveBeenCalledWith(fx.image)
+    expect(fx.writeClipboard).toHaveBeenCalledTimes(1)
+    const [{ data }] = fx.writeClipboard.mock.calls[0][0] as Array<{ data: Record<string, Blob> }>
+    const png = data['image/png']
+    expect(png.type).toBe('image/png')
+    expect(new Uint8Array(await png.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]))
   })
 
   it('isEmpty → false，不写剪贴板', async () => {
     fx.image.isEmpty.mockReturnValue(true)
     expect(await copyImageFile(PARAMS)).toBe(false)
-    expect(fx.writeImage).not.toHaveBeenCalled()
+    expect(fx.writeClipboard).not.toHaveBeenCalled()
   })
 
   it('文件不在 → false + warn', async () => {
     fx.resolveOpenTarget.mockReturnValue({ absolute: join(root, 'gone.png'), library: false })
     expect(await copyImageFile(PARAMS)).toBe(false)
-    expect(fx.writeImage).not.toHaveBeenCalled()
+    expect(fx.writeClipboard).not.toHaveBeenCalled()
     expect(fx.createFromBuffer).not.toHaveBeenCalled()
     expect(fx.log.warn).toHaveBeenCalledTimes(1)
   })
@@ -89,21 +96,21 @@ describe('IFA-1 copyImageFile', () => {
     expect(await copyImageFile(params)).toBe(true)
     expect(fx.resolveOpenTarget).toHaveBeenCalledWith(params)
     expect(Buffer.compare(fx.createFromBuffer.mock.calls[0][0], BYTES)).toBe(0)
-    expect(fx.writeImage).toHaveBeenCalledTimes(1)
+    expect(fx.writeClipboard).toHaveBeenCalledTimes(1)
 
     fx.resolveOpenTarget.mockReturnValue({
       absolute: join(root, '.shuvix', 'library', 'files', '.missing'),
       library: true
     })
     expect(await copyImageFile(params)).toBe(false)
-    expect(fx.writeImage).toHaveBeenCalledTimes(1)
+    expect(fx.writeClipboard).toHaveBeenCalledTimes(1)
   })
 
   it('解析不出 → false，不读文件', async () => {
     fx.resolveOpenTarget.mockReturnValue(null)
     expect(await copyImageFile(PARAMS)).toBe(false)
     expect(fx.createFromBuffer).not.toHaveBeenCalled()
-    expect(fx.writeImage).not.toHaveBeenCalled()
+    expect(fx.writeClipboard).not.toHaveBeenCalled()
   })
 })
 

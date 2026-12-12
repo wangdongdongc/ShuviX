@@ -218,11 +218,8 @@ jobs:
         run: |
           # tag → 去掉 v 当版本号；release-ci/** 分支 → 0.0.0-ci.<运行序号>
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export TAG_VERSION="${GITHUB_REF_NAME#v}"; else export TAG_VERSION="0.0.0-ci.${GITHUB_RUN_NUMBER}"; fi
-          # CI=true 要显式传进容器（docker 不继承 runner 的环境）：根 postinstall 见 CI 才跳过 electron-rebuild。
-          # 不跳过时它不带 --build-from-source，better-sqlite3 走 prebuild-install 下上游的 Electron 预编译件
-          # （GLIBC_2.34 / GLIBCXX_3.4.29），还写下 .forge-meta；electron-builder 的 @electron/rebuild 见到
-          # 同架构同 ABI 的 .forge-meta 就跳过，buildDependenciesFromSource 形同虚设 —— v0.2.13 及以前的 x64 包
-          # 里就是上游那份原件（sha256 一致），Ubuntu 20.04 一启动就 GLIBC_2.33 not found
+          # CI=true 要显式传进容器，让 postinstall 跳过原生重编、不提前写入 .forge-meta。
+          # 由 electron-builder 在配置好 LDFLAGS 后重编；SQLite 的 Linux 预编译件不进包。
           docker run --rm \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
@@ -242,7 +239,7 @@ jobs:
               retry apt-get update
               apt-get install -y curl build-essential python3 fakeroot dpkg rpm git software-properties-common
 
-              # GCC 11（Electron 39 头文件需要 <source_location>，GCC 10 不支持）
+              # GCC 11（Electron 头文件需要 <source_location>，GCC 10 不支持）
               # 不用 add-apt-repository：它走 GPG keyserver 协议拉公钥，CI 里经常
               # "retrieving gpg key timed out"。改用 HTTPS 直接拉 PPA 公钥再手动写 source。
               fetch_gcc_key() {

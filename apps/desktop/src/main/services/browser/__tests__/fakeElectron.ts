@@ -293,7 +293,7 @@ export interface FakeElectron {
   menu: { buildFromTemplate: Mock<(items: Array<Record<string, unknown>>) => FakeMenu> }
   /** buildFromTemplate 建出来的菜单，按顺序 */
   menus: FakeMenu[]
-  clipboard: { writeText: Mock<(text: string) => void> }
+  clipboard: { writeText: Mock<(text: string) => Promise<void>> }
   fromPartition: Mock<(partition: string) => FakeSession>
   /** vi.mock('electron') 要回的模块 */
   module: Record<string, unknown>
@@ -553,7 +553,9 @@ function create(): FakeElectron {
       return menu
     })
   }
-  fx.clipboard = { writeText: vi.fn() }
+  fx.clipboard = {
+    writeText: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
+  }
 
   fx.module = {
     BrowserWindow: FakeBrowserWindow,
