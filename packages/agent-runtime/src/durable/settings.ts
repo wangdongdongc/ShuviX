@@ -8,12 +8,12 @@
  *  - retry：最多 10 次（durable 默认 3）。基础退避不写 —— 用 durable 的 2s 指数退避。
  *  - stream：单次请求 10 分钟超时；SDK 内重试 0 次（重试统一由 durable 的持久化重试负责，
  *    两层叠加会把一次失败放大成十几次请求）。
- *  - compaction：reserve = background = min(32768, ⌊窗口/4⌋)（裁决 Q2；窗口 = 锁定模型与在跑的派生 agent
+ *  - compaction：reserve = background = min(16384, ⌊窗口/10⌋)（裁决 Q2 调优；窗口 = 锁定模型与在跑的派生 agent
  *    模型里最小的那个，Q-P2-08），keepRecent = min(20000, ⌊窗口/4⌋)
- *    （PIN-1）。durable 默认 reserve 16384 / background 32768 —— 对小窗口模型等于一开局就要压缩；
- *    keepRecent 写死 20000 时，窗口不到「20000 + reserve」的模型（16k / 32k 的本地模型）永远找不到切点，
- *    溢出只能以 model_error 收场、32k 的模型反复压缩。窗口 ≥ 80k 时两者都与旧值相同。
- *    窗口未知（未锁定 / 0 / 负数 / NaN / ∞ / 读取抛错）一律按 reserve 32768、keepRecent 20000。
+ *    （PIN-1）。pi-durable 阻塞压缩线为 `window - reserve`，后台预压缩线为 `window - reserve - background`：
+ *    两段各自收紧到 min(16384, ⌊窗口/10⌋) 后，合计最多预留 32768（128k 约 80%、200k 约 84%、256k 约 87% 启动后台压缩），
+ *    兼顾后台无感压缩与上下文利用率；小窗口模型也能正常找到切点。
+ *    窗口未知（未锁定 / 0 / 负数 / NaN / ∞ / 读取抛错）一律按 reserve 16384、keepRecent 20000。
  *  - steering / followUp：'all' —— 队列在输入框里对用户可见，看到几条就该一起走。
  */
 import type {
@@ -43,17 +43,17 @@ export const SHUVIX_STREAM_OPTIONS: Readonly<ConversationStreamOptions> = Object
 export const SHUVIX_KEEP_RECENT_TOKENS = 20_000
 
 /** reserve / background 的上限，也是窗口未知时的取值 */
-export const SHUVIX_MAX_RESERVE_TOKENS = 32_768
+export const SHUVIX_MAX_RESERVE_TOKENS = 16_384
 
 /**
- * 压缩余量：`min(32768, ⌊contextWindow / 4⌋)`；窗口不是有限正数时按 32768。
- * 结果 0（窗口 < 4）在 durable 里意味着关闭后台压缩，这是有意保留的边界行为。
+ * 压缩余量：`min(16384, ⌊contextWindow / 10⌋)`；窗口不是有限正数时按 16384。
+ * 结果 0（窗口 < 10）在 durable 里意味着关闭后台压缩，这是有意保留的边界行为。
  */
 export function compactionReserveTokens(contextWindow: number | undefined): number {
   if (typeof contextWindow !== 'number' || !Number.isFinite(contextWindow) || contextWindow <= 0) {
     return SHUVIX_MAX_RESERVE_TOKENS
   }
-  return Math.min(SHUVIX_MAX_RESERVE_TOKENS, Math.floor(contextWindow / 4))
+  return Math.min(SHUVIX_MAX_RESERVE_TOKENS, Math.floor(contextWindow / 10))
 }
 
 /**

@@ -187,7 +187,7 @@ describe('session fork · whileIdle', () => {
           await Promise.race([gate.promise, aborted(options!.signal!)])
           return fauxAssistantMessage('## Goal\nsummary')
         }
-        return fauxAssistantMessage(`answer ${'details '.repeat(800)}`)
+        return fauxAssistantMessage(`answer ${'details '.repeat(1300)}`)
       }
       for (let index = 0; index < 6; index++) t.kit.queue(respond)
       const session = await t.open()

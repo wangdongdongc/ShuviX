@@ -46,7 +46,7 @@ const ASK_ARGS = {
 }
 
 /** 约 `repeat × 2` 个 token 的回答（'details ' 8 个字符 ≈ 2 token） */
-function long(tag: string, repeat = 125): ReturnType<typeof answer> {
+function long(tag: string, repeat = 60): ReturnType<typeof answer> {
   return answer(`${tag} ${'details '.repeat(repeat)}`)
 }
 
@@ -62,8 +62,8 @@ async function tinyWorld(
     overlay: []
   })
   const session = await world.open()
-  // 没锁：窗口未知 → 32768（K14）
-  expect(session.effectiveSettings.compaction?.reserveTokens).toBe(32768)
+  // 没锁：窗口未知 → 16384（K14）
+  expect(session.effectiveSettings.compaction?.reserveTokens).toBe(16384)
   return { world, session }
 }
 
@@ -79,7 +79,7 @@ async function sendUntil(
   world: World,
   session: DurableSession,
   done: () => boolean,
-  max = 8,
+  max = 24,
   reply: (turn: number) => FauxResponseStep = (turn) => long(`a${turn}`)
 ): Promise<number> {
   for (let turn = 1; turn <= max; turn++) {
@@ -139,8 +139,8 @@ describe('P1-12 · compaction', () => {
       world.model.summary(summary.step)
       await sendUntil(world, session, compactionListed(world))
       expect(session.effectiveSettings.compaction).toEqual({
-        reserveTokens: 750,
-        backgroundTokens: 750,
+        reserveTokens: 300,
+        backgroundTokens: 300,
         keepRecentTokens: 750
       })
 
@@ -154,7 +154,7 @@ describe('P1-12 · compaction', () => {
       expect(session.isBusy()).toBe(false)
       await waitFor(() => session.runState === 'busy', 1000, 'background compaction counts as busy')
       const request = world.model.summaries[0]!
-      expect(request.options?.maxTokens).toBe(600)
+      expect(request.options?.maxTokens).toBe(240)
       expect(request.options?.cacheRetention).toBe('none')
 
       summary.release()
@@ -434,9 +434,9 @@ describe('P1-12 · compaction', () => {
         retry: { enabled: false },
         compaction: { backgroundTokens: 0 }
       })
-      world.chat(long('a1', 600))
+      world.chat(long('a1', 750))
       expect(await session.submitUser('q1')).toEqual({})
-      world.chat(long('a2', 600))
+      world.chat(long('a2', 750))
       expect(await session.submitUser('q2')).toEqual({})
       const summary = held(answer('## Goal\nblocking summary'))
       world.model.summary(summary.step)

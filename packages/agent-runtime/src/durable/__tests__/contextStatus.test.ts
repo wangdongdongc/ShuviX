@@ -729,25 +729,46 @@ describe('computeSessionContextStatus 组装逻辑', () => {
     ])
   })
 
-  it('CS-12 autoCompactThreshold 计算：启用+窗口>0、未传 reserveTokens 回落 compactionReserveTokens、禁用或窗口 0 返回 null', async () => {
-    // 显式传 reserveTokens
+  it('CS-12 autoCompactThreshold 计算：启用+窗口>0、包含 backgroundTokens、关闭后台预压缩退回阻塞线、禁用或窗口 0 返回 null', async () => {
+    // 显式传 reserveTokens + backgroundTokens
     const explicit = await computeSessionContextStatus(
-      baseDeps({ contextWindow: 100_000, compactionEnabled: true, reserveTokens: 20_000 })
+      baseDeps({
+        contextWindow: 100_000,
+        compactionEnabled: true,
+        reserveTokens: 20_000,
+        backgroundTokens: 10_000
+      })
     )
-    expect(explicit.autoCompactThreshold).toBe(80_000)
+    expect(explicit.autoCompactThreshold).toBe(70_000)
 
-    // 未传 reserveTokens → 回落 compactionReserveTokens(contextWindow)
+    // 显式关闭后台预压缩（backgroundTokens = 0）→ 退回阻塞线 window - reserve
+    const blockingOnly = await computeSessionContextStatus(
+      baseDeps({
+        contextWindow: 100_000,
+        compactionEnabled: true,
+        reserveTokens: 20_000,
+        backgroundTokens: 0
+      })
+    )
+    expect(blockingOnly.autoCompactThreshold).toBe(80_000)
+
+    // 未传 reserveTokens / backgroundTokens → 均回落 compactionReserveTokens(contextWindow)
     const large = await computeSessionContextStatus(
       baseDeps({ contextWindow: 200_000, compactionEnabled: true })
     )
-    expect(large.autoCompactThreshold).toBe(200_000 - compactionReserveTokens(200_000))
+    expect(large.autoCompactThreshold).toBe(200_000 - 2 * compactionReserveTokens(200_000))
     expect(large.autoCompactThreshold).toBe(167_232)
+
+    const w256k = await computeSessionContextStatus(
+      baseDeps({ contextWindow: 256_000, compactionEnabled: true })
+    )
+    expect(w256k.autoCompactThreshold).toBe(223_232)
 
     const small = await computeSessionContextStatus(
       baseDeps({ contextWindow: 32_000, compactionEnabled: true })
     )
-    expect(small.autoCompactThreshold).toBe(32_000 - compactionReserveTokens(32_000))
-    expect(small.autoCompactThreshold).toBe(24_000)
+    expect(small.autoCompactThreshold).toBe(32_000 - 2 * compactionReserveTokens(32_000))
+    expect(small.autoCompactThreshold).toBe(25_600)
 
     // 禁用自动压缩 → null
     const disabled = await computeSessionContextStatus(
@@ -762,7 +783,7 @@ describe('computeSessionContextStatus 组装逻辑', () => {
     expect(zeroWindow.autoCompactThreshold).toBeNull()
   })
 
-  it('CS-13 未锁定小窗口模型（32k）DurableSession.contextStatus() 按实际 contextWindow 计算 autoCompactThreshold，不被默认 32768 吃光', async () => {
+  it('CS-13 未锁定小窗口模型（32k）DurableSession.contextStatus() 按实际 contextWindow 计算 autoCompactThreshold，不被默认上限吃光', async () => {
     const t = await makeHost({
       kit: fauxKit({ contextWindow: 32_000 }),
       // 保留自动压缩开启（仅关闭重试）
@@ -773,7 +794,7 @@ describe('computeSessionContextStatus 组装逻辑', () => {
 
     const status = await session.contextStatus()
     expect(status.contextWindow).toBe(32_000)
-    expect(status.autoCompactThreshold).toBe(24_000)
+    expect(status.autoCompactThreshold).toBe(25_600)
     expect(status.usedTokens).toBe(0)
     expect(status.measured).toBe(false)
   })

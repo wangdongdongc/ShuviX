@@ -584,7 +584,7 @@ describe('lock · create', () => {
       'pi.user:hi',
       'pi.assistant:from the custom row'
     ])
-    expect(session.effectiveSettings.compaction?.reserveTokens).toBe(16000)
+    expect(session.effectiveSettings.compaction?.reserveTokens).toBe(6400)
     port.rows[0]!.isEnabled = false
     await session.destroyAgent()
     const refused = await session.submitUser('again')

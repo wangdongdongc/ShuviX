@@ -26,41 +26,41 @@ function window(session: DurableSession): { reserve?: number; background?: numbe
 }
 
 describe('lock · compaction window', () => {
-  it('LW-01 unlocked: reserve = background = 32768, keepRecent 20000', async () => {
+  it('LW-01 unlocked: reserve = background = 16384, keepRecent 20000', async () => {
     const { t } = await scenarioW()
     const session = await t.open()
-    expect(window(session)).toEqual({ reserve: 32768, background: 32768, keep: 20000 })
+    expect(window(session)).toEqual({ reserve: 16384, background: 16384, keep: 20000 })
   })
 
-  it("LW-02 locked to faux-1 (40000): 10000; editing the session's model while locked changes nothing", async () => {
+  it("LW-02 locked to faux-1 (40000): reserve = background = 4000, keep = 10000; editing the session's model while locked changes nothing", async () => {
     const config = scenarioConfig()
     const { t } = await scenarioW({ config })
     const session = await t.open()
     await session.createAgent()
-    expect(window(session)).toEqual({ reserve: 10000, background: 10000, keep: 10000 })
+    expect(window(session)).toEqual({ reserve: 4000, background: 4000, keep: 10000 })
     config.model = { provider: 'faux', modelId: 'faux-2' }
-    expect(window(session)).toEqual({ reserve: 10000, background: 10000, keep: 10000 })
+    expect(window(session)).toEqual({ reserve: 4000, background: 4000, keep: 10000 })
   })
 
-  it('LW-03 a 200000 window caps at 32768 / 20000', async () => {
+  it('LW-03 a 200000 window caps at 16384 / 20000', async () => {
     const { t } = await scenarioW({
       makeKit: () => fauxKit({ models: [{ id: 'faux-1', contextWindow: 200000 }] })
     })
     const session = await t.open()
     await session.createAgent()
-    expect(window(session)).toEqual({ reserve: 32768, background: 32768, keep: 20000 })
+    expect(window(session)).toEqual({ reserve: 16384, background: 16384, keep: 20000 })
   })
 
-  it('LW-04 destroying the agent drops back to 32768; recreating on faux-2 (8000) gives 2000', async () => {
+  it('LW-04 destroying the agent drops back to 16384; recreating on faux-2 (8000) gives 800 / 2000', async () => {
     const config = scenarioConfig()
     const { t } = await scenarioW({ config })
     const session = await t.open()
     await session.createAgent()
     await session.destroyAgent()
-    expect(window(session)).toEqual({ reserve: 32768, background: 32768, keep: 20000 })
+    expect(window(session)).toEqual({ reserve: 16384, background: 16384, keep: 20000 })
     config.model = { provider: 'faux', modelId: 'faux-2' }
     await session.createAgent()
-    expect(window(session)).toEqual({ reserve: 2000, background: 2000, keep: 2000 })
+    expect(window(session)).toEqual({ reserve: 800, background: 800, keep: 2000 })
   })
 
   it('LW-05 after a restart with interrupted work the window comes from the kept lock before any send (synchronous getter); an idle restart clears the lock and the window is unknown again (option A)', async () => {
@@ -73,7 +73,7 @@ describe('lock · compaction window', () => {
     const t2 = await t.restart()
     const reopened = await t2.open()
     expect(reopened.isInterrupted()).toBe(true)
-    expect(window(reopened)).toEqual({ reserve: 10000, background: 10000, keep: 10000 })
+    expect(window(reopened)).toEqual({ reserve: 4000, background: 4000, keep: 10000 })
     expect(t2.kit.callCount).toBe(0)
 
     const idle = await t2.open('s2')
@@ -81,7 +81,7 @@ describe('lock · compaction window', () => {
     const t3 = await t2.restart()
     const reopenedIdle = await t3.open('s2')
     expect(reopenedIdle.lock).toBeUndefined()
-    expect(window(reopenedIdle)).toEqual({ reserve: 32768, background: 32768, keep: 20000 })
+    expect(window(reopenedIdle)).toEqual({ reserve: 16384, background: 16384, keep: 20000 })
   })
 
   it('LW-06 a locked model that vanished from the registry counts as unknown (no throw)', async () => {
@@ -90,14 +90,14 @@ describe('lock · compaction window', () => {
     await session.createAgent()
     t.kit.models.deleteProvider('faux')
     expect(() => session.effectiveSettings.compaction).not.toThrow()
-    expect(window(session)).toEqual({ reserve: 32768, background: 32768, keep: 20000 })
+    expect(window(session)).toEqual({ reserve: 16384, background: 16384, keep: 20000 })
   })
 
   it('LW-07 behaviour: a 3000-window locked model compacts in the background after two long answers', async () => {
     const { t } = await scenarioW({
       config: { profile: testProfile(), model: { provider: 'faux', modelId: 'faux-1' } },
       makeKit: () => fauxKit({ models: [{ id: 'faux-1', contextWindow: 3000 }] }),
-      // reserve = background = 750 → 背景压缩从约 1500 tokens 开始；保留 100 tokens 才找得到切点
+      // reserve = background = 300 → 背景压缩从约 2400 tokens 开始；保留 100 tokens 才找得到切点
       settingsOverrides: { retry: { enabled: false }, compaction: { keepRecentTokens: 100 } }
     })
     const respond: FauxResponseStep = async (context) => {
@@ -109,12 +109,12 @@ describe('lock · compaction window', () => {
       ) {
         return fauxAssistantMessage('## Goal\nsummary')
       }
-      return fauxAssistantMessage(`answer ${'details '.repeat(800)}`)
+      return fauxAssistantMessage(`answer ${'details '.repeat(1300)}`)
     }
     for (let i = 0; i < 6; i++) t.kit.queue(respond)
     const session = await t.open()
     expect(await session.submitUser('first question')).toEqual({})
-    expect(window(session)).toEqual({ reserve: 750, background: 750, keep: 100 })
+    expect(window(session)).toEqual({ reserve: 300, background: 300, keep: 100 })
     expect(await session.submitUser('second question')).toEqual({})
     const conversation = await session.currentConversation()
     await waitFor(

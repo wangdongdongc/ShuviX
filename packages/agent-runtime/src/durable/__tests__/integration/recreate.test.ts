@@ -35,8 +35,8 @@ async function destroyWhileAsking(world: World): Promise<DurableSession> {
   const session = await world.open()
   world.chat(answer('ready'))
   expect(await session.submitUser('hello')).toEqual({})
-  // 锁在 faux-1（窗口 40000）上：压缩余量 10000（K14）
-  expect(session.effectiveSettings.compaction?.reserveTokens).toBe(10000)
+  // 锁在 faux-1（窗口 40000）上：压缩余量 4000（K14）
+  expect(session.effectiveSettings.compaction?.reserveTokens).toBe(4000)
   world.chat(callTool('write', WRITE_ARGS, 'c-w'))
   const saving = session.submitUser('save')
   await nextInput(world, 'c-w')
@@ -70,7 +70,7 @@ describe('P1-12 · destroy and recreate', () => {
           .map((event) => (event as { closing: boolean }).closing)
       ).toEqual([true, false])
       expect(world.fs.writes).toEqual([])
-      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(32768)
+      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(16384)
 
       const personaBefore = getCurrentSystemPrompt(world.model.chats.at(-1)!.messages)
       expect(personaBefore).toContain(markerPersona('M1'))
@@ -106,7 +106,7 @@ describe('P1-12 · destroy and recreate', () => {
       expect(request.modelId).toBe('tiny')
       const personaAfter = getCurrentSystemPrompt(request.messages)
       expect(personaAfter).toBe(personaBefore)
-      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(750)
+      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(300)
       expect(lines(request)).toEqual(
         expect.arrayContaining(['assistant:[tool:write]', `toolResult:${ABORTED}`])
       )

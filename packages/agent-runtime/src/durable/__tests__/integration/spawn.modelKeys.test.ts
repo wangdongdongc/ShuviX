@@ -40,10 +40,10 @@ describe('P2-11 · J6 model and thinking md keys', () => {
       world.model.chatIn('tuned', childAnswer.step)
       const sending = session.submitUser('go')
       await withTimeout(childAnswer.reached, 3000, 'child request')
-      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(10000)
+      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(4000)
       expect(
         session.effectiveSettings.compaction?.modelOverrides?.['faux/faux-2']?.reserveTokens
-      ).toBe(2000)
+      ).toBe(800)
       childAnswer.release()
       expect(await withTimeout(sending, 5000, 'send')).toEqual({})
       world.chat(answer('after'))
@@ -70,7 +70,7 @@ describe('P2-11 · J6 model and thinking md keys', () => {
       expect(
         Object.keys((await session.harness.snapshot(UsageDoc, 1 as never, BG))!.models)
       ).toEqual(['faux/faux-1'])
-      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(10000)
+      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(4000)
       expect(world.t.warnings).toEqual([])
       expect((await resultOf(session, 1, 'r-agent')).text).toBe('tuned ok')
     },

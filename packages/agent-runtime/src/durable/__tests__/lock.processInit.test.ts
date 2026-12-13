@@ -300,7 +300,7 @@ describe('lock · follows in-process initialization (option A)', () => {
           summaryReached.resolve()
           return aborted(streamOptions!.signal!)
         }
-        return fauxAssistantMessage(`answer ${'details '.repeat(800)}`)
+        return fauxAssistantMessage(`answer ${'details '.repeat(1300)}`)
       }
       const { t } = await scenarioW({
         config: { profile: testProfile(), model: { provider: 'faux', modelId: 'faux-1' } },

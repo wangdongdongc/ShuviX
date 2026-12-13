@@ -78,7 +78,7 @@ describe('P2-11 · J5 small-window compaction of a spawned agent', () => {
       const sw = await spawnWorld({ settings: SETTINGS })
       const { world } = sw
       const session = await sw.open()
-      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(10000)
+      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(4000)
       const summary = held(answer('## Goal\nchild summary'))
       world.model.summary(summary.step)
       world.chat(
@@ -95,7 +95,7 @@ describe('P2-11 · J5 small-window compaction of a spawned agent', () => {
         }
         if (compactionsSeen(sw).length > 0 || rounds >= 10) return answer('child done')
         rounds++
-        return callTool('probe', { text: 'details '.repeat(125) }, `p${rounds}`)
+        return callTool('probe', { text: 'details '.repeat(200) }, `p${rounds}`)
       })
       world.model.chatIn('smallctx', ...Array.from({ length: 11 }, () => probing))
 
@@ -103,20 +103,20 @@ describe('P2-11 · J5 small-window compaction of a spawned agent', () => {
       await withTimeout(summary.reached, 8000, 'summary request')
       // pi-durable 1.6.1 modelOverrides：根会话保留自己的大窗口阈值，小窗口子 agent 走独立的 modelOverrides
       expect(settingsWhileChildRuns).toEqual({
-        reserveTokens: 10000,
-        backgroundTokens: 10000,
+        reserveTokens: 4000,
+        backgroundTokens: 4000,
         keepRecentTokens: 10000,
         modelOverrides: {
           'faux/tiny': {
-            reserveTokens: 750,
-            backgroundTokens: 750,
+            reserveTokens: 300,
+            backgroundTokens: 300,
             keepRecentTokens: 750
           }
         }
       })
       const request = world.model.summaries[0]!
       expect(request.modelId).toBe('tiny')
-      expect(request.options?.maxTokens).toBe(600)
+      expect(request.options?.maxTokens).toBe(240)
       expect(request.options?.cacheRetention).toBe('none')
       expect(request.messages.map((message) => textOf(message)).join('\n')).not.toContain(ROOT_TEXT)
       const C = await childOfCall(session, 'r-agent')
@@ -146,7 +146,7 @@ describe('P2-11 · J5 small-window compaction of a spawned agent', () => {
         2000,
         'child status removed'
       )
-      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(10000)
+      expect(session.effectiveSettings.compaction?.reserveTokens).toBe(4000)
       const childUsage = await session.harness.snapshot(UsageDoc, C as never, BG)
       expect(childUsage!.models['faux/tiny']!.input).toBeGreaterThan(
         assistantInputSum(await entriesOf(session, C))

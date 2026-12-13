@@ -254,6 +254,8 @@ export interface ComputeContextStatusDeps {
   contextWindow: number
   compactionEnabled: boolean
   reserveTokens?: number
+  /** 后台预压缩提前量（`backgroundTokens > 0` 时自动压缩在 `contextWindow - reserveTokens - backgroundTokens` 启动） */
+  backgroundTokens?: number
   /** 会话未建锁时用于匹配历史工具定义的内置工具表（纯内存、无 MCP 连接开销） */
   fallbackTools?: readonly Pick<ToolRegistration, 'name' | 'description' | 'parameters'>[]
 }
@@ -421,10 +423,12 @@ export async function computeSessionContextStatus(
         ? calibrateBreakdown(rawBreakdown, measuredUsedTokens)
         : rawBreakdown
 
-  // 5. 自动压缩阈值（与 settings.ts 同口径）
+  // 5. 自动压缩阈值（与 pi-durable `thresholdCompaction` 同口径：启用后台预压缩时为 `window - reserve - background`）
+  const effectiveReserve = deps.reserveTokens ?? compactionReserveTokens(contextWindow)
+  const effectiveBackground = deps.backgroundTokens ?? compactionReserveTokens(contextWindow)
   const autoCompactThreshold =
     deps.compactionEnabled && contextWindow > 0
-      ? Math.max(0, contextWindow - (deps.reserveTokens ?? compactionReserveTokens(contextWindow)))
+      ? Math.max(0, contextWindow - effectiveReserve - Math.max(0, effectiveBackground))
       : null
 
   return {

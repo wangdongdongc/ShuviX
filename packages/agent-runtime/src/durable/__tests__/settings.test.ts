@@ -38,21 +38,26 @@ describe('ShuviX settings', () => {
     expect(settings.retry?.maxRetries).not.toBe(DEFAULT_RETRY_POLICY.maxRetries)
     expect(settings.stream).toEqual({ timeoutMs: 600000, maxRetries: 0 })
     expect(settings.compaction?.keepRecentTokens).toBe(20000)
-    expect(DEFAULT_COMPACTION_POLICY.reserveTokens).toBe(16384)
-    expect(settings.compaction?.reserveTokens).not.toBe(DEFAULT_COMPACTION_POLICY.reserveTokens)
+    expect(DEFAULT_COMPACTION_POLICY.backgroundTokens).toBe(32768)
+    expect(settings.compaction?.reserveTokens).toBe(16384)
+    expect(settings.compaction?.backgroundTokens).toBe(16384)
+    expect(settings.compaction?.backgroundTokens).not.toBe(
+      DEFAULT_COMPACTION_POLICY.backgroundTokens
+    )
     expect(settings.steeringMode).toBe('all')
     expect(settings.followUpMode).toBe('all')
   })
 
   it.each([
-    [200000, 32768, 20000],
-    [131072, 32768, 20000],
-    [131071, 32767, 20000],
-    [128000, 32000, 20000],
-    [100000, 25000, 20000],
-    [8192, 2048, 2048],
-    [3000, 750, 750],
-    [1001, 250, 250],
+    [256000, 16384, 20000],
+    [200000, 16384, 20000],
+    [163840, 16384, 20000],
+    [163839, 16383, 20000],
+    [128000, 12800, 20000],
+    [100000, 10000, 20000],
+    [8192, 819, 2048],
+    [3000, 300, 750],
+    [1001, 100, 250],
     [1, 0, 0]
   ])('S-02 window %i → reserve = background = %i, keepRecent %i', (window, expected, keep) => {
     expect(compactionReserveTokens(window)).toBe(expected)
@@ -75,12 +80,12 @@ describe('ShuviX settings', () => {
   })
 
   it.each([undefined, 0, -1, -100000, Number.NaN, Number.POSITIVE_INFINITY])(
-    'S-03 unknown window %s → reserve 32768, keepRecent 20000',
+    'S-03 unknown window %s → reserve 16384, keepRecent 20000',
     (window) => {
       expect(compactionKeepRecentTokens(window)).toBe(20000)
       const compaction = createShuviXSettings({ contextWindow: () => window }).compaction
-      expect(compaction?.reserveTokens).toBe(32768)
-      expect(compaction?.backgroundTokens).toBe(32768)
+      expect(compaction?.reserveTokens).toBe(16384)
+      expect(compaction?.backgroundTokens).toBe(16384)
       expect(compaction?.keepRecentTokens).toBe(20000)
     }
   )
@@ -91,21 +96,21 @@ describe('ShuviX settings', () => {
       overrides: { compaction: { keepRecentTokens: 100 } }
     }).compaction
     expect(compaction?.keepRecentTokens).toBe(100)
-    expect(compaction?.reserveTokens).toBe(4000)
+    expect(compaction?.reserveTokens).toBe(1600)
   })
 
-  it('S-03 no window source at all → 32768', () => {
-    expect(createShuviXSettings().compaction?.reserveTokens).toBe(32768)
+  it('S-03 no window source at all → 16384', () => {
+    expect(createShuviXSettings().compaction?.reserveTokens).toBe(16384)
   })
 
   it('S-04 the window is read live, and two settings over different sources are independent', () => {
     let window = 100000
     const settings = createShuviXSettings({ contextWindow: () => window })
     const other = createShuviXSettings({ contextWindow: () => 3000 })
-    expect(settings.compaction?.reserveTokens).toBe(25000)
+    expect(settings.compaction?.reserveTokens).toBe(10000)
     window = 8192
-    expect(settings.compaction?.reserveTokens).toBe(2048)
-    expect(other.compaction?.reserveTokens).toBe(750)
+    expect(settings.compaction?.reserveTokens).toBe(819)
+    expect(other.compaction?.reserveTokens).toBe(300)
   })
 
   it('S-05 getters are synchronous and a throwing source counts as unknown', () => {
@@ -116,7 +121,7 @@ describe('ShuviX settings', () => {
     })
     const compaction = settings.compaction
     expect(compaction).not.toBeInstanceOf(Promise)
-    expect(compaction?.reserveTokens).toBe(32768)
+    expect(compaction?.reserveTokens).toBe(16384)
     const descriptor = Object.getOwnPropertyDescriptor(settings, 'compaction')
     expect(typeof descriptor?.get).toBe('function')
   })
@@ -129,7 +134,7 @@ describe('ShuviX settings', () => {
     expect(settings.compaction).toMatchObject({
       enabled: false,
       keepRecentTokens: 20000,
-      reserveTokens: 32768
+      reserveTokens: 16384
     })
     expect(settings.stream).toEqual({ timeoutMs: 600000, maxRetries: 0 })
     expect(settings.followUpMode).toBe('all')
@@ -213,12 +218,12 @@ describe('ShuviX settings · live spawned windows (P2-03, Q-P2-08 / PIN-08)', ()
   it('P2-03-71 the min over the lock window and the live windows', () => {
     expect(
       window(createShuviXSettings({ contextWindow: () => 40000, liveContextWindows: () => [8000] }))
-    ).toEqual([2000, 2000, 2000])
+    ).toEqual([800, 800, 2000])
     expect(
       window(
         createShuviXSettings({ contextWindow: () => undefined, liveContextWindows: () => [8000] })
       )
-    ).toEqual([2000, 2000, 2000])
+    ).toEqual([800, 800, 2000])
   })
 
   it('P2-03-71 unknown live windows are ignored; nothing known → the defaults', () => {
@@ -229,10 +234,10 @@ describe('ShuviX settings · live spawned windows (P2-03, Q-P2-08 / PIN-08)', ()
           liveContextWindows: () => [undefined, Number.NaN, 0]
         })
       )
-    ).toEqual([10000, 10000, 10000])
+    ).toEqual([4000, 4000, 10000])
     expect(
       window(createShuviXSettings({ contextWindow: () => undefined, liveContextWindows: () => [] }))
-    ).toEqual([32768, 32768, 20000])
+    ).toEqual([16384, 16384, 20000])
   })
 
   it('P2-03-71 a throwing live source counts as unknown; overrides still win', () => {
@@ -245,30 +250,30 @@ describe('ShuviX settings · live spawned windows (P2-03, Q-P2-08 / PIN-08)', ()
           }
         })
       )
-    ).toEqual([10000, 10000, 10000])
+    ).toEqual([4000, 4000, 10000])
     const settings = createShuviXSettings({
       contextWindow: () => 40000,
       liveContextWindows: () => [8000],
       overrides: { compaction: { reserveTokens: 123 } }
     })
-    expect(window(settings)).toEqual([123, 2000, 2000])
+    expect(window(settings)).toEqual([123, 800, 2000])
   })
 })
 
 describe('ShuviX settings · per-model compaction overrides (modelOverrides)', () => {
-  it('C-01 root 200k + single sub-agent 32k → root stays 32768/32768/20000, sub gets 8000/8000/8000', () => {
+  it('C-01 root 200k + single sub-agent 32k → root stays 16384/16384/20000, sub gets 3200/3200/8000', () => {
     const compaction = createShuviXSettings({
       contextWindow: () => 200_000,
       liveModelContextWindows: () => [{ key: 'p/sub-32k', contextWindow: 32_000 }]
     }).compaction
     expect(compaction).toEqual({
-      reserveTokens: 32_768,
-      backgroundTokens: 32_768,
+      reserveTokens: 16_384,
+      backgroundTokens: 16_384,
       keepRecentTokens: 20_000,
       modelOverrides: {
         'p/sub-32k': {
-          reserveTokens: 8000,
-          backgroundTokens: 8000,
+          reserveTokens: 3200,
+          backgroundTokens: 3200,
           keepRecentTokens: 8000
         }
       }
@@ -285,23 +290,23 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
       ]
     }).compaction
     expect(compaction?.modelOverrides).toEqual({
-      'p/sub-16k': { reserveTokens: 4000, backgroundTokens: 4000, keepRecentTokens: 4000 },
-      'p/sub-128k': { reserveTokens: 32_000, backgroundTokens: 32_000, keepRecentTokens: 20_000 },
-      'p/sub-200k': { reserveTokens: 32_768, backgroundTokens: 32_768, keepRecentTokens: 20_000 }
+      'p/sub-16k': { reserveTokens: 1600, backgroundTokens: 1600, keepRecentTokens: 4000 },
+      'p/sub-128k': { reserveTokens: 12_800, backgroundTokens: 12_800, keepRecentTokens: 20_000 },
+      'p/sub-200k': { reserveTokens: 16_384, backgroundTokens: 16_384, keepRecentTokens: 20_000 }
     })
   })
 
-  it('C-03 unknown root window + 8k sub-agent → root keeps defaults, sub-agent gets 2000/2000/2000', () => {
+  it('C-03 unknown root window + 8k sub-agent → root keeps defaults, sub-agent gets 800/800/2000', () => {
     const compaction = createShuviXSettings({
       contextWindow: () => undefined,
       liveModelContextWindows: () => [{ key: 'p/sub-8k', contextWindow: 8000 }]
     }).compaction
     expect(compaction).toEqual({
-      reserveTokens: 32_768,
-      backgroundTokens: 32_768,
+      reserveTokens: 16_384,
+      backgroundTokens: 16_384,
       keepRecentTokens: 20_000,
       modelOverrides: {
-        'p/sub-8k': { reserveTokens: 2000, backgroundTokens: 2000, keepRecentTokens: 2000 }
+        'p/sub-8k': { reserveTokens: 800, backgroundTokens: 800, keepRecentTokens: 2000 }
       }
     })
   })
@@ -316,12 +321,12 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
 
     live = [{ key: 'p/a', contextWindow: 32_000 }]
     expect(settings.compaction?.modelOverrides).toEqual({
-      'p/a': { reserveTokens: 8000, backgroundTokens: 8000, keepRecentTokens: 8000 }
+      'p/a': { reserveTokens: 3200, backgroundTokens: 3200, keepRecentTokens: 8000 }
     })
 
     live = [{ key: 'p/b', contextWindow: 16_000 }]
     expect(settings.compaction?.modelOverrides).toEqual({
-      'p/b': { reserveTokens: 4000, backgroundTokens: 4000, keepRecentTokens: 4000 }
+      'p/b': { reserveTokens: 1600, backgroundTokens: 1600, keepRecentTokens: 4000 }
     })
 
     live = []
@@ -350,7 +355,7 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
       liveModelContextWindows: () => [...invalid, { key: 'p/valid', contextWindow: 32_000 }]
     }).compaction
     expect(mixed?.modelOverrides).toEqual({
-      'p/valid': { reserveTokens: 8000, backgroundTokens: 8000, keepRecentTokens: 8000 }
+      'p/valid': { reserveTokens: 3200, backgroundTokens: 3200, keepRecentTokens: 8000 }
     })
   })
 
@@ -367,8 +372,8 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
       }
     }).compaction
     expect(compaction).toEqual({
-      reserveTokens: 25_000,
-      backgroundTokens: 25_000,
+      reserveTokens: 10_000,
+      backgroundTokens: 10_000,
       keepRecentTokens: 20_000,
       modelOverrides: {
         'p/explicit': { reserveTokens: 5000 }
@@ -386,8 +391,8 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
     }).compaction
     expect(Object.keys(compaction?.modelOverrides ?? {})).toEqual(['p/dup'])
     expect(compaction?.modelOverrides?.['p/dup']).toEqual({
-      reserveTokens: 8000,
-      backgroundTokens: 8000,
+      reserveTokens: 3200,
+      backgroundTokens: 3200,
       keepRecentTokens: 8000
     })
   })
@@ -403,13 +408,13 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
     expect(compaction).toEqual({
       enabled: false,
       reserveTokens: 1234,
-      backgroundTokens: 32_768,
+      backgroundTokens: 16_384,
       keepRecentTokens: 20_000,
       modelOverrides: {
         'p/sub-32k': {
           enabled: false,
           reserveTokens: 1234,
-          backgroundTokens: 8000,
+          backgroundTokens: 3200,
           keepRecentTokens: 8000
         }
       }
@@ -447,8 +452,8 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
     const first = settings.compaction!
     expect(first.modelOverrides).toEqual({
       'p/sub-32k': {
-        reserveTokens: 8000,
-        backgroundTokens: 8000,
+        reserveTokens: 3200,
+        backgroundTokens: 3200,
         keepRecentTokens: 1111
       },
       'p/other': { reserveTokens: 9999 }
@@ -470,7 +475,7 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
     expect(settings.compaction?.modelOverrides).toEqual({
       'p/sub-32k': {
         reserveTokens: 2222,
-        backgroundTokens: 8000,
+        backgroundTokens: 3200,
         keepRecentTokens: 8000
       }
     })
@@ -483,11 +488,11 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
       liveContextWindows: () => [8000]
     }).compaction
     expect(both).toEqual({
-      reserveTokens: 32_768,
-      backgroundTokens: 32_768,
+      reserveTokens: 16_384,
+      backgroundTokens: 16_384,
       keepRecentTokens: 20_000,
       modelOverrides: {
-        'p/sub-32k': { reserveTokens: 8000, backgroundTokens: 8000, keepRecentTokens: 8000 }
+        'p/sub-32k': { reserveTokens: 3200, backgroundTokens: 3200, keepRecentTokens: 8000 }
       }
     })
 
@@ -496,8 +501,8 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
       liveContextWindows: () => [8000]
     }).compaction
     expect(legacyOnly).toEqual({
-      reserveTokens: 2000,
-      backgroundTokens: 2000,
+      reserveTokens: 800,
+      backgroundTokens: 800,
       keepRecentTokens: 2000
     })
     expect(legacyOnly?.modelOverrides).toBeUndefined()
@@ -520,8 +525,8 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
     })
 
     expect(d.session.effectiveSettings.compaction).toEqual({
-      reserveTokens: 32_768,
-      backgroundTokens: 32_768,
+      reserveTokens: 16_384,
+      backgroundTokens: 16_384,
       keepRecentTokens: 20_000
     })
 
@@ -531,13 +536,13 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
     await step.reached
 
     expect(d.session.effectiveSettings.compaction).toEqual({
-      reserveTokens: 32_768,
-      backgroundTokens: 32_768,
+      reserveTokens: 16_384,
+      backgroundTokens: 16_384,
       keepRecentTokens: 20_000,
       modelOverrides: {
         'faux/sub-32k': {
-          reserveTokens: 8000,
-          backgroundTokens: 8000,
+          reserveTokens: 3200,
+          backgroundTokens: 3200,
           keepRecentTokens: 8000
         }
       }
@@ -546,8 +551,8 @@ describe('ShuviX settings · per-model compaction overrides (modelOverrides)', (
     step.release()
     expect(await withTimeout(sent, 5000, 'root')).toEqual({})
     expect(d.session.effectiveSettings.compaction).toEqual({
-      reserveTokens: 32_768,
-      backgroundTokens: 32_768,
+      reserveTokens: 16_384,
+      backgroundTokens: 16_384,
       keepRecentTokens: 20_000
     })
   })

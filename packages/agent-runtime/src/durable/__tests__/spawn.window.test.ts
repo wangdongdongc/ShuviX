@@ -34,8 +34,8 @@ function childOverride(
   }
 }
 
-const SMALL = { reserve: 2000, background: 2000, keep: 2000 }
-const ROOT = { reserve: 10000, background: 10000, keep: 10000 }
+const SMALL = { reserve: 800, background: 800, keep: 2000 }
+const ROOT = { reserve: 4000, background: 4000, keep: 10000 }
 
 describe('SpawnCoordinator · per-model compaction overrides', () => {
   it('P2-03-72 a live faux-2 child gets its own modelOverride without shrinking root; it ends → override removed', async () => {

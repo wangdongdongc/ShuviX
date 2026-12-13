@@ -2648,9 +2648,14 @@ export class DurableSessionImpl implements DurableSession {
         promptStatus,
         contextWindow,
         compactionEnabled: compaction?.enabled !== false,
-        // 未锁定时 effectiveSettings.compaction.reserveTokens 按无窗口兜底为 32768，
+        // 未锁定时 effectiveSettings.compaction 按无窗口兜底为上限值，
         // 留空交由 computeSessionContextStatus 按实际解析出的 contextWindow 计算
-        ...(lock !== undefined ? { reserveTokens: compaction?.reserveTokens } : {}),
+        ...(lock !== undefined
+          ? {
+              reserveTokens: compaction?.reserveTokens,
+              backgroundTokens: compaction?.backgroundTokens
+            }
+          : {}),
         ...(fallbackTools !== undefined ? { fallbackTools } : {})
       })
     })

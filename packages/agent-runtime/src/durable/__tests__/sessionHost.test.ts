@@ -450,7 +450,7 @@ describe('SessionHost LRU', () => {
         summarized = true
         return fauxAssistantMessage('## Goal\nsummary')
       }
-      return fauxAssistantMessage(`answer ${'details '.repeat(800)}`)
+      return fauxAssistantMessage(`answer ${'details '.repeat(1300)}`)
     }
     for (let i = 0; i < 6; i++) kit.queue(respond)
     const a = await t.open('a')

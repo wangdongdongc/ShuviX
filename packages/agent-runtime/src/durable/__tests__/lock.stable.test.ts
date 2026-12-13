@@ -89,7 +89,7 @@ describe('lock · stable while locked', () => {
     t.kit.queue(answer('second'))
     expect(await session.submitUser('u2')).toEqual({})
     expect(t.kit.requests[1]!.modelId).toBe('faux-1')
-    expect(session.effectiveSettings.compaction?.reserveTokens).toBe(10000)
+    expect(session.effectiveSettings.compaction?.reserveTokens).toBe(4000)
     expect(session.lock!.model).toEqual({ provider: 'faux', modelId: 'faux-1' })
   })
 
