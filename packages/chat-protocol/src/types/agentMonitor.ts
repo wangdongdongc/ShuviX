@@ -79,4 +79,6 @@ export interface AgentMonitorEntry {
 
   /** 宿主补充：所属会话标题（认不出 uuid 时的人类可读名） */
   rootSessionTitle?: string
+  /** 宿主补充：运行环境显示名（仅运行在自定义环境如 Unkernel 时携带） */
+  runtimeEnvName?: string
 }

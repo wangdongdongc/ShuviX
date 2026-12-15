@@ -19,6 +19,7 @@ export const makeDeleteTool = (
 registerBuiltinTool({
   name: 'delete',
   group: 'general',
+  execution: 'runtime',
   getLabel: () => t(BUILTIN_TOOL_PRESENTATIONS.delete.labelKey),
   getHint: () => t('tool.deleteHint'),
   factory: (ctx) => makeDeleteTool(ctx),

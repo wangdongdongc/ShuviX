@@ -1376,6 +1376,7 @@ describe('phone layout: the shell', () => {
       'network',
       'voice',
       'triggers',
+      'runtimeEnvironments',
       'telegramBots',
       'monitor',
       'archived',
@@ -1386,12 +1387,14 @@ describe('phone layout: the shell', () => {
       general: null,
       voice: en.experimental.tag,
       triggers: en.experimental.tag,
+      runtimeEnvironments: en.experimental.tag,
       telegramBots: en.experimental.tag,
       monitor: null
     })
     expect(list.filter((t) => t.experimental).map((t) => t.id)).toEqual([
       'voice',
       'triggers',
+      'runtimeEnvironments',
       'telegramBots'
     ])
     expect(list.find((t) => t.id === 'general')?.label).toBe(en.settings.tabGeneral)
@@ -1415,7 +1418,7 @@ describe('phone layout: the shell', () => {
     expect(parseFloat(row.titleMinWidth)).toBeCloseTo(5 * parseFloat(row.titleFontSize), 1)
 
     await mobile().tap({ settingsBack: true })
-    await until(async () => (await mobile().settingsTabs()).length === 12, 'the list again')
+    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list again')
     expect(await mobile().settingsHeader()).toBeNull()
     expect(await mobile().tabBarShown()).toBe(true)
     // 返回手势同样退回分区列表
@@ -1425,13 +1428,13 @@ describe('phone layout: the shell', () => {
       'the General section again'
     )
     await page().eval(`(history.back(), true)`)
-    await until(async () => (await mobile().settingsTabs()).length === 12, 'the list by gesture')
+    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list by gesture')
 
     await mobile().tap({ settingsTab: 'monitor' })
     await until(async () => (await mobile().settingsHeader()) === en.settings.tabMonitor, 'Monitor')
     expect(en.settings.tabMonitor).toBe('Monitor')
     await mobile().tap({ settingsBack: true })
-    await until(async () => (await mobile().settingsTabs()).length === 12, 'the list again')
+    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list again')
     await mobile().tap({ tab: 'sessions' })
     await until(async () => (await mobile().activeTab()) === 'sessions', 'the sessions tab')
   })
@@ -2399,7 +2402,7 @@ describe('phone layout: the shell', () => {
     let flipped: ProviderRow | undefined
 
     const sectionList = (): Promise<unknown> =>
-      until(async () => (await pane.settingsTabs()).length === 12, 'the settings section list')
+      until(async () => (await pane.settingsTabs()).length === 13, 'the settings section list')
     const subList = (
       what: string,
       id?: string
@@ -3177,7 +3180,7 @@ describe('phone layout: the shell', () => {
         'the General section'
       )
       await mobile().tap({ settingsBack: true })
-      await until(async () => (await mobile().settingsTabs()).length === 12, 'the settings list')
+      await until(async () => (await mobile().settingsTabs()).length === 13, 'the settings list')
     }
 
     /** 从设置列表推入标签页列表，等清单到货 */
@@ -3384,7 +3387,7 @@ describe('phone layout: the shell', () => {
       expect(await pane.activeTab()).toBe('settings')
       expect(await pane.tabBarShown()).toBe(true)
       expect(await pane.browserCoversTabBar()).toBe(false)
-      expect((await pane.settingsTabs()).length).toBe(12)
+      expect((await pane.settingsTabs()).length).toBe(13)
 
       // 在第二层重载：壳重新挂上，那几页不在；退到还带着上一次加载的记号的那一条也不打开
       await pane.tap({ settingsTab: 'browser' })

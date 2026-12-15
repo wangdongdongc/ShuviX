@@ -85,6 +85,14 @@ import { isHiddenProjectId } from '@shuvix/chat-protocol/hiddenProjects'
 import type { InputRequest } from '@shuvix/chat-protocol/types/inputRequest'
 import { chromeTabOf, isChromeTabSessionSettings } from '@shuvix/chat-protocol/chromeTabSession'
 import { CURRENT_SESSION_STORAGE_KIND } from '@shuvix/chat-protocol/sessionStorageKind'
+import {
+  DEFAULT_RUNTIME_ENV_SETTING_KEY,
+  HOST_ENVIRONMENT_ID
+} from '@shuvix/chat-protocol/runtimeEnvironment'
+import { runtimeEnvStore } from './runtimeEnv'
+import { runtimeDriverRegistry } from './runtimeEnv/driver'
+import { isLegacySession } from './legacySession'
+import { sessionRuntimeRouter } from './sessionRuntimeRouter'
 import { agentService } from './agentService'
 // 仅在方法体内调用：几个模块的构造期都不互相触碰，ESM 活绑定下无初始化环
 import { AgentSession, clearAgentScopedState, destroySessionRuntime } from './agentSession'
@@ -94,7 +102,7 @@ import { unreadService } from './unreadService'
 import { getSessionHost, peekSessionHost } from './sessionHost'
 import { getModelRegistry, providerCredentialPort } from './models'
 import { peekSyncHub } from '../frontend/sync/syncWiring'
-import { effectiveRunState, mirroredAgentLocked } from './sessionMirror'
+import { effectiveRunState, mirroredAgentLocked, writeSessionMirror } from './sessionMirror'
 import { killBySession, setBgTaskNotifier } from './bgTaskService'
 import { killRemoteTasksBySession } from './builtinMcp/sshRemoteTasks'
 import { resolveProfileModelSpec } from '../agents/agentHost'
@@ -493,6 +501,33 @@ export class SessionService {
       workProject = path ? ref : undefined
       workingDirectory = path
     }
+    // 运行环境 ID（实验性）：Chrome 标签页与笔记本会话固定走宿主机；
+    // 显式指定 runtimeEnvId 时优先采用（传 'host' 表示强制本机，覆盖非本机默认项）；
+    // 未指定时子会话继承父会话，其余按全局默认运行环境固化
+    let runtimeEnvId: string | undefined
+    if (chromeTab || notebookPath) {
+      runtimeEnvId = undefined
+    } else if (params?.runtimeEnvId !== undefined) {
+      const explicit = params.runtimeEnvId.trim()
+      runtimeEnvId =
+        explicit && explicit !== HOST_ENVIRONMENT_ID && runtimeEnvStore.get(explicit)
+          ? explicit
+          : undefined
+    } else if (parent) {
+      const parentEnv = parent.settings?.runtimeEnvId
+      runtimeEnvId =
+        parentEnv && parentEnv !== HOST_ENVIRONMENT_ID && runtimeEnvStore.get(parentEnv)
+          ? parentEnv
+          : undefined
+    } else {
+      const configuredDefaultEnv = settingsDao.findByKey(DEFAULT_RUNTIME_ENV_SETTING_KEY)?.trim()
+      runtimeEnvId =
+        configuredDefaultEnv &&
+        configuredDefaultEnv !== HOST_ENVIRONMENT_ID &&
+        runtimeEnvStore.get(configuredDefaultEnv)
+          ? configuredDefaultEnv
+          : undefined
+    }
     // 子会话抄父会话的勾选，其余按项目继承（与旧会话补键同一条规则，见 inheritedSelection）——
     // 引用的工作项目也算：选了项目的 bot 会话按项目来（用户 2026-10-31）
     const enabledTools = chromeTab
@@ -517,6 +552,7 @@ export class SessionService {
         ...(workProject ? { workProject } : {}),
         // 触发器开出来的运行会话（只有 botTriggerService 给）：侧栏行首是定时器图标
         ...(bot && !parentId && options?.triggerRun ? { triggerRun: true } : {}),
+        ...(runtimeEnvId ? { runtimeEnvId } : {}),
         // 路径授权不在设置里：会话权限表（services/acl）在下面 insert 之后生成，子会话复制父会话的授予行
         ...(chromeTab ? { chromeTab } : {}),
         // 扩展能力勾选恒写键（见方法注释）
@@ -565,6 +601,7 @@ export class SessionService {
     if (from.agentProfile) settings.agentProfile = from.agentProfile
     if (from.model) settings.model = { ...from.model }
     if (from.thinkingLevel) settings.thinkingLevel = from.thinkingLevel
+    if (from.runtimeEnvId) settings.runtimeEnvId = from.runtimeEnvId
     // 临时目录共用源会话的（它借的那个、否则它自己的）：人设里冻结着那条路径，fork 沿用人设才命中缓存
     settings.tempDirOwner = from.tempDirOwner ?? source.id
     if (!source.projectId) {
@@ -1062,6 +1099,56 @@ export class SessionService {
     if (!sessionRecords.pick(id, ['id'])) return false
     const names = [...new Set(knowledgeBases.map((n) => n.trim()).filter(Boolean))]
     sessionRecords.updateSettings(id, { knowledgeBases: names })
+    broadcastSessionConfigChanged(id)
+    return true
+  }
+
+  /**
+   * 切换会话绑定的运行环境（支持正常会话切换，也支持已冻结的“环境已移除”会话一键解冻恢复）：
+   * - 笔记本 / Chrome 标签页 / 旧格式会话固定本机，不允许切换；
+   * - 正在运行的会话（busy）拒绝切换；
+   * - 目标为非本机环境时，要求环境存在、驱动已注册且处于 ready 态；
+   * - 切换前销毁旧 Agent 锁并释放旧运行时 `.sqlite` 句柄（遵守 SRI INV-1），模式 B 存储原位不动。
+   */
+  async updateRuntimeEnv(id: string, runtimeEnvId: string): Promise<boolean> {
+    const row = sessionRecords.pick(id, ['id', 'settings'])
+    if (!row) return false
+    if (isLegacySession(id)) return false
+    if (row.settings.notebookPath || isChromeTabSessionSettings(row.settings)) return false
+    if (row.settings.runState === 'busy') return false
+
+    const normalized = runtimeEnvId.trim() || HOST_ENVIRONMENT_ID
+    const nextEnvId = normalized === HOST_ENVIRONMENT_ID ? undefined : normalized
+    if (nextEnvId) {
+      const target = runtimeEnvStore.get(nextEnvId)
+      if (!target || target.kind === 'host') return false
+      if (!runtimeDriverRegistry.get(target.kind)) return false
+      const status = runtimeDriverRegistry.getStatusForEnv(target)
+      if ((status.readiness ?? 'ready') !== 'ready') return false
+    }
+
+    const currentEnvId = row.settings.runtimeEnvId
+    if ((currentEnvId || undefined) === nextEnvId) return true
+
+    // 释放旧运行环境的 Agent 锁与 .sqlite 句柄，确保新环境独占接管（INV-1）
+    if (currentEnvId && currentEnvId !== HOST_ENVIRONMENT_ID) {
+      if (!sessionRuntimeRouter.isMissingRuntimeEnv(id)) {
+        await sessionRuntimeRouter.destroyAgentRemote(id).catch(() => undefined)
+      }
+      await sessionRuntimeRouter.closeIfRemote(id).catch(() => undefined)
+    } else {
+      await this.invalidateAgent(id).catch(() => undefined)
+      await peekSessionHost()
+        ?.close(id)
+        .catch(() => undefined)
+    }
+
+    clearAgentScopedState(id)
+    sessionRecords.updateSettings(id, {
+      runtimeEnvId: nextEnvId,
+      runtimeEnvSwitchedAt: Date.now()
+    })
+    writeSessionMirror(id, { agentLocked: false, runState: 'idle' })
     broadcastSessionConfigChanged(id)
     return true
   }

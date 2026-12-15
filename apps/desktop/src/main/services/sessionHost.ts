@@ -34,10 +34,12 @@ import {
   type SessionHost,
   type SessionHostDeps
 } from '@shuvix/agent-runtime'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import {
   createDesktopToolHost,
   desktopPromptHost,
   desktopPromptBlocks,
+  renderHostEnvironmentDetails,
   resolveProfileModelSpec,
   type DesktopToolHostDeps
 } from '../agents/agentHost'
@@ -61,6 +63,7 @@ import { settingsService } from './settingsService'
 import { taskRegistry } from './taskRegistry'
 import { placeholderSigner, redactionVault } from './redaction/keys'
 import { redactionDecision } from './redactionPolicySeam'
+import { runtimeDriverRegistry } from './runtimeEnv/driver'
 
 const log = createLogger('SessionHost')
 
@@ -169,6 +172,15 @@ export function buildSessionHostDeps(
         ? true
         : settingsService.get(AUTO_RESUME_KEY),
     today: () => localDate(),
+    runtimeEnv: (sessionId) => {
+      const settings = sessionRecords.pickSettings(sessionId, ['runtimeEnvSwitchedAt'])
+      return {
+        id: HOST_ENVIRONMENT_ID,
+        name: 'Local Host',
+        details: renderHostEnvironmentDetails(sessionId),
+        switched: settings?.runtimeEnvSwitchedAt !== undefined
+      }
+    },
     onReport: (sessionId, error) =>
       log.warn(`durable report session=${sessionId}: ${errorText(error)}`),
     logger: runtimeLog,
@@ -335,9 +347,14 @@ export function installSessionHostQuitHook(
         resolve()
       }, capMs)
     })
-    const closing = host.closeAll().catch((err: unknown) => {
-      log.warn(`退出时关停会话失败: ${errorText(err)}`)
-    })
+    const closing = Promise.all([
+      host.closeAll().catch((err: unknown) => {
+        log.warn(`退出时关停会话失败: ${errorText(err)}`)
+      }),
+      runtimeDriverRegistry.stopAll().catch((err: unknown) => {
+        log.warn(`退出时关停远程运行环境失败: ${errorText(err)}`)
+      })
+    ]).then(() => undefined)
     void Promise.race([closing, capped]).finally(() => {
       clearTimeout(timer)
       state = 'done'

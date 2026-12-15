@@ -653,6 +653,40 @@ const FILE_TOOL_NAMES = new Set([
 ])
 
 /**
+ * 渲染宿主机当前环境清单（与 `desktopPromptBlocks` 的 `environment` 块同口径）。
+ * 用于运行环境切换后，在第一条用户消息前注入 `<environment-change>` 通知。
+ */
+export function renderHostEnvironmentDetails(sessionId: string): string {
+  const workingDirectory = rootWorkingDirectory(sessionId)
+  const shellTool = platformShellKind()
+  const appVersion = (() => {
+    try {
+      return app.getVersion()
+    } catch {
+      return 'unknown'
+    }
+  })()
+  const language = i18next.language
+  return renderEnvironment(language, {
+    workingDirectory,
+    tempDirectoryLine: renderTempDirectory(language, {
+      dir: rootTempDirectory(sessionId),
+      commands: true
+    }),
+    isGitRepo: gitRepoLine(workingDirectory),
+    shell:
+      shellTool === 'powershell'
+        ? powerShellEditionLabel(getPowerShellConfig().edition)
+        : (shellTool ?? 'unknown'),
+    os: `${osType()} ${osRelease()}`,
+    platform: platform(),
+    date: localDate(),
+    language: formatLanguageDisplay(language),
+    appVersion
+  })
+}
+
+/**
  * 桌面的提示词块：档案正文之后追加的会话相关内容（`shuvix-prompt-blocks` 点名的 `document` / `drawing` /
  * `environment`，加上跟着 `tool_search` 走的 `extensions`）。这里只管渲染出每一块的正文、判断它该不该出；
  * 档案要不要它、包标签、排次序在运行时（`composePersona`）。项目提示词与指令文件不在这里 —— 走活段落

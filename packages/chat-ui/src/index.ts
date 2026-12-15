@@ -16,13 +16,16 @@ export type {
   ChatDensity,
   ChatAppearance,
   ChatModelSelection,
-  ChatVoiceConfig
+  ChatVoiceConfig,
+  ChatRuntimeEnvHost,
+  ChatRuntimeEnvItem
 } from './host/chatHostContext'
 
 // ── 对话区组件 ──
 export { Conversation } from './components/chat/Conversation'
 export { InputArea } from './components/chat/InputArea'
 export { ModelPicker } from './components/chat/ModelPicker'
+export { RuntimeEnvBadge } from './components/chat/RuntimeEnvBadge'
 export { ModelSelect } from './components/chat/ModelSelect'
 export type { ModelSelectProps, ModelSelectThinking } from './components/chat/ModelSelect'
 export { ToolPicker } from './components/chat/ToolPicker'

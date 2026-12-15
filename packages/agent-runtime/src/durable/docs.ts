@@ -120,6 +120,8 @@ export type AgentStateRecord = {
   rootSessionId?: string
   /** 上次以日期通知告知模型的日期（YYYY-MM-DD，裁决 Q14） */
   lastAnnouncedDate?: string
+  /** 上次以环境变更通知告知模型的运行环境 ID（`'host'` 或自定义环境 ID） */
+  lastAnnouncedEnvId?: string
 
   // ── 派生 agent 记录：锁字段（P2-01；`LockRecord` 同名字段的 JSON 形状） ──
   /** 记录所属的对话（= 这份文档所在的对话） */

@@ -15,6 +15,7 @@ import type {
   SessionUpdateProjectParams,
   SessionUpdateEnabledToolsParams,
   SessionUpdateKnowledgeBasesParams,
+  SessionUpdateRuntimeEnvParams,
   SessionAclGrantParams,
   SessionAclRemoveParams,
   SessionAclSetAccessParams,
@@ -84,6 +85,14 @@ export function registerSessionHandlers(): void {
     'session:updateKnowledgeBases',
     (_ctx, params: SessionUpdateKnowledgeBasesParams) => ({
       success: sessionService.updateKnowledgeBases(params.id, params.knowledgeBases)
+    })
+  )
+
+  /** 切换会话绑定的运行环境（空闲态允许；支持将「环境已移除」的只读会话切到可用环境解冻） */
+  defineHandler(
+    'session:updateRuntimeEnv',
+    async (_ctx, params: SessionUpdateRuntimeEnvParams) => ({
+      success: await sessionService.updateRuntimeEnv(params.id, params.runtimeEnvId)
     })
   )
 

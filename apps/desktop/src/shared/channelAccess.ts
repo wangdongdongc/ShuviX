@@ -112,6 +112,7 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
   'session:updateProject': 'write',
   'session:updateEnabledTools': 'write',
   'session:updateKnowledgeBases': 'write',
+  'session:updateRuntimeEnv': 'write',
   'session:listAcl': 'read',
   // 会话权限表的增、删、改同一级：都是安全状态（谁能免询问地读写哪里）
   'session:grantAcl': 'admin',
@@ -282,6 +283,17 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
   'telegram:updateBot': 'admin',
   'telegram:deleteBot': 'admin',
   'telegram:validateToken': 'admin', // 拿 token 请求 Telegram，Bot 登记的一部分
+
+  // ─── runtimeEnv：实验性运行环境 ───
+  'runtimeEnv:list': 'read',
+  'runtimeEnv:setDefault': 'admin',
+  'runtimeEnv:create': 'admin',
+  'runtimeEnv:update': 'admin',
+  'runtimeEnv:delete': 'admin',
+  'runtimeEnv:prepare': 'admin',
+  'runtimeEnv:importImage': 'admin',
+  'runtimeEnv:start': 'admin',
+  'runtimeEnv:stop': 'admin',
 
   // ─── command：斜杠命令 ───
   'command:list': 'read',
@@ -581,6 +593,7 @@ export const GROUP_SCOPE: Readonly<Record<string, ChannelScope>> = {
   network: 'security',
   tts: 'preferences',
   telegram: 'telegram',
+  runtimeEnv: 'system',
   update: 'system',
   config: 'system',
   httpLog: 'system',

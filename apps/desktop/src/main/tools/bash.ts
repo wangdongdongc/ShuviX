@@ -63,6 +63,7 @@ import { registerBuiltinTool } from '../services/toolRegistry'
 registerBuiltinTool({
   name: 'bash',
   group: 'general',
+  execution: 'runtime',
   // Windows 上不解析给 agent：那里的命令工具是 powershell（见 shellCommand.ts 文件头）
   platforms: BASH_PLATFORMS,
   getLabel: () => t('tool.bashLabel'),

@@ -22,6 +22,15 @@
 export const DATE_NOTICE_KIND = 'date'
 
 /**
+ * 运行环境变更通知的种类（`shuvix.notice` 条目的 `data.kind`）。会话切换运行环境后的第一次用户输入
+ * 之前写下，正文是 `<environment-change>…</environment-change>`（agent-runtime `renderEnvChangeNotice`），
+ * 附带新环境的完整清单；投影按条目种类打 `isSystemNotice`，并把 `noticeKind` / `noticeEnvId` /
+ * `noticeEnvName` 带进 `UserTextMeta`，渲染侧据此贴在用户气泡正上方（与日期变更通知同形），
+ * 不把它画成「后台任务已完成」。
+ */
+export const ENV_CHANGE_NOTICE_KIND = 'env-change'
+
+/**
  * 空回复追问的标签名，也是它的通知种类（`UserTextMeta.noticeKind`）。
  *
  * 工具跑完之后，模型的回复既没有正文、也没有工具调用（只有思考，或者干脆是空的）时，pi 会把它当成

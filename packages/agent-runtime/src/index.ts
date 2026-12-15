@@ -673,6 +673,14 @@ export {
   type DateAnnouncement,
   type DateAnnounceOptions
 } from './durable/prompt/dateNotice'
+export {
+  ENV_CHANGE_NOTICE_KIND,
+  envChangeNoticeRequestId,
+  maybeAnnounceEnvChange,
+  renderEnvChangeNotice,
+  type EnvChangeAnnouncement,
+  type RuntimeEnvSnapshot
+} from './durable/prompt/envChangeNotice'
 // 挂起的用户询问（ask / 确认卡片）—— 会话运行时「等人回答」的那一半
 export {
   PendingInputRequests,

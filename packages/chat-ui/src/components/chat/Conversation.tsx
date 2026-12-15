@@ -227,6 +227,7 @@ function indexOfMessage(items: VisibleItem[], messageId: string): number {
     (item) =>
       item.msg.id === messageId ||
       item.dateNotice?.id === messageId ||
+      item.envChangeNotice?.id === messageId ||
       item.msgs?.some((m) => m.id === messageId) ||
       item.bgNotices?.some((m) => m.id === messageId)
   )

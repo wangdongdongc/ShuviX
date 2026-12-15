@@ -31,6 +31,7 @@ import type { RuntimeEventSink, RuntimeLogger } from '../types'
 import type { SpawnedAgentRecord } from './agentRecord'
 import type { DrivenSettledEvent, DurableSession } from './durableSession'
 import type { LockRecord } from './lock'
+import type { RuntimeEnvSnapshot } from './prompt/envChangeNotice'
 import type { ShuviXSettingsOverrides } from './settings'
 import type { RedactionPolicy } from './redactionModels'
 import type { RedactionHost } from './sessionRedaction'
@@ -191,6 +192,14 @@ export interface SessionHostDeps {
    * 缺省 = 不发（测试默认关闭，需要的用例自己注入一个确定的日期）。
    */
   today?: () => string
+  /**
+   * 当前会话所处运行环境的快照（桌面宿主机与 Guest 运行时各自注入）。给了才发运行环境变更通知：
+   * 每次用户输入之前，对话里已有条目且环境 ID 与上次告知的不同 → 先写一条 `shuvix.notice`（kind `env-change`）。
+   * 缺省 = 不发（测试默认关闭，需要的用例自己注入）。
+   */
+  runtimeEnv?: (
+    sessionId: string
+  ) => RuntimeEnvSnapshot | undefined | Promise<RuntimeEnvSnapshot | undefined>
   /**
    * 子会话被驱动的那一轮落定了（P2-09，`SessionState.driven`）：完成 / 出错 / 被中止都算。进程内由提交
    * 发布察觉，打开时由扫描察觉（`open()` 落定之后才调用，从不续跑任何东西）。**每个进程至多一次**；

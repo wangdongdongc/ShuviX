@@ -122,6 +122,8 @@ export interface SessionSettings {
    * 侧栏圆点读它（`selectInterruptedSessions`）；本端收到 `agent_start` 即就地改掉
    */
   runState?: 'idle' | 'busy' | 'interrupted'
+  /** 绑定的运行环境 ID（缺省或 'host' 表示默认宿主机本地运行；实验性功能） */
+  runtimeEnvId?: string
 }
 
 /** 会话类型（持久化字段，不含运行时计算属性） */
@@ -375,6 +377,11 @@ interface ChatState {
    */
   welcomeKnowledgeBases: string[] | null
   /**
+   * 欢迎页尚未创建会话时用户选定的运行环境 ID。`null` = 没动过（跟随全局默认 `defaultEnvironmentId`）；
+   * 动过则在直接发送建会话（`createSessionForSend`）时传入 `session.create({ runtimeEnvId })`，随后清空。
+   */
+  welcomeRuntimeEnvId: string | null
+  /**
    * 各 session 正在发送、还没被会话受理的那条用户消息（乐观占位，Q-P3-07；**只在发送方本端**）。
    *
    * 创建运行时（含 MCP 惰性连接）可能要花几秒，这几秒里输入框已清空、列表里却没有那句话 —— 像是消息
@@ -384,6 +391,8 @@ interface ChatState {
   sessionPendingPrompt: Record<string, UserTextMessage>
   /** 各 session 创建运行时期间正在连接的 MCP server 名（`mcp_connecting` 事件维护，`agent_created` 清空） */
   sessionMcpConnecting: Record<string, string[]>
+  /** 各 session 远程运行环境冷启动/准备期间的进度提示（`runtime_env_preparing` 事件维护） */
+  sessionRuntimeEnvPreparing: Record<string, { envName: string; phase?: string; detail?: string }>
   /** 各 session 的工具执行实时状态（视图的 `toolRuns` + 工具块 + 审查叠加，派生） */
   sessionToolExecutions: Record<string, ToolExecution[]>
   /**
@@ -509,12 +518,21 @@ interface ChatState {
   setWelcomeEnabledTools: (tools: string[]) => void
   /** 整份替换欢迎页的知识库勾选 */
   setWelcomeKnowledgeBases: (names: string[] | null) => void
+  /** 设置欢迎页的运行环境选择（null = 恢复跟随默认） */
+  setWelcomeRuntimeEnvId: (envId: string | null) => void
   /** 设 / 撤某会话的乐观占位用户消息（null = 撤）。设的那一刻记下视图里已有的消息 id（PIN-17） */
   setPendingPrompt: (sessionId: string, message: UserTextMessage | null) => void
   /** 某会话创建运行时期间：某台 MCP 开始连 / 落定（`mcp_connecting` 事件驱动） */
   setMcpConnecting: (sessionId: string, server: string, connecting: boolean) => void
   /** 清空某会话的 MCP 连接态（agent_created / agent_end / error） */
   clearMcpConnecting: (sessionId: string) => void
+  /** 某会话远程运行环境冷启动/准备态（`runtime_env_preparing` 事件驱动） */
+  setRuntimeEnvPreparing: (
+    sessionId: string,
+    info: { envName: string; phase?: string; detail?: string } | null
+  ) => void
+  /** 清空某会话的远程运行环境准备态 */
+  clearRuntimeEnvPreparing: (sessionId: string) => void
   /**
    * 没人订阅视图的会话：`agent_start` / `agent_end` 余项置 / 清它的运行标记（侧栏转圈）。订阅着视图的会话
    * 不受影响 —— 余项从不抢在视图前面翻转 `isStreaming`（P3-08-30 / -40）
@@ -602,6 +620,11 @@ const NO_SERVERS: string[] = []
 /** 当前会话创建运行时期间正在连接的 MCP server 名 */
 export const selectMcpConnecting = (s: ChatState): string[] =>
   (s.activeSessionId && s.sessionMcpConnecting[s.activeSessionId]) || NO_SERVERS
+
+export const selectRuntimeEnvPreparing = (
+  s: ChatState
+): { envName: string; phase?: string; detail?: string } | null =>
+  (s.activeSessionId && s.sessionRuntimeEnvPreparing[s.activeSessionId]) || null
 
 /** 乐观占位的用户消息 id：尚未被受理，视图里出现真实条目就撤 —— 这个 id 不会进 messages */
 export const PENDING_PROMPT_ID = 'pending-prompt'
@@ -889,8 +912,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   sessionAgentCreated: {},
   welcomeEnabledTools: [],
   welcomeKnowledgeBases: null,
+  welcomeRuntimeEnvId: null,
   sessionPendingPrompt: {},
   sessionMcpConnecting: {},
+  sessionRuntimeEnvPreparing: {},
   sessionToolExecutions: {},
   sessionToolReviewing: {},
   sessionPendingInputs: {},
@@ -1044,6 +1069,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setWelcomeEnabledTools: (tools) => set({ welcomeEnabledTools: tools }),
   setWelcomeKnowledgeBases: (names) => set({ welcomeKnowledgeBases: names }),
+  setWelcomeRuntimeEnvId: (envId) => set({ welcomeRuntimeEnvId: envId }),
 
   setPendingPrompt: (sessionId, message) =>
     set((state) => {
@@ -1083,6 +1109,30 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const next = { ...state.sessionMcpConnecting }
       delete next[sessionId]
       return { sessionMcpConnecting: next }
+    }),
+
+  setRuntimeEnvPreparing: (sessionId, info) =>
+    set((state) => {
+      if (!info) {
+        if (!state.sessionRuntimeEnvPreparing[sessionId]) return {}
+        const next = { ...state.sessionRuntimeEnvPreparing }
+        delete next[sessionId]
+        return { sessionRuntimeEnvPreparing: next }
+      }
+      return {
+        sessionRuntimeEnvPreparing: {
+          ...state.sessionRuntimeEnvPreparing,
+          [sessionId]: info
+        }
+      }
+    }),
+
+  clearRuntimeEnvPreparing: (sessionId) =>
+    set((state) => {
+      if (!state.sessionRuntimeEnvPreparing[sessionId]) return {}
+      const next = { ...state.sessionRuntimeEnvPreparing }
+      delete next[sessionId]
+      return { sessionRuntimeEnvPreparing: next }
     }),
 
   markSessionRunning: (sessionId, running) =>

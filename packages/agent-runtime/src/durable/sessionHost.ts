@@ -364,6 +364,9 @@ class SessionHostImpl implements SessionHost {
           logger: this.logger,
           now: this.deps.now ?? Date.now,
           ...(this.deps.today === undefined ? {} : { today: this.deps.today }),
+          ...(this.deps.runtimeEnv === undefined
+            ? {}
+            : { runtimeEnv: () => this.deps.runtimeEnv!(sessionId) }),
           registry,
           toolHost: this.deps.toolHost,
           resolveAgentConfig: this.deps.resolveAgentConfig,

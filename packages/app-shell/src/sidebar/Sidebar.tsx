@@ -7,7 +7,8 @@ import {
   ProjectSessionGroups,
   TEMP_GROUP_KEY,
   type BotsSectionCaps,
-  type DrillNav
+  type DrillNav,
+  type SidebarRuntimeEnvOption
 } from './ProjectSessionGroups'
 import type { ProjectRef } from './useProjects'
 import type { KnowledgeGroupAdapter } from './KnowledgeTreeView'
@@ -54,6 +55,8 @@ export interface SidebarProps {
   bots?: BotsSectionCaps
   /** 知识库能力（桌面注入）：每个项目组里的「项目知识库」子文件夹；缺省时不显示 */
   projectKnowledge?: KnowledgeGroupAdapter
+  /** 可选运行环境列表（桌面注入）：非空时右键菜单「新建会话」下增加「在运行环境中新建」子菜单 */
+  runtimeEnvironments?: SidebarRuntimeEnvOption[]
   /** 不画底部的设置栏（web 客户端的手机布局：设置是底部标签栏里单独的一页） */
   hideFooter?: boolean
   /**
@@ -102,6 +105,7 @@ export function Sidebar({
   overlays,
   bots,
   projectKnowledge,
+  runtimeEnvironments,
   hideFooter = false,
   density = 'regular',
   drill,
@@ -139,8 +143,14 @@ export function Sidebar({
   }
 
   // 在指定项目下新建会话（统一经 getChatApi）
-  const handleNewChat = async (projectId: string | null): Promise<void> => {
-    const session = await getChatApi().session.create({ projectId: projectId ?? null })
+  const handleNewChat = async (
+    projectId: string | null,
+    options?: { runtimeEnvId?: string }
+  ): Promise<void> => {
+    const session = await getChatApi().session.create({
+      projectId: projectId ?? null,
+      ...(options?.runtimeEnvId ? { runtimeEnvId: options.runtimeEnvId } : {})
+    })
     await afterCreate(session.id, projectId)
   }
 
@@ -250,7 +260,8 @@ export function Sidebar({
           projects={projects}
           collapsed={collapsedGroups}
           onToggleGroup={toggleGroup}
-          onNewChat={(pid) => void handleNewChat(pid)}
+          onNewChat={(pid, opts) => void handleNewChat(pid, opts)}
+          runtimeEnvironments={runtimeEnvironments}
           bots={bots}
           onSelect={onSelectSession}
           onDelete={onDeleteSession}

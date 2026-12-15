@@ -43,6 +43,7 @@ import { acceptedCardValues, stashCardValues } from './cardValues'
 import { sessionRecords } from './sessionRecords'
 import { keepSentImages } from './fileLibrary'
 import { isChromeTabSessionSettings } from '@shuvix/chat-protocol/chromeTabSession'
+import { sessionRuntimeRouter } from './sessionRuntimeRouter'
 import { sessionSignalsReady } from './sessionSignalSeams'
 // 仅在方法体内调用：sessionService 也 import 本模块，ESM 活绑定下无初始化环
 import { sessionService } from './sessionService'
@@ -178,6 +179,32 @@ export class AgentSession {
   ): Promise<SubmitResult> {
     // 不记正文：用户可能把密码贴在里面，日志不经脱敏
     log.info(`prompt session=${this.sessionId} chars=${text.length} images=${images?.length || 0}`)
+
+    // SRI 统一路由：绑定了远程运行环境的会话经 sessionRuntimeRouter 转发
+    if (sessionRuntimeRouter.isRemoteSession(this.sessionId)) {
+      let initialView: SessionView | undefined
+      try {
+        const proj = await this.durable.projector()
+        const lease = proj.acquire()
+        initialView = lease.state.value
+        lease.release()
+      } catch {
+        initialView = undefined
+      }
+      const host = getSessionHost()
+      if (host.get(this.sessionId)) {
+        await host.close(this.sessionId)
+      }
+      try {
+        const result = await sessionRuntimeRouter.promptRemote(this.sessionId, text, initialView)
+        this.reportFailure(result)
+        return result
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        chatFrontendRegistry.broadcast({ type: 'error', sessionId: this.sessionId, error: msg })
+        return { error: msg }
+      }
+    }
     const content = inputWithImages(text, images)
     // 会话信号先就绪（PIN-09）：投影句柄挂上之前开跑的一轮没有 agent_start / agent_end
     await sessionSignalsReady(this.sessionId)
@@ -454,6 +481,10 @@ export class AgentSession {
 
   /** 中止当前 run（显式喊停：到下一条用户消息之前不自动续跑） */
   async abort(): Promise<void> {
+    if (sessionRuntimeRouter.isRemoteSession(this.sessionId)) {
+      await sessionRuntimeRouter.abortRemote(this.sessionId)
+      return
+    }
     await this.durable.abort()
   }
 
@@ -472,6 +503,10 @@ export class AgentSession {
    * 模型被拒 / 被取消 → `AgentCreationError`，其余失败原样上抛。
    */
   async createAgent(): Promise<void> {
+    if (sessionRuntimeRouter.isRemoteSession(this.sessionId)) {
+      await sessionRuntimeRouter.createAgentRemote(this.sessionId)
+      return
+    }
     await this.durable.createAgent()
   }
 
@@ -481,6 +516,9 @@ export class AgentSession {
    * 会话在读的途中被关掉（LRU）→ null。纯读：不创建 agent、不开启调度器。
    */
   async getRuntimeInfo(): Promise<AgentRuntimeInfo | null> {
+    if (sessionRuntimeRouter.isRemoteSession(this.sessionId)) {
+      return await sessionRuntimeRouter.getRemoteRuntimeInfo(this.sessionId)
+    }
     const lock = this.durable.lock
     if (lock === undefined) return null
     try {
@@ -696,6 +734,16 @@ export class AgentSession {
    * 决策日志 / 审查状态 / 存储都不碰 —— 它们随会话而不随 agent。
    */
   async invalidate(): Promise<void> {
+    if (sessionRuntimeRouter.isRemoteSession(this.sessionId)) {
+      try {
+        await sessionRuntimeRouter.destroyAgentRemote(this.sessionId)
+      } catch (err) {
+        log.warn(`销毁远程 agent 失败 session=${this.sessionId}: ${err}`)
+      }
+      clearAgentScopedState(this.sessionId)
+      log.info(`invalidate (remote) session=${this.sessionId}`)
+      return
+    }
     try {
       await this.durable.destroyAgent()
     } catch (err) {

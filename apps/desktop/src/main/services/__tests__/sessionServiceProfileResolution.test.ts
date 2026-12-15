@@ -404,7 +404,11 @@ describe('RP-11 create 不再落戳', () => {
     expect(mocks.daoInsert).toHaveBeenCalledTimes(1)
     // `in` 而不是 toMatchObject：缺省的 undefined 也能过宽松比较，而「键在不在」正是支点
     expect('agentProfile' in insertedSettings()).toBe(false)
-    expect(mocks.findByKey).not.toHaveBeenCalled()
+    // 不读档案相关设置项（允许读与档案无关的全局运行环境默认项）
+    const profileSettingCalls = mocks.findByKey.mock.calls.filter(
+      ([key]) => key !== 'runtime.defaultEnvironmentId'
+    )
+    expect(profileSettingCalls).toEqual([])
     expect(mocks.getProfile).not.toHaveBeenCalled()
   })
 })

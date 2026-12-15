@@ -222,6 +222,7 @@ import { registerBuiltinTool } from '../services/toolRegistry'
 registerBuiltinTool({
   name: 'grep',
   group: 'ripgrep',
+  execution: 'runtime',
   getLabel: () => t('tool.grepLabel'),
   getHint: () => t('tool.grepHint'),
   factory: (ctx) => new GrepTool(ctx),

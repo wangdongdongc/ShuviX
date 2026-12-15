@@ -146,8 +146,9 @@ export function useAgentEvents(): void {
 
         case 'agent_end': {
           store.markSessionRunning(sid, false)
-          // 轮结束：MCP 连接态不该再留着（乐观占位由视图 / 发送方收尾，这里不碰）
+          // 轮结束：MCP 连接态与运行环境准备态不该再留着（乐观占位由视图 / 发送方收尾，这里不碰）
           store.clearMcpConnecting(sid)
+          store.clearRuntimeEnvPreparing(sid)
           const slot = settleSlots.current.get(sid) ?? {}
           slot.reason = event.reason
           settleSlots.current.set(sid, slot)
@@ -183,11 +184,22 @@ export function useAgentEvents(): void {
           store.setAgentCreated(sid, true)
           // 运行时出生 = 工具装配完了：惰性连接全部落定，占位卡上的「正在连接」到此为止
           store.clearMcpConnecting(sid)
+          store.clearRuntimeEnvPreparing(sid)
           break
 
         // ─── 创建运行时期间的 MCP 惰性连接：占位卡上写明在等哪几台 ───
         case 'mcp_connecting':
           store.setMcpConnecting(sid, event.server, event.connecting)
+          break
+
+        // ─── 远程运行环境冷启动/镜像准备：占位卡上实时展示进度 ───
+        case 'runtime_env_preparing':
+          store.setRuntimeEnvPreparing(
+            sid,
+            event.preparing
+              ? { envName: event.envName, phase: event.phase, detail: event.detail }
+              : null
+          )
           break
 
         // ─── 运行时关停（回退/切档案/清空：旧运行时停稳前不许有新的） ───
@@ -208,6 +220,7 @@ export function useAgentEvents(): void {
           // 早于用户条目被受理，在这里撤会让刚发出的消息先消失几秒再补回来 —— 正是占位要解决的那个
           // 毛病。占位的收尾在视图（用户条目出现）与发送方的 finally 里（见 InputArea）
           store.clearMcpConnecting(sid)
+          store.clearRuntimeEnvPreparing(sid)
           store.addLocalError(sid, event.error || 'Unknown error')
           break
 

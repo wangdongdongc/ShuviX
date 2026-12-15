@@ -123,6 +123,8 @@ export interface SessionSettings {
    * 那一刻从它 fork 出来的。只由主进程在设目标时写；侧栏据此画 ◎，输入框据此不再给 `/goal`
    */
   goalManagerOf?: string
+  /** 绑定的运行环境 ID（缺省或 'host' 表示默认宿主机本地运行；实验性功能） */
+  runtimeEnvId?: string
   /**
    * Chrome 标签页会话挂着的标签页（用户在那个页上打开了 ShuviX 侧边栏）。有值即为标签页会话；
    * 判定经 `chromeTabSession.ts` 的 `chromeTabOf` / `isChromeTabSessionSettings`。
@@ -571,6 +573,8 @@ export interface SessionCreateParams {
    * （SessionSettings.workProject），不是项目的成员。不是 bot 会话时不看
    */
   workProject?: string
+  /** 显式指定的运行环境 ID（'host' 表示强制本机；缺省时沿用全局默认运行环境） */
+  runtimeEnvId?: string
 }
 
 export interface SessionUpdateTitleParams {
@@ -587,6 +591,11 @@ export interface SessionUpdateEnabledToolsParams {
   id: string
   /** 完整勾选（整份替换，不是增量）；只收 mcp: 条目与它们的取消记号（`-mcp:`），其余被丢弃 */
   enabledTools: string[]
+}
+
+export interface SessionUpdateRuntimeEnvParams {
+  id: string
+  runtimeEnvId: string
 }
 
 /** 配置界面用的候选知识库与此刻生效的选择 */
@@ -1147,6 +1156,8 @@ export interface HostApi {
     updateKnowledgeBases: (
       params: SessionUpdateKnowledgeBasesParams
     ) => Promise<{ success: boolean }>
+    /** 切换会话绑定的运行环境（空闲态允许；切换前自动解锁并释放旧运行时句柄） */
+    updateRuntimeEnv?: (params: SessionUpdateRuntimeEnvParams) => Promise<{ success: boolean }>
     /**
      * 把这条会话复制成一条新会话，放在它旁边（见 `sessionFork.ts`）：缺省带整段当前对话，给了 `messageId`
      * 就从那条回复分支。被拒（`success: false` + 原因）时什么都没建；源会话从不受影响。可选 —— 不提供的

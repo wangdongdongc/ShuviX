@@ -94,6 +94,7 @@ vi.mock('../McpSettings', () => ({ McpSettings: () => null }))
 vi.mock('../NetworkAccessSettings', () => ({ NetworkAccessSettings: () => null }))
 vi.mock('../ToolSettings', () => ({ ToolSettings: () => null }))
 vi.mock('../TelegramBotsSettings', () => ({ TelegramBotsSettings: () => null }))
+vi.mock('../RuntimeEnvSettings', () => ({ RuntimeEnvSettings: () => null }))
 vi.mock('../VoiceSettings', () => ({ VoiceSettings: () => null }))
 vi.mock('../TriggerSettings', () => ({ TriggerSettings: () => null }))
 
@@ -116,6 +117,7 @@ const FIXED_TABS = [
   'network',
   'voice',
   'triggers',
+  'runtimeEnvironments',
   'telegramBots',
   'monitor',
   'archived',
@@ -127,6 +129,7 @@ const FIXED_GROUPS = [
   'capabilities',
   'capabilities',
   'capabilities',
+  'experimental',
   'experimental',
   'experimental',
   'experimental',
@@ -243,6 +246,7 @@ describe('SettingsPanel stacked: the tabs handed to the container', () => {
     ).toEqual([
       ['voice', 'voice'],
       ['triggers', 'triggers'],
+      ['runtimeEnvironments', 'runtimeEnvironments'],
       ['telegramBots', 'telegramBots']
     ])
   })

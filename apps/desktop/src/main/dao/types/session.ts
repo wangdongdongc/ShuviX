@@ -51,6 +51,15 @@ export interface SessionSettings {
    */
   triggerRun?: boolean
   /**
+   * 实验性运行环境 ID（缺省 = 'host' 宿主机；支持在空闲态通过 sessionService.updateRuntimeEnv 切换）
+   */
+  runtimeEnvId?: string
+  /**
+   * 最近一次通过 updateRuntimeEnv 切换运行环境的时间戳（ms）。
+   * 仅用于升级前既有会话（AgentStateDoc.lastAnnouncedEnvId 尚为空）在首次切换后仍能正确触发环境变更通知。
+   */
+  runtimeEnvSwitchedAt?: number
+  /**
    * 子会话被父级钉下的档案名（session 工具 `create-sub-session` 的 `agent_profile`，如 coding；
    * 唯一写入口 sessionService.pinAgentProfile）。根会话不读它：根 Agent 的档案由会话形态推导
    * （项目 work / 无项目 chat / 笔记本 notebook，见 resolveAgentProfileName）——旧的会话内切换

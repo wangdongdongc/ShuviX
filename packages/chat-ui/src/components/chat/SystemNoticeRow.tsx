@@ -6,6 +6,7 @@ export type SystemNoticeKind =
   | 'compaction'
   | 'background'
   | 'date'
+  | 'env-change'
   | 'empty-reply'
   | 'instruction'
   | 'goal'

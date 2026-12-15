@@ -45,6 +45,7 @@ import { registerSyncHandlers } from './syncHandlers'
 import { registerNetworkHandlers } from './networkHandlers'
 import { registerSessionDraftHandlers } from './sessionDraftHandlers'
 import { registerFsHandlers } from './fsHandlers'
+import { registerRuntimeEnvHandlers } from './runtimeEnvHandlers'
 
 /**
  * 统一注册所有 IPC 处理器
@@ -98,4 +99,5 @@ export function registerIpcHandlers(): void {
   registerNetworkHandlers()
   registerSessionDraftHandlers()
   registerFsHandlers()
+  registerRuntimeEnvHandlers()
 }

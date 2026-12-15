@@ -16,7 +16,8 @@ import {
   Mic,
   Archive,
   Timer,
-  Globe
+  Globe,
+  Box
 } from 'lucide-react'
 import { SettingsContainer, type SettingsTab } from '@shuvix/app-shell'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -29,6 +30,7 @@ import { McpSettings } from './McpSettings'
 import { NetworkAccessSettings } from './NetworkAccessSettings'
 import { ToolSettings } from './ToolSettings'
 import { TelegramBotsSettings } from './TelegramBotsSettings'
+import { RuntimeEnvSettings } from './RuntimeEnvSettings'
 import { VoiceSettings } from './VoiceSettings'
 import { TriggerSettings } from './TriggerSettings'
 
@@ -41,6 +43,7 @@ const VALID_TABS = new Set([
   'network',
   'voice',
   'triggers',
+  'runtimeEnvironments',
   'telegramBots',
   'monitor',
   'about'
@@ -225,6 +228,14 @@ export function SettingsPanel({
           <TriggerSettings />
         </Scroll>
       )
+    },
+    {
+      id: 'runtimeEnvironments',
+      group: 'experimental',
+      label: t('settings.tabRuntimeEnvironments'),
+      experimental: 'runtimeEnvironments',
+      icon: <Box size={14} />,
+      content: <RuntimeEnvSettings />
     },
     {
       id: 'telegramBots',

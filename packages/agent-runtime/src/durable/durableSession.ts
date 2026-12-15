@@ -165,6 +165,7 @@ import { collectMonitorRows, type AgentMonitorRow } from './monitorSnapshot'
 import { newSessionProcessRecord, type SessionProcessRecord } from './processRecord'
 import { withMidRunNote } from './midRunNote'
 import { maybeAnnounceDate } from './prompt/dateNotice'
+import { maybeAnnounceEnvChange, type RuntimeEnvSnapshot } from './prompt/envChangeNotice'
 import { renderSystemPrompt, replaySections, type PromptExtensions } from './prompt/sections'
 import {
   RollbackSection,
@@ -880,6 +881,8 @@ export interface DurableSessionDeps {
   now: () => number
   /** 今天的本地日期（`YYYY-MM-DD`）；缺省 = 不发日期通知 */
   today?: () => string
+  /** 当前运行环境快照；缺省 = 不发运行环境变更通知 */
+  runtimeEnv?: () => RuntimeEnvSnapshot | undefined | Promise<RuntimeEnvSnapshot | undefined>
   /** 这条会话自己的注册表（K1；段落扩展已装好） */
   registry: Registry<ToolRegistration>
   toolHost: ToolHost
@@ -1531,6 +1534,7 @@ export class DurableSessionImpl implements DurableSession {
     if (whenBusy !== 'reject' || !this.isBusy()) {
       await this.flushDeferred(conversation, 'beforeSend')
       await this.announceDate(conversation)
+      await this.announceRuntimeEnv(conversation)
     }
     let submission: Submission
     try {
@@ -1832,6 +1836,7 @@ export class DurableSessionImpl implements DurableSession {
           }
           await this.flushDeferred(conversation, 'beforeSend')
           await this.announceDate(conversation)
+          await this.announceRuntimeEnv(conversation)
           const submission = await conversation.submit(
             { type: 'input', content, whenBusy, ...(requestId === undefined ? {} : { requestId }) },
             BG
@@ -2154,6 +2159,38 @@ export class DurableSessionImpl implements DurableSession {
       if (this.closedFlag || isClosedError(error) || error instanceof SessionClosedError)
         throw error
       this.deps.logger.warn(`date notice failed session=${this.sessionId}: ${errorText(error)}`)
+    }
+  }
+
+  /**
+   * 用户输入之前的运行环境变更通知（与日期通知同构）：当会话切换了运行环境后，
+   * 在新环境上的第一次用户输入前追加一条 `<environment-change>` 通知，附带全新环境信息。
+   * 失败只记日志，不挡住用户发送。
+   */
+  private async announceRuntimeEnv(conversation: Conversation): Promise<void> {
+    const resolveEnv = this.deps.runtimeEnv
+    if (resolveEnv === undefined) return
+    try {
+      const env = await resolveEnv()
+      if (!env) return
+      const notices = {
+        harness: this.harness,
+        currentConversation: () => this.currentConversation(),
+        writeNotice: (notice: NoticeInput) => this.writeNoticeNow(notice)
+      }
+      const result = await maybeAnnounceEnvChange(notices, conversation, env)
+      if (result.status === 'deferred') await this.flushDeferred(conversation, 'beforeSend')
+      else if (result.status === 'failed') {
+        this.deps.logger.warn(
+          `env change notice failed session=${this.sessionId}: ${result.error ?? 'unknown error'}`
+        )
+      }
+    } catch (error) {
+      if (this.closedFlag || isClosedError(error) || error instanceof SessionClosedError)
+        throw error
+      this.deps.logger.warn(
+        `env change notice failed session=${this.sessionId}: ${errorText(error)}`
+      )
     }
   }
 

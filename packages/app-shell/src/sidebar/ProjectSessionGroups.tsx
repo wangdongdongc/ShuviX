@@ -85,14 +85,28 @@ const SEARCH_RESULT_LIMIT = 50
 /** 每点一次「查看更多」再多放出的条数 */
 const GROUP_PAGE_SIZE = 20
 
+/** 侧栏右键菜单「在运行环境中新建」子菜单项 */
+export interface SidebarRuntimeEnvOption {
+  id: string
+  /** 显示名（如「本机（宿主机）」或自定义环境名） */
+  name: string
+  /** 是否为当前全局默认运行环境 */
+  isDefault?: boolean
+}
+
 export interface ProjectSessionGroupsProps {
   /** 项目骨架（id + 名称）；分组以项目为骨架、会话填入，末尾追加临时对话组 */
   projects: Array<{ id: string; name: string }>
   /** 分组折叠集合 + 切换（仅项目组：临时组是摊开的纯分节，不参与折叠） */
   collapsed: Set<string>
   onToggleGroup: (key: string) => void
-  /** 在某组下新建会话（临时组传 null） */
-  onNewChat: (projectId: string | null) => void
+  /** 在某组下新建会话（临时组传 null；可选指定运行环境 ID） */
+  onNewChat: (projectId: string | null, options?: { runtimeEnvId?: string }) => void
+  /**
+   * 可选运行环境列表（桌面端在实验开关开启且存在自定义环境时注入）。
+   * 非空时在项目组与聊天组右键菜单的「新建会话」下方追加「在运行环境中新建 ▶」子菜单。
+   */
+  runtimeEnvironments?: SidebarRuntimeEnvOption[]
   /**
    * 「Bots」分节（2026-10-31：bot 会话只归属 bot，收拢在各自的 bot 名下，不再出现在项目组与临时对话里）。
    * 缺省不画，bot 会话照旧按项目 / 临时分组（扩展）
@@ -184,6 +198,7 @@ export function ProjectSessionGroups({
   collapsed,
   onToggleGroup,
   onNewChat,
+  runtimeEnvironments,
   bots,
   onSelect,
   onDelete,
@@ -514,14 +529,28 @@ export function ProjectSessionGroups({
     })
   }
 
-  // 分组头菜单（右键组头 / 点 ⋮ 是同一份）：新建对话 /（项目组）项目配置。bot 会话不再从项目里开（2026-10-31）：
+  // 分组头菜单（右键组头 / 点 ⋮ 是同一份）：新建对话 /（可选）在运行环境中新建 /（项目组）项目配置。bot 会话不再从项目里开（2026-10-31）：
   // 它们只归属 bot，入口在「Bots」分节的 bot 组上
   const openGroupMenu = (key: string, isTemp: boolean, e: React.MouseEvent): void => {
     const items: ContextMenuItem[] = [{ id: 'new-chat', label: t('sidebar.newChat') }]
+    if (runtimeEnvironments && runtimeEnvironments.length > 0) {
+      items.push({
+        id: 'new-chat-in-env',
+        label: t('runtimeEnv.newChatInEnv'),
+        submenu: runtimeEnvironments.map((env) => ({
+          id: `new-chat-env:${env.id}`,
+          label: env.isDefault ? t('runtimeEnv.defaultOptionLabel', { name: env.name }) : env.name
+        }))
+      })
+    }
     if (!isTemp && onEditProject)
       items.push({ id: 'edit-project', label: t('sidebar.editProject') })
     void showContextMenu(e, items, (action) => {
       if (action === 'new-chat') onNewChat(isTemp ? null : key)
+      if (action.startsWith('new-chat-env:')) {
+        const runtimeEnvId = action.slice('new-chat-env:'.length)
+        onNewChat(isTemp ? null : key, { runtimeEnvId })
+      }
       if (action === 'edit-project') onEditProject?.(key)
     })
   }

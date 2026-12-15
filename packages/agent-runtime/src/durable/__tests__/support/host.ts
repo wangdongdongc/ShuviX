@@ -115,6 +115,8 @@ export interface TestHostOptions {
   now?: () => number
   /** 今天的日期（给了才发日期通知） */
   today?: () => string
+  /** 当前运行环境快照（给了才发运行环境变更通知） */
+  runtimeEnv?: SessionHostDeps['runtimeEnv']
   /**
    * 子会话 driven 落定的 seam（P2-09）。`restart()` 沿用；`restart({ onDrivenSettled: undefined })`
    * 模拟一个没接它的进程
@@ -359,6 +361,7 @@ export async function makeHost(options: TestHostOptions = {}): Promise<TestHost>
       : { noticeCoalesceMs: options.noticeCoalesceMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.today === undefined ? {} : { today: options.today }),
+    ...(options.runtimeEnv === undefined ? {} : { runtimeEnv: options.runtimeEnv }),
     ...(options.onDrivenSettled === undefined ? {} : { onDrivenSettled: options.onDrivenSettled }),
     ...(options.resolveProfileModel === undefined
       ? {}

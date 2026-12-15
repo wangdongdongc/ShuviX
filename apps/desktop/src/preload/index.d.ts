@@ -1,5 +1,11 @@
 import type { GoalStartResult } from '@shuvix/chat-protocol/types/goal'
 import type {
+  RuntimeEnvironment,
+  RuntimeEnvironmentCreateParams,
+  RuntimeEnvironmentStatus,
+  RuntimeEnvironmentUpdateParams
+} from '@shuvix/chat-protocol/runtimeEnvironment'
+import type {
   RebuildSystemPromptResult,
   SystemPromptStatus
 } from '@shuvix/chat-protocol/systemPromptStatus'
@@ -71,6 +77,7 @@ import type {
   ProviderOAuthUiEvent,
   SessionUpdateEnabledToolsParams,
   SessionUpdateKnowledgeBasesParams,
+  SessionUpdateRuntimeEnvParams,
   SessionUpdateProjectParams,
   AclEntry,
   SessionAclGrantParams,
@@ -181,6 +188,8 @@ declare global {
     enabledTools?: string[]
     /** 子会话被父级钉下的档案名（session 工具 agent_profile）；根会话的档案由形态推导，不读它 */
     agentProfile?: string
+    /** 绑定的运行环境 ID（缺省或 'host' 表示宿主机本机） */
+    runtimeEnvId?: string
   }
 
   /** 会话类型（对应 DB 表 sessions） */
@@ -548,6 +557,7 @@ declare global {
       updateKnowledgeBases: (
         params: SessionUpdateKnowledgeBasesParams
       ) => Promise<{ success: boolean }>
+      updateRuntimeEnv: (params: SessionUpdateRuntimeEnvParams) => Promise<{ success: boolean }>
       /** 这条会话的权限表（派生行先按此刻的设置对账） */
       listAcl: (id: string) => Promise<AclEntry[]>
       grantAcl: (
@@ -907,6 +917,34 @@ declare global {
         id?: number
         error?: string
       }>
+    }
+    runtimeEnv: {
+      /** 列出所有运行环境（含内置 host）、当前默认环境 ID 与各环境实时状态 */
+      list: () => Promise<{
+        environments: RuntimeEnvironment[]
+        defaultEnvironmentId: string
+        statuses: Record<string, RuntimeEnvironmentStatus>
+      }>
+      /** 设置新会话默认运行环境 */
+      setDefault: (id: string) => Promise<{ defaultEnvironmentId: string }>
+      /** 新建自定义运行环境（如 Unkernel） */
+      create: (params: RuntimeEnvironmentCreateParams) => Promise<RuntimeEnvironment>
+      /** 更新自定义运行环境配置 */
+      update: (params: RuntimeEnvironmentUpdateParams) => Promise<RuntimeEnvironment>
+      /** 删除自定义运行环境 */
+      delete: (id: string) => Promise<{ success: boolean }>
+      /** 准备指定运行环境（下载镜像、首次提取隔离 Node 运行时与初始化磁盘） */
+      prepare: (id: string) => Promise<RuntimeEnvironmentStatus>
+      /** 离线导入本地镜像文件（打开文件选择对话框） */
+      importImage: (distro?: string) => Promise<{ imported: boolean; filePath?: string }>
+      /** 启动指定的 Unkernel 运行环境 */
+      start: (id: string) => Promise<RuntimeEnvironmentStatus>
+      /** 停止指定的 Unkernel 运行环境 */
+      stop: (id: string) => Promise<RuntimeEnvironmentStatus>
+      /** 订阅运行环境实时状态变更 */
+      onStatus: (callback: (status: RuntimeEnvironmentStatus) => void) => () => void
+      /** 订阅运行环境列表或默认项变更 */
+      onChanged: (callback: () => void) => () => void
     }
     command: {
       /**

@@ -42,6 +42,8 @@
       "@shuvix/agent-runtime/sync/viewContracts": [
         "../../packages/agent-runtime/src/sync/viewContracts.ts"
       ],
+      // Guest 运行环境（Unkernel）专用轻量入口
+      "@shuvix/agent-runtime/guest": ["../../packages/agent-runtime/src/guestEntry.ts"],
       "@shuvix/agent-runtime": ["../../packages/agent-runtime/src/index.ts"]
     }
   }

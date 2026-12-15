@@ -85,6 +85,7 @@ import {
 import {
   DATE_NOTICE_KIND,
   EMPTY_REPLY_NOTICE_KIND,
+  ENV_CHANGE_NOTICE_KIND,
   goalNoticeKindOf,
   isEmptyReplyNoticeText,
   isSystemNoticeText
@@ -802,13 +803,23 @@ function projectHistory(
  * 通知条目的种类（与日期通知告知的日期）进元数据：渲染侧按它挑通知行 —— 日期通知不能画成「后台任务已完成」。
  * 认不出的 `data` 什么也不带，渲染侧照旧当后台完成通知
  */
-function noticeMetaOf(entry: EntryRecord): Pick<UserTextMeta, 'noticeKind' | 'noticeDate'> {
+function noticeMetaOf(
+  entry: EntryRecord
+): Pick<UserTextMeta, 'noticeKind' | 'noticeDate' | 'noticeEnvId' | 'noticeEnvName'> {
   if (!NoticeEntry.is(entry)) return {}
-  const { kind, date } = entry.data
+  const { kind, date, envId, envName } = entry.data
   if (typeof kind !== 'string') return {}
-  return kind === DATE_NOTICE_KIND && typeof date === 'string'
-    ? { noticeKind: kind, noticeDate: date }
-    : { noticeKind: kind }
+  if (kind === DATE_NOTICE_KIND && typeof date === 'string') {
+    return { noticeKind: kind, noticeDate: date }
+  }
+  if (kind === ENV_CHANGE_NOTICE_KIND) {
+    return {
+      noticeKind: kind,
+      ...(typeof envId === 'string' ? { noticeEnvId: envId } : {}),
+      ...(typeof envName === 'string' ? { noticeEnvName: envName } : {})
+    }
+  }
+  return { noticeKind: kind }
 }
 
 /** 按一个槽新建它的消息（工具结果在交出之前回填完） */

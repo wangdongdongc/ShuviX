@@ -10,6 +10,7 @@ import { TokenBadge, InvalidTokenBadge } from './InlineTokenBadge'
 import { OriginBadge, hasOriginBadge } from './OriginBadge'
 import { SuggestionOriginTag } from './SuggestionCards'
 import { InlineDateNotice } from './DateNoticeRow'
+import { InlineEnvChangeNotice } from './EnvChangeNoticeRow'
 import { RedactedText } from './RedactedText'
 import { useRestoreForCopy } from '../../hooks/useRedaction'
 import { useChatDensity } from '../../host/chatHostContext'
@@ -29,6 +30,8 @@ interface UserBubbleProps {
   highlighted?: boolean
   /** 紧贴在这条消息前的日期变更通知（贴在气泡正上方右对齐，不再单独占一行） */
   dateNotice?: UserTextMessage
+  /** 紧贴在这条消息前的运行环境变更通知（贴在气泡正上方右对齐，不再单独占一行） */
+  envChangeNotice?: UserTextMessage
 }
 
 /** 超过任一阈值即默认折叠（行数 / 字符数，字符兜底捕捉无换行长段落） */
@@ -54,7 +57,8 @@ export const UserBubble = memo(function UserBubble({
   actionSlot,
   emptyText,
   highlighted = false,
-  dateNotice
+  dateNotice,
+  envChangeNotice
 }: UserBubbleProps): React.JSX.Element {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
@@ -109,6 +113,7 @@ export const UserBubble = memo(function UserBubble({
       }`}
     >
       {dateNotice && <InlineDateNotice msg={dateNotice} />}
+      {envChangeNotice && <InlineEnvChangeNotice msg={envChangeNotice} />}
 
       {/* 这条消息的右上方（附图也在它下面）：来源（本机窗口打的不标）与「采纳的提议」（文字由 agent 写） */}
       {hasMeta && (

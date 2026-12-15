@@ -31,7 +31,9 @@ import {
 } from '../../stores/chatStore'
 import { waitForPromptOutcome } from '../../stores/promptOutcome'
 import { useImageUpload } from '../../hooks/useImageUpload'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { ModelPicker } from './ModelPicker'
+import { RuntimeEnvBadge } from './RuntimeEnvBadge'
 import { addSessionTools } from '../../hooks/useSessionTools'
 import { SlashCommandPopover } from './SlashCommandPopover'
 import { useSlashCommands } from '../../hooks/useSlashCommands'
@@ -155,11 +157,32 @@ export function InputArea({
    */
   const isLegacy = !!activeSessionId && source === 'legacy'
   /**
-   * 这条会话不能发消息（`capabilities.send:false`，Q-P3-21：旧格式会话即如此）。
+   * 绑定的自定义运行环境已被移除：保留正常输入卡片，仅阻断发送，
+   * 让用户直接点击输入栏里的「环境已移除 ▾」胶囊切换运行环境。
+   */
+  const hostRuntimeEnv = useChatHost().runtimeEnv
+  const welcomeRuntimeEnvId = useChatStore((s) => s.welcomeRuntimeEnvId)
+  const activeSessionRuntimeEnvId = useChatStore((s) =>
+    s.activeSessionId
+      ? s.sessions.find((item) => item.id === s.activeSessionId)?.settings?.runtimeEnvId
+      : undefined
+  )
+  const effectiveRuntimeEnvId = activeSessionId
+    ? activeSessionRuntimeEnvId
+    : (welcomeRuntimeEnvId ?? hostRuntimeEnv?.defaultEnvironmentId)
+  const isMissingRuntimeEnv =
+    !!effectiveRuntimeEnvId &&
+    effectiveRuntimeEnvId !== HOST_ENVIRONMENT_ID &&
+    !!hostRuntimeEnv &&
+    hostRuntimeEnv.environments.length > 0 &&
+    !hostRuntimeEnv.environments.some((e) => e.id === effectiveRuntimeEnvId)
+  /**
+   * 这条会话不能发消息（`capabilities.send:false`，Q-P3-21：旧格式会话即如此；
+   * 绑定的运行环境已移除时也先阻断发送，切到可用环境后立即恢复）。
    * 还没收到视图时按新会话的口径（能发）
    */
   const canSendInSession = useChatStore((s) => selectSessionCapabilities(s).send)
-  const sendBlocked = !!activeSessionId && !canSendInSession
+  const sendBlocked = (!!activeSessionId && !canSendInSession) || isMissingRuntimeEnv
   /** 内置命令 `/compact`：宿主支持、且当前不是只读/旧格式会话（空会话允许触发以提示无可压缩；运行中由执行入口拦截） */
   const compactAvailable =
     compactSupported && !!activeSessionId && source !== 'legacy' && !sendBlocked
@@ -692,9 +715,11 @@ export function InputArea({
   const createSessionForSend = async (): Promise<string | null> => {
     const host = getHostApi()
     if (!host) return null
-    const session = await host.session.create()
-    const sid = session.id
     const welcome = useChatStore.getState()
+    const session = await host.session.create(
+      welcome.welcomeRuntimeEnvId ? { runtimeEnvId: welcome.welcomeRuntimeEnvId } : undefined
+    )
+    const sid = session.id
     const { activeProvider, activeModel: pickedModel } = chatHost.models
     try {
       if (activeProvider && pickedModel) {
@@ -726,6 +751,7 @@ export function InputArea({
     }
     welcome.setWelcomeEnabledTools([])
     welcome.setWelcomeKnowledgeBases(null)
+    welcome.setWelcomeRuntimeEnvId(null)
     await getSessionChannelApi().agent.init({ sessionId: sid })
     const sessions = await host.session.list()
     const s = useChatStore.getState()
@@ -1286,6 +1312,7 @@ export function InputArea({
       className={`min-w-0 flex items-center ${touch ? 'gap-2' : 'gap-1.5'}`}
     >
       <ModelPicker readonly={!canEdit} />
+      <RuntimeEnvBadge readonly={isStreaming || isAgentClosing} />
     </div>
   )
 

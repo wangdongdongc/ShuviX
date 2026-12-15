@@ -18,6 +18,8 @@ export const EXPERIMENTAL_FEATURES = {
   codemode: 'experimental.hint',
   /** Prompt Cache 后台保活（长对话等待期间按成本核算自动续期缓存） */
   cacheWarming: 'experimental.hint',
+  /** 实验性运行环境体系（将完整 Agent Runtime 部署至 Unkernel 等独立环境） */
+  runtimeEnvironments: 'experimental.hintRuntimeEnvironments',
   telegramBots: 'experimental.hintTelegramBots'
 } as const
 

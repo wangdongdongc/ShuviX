@@ -100,6 +100,7 @@ export function testDepsOverrides(
     promptBlocks: () => ({}),
     settingsOverrides: TEST_SETTINGS_OVERRIDES,
     today: undefined,
+    runtimeEnv: undefined,
     ...extra
   }
 }

@@ -148,6 +148,7 @@ export const API_TABLE = {
     updateProject: invoke('session:updateProject', 1),
     updateEnabledTools: invoke('session:updateEnabledTools', 1),
     updateKnowledgeBases: invoke('session:updateKnowledgeBases', 1),
+    updateRuntimeEnv: invoke('session:updateRuntimeEnv', 1),
     listAcl: invoke('session:listAcl', 1),
     grantAcl: invoke('session:grantAcl', 1),
     setAclAccess: invoke('session:setAclAccess', 1),
@@ -339,6 +340,20 @@ export const API_TABLE = {
     updateBot: invoke('telegram:updateBot', 1),
     deleteBot: invoke('telegram:deleteBot', 1),
     validateToken: invoke('telegram:validateToken', 1)
+  },
+  /** 实验性运行环境 */
+  runtimeEnv: {
+    list: invoke('runtimeEnv:list', 0),
+    setDefault: invoke('runtimeEnv:setDefault', 1),
+    create: invoke('runtimeEnv:create', 1),
+    update: invoke('runtimeEnv:update', 1),
+    delete: invoke('runtimeEnv:delete', 1),
+    prepare: invoke('runtimeEnv:prepare', 1),
+    importImage: invoke('runtimeEnv:importImage', 1),
+    start: invoke('runtimeEnv:start', 1),
+    stop: invoke('runtimeEnv:stop', 1),
+    onStatus: event('runtimeEnv:status', 1),
+    onChanged: event('runtimeEnv:changed', 0)
   },
   /** 斜杠命令 */
   command: {

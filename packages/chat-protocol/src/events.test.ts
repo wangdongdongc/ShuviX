@@ -26,13 +26,14 @@ const RESIDUE: Record<ChatEvent['type'], true> = {
   agent_created: true,
   agent_closing: true,
   mcp_connecting: true,
+  runtime_env_preparing: true,
   error: true,
   ask_count: true,
   unattended: true
 }
 
 describe('P3-08-43 ChatEvent 余项', () => {
-  it('类型恰好是这 14 种', () => {
+  it('类型恰好是这 15 种', () => {
     expect(Object.keys(RESIDUE).sort()).toEqual(
       [
         'agent_closing',
@@ -44,6 +45,7 @@ describe('P3-08-43 ChatEvent 余项', () => {
         'browser_event',
         'error',
         'mcp_connecting',
+        'runtime_env_preparing',
         'runtime_event',
         'sub_session_end',
         'sub_session_register',

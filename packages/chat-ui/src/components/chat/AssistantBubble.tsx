@@ -40,6 +40,7 @@ import {
   selectStreamingToolCall,
   selectCompletedStreamingToolCalls,
   selectMcpConnecting,
+  selectRuntimeEnvPreparing,
   type AssistantBlock,
   type AssistantMessage
 } from '../../stores/chatStore'
@@ -124,6 +125,9 @@ export const AssistantBubble = memo(function AssistantBubble({
     isStreaming ? selectCompletedStreamingToolCalls(s) : NO_TOOL_CALLS
   )
   const mcpConnecting = useChatStore((s) => (isStreaming ? selectMcpConnecting(s) : NO_SERVERS))
+  const runtimeEnvPreparing = useChatStore((s) =>
+    isStreaming ? selectRuntimeEnvPreparing(s) : null
+  )
 
   // 过程区的块 / 终答正文：卡尾连续几条「没有别的工具调用」的消息，它们的 text 块下沉为正文；
   // 其余（含中间轮自己的 text）按原序留在过程区。
@@ -273,6 +277,21 @@ export const AssistantBubble = memo(function AssistantBubble({
     <div className="group relative px-4 pt-2 pb-3">
       {/* 内容 */}
       <div className="min-w-0">
+        {/* 远程运行环境冷启动/下载镜像进度（与 mcpConnecting 同风格，避免首条消息无反馈） */}
+        {isStreaming && runtimeEnvPreparing && (
+          <div
+            data-runtime-env-preparing=""
+            className="flex items-center gap-1.5 mb-1 text-[11px] text-text-tertiary"
+          >
+            <Loader2 size={12} className="animate-spin flex-shrink-0" />
+            <span>
+              {runtimeEnvPreparing.phase === 'downloading'
+                ? t('chat.runtimeEnvDownloading', { name: runtimeEnvPreparing.envName })
+                : t('chat.runtimeEnvStarting', { name: runtimeEnvPreparing.envName })}
+              {runtimeEnvPreparing.detail ? ` · ${runtimeEnvPreparing.detail}` : ''}
+            </span>
+          </div>
+        )}
         {/* 创建运行时期间的 MCP 惰性连接：这几秒没有任何流式内容，卡里一片空白像是出了 bug ——
             写明在等什么。agent_created 之后这一行就没了 */}
         {isStreaming && mcpConnecting.length > 0 && (

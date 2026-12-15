@@ -102,6 +102,10 @@ export interface UserTextMeta {
   noticeKind?: string
   /** 日期通知（`noticeKind: 'date'`）告知的本地日期 `YYYY-MM-DD` */
   noticeDate?: string
+  /** 运行环境变更通知（`noticeKind: 'env-change'`）告知的新环境 ID（`'host'` 或自定义环境 ID） */
+  noticeEnvId?: string
+  /** 运行环境变更通知（`noticeKind: 'env-change'`）告知的新环境显示名 */
+  noticeEnvName?: string
 }
 
 /** 助手消息元数据 */

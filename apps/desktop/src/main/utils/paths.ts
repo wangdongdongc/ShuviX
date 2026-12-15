@@ -217,6 +217,11 @@ export function getDefaultBotsDir(): string {
   return join(homedir(), '.shuvix', 'bots')
 }
 
+/** 实验性运行环境目录：~/.shuvix/environments/（每个自定义环境一个子目录，含 env.json 与 data.img） */
+export function getDefaultEnvironmentsDir(): string {
+  return join(homedir(), '.shuvix', 'environments')
+}
+
 /** 日报目录：~/.shuvix/daily/（一天一份 `YYYY-MM-DD.md`；第一次写某天的日报时才创建，见 dailyNotes） */
 export function getDefaultDailyDir(): string {
   return join(homedir(), '.shuvix', 'daily')

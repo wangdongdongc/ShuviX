@@ -4,6 +4,7 @@ import { ArrowUpCircle } from 'lucide-react'
 import { forkRefusalKey, getChatApi, useChatStore, useSessionFork } from '@shuvix/chat-ui'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import { isSkillProjectId } from '@shuvix/chat-protocol/skillNotes'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import {
   Sidebar as SharedSidebar,
   AgentGroup,
@@ -34,6 +35,7 @@ import {
 } from '@shuvix/app-shell'
 import { useUpdateStore } from '../../stores/updateStore'
 import { usePinChatStore } from '../../stores/pinChatStore'
+import { useRuntimeEnvStore } from '../../stores/runtimeEnvStore'
 import { useSidebarViewStore, type SidebarLibraryTab } from '../../stores/sidebarViewStore'
 import { useWidgetStore } from '../../stores/widgetStore'
 import { useTrackingAdapter } from '../../host/useTrackingAdapter'
@@ -301,6 +303,23 @@ export function Sidebar({
   )
   const { projects, archivedProjects } = useProjects()
   const pinnedSessionIds = usePinChatStore((s) => s.pinnedSessionIds)
+  const runtimeEnvironments = useRuntimeEnvStore((s) => s.environments)
+  const runtimeEnvStatuses = useRuntimeEnvStore((s) => s.statuses)
+  const defaultRuntimeEnvId = useRuntimeEnvStore((s) => s.defaultEnvironmentId)
+  // 方案 A：仅当存在至少 1 个「已就绪」自定义运行环境时，右键菜单才展示「在运行环境中新建」子菜单
+  const sidebarRuntimeEnvs = useMemo(() => {
+    const readyEnvs = runtimeEnvironments.filter(
+      (env) =>
+        env.id === HOST_ENVIRONMENT_ID ||
+        (runtimeEnvStatuses[env.id]?.readiness ?? 'ready') === 'ready'
+    )
+    if (!readyEnvs.some((e) => e.id !== HOST_ENVIRONMENT_ID)) return undefined
+    return readyEnvs.map((env) => ({
+      id: env.id,
+      name: env.id === HOST_ENVIRONMENT_ID ? t('runtimeEnv.hostName') : env.name,
+      isDefault: env.id === defaultRuntimeEnvId
+    }))
+  }, [runtimeEnvironments, runtimeEnvStatuses, defaultRuntimeEnvId, t])
   const updateEvent = useUpdateStore((s) => s.updateEvent)
   const hasUpdate = updateEvent?.type === 'available' || updateEvent?.type === 'ready'
   const { requestDelete: handleDelete, deleteDialog } = useSessionDelete()
@@ -1036,6 +1055,7 @@ export function Sidebar({
       density={full ? 'regular' : 'touch'}
       bots={botsSection}
       projectKnowledge={knowledgeAdapter}
+      runtimeEnvironments={sidebarRuntimeEnvs}
       projects={projects}
       pinnedSessionIds={pinnedSessionIds}
       onOpenFolder={handleOpenFolder}

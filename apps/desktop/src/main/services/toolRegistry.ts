@@ -15,9 +15,18 @@ import type { ToolPlatform } from '@shuvix/chat-protocol/chatApi'
 /** 工具在 UI 中的分组标识 */
 export type BuiltinGroup = 'general' | 'ripgrep' | 'remote' | 'agent' | 'system'
 
+/**
+ * 工具在远程运行环境（如 Unkernel）中的执行归属（缺省 `'host'`）：
+ * - `'runtime'`：必须在目标运行环境本地执行的 OS / 文件系统工具（bash / read / write / edit / move / delete / ls / grep / glob）；
+ * - `'host'`（缺省）：留在宿主机执行，自动经受保护通道将真实 Schema 与调用代理给远程运行环境（新增工具无需维护白名单）。
+ */
+export type ToolExecutionLocality = 'runtime' | 'host'
+
 export interface BuiltinToolMeta {
   name: string
   group: BuiltinGroup
+  /** 远程运行环境中的执行位置（缺省 `'host'`：自动经宿主机受保护通道代理） */
+  execution?: ToolExecutionLocality
   // 注：原 defaultEnabled 字段已退役 —— 主会话默认工具集由 default 档案
   // （agent-runtime DEFAULT_AGENT_PROFILE / 用户 ~/.shuvix/agents/default.md）显式列出。
   /** 隐藏工具不在工具选择器中展示，由系统自动管理 */

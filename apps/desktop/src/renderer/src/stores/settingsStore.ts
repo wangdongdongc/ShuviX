@@ -81,6 +81,7 @@ interface SettingsState {
     | 'network'
     | 'voice'
     | 'triggers'
+    | 'runtimeEnvironments'
     | 'telegramBots'
     | 'monitor'
     | 'about'

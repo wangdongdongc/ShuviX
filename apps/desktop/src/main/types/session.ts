@@ -30,6 +30,8 @@ export interface SessionCreateParams {
    * 只有 Chrome 前端（frontend/chrome）走这条路，渲染层的新建入口不传、IPC 也会滤掉。
    */
   chromeTab?: ChromeTabBinding
+  /** 显式指定的运行环境 ID（'host' 表示强制本机；缺省时沿用全局默认运行环境） */
+  runtimeEnvId?: string
 }
 
 /** IPC: 更新会话标题参数 */
@@ -54,6 +56,12 @@ export interface SessionUpdateEnabledToolsParams {
 export interface SessionUpdateKnowledgeBasesParams {
   id: string
   knowledgeBases: string[]
+}
+
+/** IPC: 切换会话绑定的运行环境（仅空闲态允许；切换前自动解锁并释放旧运行时句柄） */
+export interface SessionUpdateRuntimeEnvParams {
+  id: string
+  runtimeEnvId: string
 }
 
 /** IPC: 会话权限表（形状与规则见 chat-protocol 的 sessionAcl.ts） */

@@ -17,6 +17,7 @@ export const makeMoveTool = (ctx: ToolContext): ReturnType<typeof createFileTool
 registerBuiltinTool({
   name: 'move',
   group: 'general',
+  execution: 'runtime',
   getLabel: () => t(BUILTIN_TOOL_PRESENTATIONS.move.labelKey),
   getHint: () => t('tool.moveHint'),
   factory: (ctx) => makeMoveTool(ctx),

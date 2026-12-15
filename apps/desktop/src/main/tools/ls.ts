@@ -166,6 +166,7 @@ import { registerBuiltinTool } from '../services/toolRegistry'
 registerBuiltinTool({
   name: 'ls',
   group: 'ripgrep',
+  execution: 'runtime',
   getLabel: () => t('tool.lsLabel'),
   getHint: () => t('tool.lsHint'),
   factory: (ctx) => new ListTool(ctx),

@@ -7,6 +7,7 @@ import { loadPanelLayout } from '../stores/panelLayout'
 import { useBottomPanelStore } from '../stores/bottomPanelStore'
 import { useSessionPanelStore } from '../stores/sessionPanelStore'
 import { useUpdateStore } from '../stores/updateStore'
+import { useRuntimeEnvStore } from '../stores/runtimeEnvStore'
 
 /** 根据 URL hash 判断当前是否是独立设置窗口 */
 const isSettingsWindow = window.location.hash.startsWith('#settings')
@@ -65,6 +66,9 @@ export function useAppInit(): void {
       const sessions = settled(sessionsResult, 'session.list', null)
       if (sessions) {
         useChatStore.getState().setSessions(sessions)
+      }
+      if (!isSettingsWindow) {
+        void useRuntimeEnvStore.getState().refresh()
       }
 
       // 恢复面板布局（宽度 + 开关状态）—— 右面板通用三态真源在共享 usePanelStore，故水合它
@@ -163,5 +167,20 @@ export function useAppInit(): void {
       if (event.type === 'settings.changed') void reloadSettings()
       else if (event.type === 'providers.changed') void reloadProviders()
     })
+  }, [])
+
+  // 监听运行环境列表与状态变更（设置窗口在独立 BrowserWindow 内操作后同步回主窗口）
+  useEffect(() => {
+    if (isSettingsWindow) return
+    const offChanged = window.api.runtimeEnv?.onChanged?.(() => {
+      void useRuntimeEnvStore.getState().refresh()
+    })
+    const offStatus = window.api.runtimeEnv?.onStatus?.((status) => {
+      useRuntimeEnvStore.getState().applyStatus(status)
+    })
+    return () => {
+      offChanged?.()
+      offStatus?.()
+    }
   }, [])
 }

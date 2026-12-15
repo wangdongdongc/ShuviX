@@ -11,7 +11,8 @@ import type { ChatMessage, AssistantMessage, UserTextMessage } from '../../store
 import type { QueuedInputView } from '@shuvix/chat-protocol/types/sessionView'
 import {
   DATE_NOTICE_KIND,
-  EMPTY_REPLY_NOTICE_KIND
+  EMPTY_REPLY_NOTICE_KIND,
+  ENV_CHANGE_NOTICE_KIND
 } from '@shuvix/chat-protocol/systemNoticeContract'
 import { isGoalNoticeKind } from './goalNotice'
 import { STREAMING_PLACEHOLDER_ID, type VisibleItem } from './MessageRenderer'
@@ -35,6 +36,20 @@ export function isDateNoticeMessage(msg: ChatMessage): boolean {
   return asDateNotice(msg) !== null
 }
 
+function asEnvChangeNotice(msg: ChatMessage): UserTextMessage | null {
+  return msg.role === 'user' &&
+    msg.type === 'text' &&
+    msg.metadata?.isSystemNotice === true &&
+    msg.metadata.noticeKind === ENV_CHANGE_NOTICE_KIND
+    ? msg
+    : null
+}
+
+/** 是否为运行环境变更通知（`noticeKind === 'env-change'`） */
+export function isEnvChangeNoticeMessage(msg: ChatMessage): boolean {
+  return asEnvChangeNotice(msg) !== null
+}
+
 /** 是否为普通用户消息（非系统通知、非指令注入） */
 function isOrdinaryUserMessage(msg: ChatMessage): boolean {
   return (
@@ -47,6 +62,7 @@ function asBackgroundNotice(msg: ChatMessage): UserTextMessage | null {
     msg.type === 'text' &&
     msg.metadata?.isSystemNotice === true &&
     msg.metadata.noticeKind !== DATE_NOTICE_KIND &&
+    msg.metadata.noticeKind !== ENV_CHANGE_NOTICE_KIND &&
     msg.metadata.noticeKind !== EMPTY_REPLY_NOTICE_KIND &&
     !isGoalNoticeKind(msg.metadata.noticeKind)
     ? msg
@@ -140,11 +156,27 @@ function backgroundGroupItem(bgNotices: UserTextMessage[]): VisibleItem {
   return item
 }
 
-/** 单条项（用户消息、压缩摘要、错误行 …）：key 就是消息 id，同一条消息与日期标注未变时交回同一个项 */
-function singleItem(msg: ChatMessage, dateNotice?: UserTextMessage): VisibleItem {
+/** 单条项（用户消息、压缩摘要、错误行 …）：key 就是消息 id，同一条消息与附着标注未变时交回同一个项 */
+function singleItem(
+  msg: ChatMessage,
+  dateNotice?: UserTextMessage,
+  envChangeNotice?: UserTextMessage
+): VisibleItem {
   const cached = singleItemCache.get(msg)
-  if (cached && cached.key === msg.id && cached.dateNotice === dateNotice) return cached
-  const item: VisibleItem = dateNotice ? { key: msg.id, msg, dateNotice } : { key: msg.id, msg }
+  if (
+    cached &&
+    cached.key === msg.id &&
+    cached.dateNotice === dateNotice &&
+    cached.envChangeNotice === envChangeNotice
+  ) {
+    return cached
+  }
+  const item: VisibleItem = {
+    key: msg.id,
+    msg,
+    ...(dateNotice ? { dateNotice } : {}),
+    ...(envChangeNotice ? { envChangeNotice } : {})
+  }
   singleItemCache.set(msg, item)
   return item
 }
@@ -281,12 +313,20 @@ export function buildVisibleItems(
   }
 
   let pendingDateNotice: UserTextMessage | undefined
-  const flushDateNotice = (): void => {
-    if (!pendingDateNotice) return
+  let pendingEnvNotice: UserTextMessage | undefined
+  const flushInlineNotices = (): void => {
+    if (!pendingDateNotice && !pendingEnvNotice) return
     flush()
-    userTurn()
-    items.push(singleItem(pendingDateNotice))
-    pendingDateNotice = undefined
+    if (pendingDateNotice) {
+      userTurn()
+      items.push(singleItem(pendingDateNotice))
+      pendingDateNotice = undefined
+    }
+    if (pendingEnvNotice) {
+      userTurn()
+      items.push(singleItem(pendingEnvNotice))
+      pendingEnvNotice = undefined
+    }
   }
 
   for (let i = 0; i < messages.length; i++) {
@@ -299,20 +339,30 @@ export function buildVisibleItems(
     const dateNotice = asDateNotice(msg)
     if (dateNotice) {
       flush()
-      flushDateNotice()
+      if (pendingDateNotice) flushInlineNotices()
       pendingDateNotice = dateNotice
+      continue
+    }
+
+    // 运行环境变更通知：与日期变更通知同形，可与日期通知共同挂在紧跟其后的用户气泡正上方。
+    const envNotice = asEnvChangeNotice(msg)
+    if (envNotice) {
+      flush()
+      if (pendingEnvNotice) flushInlineNotices()
+      pendingEnvNotice = envNotice
       continue
     }
 
     if (isOrdinaryUserMessage(msg)) {
       flush()
       userTurn()
-      items.push(singleItem(msg, pendingDateNotice))
+      items.push(singleItem(msg, pendingDateNotice, pendingEnvNotice))
       pendingDateNotice = undefined
+      pendingEnvNotice = undefined
       continue
     }
 
-    flushDateNotice()
+    flushInlineNotices()
 
     if (isAssistantMessage(msg)) {
       // 压缩摘要是边界标记，不是某一轮的终答：自成一项，不并入前后任何一张卡 ——
@@ -376,11 +426,12 @@ export function buildVisibleItems(
   if (pending) {
     flush()
     userTurn()
-    items.push(singleItem(pending, pendingDateNotice))
+    items.push(singleItem(pending, pendingDateNotice, pendingEnvNotice))
     pendingDateNotice = undefined
+    pendingEnvNotice = undefined
   }
 
-  flushDateNotice()
+  flushInlineNotices()
 
   if (isStreaming) {
     const sessionId =

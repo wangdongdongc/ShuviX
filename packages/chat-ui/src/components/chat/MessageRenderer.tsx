@@ -13,6 +13,7 @@ import type { QueuedInputView } from '@shuvix/chat-protocol/types/sessionView'
 import { AssistantBubble } from './AssistantBubble'
 import { BackgroundNoticeGroup, BackgroundNoticeRow } from './BackgroundNoticeRow'
 import { DateNoticeRow } from './DateNoticeRow'
+import { EnvChangeNoticeRow } from './EnvChangeNoticeRow'
 import { EmptyReplyNoticeRow } from './EmptyReplyNoticeRow'
 import { GoalNoticeRow } from './GoalNoticeRow'
 import { isGoalNoticeKind } from './goalNotice'
@@ -21,7 +22,8 @@ import { CompactionNoticeRow } from './CompactionNoticeRow'
 import { useChatDensity } from '../../host/chatHostContext'
 import {
   DATE_NOTICE_KIND,
-  EMPTY_REPLY_NOTICE_KIND
+  EMPTY_REPLY_NOTICE_KIND,
+  ENV_CHANGE_NOTICE_KIND
 } from '@shuvix/chat-protocol/systemNoticeContract'
 
 /** 流式占位卡的固定 id（Conversation 追加，AssistantBubble 据此读流式状态） */
@@ -50,6 +52,8 @@ export interface VisibleItem {
   queued?: QueuedInputView
   /** 紧贴在用户消息前的日期变更通知：与用户消息合成同一项，贴在气泡正上方右对齐展示 */
   dateNotice?: UserTextMessage
+  /** 紧贴在用户消息前的运行环境变更通知：与用户消息合成同一项，贴在气泡正上方右对齐展示 */
+  envChangeNotice?: UserTextMessage
   /** 连续多条孤立的后台任务完成通知（≥2 条合并为同一折叠行；单条时不设） */
   bgNotices?: UserTextMessage[]
 }
@@ -216,6 +220,9 @@ function MessageBody({
     // 日期通知、空回复追问、目标通知（续跑 / 检查 / 预算 / 改了 / 结局）各有一行：它们不是「后台任务已完成」（种类由投影带来）
     if (msg.metadata?.isSystemNotice) {
       if (msg.metadata.noticeKind === DATE_NOTICE_KIND) return <DateNoticeRow msg={msg} />
+      if (msg.metadata.noticeKind === ENV_CHANGE_NOTICE_KIND) {
+        return <EnvChangeNoticeRow msg={msg} />
+      }
       if (msg.metadata.noticeKind === EMPTY_REPLY_NOTICE_KIND) {
         return <EmptyReplyNoticeRow msg={msg} />
       }
@@ -227,12 +234,21 @@ function MessageBody({
     }
     // 乐观占位（还没落库）：按用户气泡画但压淡，不给回退 —— 树上还没有它
     if (msg.id === PENDING_PROMPT_ID)
-      return <UserBubble msg={msg} pending highlighted={highlighted} dateNotice={item.dateNotice} />
+      return (
+        <UserBubble
+          msg={msg}
+          pending
+          highlighted={highlighted}
+          dateNotice={item.dateNotice}
+          envChangeNotice={item.envChangeNotice}
+        />
+      )
     return (
       <UserBubble
         msg={msg}
         highlighted={highlighted}
         dateNotice={item.dateNotice}
+        envChangeNotice={item.envChangeNotice}
         onRollback={onRollback ? () => onRollback(msg.id) : undefined}
       />
     )

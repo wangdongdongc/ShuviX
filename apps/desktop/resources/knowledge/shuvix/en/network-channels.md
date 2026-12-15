@@ -53,8 +53,8 @@ exception. The list is generated from the channel table of this version.
 
 - group: `agent`, `bgTask`, `calendar`, `command`, `mentions`, `message`, `redaction`, `runtime`, `session`, `suggestion`, `sync`, `tracking`
 - route: `shown`
-- read: `agent:askCounts`, `agent:init`, `agent:newSessionDefaults`, `agent:pendingInputs`, `agent:previewChange`, `agent:systemPromptStatus`, `agent:unattended`, `agentMonitor:detail`, `agentMonitor:list`, `bgTask:list`, `bgTask:listAll`, `bgTask:readInvocation`, `bgTask:readLog`, `calendar:daysInMonth`, `calendar:firstEntryOnDay`, `calendar:reportDaysInMonth`, `calendar:reportOnDay`, `calendar:sessionsOnDay`, `command:list`, `message:list`, `message:listCompacted`, `message:listCompactedUserIndex`, `runtime:statuses`, `session:getById`, `session:list`, `session:mentionEntries`, `session:unread`, `sync:frame`, `tracking:list`
-- write: `agent:abort`, `agent:attend`, `agent:compact`, `agent:continue`, `agent:destroy`, `agent:followUp`, `agent:getInfo`, `agent:goalStart`, `agent:prompt`, `agent:rebuildSystemPrompt`, `agent:respondToInput`, `agent:setModel`, `agent:setThinkingLevel`, `agent:steer`, `agent:subAgentPrompt`, `agent:withdrawQueued`, `bgTask:clearDone`, `bgTask:dismiss`, `bgTask:stop`, `calendar:deleteReport`, `calendar:openReport`, `message:clear`, `message:rollback`, `redaction:inspect`, `runtime:destroy`, `session:create`, `session:delete`, `session:fork`, `session:markAllRead`, `session:markRead`, `session:markUnread`, `session:updateEnabledTools`, `session:updateKnowledgeBases`, `session:updateProject`, `session:updateTitle`, `subSession:destroy`, `subSession:interrupt`, `suggestion:accept`, `tracking:deleteItem`, `tracking:openFolder`, `tracking:openNote`, `tracking:setStatus`
+- read: `agent:askCounts`, `agent:contextStatus`, `agent:init`, `agent:newSessionDefaults`, `agent:pendingInputs`, `agent:previewChange`, `agent:systemPromptDiff`, `agent:systemPromptStatus`, `agent:unattended`, `agentMonitor:detail`, `agentMonitor:list`, `bgTask:list`, `bgTask:listAll`, `bgTask:readInvocation`, `bgTask:readLog`, `calendar:daysInMonth`, `calendar:firstEntryOnDay`, `calendar:reportDaysInMonth`, `calendar:reportOnDay`, `calendar:sessionsOnDay`, `command:list`, `message:list`, `message:listCompacted`, `message:listCompactedUserIndex`, `runtime:statuses`, `session:getById`, `session:list`, `session:mentionEntries`, `session:unread`, `sync:frame`, `tracking:list`
+- write: `agent:abort`, `agent:attend`, `agent:compact`, `agent:continue`, `agent:destroy`, `agent:followUp`, `agent:getInfo`, `agent:goalStart`, `agent:prompt`, `agent:rebuildSystemPrompt`, `agent:respondToInput`, `agent:setModel`, `agent:setThinkingLevel`, `agent:steer`, `agent:subAgentPrompt`, `agent:withdrawQueued`, `bgTask:clearDone`, `bgTask:dismiss`, `bgTask:stop`, `calendar:deleteReport`, `calendar:openReport`, `message:clear`, `message:rollback`, `redaction:inspect`, `runtime:destroy`, `session:create`, `session:delete`, `session:fork`, `session:markAllRead`, `session:markRead`, `session:markUnread`, `session:updateEnabledTools`, `session:updateKnowledgeBases`, `session:updateProject`, `session:updateRuntimeEnv`, `session:updateTitle`, `subSession:destroy`, `subSession:interrupt`, `suggestion:accept`, `tracking:deleteItem`, `tracking:openFolder`, `tracking:openNote`, `tracking:setStatus`
 - admin: `redaction:resolve`
 - `settings:set` admin: `session.*`
 
@@ -146,10 +146,10 @@ exception. The list is generated from the channel table of this version.
 
 ### `system`
 
-- group: `appLog`, `classifierLog`, `config`, `httpLog`, `settings`, `update`
-- read: `appLog:info`, `appLog:tail`, `classifierLog:get`, `classifierLog:list`, `classifierLog:scenes`, `config:buildExportSnapshot`, `config:parseImportPayload`, `config:planImport`, `httpLog:get`, `httpLog:list`, `update:getLastEvent`
+- group: `appLog`, `classifierLog`, `config`, `httpLog`, `runtimeEnv`, `settings`, `update`
+- read: `appLog:info`, `appLog:tail`, `classifierLog:get`, `classifierLog:list`, `classifierLog:scenes`, `config:buildExportSnapshot`, `config:parseImportPayload`, `config:planImport`, `httpLog:get`, `httpLog:list`, `runtimeEnv:list`, `update:getLastEvent`
 - write: `classifierLog:clear`, `httpLog:clear`, `update:check`
-- admin: `config:applyImport`, `config:buildExportPayload`, `settings:set`, `update:download`, `update:install`
+- admin: `config:applyImport`, `config:buildExportPayload`, `runtimeEnv:create`, `runtimeEnv:delete`, `runtimeEnv:importImage`, `runtimeEnv:prepare`, `runtimeEnv:setDefault`, `runtimeEnv:start`, `runtimeEnv:stop`, `runtimeEnv:update`, `settings:set`, `update:download`, `update:install`
 - `settings:set` admin: `httpLog.*`, `updates.*`
 
 <!-- channels:end -->

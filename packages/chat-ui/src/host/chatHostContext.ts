@@ -42,10 +42,30 @@ export interface ChatVoiceConfig {
   ttsEnabled: boolean
 }
 
+/** 宿主注入的运行环境条目摘要（供输入框运行环境选择器展示） */
+export interface ChatRuntimeEnvItem {
+  id: string
+  name: string
+  kind: 'host' | 'unikernel'
+  /** 是否已准备就绪（宿主机恒为 true；缺省按 true 处理） */
+  ready?: boolean
+}
+
+/** 运行环境上下文（可选端口；桌面端注入，Chrome 扩展 / Web 端可省略） */
+export interface ChatRuntimeEnvHost {
+  /** 所有已知运行环境（含内置 host） */
+  environments: ChatRuntimeEnvItem[]
+  /** 新会话默认运行环境 ID（欢迎页尚未建会话时展示） */
+  defaultEnvironmentId: string
+  /** 切换已有会话的运行环境（未提供则输入框胶囊保持只读） */
+  onSwitchRuntimeEnv?: (sessionId: string, runtimeEnvId: string) => Promise<boolean>
+}
+
 export interface ChatHostValue {
   appearance: ChatAppearance
   models: ChatModelSelection
   voice?: ChatVoiceConfig
+  runtimeEnv?: ChatRuntimeEnvHost
   /**
    * 这个宿主能运行 ```interactive 交互图（沙箱 iframe + `shuvix-lib:` 库协议）。
    * 桌面给 true；Chrome 扩展不给 —— MV3 扩展页的 CSP 禁内联脚本，srcdoc 又继承它，

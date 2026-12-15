@@ -218,6 +218,22 @@ export interface ChatMcpConnectingEvent extends ChatEventBase {
   connecting: boolean
 }
 
+/**
+ * 远程运行环境冷启动/准备期间的进度提示（`preparing:true`）/ 就绪或结束（`false`）。
+ * 与 `mcp_connecting` 同口径：首次发消息触发 Unkernel 等运行环境下载镜像或启动内核时，
+ * 在助手占位卡上实时展示进度，避免用户误以为界面卡死。
+ */
+export interface ChatRuntimeEnvPreparingEvent extends ChatEventBase {
+  type: 'runtime_env_preparing'
+  /** 运行环境名称 */
+  envName: string
+  /** 当前阶段（如 'downloading' / 'booting'） */
+  phase?: string
+  /** 可选实时进度描述 */
+  detail?: string
+  preparing: boolean
+}
+
 // ─── 错误 ──────────────────────────────────────────────
 
 /** 错误事件 */
@@ -240,6 +256,7 @@ export type ChatEvent =
   | ChatAgentCreatedEvent
   | ChatAgentClosingEvent
   | ChatMcpConnectingEvent
+  | ChatRuntimeEnvPreparingEvent
   | ChatErrorEvent
   | ChatAskCountEvent
   | ChatUnattendedEvent

@@ -185,6 +185,7 @@ import { registerBuiltinTool } from '../services/toolRegistry'
 registerBuiltinTool({
   name: 'glob',
   group: 'ripgrep',
+  execution: 'runtime',
   getLabel: () => t('tool.globLabel'),
   getHint: () => t('tool.globHint'),
   factory: (ctx) => new GlobTool(ctx),

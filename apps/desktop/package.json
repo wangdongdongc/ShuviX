@@ -121,6 +121,7 @@
     "ssh2": "^1.17.0",
     "tldts": "^6.1.86",
     "undici": "^6.28.0",
+    "unkernel": "0.3.0-261211-8c60aa6",
     "uuid": "^13.0.0",
     "web-tree-sitter": "^0.26.12",
     "word-extractor": "^1.0.4",

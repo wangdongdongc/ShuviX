@@ -24,6 +24,7 @@ import type {
 import {
   DATE_NOTICE_KIND,
   EMPTY_REPLY_NOTICE_KIND,
+  ENV_CHANGE_NOTICE_KIND,
   GOAL_NOTICE_TAGS
 } from '@shuvix/chat-protocol/systemNoticeContract'
 import {
@@ -31,6 +32,7 @@ import {
   backgroundNoticeOfArgs,
   buildVisibleItems,
   isBackgroundNoticeMessage,
+  isEnvChangeNoticeMessage,
   newContentIndex
 } from '../conversationItems'
 import { STREAMING_PLACEHOLDER_ID } from '../MessageRenderer'
@@ -1344,5 +1346,276 @@ describe('buildVisibleItems —— 日期变更通知与用户消息合并（DN-
     expect(removed[0]).not.toBe(replaced[0])
     expect(removed[0].dateNotice).toBeUndefined()
     expect(oldItem.dateNotice).toBe(cacheD1)
+  })
+})
+
+function envChangeNoticeMsg(
+  id: string,
+  opts: { envId?: string; envName?: string; content?: string } = {}
+): UserTextMessage {
+  const envId = opts.envId ?? 'env-alpine'
+  const envName = opts.envName ?? 'Alpine Dev'
+  return {
+    ...base(id),
+    role: 'user',
+    type: 'text',
+    content:
+      opts.content ??
+      `<environment-change>\nThe runtime environment for this conversation has switched to: ${envName}.\n</environment-change>`,
+    metadata: {
+      isSystemNotice: true,
+      noticeKind: ENV_CHANGE_NOTICE_KIND,
+      noticeEnvId: envId,
+      noticeEnvName: envName
+    }
+  }
+}
+
+describe('buildVisibleItems —— 运行环境变更通知与用户消息合并（ECI-01…ECI-07）', () => {
+  it('ECI-01 isEnvChangeNoticeMessage 与 isBackgroundNoticeMessage 类型判别隔离', () => {
+    const envNotice = envChangeNoticeMsg('eci1-env')
+    const dateNotice = dateNoticeMsg('eci1-date')
+    const bgNotice = bgNoticeMsg('eci1-bg')
+    const bgNoticeExplicit = bgNoticeMsg('eci1-bg2', { noticeKind: 'background' })
+    const emptyReply = systemNoticeMsg('eci1-empty', EMPTY_REPLY_NOTICE_KIND)
+    const goalNotice = systemNoticeMsg('eci1-goal', GOAL_NOTICE_TAGS[0])
+    const plainUser = userMsg('eci1-u')
+    const asst = agentMsg('eci1-a')
+    const err = errMsg('eci1-err')
+
+    expect(isEnvChangeNoticeMessage(envNotice)).toBe(true)
+    expect(isBackgroundNoticeMessage(envNotice)).toBe(false)
+
+    for (const nonEnv of [
+      dateNotice,
+      bgNotice,
+      bgNoticeExplicit,
+      emptyReply,
+      goalNotice,
+      plainUser,
+      asst,
+      err
+    ]) {
+      expect(isEnvChangeNoticeMessage(nonEnv)).toBe(false)
+    }
+    expect(isBackgroundNoticeMessage(bgNotice)).toBe(true)
+    expect(isBackgroundNoticeMessage(bgNoticeExplicit)).toBe(true)
+  })
+
+  it('ECI-02 [envNotice, userMsg] 合并为单个 VisibleItem（含中间夹杂忽略的非 error system_notify）', () => {
+    const e1 = envChangeNoticeMsg('eci2-e1')
+    const u1 = userMsg('eci2-u1')
+    const merged = buildVisibleItems([e1, u1], false)
+    expect(merged).toHaveLength(1)
+    expect(merged[0].key).toBe(u1.id)
+    expect(merged[0].msg).toBe(u1)
+    expect(merged[0].envChangeNotice).toBe(e1)
+    expect(merged[0].dateNotice).toBeUndefined()
+
+    const e2 = envChangeNoticeMsg('eci2-e2')
+    const hidden = hiddenSystemNotify('eci2-h1')
+    const u2 = userMsg('eci2-u2')
+    const withHidden = buildVisibleItems([e2, hidden, u2], false)
+    expect(withHidden).toHaveLength(1)
+    expect(withHidden[0].key).toBe(u2.id)
+    expect(withHidden[0].msg).toBe(u2)
+    expect(withHidden[0].envChangeNotice).toBe(e2)
+  })
+
+  it('ECI-03 乐观占位 pending 合并 envNotice，三阶段助手卡 key（turn:2.0）保持稳定', () => {
+    const u1 = userMsg('eci3-u1')
+    const a1 = agentMsg('eci3-a1')
+    const e1 = envChangeNoticeMsg('eci3-e1')
+    const u2 = userMsg('eci3-u2')
+    const pending = pendingPromptMessage(SID, 'running in alpine')
+
+    const stage1 = buildVisibleItems([u1, a1], true, pending)
+    const stage2 = buildVisibleItems([u1, a1, e1], true, pending)
+    const stage3 = buildVisibleItems([u1, a1, e1, u2], true)
+
+    expect(stage2.map((i) => i.key)).toEqual([u1.id, 'turn:1.0', PENDING_PROMPT_ID, 'turn:2.0'])
+    expect(stage2[2].msg).toBe(pending)
+    expect(stage2[2].envChangeNotice).toBe(e1)
+
+    expect(stage1.at(-1)!.key).toBe('turn:2.0')
+    expect(stage2.at(-1)!.key).toBe('turn:2.0')
+    expect(stage3.at(-1)!.key).toBe('turn:2.0')
+    expect(stage3[2].msg).toBe(u2)
+    expect(stage3[2].envChangeNotice).toBe(e1)
+  })
+
+  it('ECI-04 合并前先收口前序未收口助手卡', () => {
+    const u1 = userMsg('eci4-u1')
+    const a1 = agentMsg('eci4-a1', { tools: 1 })
+    const e1 = envChangeNoticeMsg('eci4-e1')
+    const u2 = userMsg('eci4-u2')
+    const a2 = agentMsg('eci4-a2')
+
+    const items = buildVisibleItems([u1, a1, e1, u2, a2], false)
+    expect(items.map((i) => i.key)).toEqual([u1.id, 'turn:1.0', u2.id, 'turn:2.0'])
+    expect(items[1].msgs).toEqual([a1])
+    expect(items[2].msg).toBe(u2)
+    expect(items[2].envChangeNotice).toBe(e1)
+    expect(items[3].msgs).toEqual([a2])
+  })
+
+  it('ECI-05 与日期变更通知共存：[date, env, user] 与 [env, date, user] 均附着到同一 userMsg；孤立时各自独立', () => {
+    // ① [dateNotice, envNotice, userMsg]
+    const d1 = dateNoticeMsg('eci5-d1')
+    const e1 = envChangeNoticeMsg('eci5-e1')
+    const u1 = userMsg('eci5-u1')
+    const forward = buildVisibleItems([d1, e1, u1], false)
+    expect(forward).toHaveLength(1)
+    expect(forward[0].key).toBe(u1.id)
+    expect(forward[0].msg).toBe(u1)
+    expect(forward[0].dateNotice).toBe(d1)
+    expect(forward[0].envChangeNotice).toBe(e1)
+
+    // ② [envNotice, dateNotice, userMsg]
+    const e2 = envChangeNoticeMsg('eci5-e2')
+    const d2 = dateNoticeMsg('eci5-d2')
+    const u2 = userMsg('eci5-u2')
+    const reverse = buildVisibleItems([e2, d2, u2], false)
+    expect(reverse).toHaveLength(1)
+    expect(reverse[0].key).toBe(u2.id)
+    expect(reverse[0].msg).toBe(u2)
+    expect(reverse[0].dateNotice).toBe(d2)
+    expect(reverse[0].envChangeNotice).toBe(e2)
+
+    // ③ 孤立时两者各自独立
+    const d3 = dateNoticeMsg('eci5-d3')
+    const e3 = envChangeNoticeMsg('eci5-e3')
+    const soloForward = buildVisibleItems([d3, e3], false)
+    expect(soloForward).toHaveLength(2)
+    expect(soloForward[0].msg).toBe(d3)
+    expect(soloForward[0].dateNotice).toBeUndefined()
+    expect(soloForward[0].envChangeNotice).toBeUndefined()
+    expect(soloForward[1].msg).toBe(e3)
+    expect(soloForward[1].dateNotice).toBeUndefined()
+    expect(soloForward[1].envChangeNotice).toBeUndefined()
+
+    const e4 = envChangeNoticeMsg('eci5-e4')
+    const d4 = dateNoticeMsg('eci5-d4')
+    const soloReverse = buildVisibleItems([e4, d4], false)
+    expect(soloReverse).toHaveLength(2)
+    expect(soloReverse.map((i) => i.msg)).toEqual([d4, e4])
+    expect(soloReverse[0].dateNotice).toBeUndefined()
+    expect(soloReverse[0].envChangeNotice).toBeUndefined()
+    expect(soloReverse[1].dateNotice).toBeUndefined()
+    expect(soloReverse[1].envChangeNotice).toBeUndefined()
+  })
+
+  it('ECI-06 孤立兜底与连续环境通知：后跟非普通用户消息落为独立项（不并入助手 StepGroup），[e1, e2, u1] 与 [e1, e2] 正确拆分', () => {
+    // ① 末尾孤立（非流式 & 流式无 pending）
+    const eEnd = envChangeNoticeMsg('eci6-end')
+    const settledEnd = buildVisibleItems([eEnd], false)
+    expect(settledEnd).toHaveLength(1)
+    expect(settledEnd[0].msg).toBe(eEnd)
+    expect(settledEnd[0].envChangeNotice).toBeUndefined()
+
+    const streamingEnd = buildVisibleItems([eEnd], true)
+    expect(streamingEnd).toHaveLength(2)
+    expect(streamingEnd[0].msg).toBe(eEnd)
+    expect(streamingEnd[0].envChangeNotice).toBeUndefined()
+    expect(streamingEnd[1].isStreamingPlaceholder).toBe(true)
+
+    // ② 夹在助手消息之间不并入 StepGroup
+    const a1 = agentMsg('eci6-a1', { tools: 1 })
+    const eMid = envChangeNoticeMsg('eci6-mid')
+    const a2 = agentMsg('eci6-a2')
+    const withAsst = buildVisibleItems([a1, eMid, a2], false)
+    expect(withAsst).toHaveLength(3)
+    expect(withAsst[0].msgs).toEqual([a1])
+    expect(withAsst[1].msg).toBe(eMid)
+    expect(withAsst[1].msgs).toBeUndefined()
+    expect(withAsst[1].envChangeNotice).toBeUndefined()
+    expect(withAsst[2].msgs).toEqual([a2])
+
+    // ③ 后跟 error_event
+    const eErr = envChangeNoticeMsg('eci6-err')
+    const err1 = errMsg('eci6-e1')
+    const withErr = buildVisibleItems([eErr, err1], false)
+    expect(withErr.map((i) => i.msg.id)).toEqual([eErr.id, err1.id])
+    expect(withErr[0].envChangeNotice).toBeUndefined()
+    expect(withErr[1].envChangeNotice).toBeUndefined()
+
+    // ④ 后跟后台通知 / empty-reply / goal-* / isInstructionInjection
+    const nonUserFollowers: UserTextMessage[] = [
+      bgNoticeMsg('eci6-bg'),
+      systemNoticeMsg('eci6-empty', EMPTY_REPLY_NOTICE_KIND),
+      ...GOAL_NOTICE_TAGS.map((tag) => systemNoticeMsg(`eci6-${tag}`, tag)),
+      {
+        ...base('eci6-inst'),
+        role: 'user',
+        type: 'text',
+        content: 'instructions',
+        metadata: { isInstructionInjection: true }
+      }
+    ]
+    for (const follower of nonUserFollowers) {
+      const e = envChangeNoticeMsg(`eci6-before-${follower.id}`)
+      const items = buildVisibleItems([e, follower], false)
+      expect(items.map((i) => i.msg.id)).toEqual([e.id, follower.id])
+      expect(items[0].envChangeNotice).toBeUndefined()
+      expect(items[1].envChangeNotice).toBeUndefined()
+    }
+
+    // ⑤ 连续两条环境通知：[e1, e2, u1] → e1 独立、e2 挂在 u1 上；[e1, e2] → 两者均独立
+    const e1 = envChangeNoticeMsg('eci6-c1', { envId: 'env-1', envName: 'Env 1' })
+    const e2 = envChangeNoticeMsg('eci6-c2', { envId: 'env-2', envName: 'Env 2' })
+    const u1 = userMsg('eci6-u1')
+    const chained = buildVisibleItems([e1, e2, u1], false)
+    expect(chained).toHaveLength(2)
+    expect(chained[0].msg).toBe(e1)
+    expect(chained[0].envChangeNotice).toBeUndefined()
+    expect(chained[1].msg).toBe(u1)
+    expect(chained[1].envChangeNotice).toBe(e2)
+
+    const chainedTail = buildVisibleItems([e1, e2], false)
+    expect(chainedTail).toHaveLength(2)
+    expect(chainedTail[0].msg).toBe(e1)
+    expect(chainedTail[0].envChangeNotice).toBeUndefined()
+    expect(chainedTail[1].msg).toBe(e2)
+    expect(chainedTail[1].envChangeNotice).toBeUndefined()
+  })
+
+  it('ECI-07 buildUserHistoryEntries 跳过独立与已合并的环境变更通知；singleItemCache 引用稳定且不污染旧项', () => {
+    const eSolo = envChangeNoticeMsg('eci7-esolo')
+    const a0 = agentMsg('eci7-a0')
+    const eMerged = envChangeNoticeMsg('eci7-emerged')
+    const u1 = userMsg('eci7-u1')
+    const a1 = agentMsg('eci7-a1')
+    const u2 = userMsg('eci7-u2')
+
+    const items = buildVisibleItems([eSolo, a0, eMerged, u1, a1, u2], false)
+    expect(items.map((i) => i.msg.id)).toEqual([eSolo.id, a0.id, u1.id, a1.id, u2.id])
+
+    const entries = buildUserHistoryEntries(items, 0, [])
+    expect(entries.map((e) => e.id)).toEqual([u1.id, u2.id])
+    expect(entries.map((e) => e.ordinal)).toEqual([1, 2])
+    expect(entries.map((e) => e.itemIndex)).toEqual([2, 4])
+
+    // singleItemCache 引用稳定性
+    const cacheU = userMsg('eci7-cache-u')
+    const cacheE1 = envChangeNoticeMsg('eci7-cache-e1', { envId: 'env-1', envName: 'Env 1' })
+    const cacheE2 = envChangeNoticeMsg('eci7-cache-e2', { envId: 'env-2', envName: 'Env 2' })
+    const extraA = agentMsg('eci7-cache-a')
+
+    const first = buildVisibleItems([cacheE1, cacheU], false)
+    const second = buildVisibleItems([cacheE1, cacheU], false)
+    const appended = buildVisibleItems([cacheE1, cacheU, extraA], false)
+    expect(second[0]).toBe(first[0])
+    expect(appended[0]).toBe(first[0])
+
+    const oldItem = first[0]
+    const replaced = buildVisibleItems([cacheE2, cacheU], false)
+    expect(replaced[0]).not.toBe(oldItem)
+    expect(replaced[0].envChangeNotice).toBe(cacheE2)
+    expect(oldItem.envChangeNotice).toBe(cacheE1)
+
+    const removed = buildVisibleItems([cacheU], false)
+    expect(removed[0]).not.toBe(replaced[0])
+    expect(removed[0].envChangeNotice).toBeUndefined()
+    expect(oldItem.envChangeNotice).toBe(cacheE1)
   })
 })

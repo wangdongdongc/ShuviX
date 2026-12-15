@@ -1,7 +1,9 @@
 import { resolve } from 'path'
 import { defineConfig } from 'electron-vite'
+import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { build as esbuild } from 'esbuild'
 
 const chatProtocol = resolve(__dirname, '../../packages/chat-protocol/src')
 const chatUi = resolve(__dirname, '../../packages/chat-ui/src/index.ts')
@@ -9,6 +11,35 @@ const agentRuntime = resolve(__dirname, '../../packages/agent-runtime/src/index.
 // 视图同步的契约（浏览器安全：只引 chord 与 typebox）—— 渲染端的 chat-ui syncClient 只取这一个子路径，
 // 不经包入口（入口会把 pi-* 整个拖进来）。主进程那边必须排在裸包别名之前（Vite 按前缀匹配）
 const viewContracts = resolve(__dirname, '../../packages/agent-runtime/src/sync/viewContracts.ts')
+// Guest 运行环境（Unkernel）专用轻量入口（零 web-tree-sitter / diff / yaml）
+const agentRuntimeGuest = resolve(__dirname, '../../packages/agent-runtime/src/guestEntry.ts')
+
+/**
+ * 将运行在 Unkernel Guest Linux 内的 `guestRuntimeWorker.ts` 单独打成零外部依赖的单文件
+ * `out/main/guestRuntimeWorker.js`（避免与主进程共享 Rollup chunk 而带入 diff / yaml / web-tree-sitter）。
+ * dev 与 build 模式均在 `writeBundle` 自动产出。
+ */
+function bundleGuestRuntimeWorker(): Plugin {
+  return {
+    name: 'shuvix-bundle-guest-runtime-worker',
+    async writeBundle() {
+      await esbuild({
+        entryPoints: [resolve(__dirname, 'src/main/services/runtimeEnv/guestRuntimeWorker.ts')],
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        target: 'node24',
+        minify: true,
+        outfile: resolve(__dirname, 'out/main/guestRuntimeWorker.js'),
+        alias: {
+          '@shuvix/agent-runtime/guest': agentRuntimeGuest,
+          '@shuvix/chat-protocol': chatProtocol
+        },
+        external: ['bufferutil', 'utf-8-validate']
+      })
+    }
+  }
+}
 // 目录别名（非 index.ts 文件）：让裸包与子路径（/settings/*、/themes.css）都能解析
 const appShell = resolve(__dirname, '../../packages/app-shell/src')
 const atomicEditorSrc = resolve(__dirname, '../../packages/atomic-editor/src')
@@ -21,10 +52,12 @@ const atomicEditorAlias = {
 
 export default defineConfig({
   main: {
+    plugins: [bundleGuestRuntimeWorker()],
     resolve: {
       alias: {
         '@shuvix/chat-protocol': chatProtocol,
         '@shuvix/agent-runtime/sync/viewContracts': viewContracts,
+        '@shuvix/agent-runtime/guest': agentRuntimeGuest,
         '@shuvix/agent-runtime': agentRuntime,
         // 组件页面的主题令牌（services/widget/widgetTheme.ts）：只放行这一个文件的原文，不让主进程引到 app-shell 的界面代码
         '@shuvix/app-shell/themes.css?raw': resolve(appShell, 'themes.css') + '?raw'
@@ -79,7 +112,9 @@ export default defineConfig({
           // 组件宿主：所有 SQLite 组件的 QuickJS 沙箱与数据库连接所在的子进程（services/widget/api/widgetRuntime.ts 拉起）
           widgetHost: resolve(__dirname, 'src/main/services/widget/api/widgetHost.ts'),
           // 持久化代码模式（pi-durable/codemode）的 QuickJS worker 线程入口
-          codemodeWorker: resolve(__dirname, 'src/main/services/codemode/worker.ts')
+          codemodeWorker: resolve(__dirname, 'src/main/services/codemode/worker.ts'),
+          // 实验性 Unkernel 运行环境宿主子进程（ELECTRON_RUN_AS_NODE=1）
+          unkernelHost: resolve(__dirname, 'src/main/services/runtimeEnv/unkernelHost.ts')
         }
       }
     }

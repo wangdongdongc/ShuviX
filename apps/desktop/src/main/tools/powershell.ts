@@ -99,6 +99,7 @@ import { registerBuiltinTool } from '../services/toolRegistry'
 registerBuiltinTool({
   name: 'powershell',
   group: 'general',
+  execution: 'runtime',
   // 只在 Windows 上解析给 agent：macOS / Linux 上的命令工具是 bash
   platforms: POWERSHELL_PLATFORMS,
   getLabel: () => t('tool.powershellLabel'),
