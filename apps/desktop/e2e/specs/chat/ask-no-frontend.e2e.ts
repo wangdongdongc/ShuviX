@@ -105,7 +105,7 @@ describe.skipIf(process.platform !== 'darwin')('an ask raised with no frontend w
   const MARK_B = 'AW-MARK-B please read it'
 
   beforeAll(async () => {
-    app = await launchApp()
+    app = await launchApp({ env: { SHUVIX_E2E_TIMER_TICK_MS: '1000' } })
     provider = await startFakeProvider()
     await seedFakeProvider(app.main, { baseUrl: provider.baseUrl, modelId: MODEL })
     await waitRendererReady(app.main)

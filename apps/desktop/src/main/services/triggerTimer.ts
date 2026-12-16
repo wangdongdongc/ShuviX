@@ -26,6 +26,17 @@ export const TIMER_ENABLED_KEY = 'triggers.timer.enabled'
 /** 排到下一分钟起点之后再多等一点，免得计时器提前几毫秒醒来、落在上一分钟里 */
 const ALIGN_SLACK_MS = 50
 
+/** 仅 E2E 使用：加速 timer tick 周期（ms，≥100 生效）；生产环境未设置，零影响 */
+function readE2eTickMs(): number | null {
+  const raw = Number(process.env.SHUVIX_E2E_TIMER_TICK_MS)
+  return Number.isFinite(raw) && raw >= 100 ? Math.floor(raw) : null
+}
+
+function readE2eBaseMs(): number | null {
+  const raw = Number(process.env.SHUVIX_E2E_TIMER_BASE_MS)
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null
+}
+
 /** 某一刻所在的本地分钟 → 事件 payload（agent-runtime 的 timerPayloadAt —— bot 文件的排期预演用的也是它） */
 export function timerPayloadAt(at: Date, sourceId: string = BUILTIN_TIMER_ID): TimerFiredPayload {
   return payloadAt(at, sourceId)
@@ -43,6 +54,8 @@ export class TimerSource {
   /** 上一次真正发出事件的时刻（设置页显示用；进程内） */
   private lastFired: TimerFiredPayload | null = null
   private listener: ((payload: TimerFiredPayload) => void) | null = null
+  /** 仅 E2E 加速模式下使用的虚拟整分钟游标（每 tick 步进 +60s） */
+  private e2eNextMinuteMs: number | null = null
 
   constructor(
     private readonly enabled: () => boolean = isBuiltinTimerEnabled,
@@ -52,6 +65,11 @@ export class TimerSource {
   start(listener: (payload: TimerFiredPayload) => void): void {
     this.stop()
     this.listener = listener
+    const tickMs = readE2eTickMs()
+    this.e2eNextMinuteMs =
+      tickMs !== null
+        ? (readE2eBaseMs() ?? Math.ceil((this.now().getTime() + 5_000) / 60_000) * 60_000)
+        : null
     this.scheduleNext()
   }
 
@@ -59,6 +77,7 @@ export class TimerSource {
     if (this.handle) clearTimeout(this.handle)
     this.handle = null
     this.listener = null
+    this.e2eNextMinuteMs = null
   }
 
   /** 上一次发出的事件（没发过 → null） */
@@ -67,8 +86,14 @@ export class TimerSource {
   }
 
   private scheduleNext(): void {
-    const now = this.now()
-    const delay = 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + ALIGN_SLACK_MS
+    const tickMs = readE2eTickMs()
+    let delay: number
+    if (tickMs !== null) {
+      delay = tickMs
+    } else {
+      const now = this.now()
+      delay = 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + ALIGN_SLACK_MS
+    }
     this.handle = setTimeout(() => this.tick(), delay)
     // 不为一个计时器把进程留住（退出流程照常走）
     this.handle.unref?.()
@@ -78,7 +103,9 @@ export class TimerSource {
   tick(): void {
     this.handle = null
     try {
-      const payload = timerPayloadAt(this.now())
+      const at = this.e2eNextMinuteMs !== null ? new Date(this.e2eNextMinuteMs) : this.now()
+      if (this.e2eNextMinuteMs !== null) this.e2eNextMinuteMs += 60_000
+      const payload = timerPayloadAt(at)
       if (payload.firedAt !== this.lastMinute) {
         this.lastMinute = payload.firedAt
         if (this.enabled() && this.listener) {

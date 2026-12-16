@@ -24,7 +24,12 @@
  * （`chatPane.mcpConnectingRow` / `toolPickerPane.connectingVisible`）。
  */
 import { mkdirSync } from 'node:fs'
-import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http'
+import {
+  createServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse
+} from 'node:http'
 import { join } from 'node:path'
 import { Server as McpSdkServer } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -84,8 +89,19 @@ let sidebar: SidebarPane
 let picker: ToolPickerPane
 let watch: BubbleWatch
 let projectId = ''
-const slowServers: HttpServer[] = []
+interface SlowServerHandle {
+  server: HttpServer
+  port: number
+  /** 立即对所有挂起的连接返回 503 并断开，避免测试在断言完成后白等 5s 超时 */
+  release: () => void
+}
+
+const slowServers: SlowServerHandle[] = []
 let liveServer: HttpServer | undefined
+
+function releaseSlowServers(): void {
+  for (const s of slowServers) s.release()
+}
 
 // ─── IPC 助手 ───
 
@@ -149,13 +165,6 @@ async function waitTurnEnd(sid: string, since: number): Promise<void> {
   await chat.waitIdle()
 }
 
-/** 发一句并等这一轮跑完（不关心过程的那些步骤用它） */
-async function sendAndWait(sid: string, text: string): Promise<void> {
-  const since = await recorder.mark()
-  await chat.typeAndSend(text)
-  await waitTurnEnd(sid, since)
-}
-
 /**
  * 那句话在屏幕上的整段经历 —— 正常换手（E-4）与中途报错（E-9）共用这一套判据。
  *
@@ -186,9 +195,28 @@ function expectSeamlessHandover(frames: BubbleFrame[]): void {
 
 // ─── 假的 MCP 服务器（都跑在 vitest 进程里） ───
 
-/** 收下连接就**永不应答** —— 惰性连接因此稳定停在 5s 超时，这就是所有「窗口内」断言的观测期 */
-function startSlowServer(): Promise<{ server: HttpServer; port: number }> {
-  return listen(createServer(() => {}))
+/** 收下连接后挂起，供窗口内断言稳定观测；断言完成后调 `release()` 立即回 503 放行，不必白等 5s 超时 */
+async function startSlowServer(): Promise<SlowServerHandle> {
+  const pending = new Set<ServerResponse>()
+  const server = createServer((_req, res) => {
+    pending.add(res)
+    res.on('close', () => pending.delete(res))
+  })
+  const { port } = await listen(server)
+  return {
+    server,
+    port,
+    release: () => {
+      for (const res of [...pending]) {
+        pending.delete(res)
+        if (!res.writableEnded) {
+          res.writeHead(503)
+          res.end()
+        }
+        res.socket?.destroy()
+      }
+    }
+  }
 }
 
 /** 真能握手的一台（照搬 mcp-lazy-connect 的无状态写法：每请求一套 Server/Transport） */
@@ -258,10 +286,10 @@ beforeAll(async () => {
   watch = bubbleWatch(app.main)
 
   for (const name of [SLOW_A, SLOW_B]) {
-    const { server, port } = await startSlowServer()
-    slowServers.push(server)
+    const slow = await startSlowServer()
+    slowServers.push(slow)
     expect(
-      (await mcpAdd({ type: 'http', name, url: `http://127.0.0.1:${port}/mcp` })).success
+      (await mcpAdd({ type: 'http', name, url: `http://127.0.0.1:${slow.port}/mcp` })).success
     ).toBe(true)
   }
   const live = await startLiveServer()
@@ -278,7 +306,8 @@ beforeAll(async () => {
 }, 120_000)
 
 afterAll(async () => {
-  for (const server of [...slowServers, liveServer]) {
+  releaseSlowServers()
+  for (const server of [...slowServers.map((s) => s.server), liveServer]) {
     if (!server) continue
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -313,6 +342,7 @@ describe('乐观占位：发送那一刻就上屏', () => {
     // 「看到的确实是乐观占位」：此刻树上一条用户消息都没有
     expect((await listMessages(sid)).filter((m) => m.role === 'user')).toEqual([])
 
+    releaseSlowServers()
     await waitTurnEnd(sid, since)
   })
 
@@ -328,6 +358,7 @@ describe('乐观占位：发送那一刻就上屏', () => {
     const since = await recorder.mark()
     await chat.typeAndSend(TEXT)
     await until(() => chat.pendingItem(), 'optimistic placeholder on screen')
+    releaseSlowServers()
     await waitTurnEnd(sid, since)
     await watch.stop()
 
@@ -359,6 +390,7 @@ describe('MCP 连接态：这几秒在等什么', () => {
     const row = await until(() => chat.mcpConnectingRow(), 'connecting row on the streaming card')
     expect(row).toContain(SLOW_A)
 
+    releaseSlowServers()
     // ③ 事件成对且有序：连接开始 → 落定 → 运行时出生
     await recorder.waitFor('agent_created', { sessionId: sid })
     const marks = (await sessionEvents(sid))
@@ -432,6 +464,7 @@ describe('MCP 连接态：这几秒在等什么', () => {
     expect(back.text).toBe(TEXT)
     expect(await chat.mcpConnectingRow()).toContain(SLOW_A)
 
+    releaseSlowServers()
     await waitTurnEnd(sid, 0)
   })
 
@@ -447,6 +480,7 @@ describe('MCP 连接态：这几秒在等什么', () => {
     expect(row).toContain(SLOW_A)
     expect(row).toContain(SLOW_B)
 
+    releaseSlowServers()
     await waitTurnEnd(sid, since)
   })
 })
@@ -467,6 +501,7 @@ describe('收尾：错误与轮末都不该留下残影', () => {
     await recorder.waitFor<RecordedEvent>('error', { sessionId: sid })
     // 报错到达那一刻，视图里还没有这条用户消息（P3-08：用户条目经视图出现，没有 user_message 事件）
     const atError = await syncProbe(app.main).viewOf(sid)
+    releaseSlowServers()
     await waitTurnEnd(sid, 0)
     await watch.stop()
 
@@ -491,7 +526,11 @@ describe('收尾：错误与轮末都不该留下残影', () => {
     const okSid = await seedSession('UIF-E10a-正常', [`mcp:${SLOW_A}`])
     provider.reset()
     provider.script({ text: 'E10 answered' })
-    await sendAndWait(okSid, OK_TEXT)
+    const sinceOk = await recorder.mark()
+    await chat.typeAndSend(OK_TEXT)
+    await until(() => chat.pendingItem(), 'E10a placeholder on screen')
+    releaseSlowServers()
+    await waitTurnEnd(okSid, sinceOk)
 
     expect(await chat.pendingItem()).toBeNull()
     expect(await chat.pendingLookCount()).toBe(0)
@@ -506,6 +545,8 @@ describe('收尾：错误与轮末都不该留下残影', () => {
     provider.script({ httpStatus: 500 })
     await recorder.clear()
     await chat.typeAndSend(FAIL_TEXT)
+    await until(() => chat.pendingItem(), 'E10b placeholder on screen')
+    releaseSlowServers()
     await recorder.waitFor('error', { sessionId: failSid })
     await chat.waitIdle()
     // 失败那一轮不等 agent_end（`error` 之后本轮可能直接收场）：等占位自己撤下就够了 ——
@@ -531,7 +572,11 @@ describe('收尾：错误与轮末都不该留下残影', () => {
     provider.reset()
     provider.script({ text: 'first answer' }, { text: 'second answer' })
 
-    await sendAndWait(sid, TEXT)
+    const sinceFirst = await recorder.mark()
+    await chat.typeAndSend(TEXT)
+    await until(() => chat.pendingItem(), 'E11 first placeholder')
+    releaseSlowServers()
+    await waitTurnEnd(sid, sinceFirst)
     const answered = await chat.settledItems()
     const lastAssistant = answered.filter((i) => i.role === 'assistant').at(-1)
     expect(lastAssistant?.text).toBe('first answer')
@@ -545,6 +590,7 @@ describe('收尾：错误与轮末都不该留下残影', () => {
     expect(await realUserBubbles(TEXT)).toEqual([])
     expect((await listMessages(sid)).filter((m) => m.content === TEXT)).toEqual([])
 
+    releaseSlowServers()
     await waitTurnEnd(sid, since)
     expect(await chat.pendingItem()).toBeNull()
     expect(await realUserBubbles(TEXT)).toHaveLength(1)

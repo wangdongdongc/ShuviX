@@ -35,6 +35,7 @@
     "build:win": "npm run build:win -w shuvix",
     "build:linux": "npm run build:linux -w shuvix",
     "test:e2e": "npm run test:e2e -w shuvix",
+    "test:e2e:timing": "node apps/desktop/e2e/history.mjs timing",
     "test:e2e:chat": "npm run test:e2e:chat -w shuvix",
     "test:e2e:agents": "npm run test:e2e:agents -w shuvix",
     "test:e2e:policies": "npm run test:e2e:policies -w shuvix",

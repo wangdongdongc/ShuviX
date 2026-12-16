@@ -231,8 +231,17 @@ function timerLastFiredAt(): Promise<string | null> {
   )
 }
 
+const E2E_TIMER_TICK_MS = 4_000
+
 beforeAll(async () => {
-  app = await launchApp()
+  // 只跑一次：钉在明确整分钟上，经 SHUVIX_E2E_TIMER_BASE_MS 传给加速 timer，消除 3 分钟墙钟干等
+  const vaultAt = new Date(Math.ceil((Date.now() + 5_000) / 60_000) * 60_000)
+  app = await launchApp({
+    env: {
+      SHUVIX_E2E_TIMER_TICK_MS: String(E2E_TIMER_TICK_MS),
+      SHUVIX_E2E_TIMER_BASE_MS: String(vaultAt.getTime())
+    }
+  })
   provider = await startFakeProvider()
   await seedFakeProvider(app.main, { baseUrl: provider.baseUrl, modelId: 'e2e-trigger-model' })
   await waitRendererReady(app.main)
@@ -244,8 +253,6 @@ beforeAll(async () => {
     displayName: 'Ticker',
     rawLines: ['shuvix-bot-on:', '  - trigger: timer.fired', `    message: ${MESSAGE}`]
   })
-  // 只跑一次：钉在至少 5 秒之后的那个整分钟上（写完恰好撞上整分钟时，这一分钟不算）
-  const vaultAt = new Date(Math.ceil((Date.now() + 5_000) / 60_000) * 60_000)
   provider.script(
     { when: isVaultRequest, text: VAULT_REPLY, usage: { prompt: 300, completion: 12 } },
     { when: isVaultRequest, text: VAULT_REPLY_AGAIN, usage: { prompt: 300, completion: 12 } }
@@ -697,10 +704,10 @@ describe('下一分钟', () => {
     const lastFired = await timerLastFiredAt()
     expect(lastFired).not.toBeNull()
 
-    // 跨过下一个整分钟（tick 在整分后 50 ms，会话在 tick 里同步建出来）再多留 3 秒
-    const boundary = Math.ceil(Date.now() / 60_000) * 60_000
-    await until(() => Date.now() > boundary + 3_000, 'next minute boundary passed', 70_000, {
-      intervalMs: 500
+    // 跨过至少一个加速 tick 周期（再多留余量），确认开关关闭后不再触发
+    const waitUntil = Date.now() + E2E_TIMER_TICK_MS * 2 + 500
+    await until(() => Date.now() > waitUntil, 'next timer tick passed', 30_000, {
+      intervalMs: 200
     })
     expect(await tickerSessions()).toHaveLength(count)
     expect(await timerLastFiredAt()).toBe(lastFired)
