@@ -10,9 +10,9 @@
  *  5. 响应宿主机热挂载/卸载项目目录（9p `/workspace/<projectId>`）与优雅停机。
  */
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import net from 'node:net'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import type {
   RuntimeEnvironmentPhase,
   RuntimeEnvironmentReadiness,
@@ -237,8 +237,12 @@ parentChannel.onRequest('host.boot', async (raw) => {
     await uk.createImageFromKwsparse(dataImgPath, boot.datadisk)
   }
 
-  const execdDir = dirname(params.execdHostPath)
   const execdName = basename(params.execdHostPath)
+  const execdBytes = new Uint8Array(readFileSync(params.execdHostPath))
+  // 打包阶段 macOS 公证会去掉 guest ELF 的宿主 +x 位（0o644），Windows NTFS 亦无 POSIX +x 位；
+  // 经 MemoryFs 显式以 0o755 挂入 Guest，确保跨平台始终可执行。
+  const execFs = new uk.MemoryFs()
+  execFs.writeFile(`/${execdName}`, execdBytes, { mode: 0o755 })
 
   emitStatus(params.envId, 'booting', 'Starting shuvix-execd inside Unkernel…')
   dataDisk = await uk.openDisk(dataImgPath)
@@ -249,7 +253,7 @@ parentChannel.onRequest('host.boot', async (raw) => {
     memoryMiB: params.config.memoryMiB,
     ...(params.config.networkMode === 'host-proxy' ? { net: uk.directBackend() } : {}),
     mounts: {
-      '/opt/shuvix/runtime': { fs: uk.nodeFs(execdDir), readOnly: true }
+      '/opt/shuvix/runtime': { fs: execFs, readOnly: true }
     }
   })
 
