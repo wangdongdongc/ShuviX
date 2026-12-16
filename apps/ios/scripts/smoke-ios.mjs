@@ -343,7 +343,13 @@ async function checkHeadlessUi() {
           const sessions = await window.api.session.list();
           const sessionId = sessions[0]?.id || 'created';
 
-          // 5. Verify Capacitor-like asset fetch returns real ELF magic (not HTML)
+          // 5. Verify appLog.tail returns real parseable log lines (prevents undefined.split crash)
+          const logTail = await window.api.appLog.tail();
+          if (typeof logTail?.text !== 'string' || !logTail.text.includes('ShuviX iOS host initialized')) {
+            throw new Error('appLog.tail returned invalid text: ' + JSON.stringify(logTail));
+          }
+
+          // 6. Verify Capacitor-like asset fetch returns real ELF magic (not HTML)
           const binResp = await fetch('/runtime/shuvix-execd.bin');
           if (!binResp.ok) throw new Error('fetch /runtime/shuvix-execd.bin failed: ' + binResp.status);
           const binBytes = new Uint8Array(await binResp.arrayBuffer());

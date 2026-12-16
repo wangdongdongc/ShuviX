@@ -71,6 +71,118 @@ const IOS_SANDBOX_ENV_ID = 'ios-alpine'
 const IOS_APP_VERSION = 'ios-native'
 const OAUTH_PROVIDER_SLUGS: ReadonlySet<string> = new Set(['xai', 'kimi-coding', 'openai'])
 const OAUTH_DEVICE_ID_KEY = 'provider.oauthDeviceId'
+const DEFAULT_BASH_TIMEOUT_MS = 120_000
+const MAX_BASH_TIMEOUT_MS = 300_000
+
+/**
+ * iOS 进程内环形应用日志缓冲：按 `apps/desktop/src/shared/appLog.ts` 的行格式记录运行时日志，
+ * 供「设置 → 监视器 → 应用日志」实时查看与排错。
+ */
+class IosAppLogBuffer {
+  private readonly fileId = `ios-${Date.now().toString(36)}`
+  private buf = ''
+  private baseOffset = 0
+  private readonly maxChars = 256 * 1024
+
+  append(level: 'info' | 'warn' | 'error', scope: string, message: string): void {
+    const now = new Date()
+    const pad = (n: number, len = 2): string => String(n).padStart(len, '0')
+    const ts = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)}`
+    const lvl = `${level}]`.padEnd(6, ' ')
+    const line = `[${ts}] [${lvl} (${scope}) ${message}\n`
+    this.buf += line
+    if (this.buf.length > this.maxChars) {
+      const cut = this.buf.indexOf('\n', this.buf.length - this.maxChars)
+      const drop = cut === -1 ? this.buf.length - this.maxChars : cut + 1
+      this.buf = this.buf.slice(drop)
+      this.baseOffset += drop
+    }
+  }
+
+  info(): { path: string; size: number } {
+    return { path: 'ios://memory/main.log', size: this.buf.length }
+  }
+
+  tail(cursor?: { fileId: string; offset: number } | null): {
+    path: string
+    fileId: string
+    start: number
+    end: number
+    text: string
+    reset: boolean
+    truncated: boolean
+  } {
+    const end = this.baseOffset + this.buf.length
+    if (
+      !cursor ||
+      cursor.fileId !== this.fileId ||
+      cursor.offset < this.baseOffset ||
+      cursor.offset > end
+    ) {
+      return {
+        path: 'ios://memory/main.log',
+        fileId: this.fileId,
+        start: this.baseOffset,
+        end,
+        text: this.buf,
+        reset: true,
+        truncated: this.baseOffset > 0
+      }
+    }
+    const rel = cursor.offset - this.baseOffset
+    return {
+      path: 'ios://memory/main.log',
+      fileId: this.fileId,
+      start: cursor.offset,
+      end,
+      text: this.buf.slice(rel),
+      reset: false,
+      truncated: false
+    }
+  }
+}
+
+const iosAppLog = new IosAppLogBuffer()
+let consoleHookInstalled = false
+
+function installIosLogHooks(): void {
+  if (consoleHookInstalled) return
+  consoleHookInstalled = true
+  iosAppLog.append('info', 'ios', 'ShuviX iOS host initialized')
+  iosUnkernelExecDriver.onLog((line) => {
+    iosAppLog.append('info', 'unkernel', line)
+  })
+  const origWarn = console.warn.bind(console)
+  const origError = console.error.bind(console)
+  const fmt = (args: unknown[]): string =>
+    args
+      .map((a) => {
+        if (a instanceof Error) return a.stack || a.message
+        if (typeof a === 'string') return a
+        try {
+          return JSON.stringify(a)
+        } catch {
+          return String(a)
+        }
+      })
+      .join(' ')
+  console.warn = (...args: unknown[]) => {
+    iosAppLog.append('warn', 'console', fmt(args))
+    origWarn(...args)
+  }
+  console.error = (...args: unknown[]) => {
+    iosAppLog.append('error', 'console', fmt(args))
+    origError(...args)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('error', (e) => {
+      iosAppLog.append('error', 'window', e.message || String(e.error))
+    })
+    window.addEventListener('unhandledrejection', (e) => {
+      iosAppLog.append('error', 'promise', String(e.reason))
+    })
+  }
+}
 
 /**
  * 强类型 iOS IPC 处理器表：每个条目的参数与返回值均直接受 `ShuviXAPI`（desktop preload 契约）约束，
@@ -218,12 +330,35 @@ function seedBuiltinProviders(existing: ProviderInfo[]): ProviderInfo[] {
 
 /** 构造经 `shuvix-execd` 执行的内置工具集合（首次调用才懒启动 Alpine Unkernel） */
 function buildIosRuntimeTools(): ToolRegistration[] {
+  const raceAbort = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (!signal) return await promise
+    if (signal.aborted) throw new Error('Operation aborted')
+    return await new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => reject(new Error('Operation aborted'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      promise.then(
+        (v) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(v)
+        },
+        (e) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(e)
+        }
+      )
+    })
+  }
+
   const runText = async (
     client: ExecClient,
     command: string,
     cwd: string,
-    signal?: AbortSignal
-  ): Promise<{ text: string; exitCode: number }> => {
+    signal?: AbortSignal,
+    timeoutMs = DEFAULT_BASH_TIMEOUT_MS
+  ): Promise<{ text: string; exitCode: number; aborted?: boolean; timedOut?: boolean }> => {
+    if (signal?.aborted) {
+      return { text: 'Command aborted by user.', exitCode: 130, aborted: true }
+    }
     const handle = await client.execSpawn({
       argv: ['/bin/sh', '-c', command],
       cwd,
@@ -232,16 +367,49 @@ function buildIosRuntimeTools(): ToolRegistration[] {
       max_output_bytes: 512 * 1024,
       kill_on_disconnect: true
     })
-    const onAbort = (): void => {
+
+    let aborted = false
+    let timedOut = false
+    let forceDone: (() => void) | null = null
+    const forcePromise = new Promise<void>((resolve) => {
+      forceDone = resolve
+    })
+    let graceTimer: ReturnType<typeof setTimeout> | null = null
+
+    const triggerKill = (reason: 'abort' | 'timeout'): void => {
+      if (reason === 'abort') aborted = true
+      else timedOut = true
+      iosAppLog.append('warn', 'bash', `${reason} triggered, sending SIGKILL to process group`)
       void handle.kill('SIGKILL', true).catch(() => undefined)
+      // 兜底：若 Guest 子进程（如守护进程）未关闭 stdout 管道，500ms 后强制结束等待，避免 UI 永久卡死
+      if (!graceTimer) {
+        graceTimer = setTimeout(() => {
+          forceDone?.()
+        }, 500)
+      }
     }
+
+    const onAbort = (): void => triggerKill('abort')
     signal?.addEventListener('abort', onAbort, { once: true })
+    const timer = setTimeout(() => triggerKill('timeout'), timeoutMs)
+
     const chunks: Uint8Array[] = []
-    try {
+    const collect = (async (): Promise<number> => {
       if (handle.output) {
-        for await (const c of handle.output) chunks.push(c)
+        for await (const c of handle.output) {
+          chunks.push(c)
+          if (aborted || timedOut) break
+        }
       }
       const ev = await handle.waitExit()
+      return ev.exit_code ?? -1
+    })()
+
+    try {
+      const exitCode = await Promise.race([
+        collect,
+        forcePromise.then(() => (timedOut ? 124 : 130))
+      ])
       const total = chunks.reduce((n, c) => n + c.byteLength, 0)
       const merged = new Uint8Array(total)
       let off = 0
@@ -249,8 +417,19 @@ function buildIosRuntimeTools(): ToolRegistration[] {
         merged.set(c, off)
         off += c.byteLength
       }
-      return { text: decodeUtf8(merged), exitCode: ev.exit_code ?? -1 }
+      let text = decodeUtf8(merged)
+      if (aborted) {
+        text = text ? `${text}\n\n[Command aborted by user]` : '[Command aborted by user]'
+      } else if (timedOut) {
+        const sec = Math.round(timeoutMs / 1000)
+        text = text
+          ? `${text}\n\n[Command timed out after ${sec}s and was terminated]`
+          : `[Command timed out after ${sec}s and was terminated]`
+      }
+      return { text, exitCode, aborted, timedOut }
     } finally {
+      clearTimeout(timer)
+      if (graceTimer) clearTimeout(graceTimer)
       signal?.removeEventListener('abort', onAbort)
     }
   }
@@ -259,25 +438,40 @@ function buildIosRuntimeTools(): ToolRegistration[] {
     {
       name: 'bash',
       description:
-        'Execute a shell command inside the on-device Alpine Linux sandbox (/data/workspace).',
+        'Execute a shell command inside the on-device Alpine Linux sandbox (/data/workspace). Note: runs in a lightweight Wasm Linux environment without systemd/cgroups/Docker daemon support.',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'Shell command to run via /bin/sh -c' },
           description: { type: 'string', description: 'Brief human-readable description' },
-          cwd: { type: 'string', description: 'Optional working directory inside sandbox' }
+          cwd: { type: 'string', description: 'Optional working directory inside sandbox' },
+          timeout: {
+            type: 'number',
+            description: 'Optional timeout in seconds (default 120, max 300)'
+          }
         },
         required: ['command']
       },
-      execute: async (rawArgs) => {
-        const args = rawArgs as { command: string; cwd?: string }
-        const client = await iosUnkernelExecDriver.ensureClient()
+      execute: async (rawArgs, _api, context) => {
+        const args = rawArgs as { command: string; cwd?: string; timeout?: number }
+        const signal = context?.abortSignal
+        const timeoutMs = Math.min(
+          MAX_BASH_TIMEOUT_MS,
+          Math.max(5_000, Math.round((args.timeout ?? DEFAULT_BASH_TIMEOUT_MS / 1000) * 1000))
+        )
+        iosAppLog.append('info', 'bash', `exec: ${args.command.slice(0, 120)}`)
+        const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
         const cwd = args.cwd ? resolvePosixPath(SANDBOX_CWD, args.cwd) : SANDBOX_CWD
-        const res = await runText(client, args.command, cwd)
+        const res = await runText(client, args.command, cwd, signal, timeoutMs)
+        iosAppLog.append(
+          res.exitCode === 0 ? 'info' : 'warn',
+          'bash',
+          `done exit=${res.exitCode}${res.aborted ? ' (aborted)' : ''}${res.timedOut ? ' (timeout)' : ''}`
+        )
         const body = res.text || `(exit ${res.exitCode}, no output)`
         return {
           output: [{ type: 'text', text: body }],
-          ...(res.exitCode !== 0 ? { isError: true } : {})
+          ...(res.exitCode !== 0 || res.aborted || res.timedOut ? { isError: true } : {})
         }
       }
     },
@@ -1674,6 +1868,7 @@ class IosAppHost {
           return { result: raw === 'closed' ? 'not_found' : raw }
         },
         abort: async (sessionId) => {
+          iosAppLog.append('info', 'agent', `abort requested for session ${sessionId}`)
           const ds = this.sessionHost.get(sessionId)
           await ds?.abort()
           return { success: true }
@@ -2036,16 +2231,8 @@ class IosAppHost {
         consumePendingOpenSession: () => null
       },
       appLog: {
-        info: () => ({ path: 'Documents/shuvix/', size: 0 }),
-        tail: () => ({
-          path: 'Documents/shuvix/',
-          fileId: '',
-          start: 0,
-          end: 0,
-          text: '',
-          reset: true,
-          truncated: false
-        })
+        info: () => iosAppLog.info(),
+        tail: (cursor) => iosAppLog.tail(cursor)
       }
     }
 
@@ -2056,6 +2243,7 @@ class IosAppHost {
 }
 
 export async function createIosWindowApi(): Promise<WebApi> {
+  installIosLogHooks()
   const host = new IosAppHost()
   await host.init()
   const transport = host.createTransport()
