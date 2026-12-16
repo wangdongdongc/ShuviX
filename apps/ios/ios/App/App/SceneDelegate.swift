@@ -31,7 +31,7 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
         bridge?.registerPluginInstance(ShuviXNetPlugin())
-        bridge?.registerPluginInstance(ShuviXLoopbackPlugin())
+        bridge?.registerPluginInstance(ShuviXFsPlugin())
     }
 
     override open func viewDidLoad() {
@@ -412,264 +412,153 @@ public class ShuviXNetPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-/// Local 127.0.0.1 TCP listener that forwards WKWebView HTTP/WebSocket traffic
-/// into unkernel's AF_VSOCK GuestSocket (127.0.0.1:7766 inside Alpine Linux).
-@objc(ShuviXLoopbackPlugin)
-public class ShuviXLoopbackPlugin: CAPPlugin, CAPBridgedPlugin {
-    public let identifier = "ShuviXLoopbackPlugin"
-    public let jsName = "ShuviXLoopback"
+/// Native App-Sandbox file storage under Documents/shuvix/ for iOS orchestrator state
+/// (agents, settings, skills, knowledge, exports) — completely outside Unkernel.
+@objc(ShuviXFsPlugin)
+public class ShuviXFsPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "ShuviXFsPlugin"
+    public let jsName = "ShuviXFs"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "ensureListening", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "write", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "readText", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "writeText", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listDir", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stat", returnType: CAPPluginReturnPromise)
     ]
 
-    private let queue = DispatchQueue(label: "dev.shuvix.ios.loopback", qos: .userInitiated)
-    private let lock = NSLock()
-    private var listener: NWListener?
-    private var listenerReady = false
-    private var targetPort: Int = 7766
-    private var activeDesired = false
-    private var connections: [String: NWConnection] = [:]
-    private var connSeq: Int = 0
-    private var fgObserver: NSObjectProtocol?
+    private let queue = DispatchQueue(label: "dev.shuvix.ios.fs", qos: .userInitiated)
 
-    public override func load() {
-        super.load()
-        fgObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            self?.handleForegroundResume()
+    private func baseDir() throws -> URL {
+        let docs = try FileManager.default.url(
+            for: .documentDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let root = docs.appendingPathComponent("shuvix", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: root.path) {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         }
+        return root.standardizedFileURL
     }
 
-    deinit {
-        if let obs = fgObserver {
-            NotificationCenter.default.removeObserver(obs)
+    private func resolveSafe(_ relPath: String) throws -> URL {
+        let root = try baseDir()
+        let cleaned = relPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let target = cleaned.isEmpty ? root : root.appendingPathComponent(cleaned).standardizedFileURL
+        guard target.path == root.path || target.path.hasPrefix(root.path + "/") else {
+            throw NSError(domain: "ShuviXFs", code: 1, userInfo: [NSLocalizedDescriptionKey: "Path escapes shuvix root"])
         }
+        return target
     }
 
-    private func handleForegroundResume() {
-        lock.lock()
-        let shouldRun = activeDesired
-        let port = targetPort
-        lock.unlock()
-        guard shouldRun else { return }
-        // iOS may silently invalidate listening sockets while suspended even if NWListener still reports .ready;
-        // unconditionally rebinding with allowLocalEndpointReuse guarantees a live socket on resume.
-        restartListener(port: port, completion: nil)
-    }
-
-    @objc func start(_ call: CAPPluginCall) {
-        let requestedPort = call.getInt("port") ?? 7766
-        lock.lock()
-        targetPort = requestedPort
-        activeDesired = true
-        lock.unlock()
-        restartListener(port: requestedPort) { result in
-            switch result {
-            case .success(let actualPort):
-                call.resolve(["port": actualPort])
-            case .failure(let error):
-                call.reject(error.localizedDescription)
-            }
-        }
-    }
-
-    @objc func ensureListening(_ call: CAPPluginCall) {
-        lock.lock()
-        let shouldRun = activeDesired
-        let isReady = listenerReady && listener != nil
-        let port = targetPort
-        let currentPort = listener?.port?.rawValue
-        lock.unlock()
-
-        if !shouldRun {
-            call.resolve(["port": 0, "restarted": false])
+    @objc func readText(_ call: CAPPluginCall) {
+        guard let rel = call.getString("path") else {
+            call.reject("Missing path")
             return
         }
-        if isReady, let actual = currentPort {
-            call.resolve(["port": Int(actual), "restarted": false])
-            return
-        }
-        restartListener(port: port) { result in
-            switch result {
-            case .success(let actualPort):
-                call.resolve(["port": actualPort, "restarted": true])
-            case .failure(let error):
-                call.reject(error.localizedDescription)
-            }
-        }
-    }
-
-    private func restartListener(port requestedPort: Int, completion: ((Result<Int, Error>) -> Void)?) {
-        stopInternal(keepDesired: true)
-        do {
-            let params = NWParameters.tcp
-            params.requiredInterfaceType = .loopback
-            params.allowLocalEndpointReuse = true
-            let nwPort: NWEndpoint.Port = (requestedPort > 0 && requestedPort <= 65535)
-                ? (NWEndpoint.Port(rawValue: UInt16(requestedPort)) ?? .any)
-                : .any
-            let l = try NWListener(using: params, on: nwPort)
-            var resolved = false
-            l.stateUpdateHandler = { [weak self] state in
-                guard let self = self else { return }
-                switch state {
-                case .ready:
-                    self.lock.lock()
-                    self.listenerReady = true
-                    self.lock.unlock()
-                    if !resolved, let port = l.port?.rawValue {
-                        resolved = true
-                        completion?(.success(Int(port)))
-                    }
-                case .failed(let error):
-                    self.lock.lock()
-                    self.listenerReady = false
-                    self.lock.unlock()
-                    if !resolved {
-                        resolved = true
-                        completion?(.failure(error))
-                    }
-                    self.stopInternal(keepDesired: true)
-                case .cancelled:
-                    self.lock.lock()
-                    self.listenerReady = false
-                    self.lock.unlock()
-                default:
-                    break
+        queue.async {
+            do {
+                let url = try self.resolveSafe(rel)
+                if !FileManager.default.fileExists(atPath: url.path) {
+                    call.resolve(["exists": false])
+                    return
                 }
-            }
-            l.newConnectionHandler = { [weak self] conn in
-                self?.acceptConnection(conn)
-            }
-            lock.lock()
-            listener = l
-            listenerReady = false
-            lock.unlock()
-            l.start(queue: queue)
-        } catch {
-            completion?(.failure(error))
-        }
-    }
-
-    @objc func stop(_ call: CAPPluginCall) {
-        stopInternal(keepDesired: false)
-        call.resolve()
-    }
-
-    private func stopInternal(keepDesired: Bool) {
-        lock.lock()
-        if !keepDesired {
-            activeDesired = false
-        }
-        let l = listener
-        listener = nil
-        listenerReady = false
-        let conns = connections
-        connections.removeAll()
-        lock.unlock()
-        l?.cancel()
-        for (connId, c) in conns {
-            c.cancel()
-            notifyListeners("loopbackEvent", data: [
-                "connId": connId,
-                "type": "close"
-            ])
-        }
-    }
-
-    private func acceptConnection(_ conn: NWConnection) {
-        lock.lock()
-        connSeq += 1
-        let connId = "lb-\(connSeq)"
-        connections[connId] = conn
-        lock.unlock()
-
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self = self else { return }
-            switch state {
-            case .ready:
-                self.notifyListeners("loopbackEvent", data: [
-                    "connId": connId,
-                    "type": "open"
-                ])
-                self.receiveLoop(connId: connId, conn: conn)
-            case .failed, .cancelled:
-                self.removeAndNotifyClose(connId: connId)
-            default:
-                break
-            }
-        }
-        conn.start(queue: queue)
-    }
-
-    private func receiveLoop(connId: String, conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self = self else { return }
-            if let data = data, !data.isEmpty {
-                self.notifyListeners("loopbackEvent", data: [
-                    "connId": connId,
-                    "type": "data",
-                    "base64": data.base64EncodedString()
-                ])
-            }
-            if isComplete || error != nil {
-                self.removeAndNotifyClose(connId: connId)
-                return
-            }
-            if self.getConnection(connId) != nil {
-                self.receiveLoop(connId: connId, conn: conn)
+                let text = try String(contentsOf: url, encoding: .utf8)
+                call.resolve(["exists": true, "text": text])
+            } catch {
+                call.reject(error.localizedDescription)
             }
         }
     }
 
-    @objc func write(_ call: CAPPluginCall) {
-        guard
-            let connId = call.getString("connId"),
-            let base64 = call.getString("base64"),
-            let data = Data(base64Encoded: base64),
-            let conn = getConnection(connId)
-        else {
-            call.resolve()
+    @objc func writeText(_ call: CAPPluginCall) {
+        guard let rel = call.getString("path"), let text = call.getString("text") else {
+            call.reject("Missing path or text")
             return
         }
-        conn.send(content: data, completion: .contentProcessed { _ in })
-        call.resolve()
+        queue.async {
+            do {
+                let url = try self.resolveSafe(rel)
+                let parent = url.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                call.resolve(["ok": true])
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
     }
 
-    @objc func close(_ call: CAPPluginCall) {
-        guard let connId = call.getString("connId") else {
-            call.resolve()
+    @objc func listDir(_ call: CAPPluginCall) {
+        let rel = call.getString("path") ?? ""
+        queue.async {
+            do {
+                let url = try self.resolveSafe(rel)
+                if !FileManager.default.fileExists(atPath: url.path) {
+                    call.resolve(["entries": []])
+                    return
+                }
+                let items = try FileManager.default.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: []
+                )
+                let entries: [[String: Any]] = items.map { item in
+                    let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    return ["name": item.lastPathComponent, "isDirectory": isDir]
+                }
+                call.resolve(["entries": entries])
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func remove(_ call: CAPPluginCall) {
+        guard let rel = call.getString("path") else {
+            call.reject("Missing path")
             return
         }
-        lock.lock()
-        let conn = connections.removeValue(forKey: connId)
-        lock.unlock()
-        conn?.cancel()
-        call.resolve()
+        queue.async {
+            do {
+                let url = try self.resolveSafe(rel)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+                call.resolve(["ok": true])
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
     }
 
-    private func getConnection(_ connId: String) -> NWConnection? {
-        lock.lock()
-        defer { lock.unlock() }
-        return connections[connId]
-    }
-
-    private func removeAndNotifyClose(connId: String) {
-        lock.lock()
-        let existed = connections.removeValue(forKey: connId)
-        lock.unlock()
-        guard let conn = existed else { return }
-        conn.cancel()
-        notifyListeners("loopbackEvent", data: [
-            "connId": connId,
-            "type": "close"
-        ])
+    @objc func stat(_ call: CAPPluginCall) {
+        guard let rel = call.getString("path") else {
+            call.reject("Missing path")
+            return
+        }
+        queue.async {
+            do {
+                let url = try self.resolveSafe(rel)
+                var isDir: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+                if !exists {
+                    call.resolve(["exists": false])
+                    return
+                }
+                let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                let mtime = ((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000
+                call.resolve([
+                    "exists": true,
+                    "isDirectory": isDir.boolValue,
+                    "size": size,
+                    "mtimeMs": mtime
+                ])
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
     }
 }

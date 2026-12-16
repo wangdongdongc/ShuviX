@@ -1,11 +1,9 @@
 /**
  * glob 工具 — 文件模式匹配
- * 基于 @vscode/ripgrep 按 glob 模式查找文件，按修改时间降序排序
+ * 经 shuvix-execd (`fs.list_files`) 按 glob 模式查找文件，按修改时间降序排序
  */
 
-import { stat } from 'fs/promises'
-import { resolve, relative } from 'path'
-import { statSync } from 'fs'
+import { resolve, relative, posix as posixPath } from 'path'
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema'
 import { BaseTool, callOwnerOf, type ToolCallScope } from '@shuvix/agent-runtime'
 import {
@@ -14,6 +12,7 @@ import {
   TOOL_ABORTED,
   type ToolContext
 } from '../services/toolContext'
+import { resolveToolExecEnv as resolveSessionExecEnv } from './toolExecEnv'
 import type { ToolResult } from '@shuvix/agent-runtime'
 import type { GlobToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
@@ -105,29 +104,34 @@ export class GlobTool extends BaseTool<typeof GlobParamsSchema> {
     if (signal?.aborted) throw new Error(TOOL_ABORTED)
 
     const config = resolveProjectConfig(this.ctx.sessionId)
+    const execEnv = await resolveSessionExecEnv(this.ctx.sessionId)
+    const baseCwd = execEnv.isRemote ? (execEnv.remoteCwd ?? '/home/user') : config.workingDirectory
     const searchPath = params.path
-      ? resolve(config.workingDirectory, resolveToCwd(params.path, config.workingDirectory))
-      : config.workingDirectory
+      ? execEnv.isRemote
+        ? posixPath.resolve(baseCwd, params.path)
+        : resolve(baseCwd, resolveToCwd(params.path, baseCwd))
+      : baseCwd
 
     log.info(`glob "${params.pattern}" in ${searchPath}`)
 
-    // 验证目录存在
-    let dirStat
-    try {
-      dirStat = await stat(searchPath)
-    } catch {
+    // 经统一执行单元验证目录存在
+    const dirStat = await execEnv.client.stat(searchPath)
+    if (!dirStat.exists) {
       throw new Error(`Path not found: ${searchPath}`)
     }
-    if (!dirStat.isDirectory()) {
+    if (!dirStat.is_dir) {
       throw new Error(`${searchPath} is not a directory`)
     }
 
-    // 使用 ripgrep 列举匹配文件
+    // 经 shuvix-execd 列举匹配文件并按 mtime 降序排序
     const { files, truncated } = await rgFilesList({
       cwd: searchPath,
       glob: [params.pattern],
       limit: LIMIT,
-      signal
+      sortByMtime: true,
+      signal,
+      client: execEnv.client,
+      isRemote: execEnv.isRemote
     })
 
     if (files.length === 0) {
@@ -138,23 +142,14 @@ export class GlobTool extends BaseTool<typeof GlobParamsSchema> {
       }
     }
 
-    // 获取 mtime 并按修改时间降序排序
-    const filesWithMtime = files.map((f) => {
-      const fullPath = resolve(searchPath, f)
-      let mtime = 0
-      try {
-        mtime = statSync(fullPath).mtime.getTime()
-      } catch {
-        /* 忽略 */
-      }
-      return { path: f, mtime }
-    })
-    filesWithMtime.sort((a, b) => b.mtime - a.mtime)
-
     // 转为相对于工作目录的路径
-    const matchedFiles = filesWithMtime.map((f) => {
-      const absPath = resolve(searchPath, f.path)
-      return relative(config.workingDirectory, absPath)
+    const matchedFiles = files.map((f) => {
+      if (execEnv.isRemote) {
+        const absPath = posixPath.resolve(searchPath, f)
+        return posixPath.relative(baseCwd, absPath)
+      }
+      const absPath = resolve(searchPath, f)
+      return relative(baseCwd, absPath)
     })
     const outputLines = [...matchedFiles]
 

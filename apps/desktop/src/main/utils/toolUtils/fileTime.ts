@@ -62,6 +62,40 @@ export function assertNotModifiedSinceRead(sessionId: string, filePath: string):
 }
 
 /**
+ * 异步版本：经注入的 `statMtime`（来自 `FileSystemPort.stat` / `ExecClient.stat`）校验 mtime，
+ * 使本机与远程运行环境共享同一套读后防篡改逻辑。
+ */
+export async function assertNotModifiedSinceReadAsync(
+  sessionId: string,
+  filePath: string,
+  statMtime: (p: string) => Promise<number | null>
+): Promise<void> {
+  const time = getReadTime(sessionId, filePath)
+  if (!time) {
+    throw new Error(
+      `You must read file ${filePath} before overwriting it. Use the read tool first.`
+    )
+  }
+
+  let mtimeMs: number | null
+  try {
+    mtimeMs = await statMtime(filePath)
+  } catch {
+    return
+  }
+  if (mtimeMs === null) return
+
+  if (mtimeMs > time.getTime() + 50) {
+    throw new Error(
+      `File ${filePath} has been modified since it was last read.\n` +
+        `Last modification: ${new Date(mtimeMs).toISOString()}\n` +
+        `Last read: ${time.toISOString()}\n\n` +
+        `Please read it again with the read tool before modifying it.`
+    )
+  }
+}
+
+/**
  * 文件写锁：对同一文件的并发写操作串行化
  * 确保多个工具同时写同一文件时按顺序执行
  */

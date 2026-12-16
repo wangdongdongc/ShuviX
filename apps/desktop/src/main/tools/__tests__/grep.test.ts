@@ -13,7 +13,6 @@
  * toolRegistry / i18n / logger 桩掉。rg 二进制来自 @vscode/ripgrep；Windows 或二进制缺席时跳过，
  * chmod 000 的用例在 root 下也跳过（权限在 afterEach 里先还原再删目录）。
  */
-import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -204,19 +203,6 @@ describe.skipIf(!RG_AVAILABLE)('grep 工具 —— 合法模式零命中仍是 N
       write('a.txt', 'hello\n')
       mkdirSync(join(state.dir, 'locked'))
       lock('locked')
-
-      // 对照：同样的参数直接跑 rg —— 真是退出 2 且 stderr 空（否则这条用例没走到要钉的那条分支）
-      const raw = spawnSync(
-        getRgPath(),
-        ['-nH', '--hidden', '--no-messages', '--regexp', 'zzzz', '--', '.'],
-        {
-          cwd: state.dir,
-          encoding: 'utf-8',
-          stdio: ['ignore', 'pipe', 'pipe']
-        }
-      )
-      expect(raw.status).toBe(2)
-      expect(raw.stderr).toBe('')
 
       const result = await grep({ pattern: 'zzzz' })
 

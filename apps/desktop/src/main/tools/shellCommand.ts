@@ -35,6 +35,10 @@ import {
   formatStartReceipt,
   MAX_RUNNING_PER_SESSION
 } from '../services/bgTaskService'
+import {
+  resolveToolExecEnv as resolveSessionExecEnv,
+  type ResolvedSessionExecEnv
+} from './toolExecEnv'
 
 /** 默认超时时间（秒） */
 export const DEFAULT_TIMEOUT = 120
@@ -176,31 +180,35 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
   ): Promise<ToolResult<BashToolDetails>> {
     const timeout = params.timeout ?? DEFAULT_TIMEOUT
     const config = resolveProjectConfig(this.ctx.sessionId)
+    const execEnv = await resolveSessionExecEnv(this.ctx.sessionId)
+    const effectiveCwd = execEnv.isRemote
+      ? (execEnv.remoteCwd ?? '/home/user')
+      : config.workingDirectory
 
     const rejected = this.spec.reject?.(params.command)
     if (rejected) {
       return {
         content: [{ type: 'text', text: rejected }],
-        details: this.details({ exitCode: -1, cwd: config.workingDirectory })
+        details: this.details({ exitCode: -1, cwd: effectiveCwd })
       }
     }
 
-    // 沙箱：本实例启用且模型没申请越界时，这条命令圈进沙箱。plan 为 null（会话的工作区不适合套、
-    // 后端探测失败……）就如实上报「未圈住」—— ask-on-command 照常询问，不会变成不套又不问
-    const escalate = this.spec.sandboxed === true && params.dangerouslyDisableSandbox === true
+    // 沙箱：仅对本机宿主机生效（远程运行环境本身即独立隔离容器/VM）
+    const escalate =
+      !execEnv.isRemote && this.spec.sandboxed === true && params.dangerouslyDisableSandbox === true
     const plan =
-      this.spec.sandboxed === true && !escalate
+      !execEnv.isRemote && this.spec.sandboxed === true && !escalate
         ? planFor({
             sessionId: this.ctx.sessionId,
-            workingDirectory: config.workingDirectory,
-            // 会话权限表：工作目录、会话目录、勾选的知识库与技能目录、「允许并记住」的授权在沙箱里
-            // 同样生效（与外部目录访问策略同一个来源）
+            workingDirectory: effectiveCwd,
             entries: sessionAcl.sandboxEntries(this.ctx.sessionId),
             offerEscalation: true
           })
         : null
 
-    const unconfinedReason = unconfinedReasonOf(this.spec, escalate, plan)
+    const unconfinedReason: UnconfinedReason = execEnv.isRemote
+      ? 'remote'
+      : unconfinedReasonOf(this.spec, escalate, plan)
     const sandbox = sandboxStateOf(unconfinedReason)
 
     // 是否询问由安全模块决定：内置 ask-on-command 只问没被圈住的命令（sandboxed=false）
@@ -209,8 +217,8 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
       {
         channel: this.spec.shell,
         command: params.command,
-        cwd: config.workingDirectory,
-        ...(plan ? { sandboxed: true } : {}),
+        cwd: effectiveCwd,
+        ...(plan || execEnv.isRemote ? { sandboxed: true } : {}),
         unconfinedReason
       },
       {
@@ -254,17 +262,19 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
     }
     // 没进沙箱的命令也用本会话的临时目录（受限的那份随计划给）：系统提示词让模型把临时文件放这里，
     // mktemp 之类就不该落到另一个地方
-    const tempEnv = plan ? undefined : (sessionTempEnv(this.ctx.sessionId) ?? undefined)
+    const tempEnv =
+      execEnv.isRemote || plan ? undefined : (sessionTempEnv(this.ctx.sessionId) ?? undefined)
 
     if (params.run_in_background) {
       return this.runInBackground(
         toolCallId,
         params,
-        config.workingDirectory,
+        effectiveCwd,
         extraEnv,
         plan,
         tempEnv,
-        sandbox
+        sandbox,
+        execEnv
       )
     }
 
@@ -276,10 +286,12 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
       shell: this.spec.shell,
       command: params.command,
       description: params.description,
-      cwd: config.workingDirectory,
+      cwd: effectiveCwd,
       extraEnv,
       sandbox: plan ?? undefined,
       tempEnv,
+      execClient: execEnv.client,
+      isRemote: execEnv.isRemote,
       background: false,
       timeoutMs: timeout > 0 ? timeout * 1000 : 0,
       signal
@@ -300,7 +312,7 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
     // 输出长度的截断/落盘统一由 wrapToolOutput 在构建工具时处理
     return {
       content: [{ type: 'text' as const, text }],
-      details: this.details({ exitCode, cwd: config.workingDirectory, sandbox })
+      details: this.details({ exitCode, cwd: effectiveCwd, sandbox })
     }
   }
 
@@ -317,7 +329,8 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
     extraEnv: Record<string, string>,
     plan: SandboxPlan | null,
     tempEnv: Record<string, string> | undefined,
-    sandbox: ShellSandboxState
+    sandbox: ShellSandboxState,
+    execEnv: ResolvedSessionExecEnv
   ): Promise<ToolResult<BashToolDetails>> {
     const sessionId = this.ctx.sessionId
 
@@ -344,6 +357,8 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
       extraEnv,
       sandbox: plan ?? undefined,
       tempEnv,
+      execClient: execEnv.client,
+      isRemote: execEnv.isRemote,
       background: true
     })
 

@@ -36,6 +36,7 @@ export default defineConfig({
         '../../packages/agent-runtime/src/sync/viewContracts.ts'
       ),
       '@shuvix/agent-runtime': resolvePath(__dirname, '../../packages/agent-runtime/src/index.ts'),
+      '@shuvix/exec-client': resolvePath(__dirname, '../../packages/exec-client/src/index.ts'),
       // 渲染层的 DOM 单测会引到 app-shell（设置页的 SettingsPrimitives 等）
       '@shuvix/app-shell': resolvePath(__dirname, '../../packages/app-shell/src'),
       // Electron 提供 node:original-fs（未被 ASAR 补丁的原始 fs），
@@ -61,6 +62,7 @@ export default defineConfig({
       'src/renderer/**/*.test.ts',
       '../../packages/chat-protocol/src/**/*.test.ts',
       '../../packages/agent-runtime/src/**/*.test.ts',
+      '../../packages/exec-client/src/**/*.test.ts',
       '../../packages/chat-ui/src/**/*.test.ts',
       '../../packages/chat-ui/src/**/*.test.tsx',
       '../../packages/app-shell/src/**/*.test.ts',

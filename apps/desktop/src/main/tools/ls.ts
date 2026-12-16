@@ -1,10 +1,9 @@
 /**
  * ls 工具 — 列出目录文件树
- * 基于 @vscode/ripgrep 遍历文件（自动遵循 .gitignore），构建树形输出
+ * 经 shuvix-execd (`fs.list_files`) 遍历文件（自动遵循 .gitignore），构建树形输出
  */
 
-import { stat } from 'fs/promises'
-import { relative, resolve } from 'path'
+import { relative, resolve, posix as posixPath } from 'path'
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema'
 import {
   resolveProjectConfig,
@@ -12,6 +11,7 @@ import {
   TOOL_ABORTED,
   type ToolContext
 } from '../services/toolContext'
+import { resolveToolExecEnv as resolveSessionExecEnv } from './toolExecEnv'
 import type { ToolResult } from '@shuvix/agent-runtime'
 import type { LsToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { BaseTool, buildTree, callOwnerOf, type ToolCallScope } from '@shuvix/agent-runtime'
@@ -99,20 +99,22 @@ export class ListTool extends BaseTool<typeof LsParamsSchema> {
     if (signal?.aborted) throw new Error(TOOL_ABORTED)
 
     const config = resolveProjectConfig(this.ctx.sessionId)
+    const execEnv = await resolveSessionExecEnv(this.ctx.sessionId)
+    const baseCwd = execEnv.isRemote ? (execEnv.remoteCwd ?? '/home/user') : config.workingDirectory
     const searchPath = params.path
-      ? resolve(config.workingDirectory, resolveToCwd(params.path, config.workingDirectory))
-      : config.workingDirectory
+      ? execEnv.isRemote
+        ? posixPath.resolve(baseCwd, params.path)
+        : resolve(baseCwd, resolveToCwd(params.path, baseCwd))
+      : baseCwd
 
     log.info(`ls ${searchPath}`)
 
-    // 验证目录存在
-    let dirStat
-    try {
-      dirStat = await stat(searchPath)
-    } catch {
+    // 经统一执行单元验证目录存在
+    const dirStat = await execEnv.client.stat(searchPath)
+    if (!dirStat.exists) {
       throw new Error(`Path not found: ${searchPath}`)
     }
-    if (!dirStat.isDirectory()) {
+    if (!dirStat.is_dir) {
       throw new Error(`${searchPath} is not a directory`)
     }
 
@@ -124,18 +126,23 @@ export class ListTool extends BaseTool<typeof LsParamsSchema> {
       }
     }
 
-    // 使用 ripgrep 列举文件（自动遵循 .gitignore）
+    // 经 shuvix-execd 列举文件（自动遵循 .gitignore）
     const { files, truncated } = await rgFilesList({
       cwd: searchPath,
       glob: globs.length > 0 ? globs : undefined,
       limit: LIMIT,
-      signal
+      signal,
+      client: execEnv.client,
+      isRemote: execEnv.isRemote
     })
 
     // 排序后构建树形输出
     files.sort()
 
-    const relPath = relative(config.workingDirectory, searchPath) || '.'
+    const relPath =
+      (execEnv.isRemote
+        ? posixPath.relative(baseCwd, searchPath)
+        : relative(baseCwd, searchPath)) || '.'
     const tree = buildTree(files)
     // 没有文件时只剩一行目录名，模型会读成「目录不存在」，转头去翻上一层（2026-10-31 日记 bot 演练）—— 明说
     let output = `${relPath}/\n${files.length > 0 ? tree : '(no files)\n'}`

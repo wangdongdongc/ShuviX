@@ -11,6 +11,7 @@ import { projectDao } from '../dao/projectDao'
 import { sessionRecords } from './sessionRecords'
 import { sessionAcl } from './acl'
 import { sessionService } from './sessionService'
+export { sessionRuntimeEnvId, expectedRemoteWorkspaceCwd } from './sessionExecEnv'
 import {
   getTempWorkspace,
   getToolResultsBase,

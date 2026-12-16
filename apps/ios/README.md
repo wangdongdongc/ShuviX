@@ -1,17 +1,21 @@
-# `@shuvix/ios`
+# ShuviX iOS（端侧原生编排 + 零 Node.js Unkernel 执行沙箱）
 
-ShuviX 的 iOS 本地运行时极薄壳（**方案 A：前后端 0 重复代码**）。
+## 架构概览
 
-## 架构
+- **编排层（WKWebView / Nitro JIT）**：直接在端侧原生 JS 引擎内运行 `@shuvix/agent-runtime`（`SessionHost` / `DurableSession`）+ 官方 `@earendil-works/pi-durable/storage/indexeddb` 持久存储 + `ShuviXStreamHttpPlugin`（Swift `URLSession` SSE 流式请求）+ `ShuviXFsPlugin`（App Sandbox `Documents/shuvix/`）。冷启动 < 1 秒，纯对话无需启动 Linux 内核。
+- **工具执行沙箱（Unkernel Alpine + `shuvix-execd`）**：完全移除 Node.js、`shuvix-headless.tar.gz` 与 Loopback HTTP 代理。仅当智能体调用 `bash`/`read`/`write`/`edit`/`move`/`delete`/`ls`/`grep`/`glob` 时，按需懒启动轻量 Alpine Wasm Linux（192–256 MiB），挂载 1.88 MiB 静态 Rust 二进制 `/runtime/shuvix-execd`（`aarch64-unknown-linux-musl`）并经 SEP v1 `@shuvix/exec-client` 执行工具调用。
 
-- **后端（0 重复）**：[headless/build.mjs](./headless/build.mjs) 通过 4 个极薄编译期 shim（`electron`、`better-sqlite3 → node:sqlite`、`node-pty`、`@vscode/ripgrep`）直接将 `apps/desktop/src/main/index.ts` 编译为纯 Node Headless 单文件，随 `alpine.erofs` 与桌面端 `out/renderer`（`web.html`）一起打包进 App。
-- **沙盒与联网**：App 启动后在 `unkernel/web` 中拉起 Alpine Linux，首次运行通过原生 Swift `ShuviXNetPlugin`（`NWConnection` + DNS）安装 `nodejs` 到 IndexedDB 持久盘，之后拉起 `node --jitless /data/app/main/index.cjs --headless --port 7766`。
-- **前端（0 重复）**：原生 Swift `ShuviXLoopbackPlugin` 在本机 `127.0.0.1` 随机端口监听并经 `AF_VSOCK`（`vm.connect(7766)`）转发到 Guest，全屏 `<iframe>` 直接加载桌面端原版 `web.html`（自动进入 `MobileShell`）。
-
-## 常用命令（仓库根目录执行）
+## 构建与运行
 
 ```bash
-npm run build           # 先构建桌面端（生成 out/renderer/web.html）
-npm run sync:ios        # 编译 headless bundle + 打包前端 + cap sync ios
-npm run open:ios        # 用 Xcode 打开工程
+# 1. 编译并同步 linux-arm64 shuvix-execd 到 apps/ios/public/runtime/shuvix-execd
+npm run build:execd
+
+# 2. 类型检查与构建前端包
+npm run typecheck:ios
+npm run build:ios
+
+# 3. 同步到 Xcode 工程并打开
+npm run sync:ios
+npm run open:ios
 ```

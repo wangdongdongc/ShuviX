@@ -92,7 +92,6 @@ import {
 import { runtimeEnvStore } from './runtimeEnv'
 import { runtimeDriverRegistry } from './runtimeEnv/driver'
 import { isLegacySession } from './legacySession'
-import { sessionRuntimeRouter } from './sessionRuntimeRouter'
 import { agentService } from './agentService'
 // 仅在方法体内调用：几个模块的构造期都不互相触碰，ESM 活绑定下无初始化环
 import { AgentSession, clearAgentScopedState, destroySessionRuntime } from './agentSession'
@@ -1130,18 +1129,8 @@ export class SessionService {
     const currentEnvId = row.settings.runtimeEnvId || HOST_ENVIRONMENT_ID
     if (currentEnvId === normalized) return true
 
-    // 释放旧运行环境的 Agent 锁与 .sqlite 句柄，确保新环境独占接管（INV-1）
-    if (currentEnvId !== HOST_ENVIRONMENT_ID) {
-      if (!sessionRuntimeRouter.isMissingRuntimeEnv(id)) {
-        await sessionRuntimeRouter.destroyAgentRemote(id).catch(() => undefined)
-      }
-      await sessionRuntimeRouter.closeIfRemote(id).catch(() => undefined)
-    } else {
-      await this.invalidateAgent(id).catch(() => undefined)
-      await peekSessionHost()
-        ?.close(id)
-        .catch(() => undefined)
-    }
+    // 解锁旧运行环境的 Agent（下一轮自动按新运行环境重新装配工具与 <environment> 提示词）
+    await this.invalidateAgent(id).catch(() => undefined)
 
     clearAgentScopedState(id)
     // 显式写入 normalized（切回本机时写 'host' 而非 undefined）：

@@ -128,24 +128,7 @@ export interface SyncHubHostDeps {
   readonly hooks?: Pick<SessionHookFanout<SyncSession>, 'onSessionOpened' | 'onSessionClosed'>
 }
 
-/** 远程运行环境（如 Unkernel）的活视图扇出：仅通知 SyncHub，不触发本地 DurableSession 专用监听器 */
-const remoteSyncHooks: SessionHookFanout<SyncSession> = createSessionHookFanout()
-
-/** 当前正由远程运行环境（Unkernel）持有的会话视图：SyncHub.peek 优先命中，防止打开竞争的本地 Harness */
-const activeRemoteSessions = new Map<string, SyncSession>()
-
-/** 登记并通知 SyncHub 将某条会话的活视图切换到远程 SyncSession（如 Unkernel 持有的长驻会话） */
-export function notifyRemoteSyncSessionOpened(session: SyncSession): void {
-  activeRemoteSessions.set(session.sessionId, session)
-  remoteSyncHooks.opened(session)
-}
-
-/** 远程运行环境释放会话时摘除登记 */
-export function notifyRemoteSyncSessionClosed(sessionId: string): void {
-  activeRemoteSessions.delete(sessionId)
-}
-
-/** hub 的宿主面：`sealed` 现读、`peek` 优先命中远程运行环境、否则交给单例宿主 */
+/** hub 的宿主面：`sealed` 现读、`peek` 与钩子统一交给唯一权威宿主机 SessionHost */
 export function createSyncHubHost(deps: SyncHubHostDeps = {}): SyncHubHost {
   const current = deps.current ?? peekSessionHost
   const host = deps.host ?? getSessionHost
@@ -154,19 +137,8 @@ export function createSyncHubHost(deps: SyncHubHostDeps = {}): SyncHubHost {
     get sealed() {
       return current()?.sealed ?? false
     },
-    peek: (sessionId) => {
-      const remote = deps.host ? undefined : activeRemoteSessions.get(sessionId)
-      if (remote) return Promise.resolve(remote)
-      return host().peek(sessionId)
-    },
-    onSessionOpened: (listener) => {
-      const offLocal = hooks.onSessionOpened(listener)
-      const offRemote = deps.hooks ? () => {} : remoteSyncHooks.onSessionOpened(listener)
-      return () => {
-        offLocal()
-        offRemote()
-      }
-    },
+    peek: (sessionId) => host().peek(sessionId),
+    onSessionOpened: (listener) => hooks.onSessionOpened(listener),
     onSessionClosed: (listener) => hooks.onSessionClosed(listener)
   }
 }

@@ -11,7 +11,6 @@ import { broadcastToClients, defineHandler } from './registry'
 import { runtimeEnvStore } from '../services/runtimeEnv'
 import { runtimeDriverRegistry } from '../services/runtimeEnv/driver'
 import '../services/runtimeEnv/unkernelManager'
-import { installRuntimeEnvHostBridge } from '../services/runtimeEnvHostBridge'
 import { settingsService } from '../services/settingsService'
 
 export interface RuntimeEnvListResponse {
@@ -33,7 +32,6 @@ let statusForwarderInstalled = false
  * 实验性运行环境管理 IPC 处理器（CRUD + 默认环境 + 启停与实时状态推送）。
  */
 export function registerRuntimeEnvHandlers(): void {
-  installRuntimeEnvHostBridge()
   if (!statusForwarderInstalled) {
     statusForwarderInstalled = true
     runtimeDriverRegistry.onStatusChange((status) => {
@@ -104,7 +102,7 @@ export function registerRuntimeEnvHandlers(): void {
         status?.phase === 'downloading'
       if (driver && bootConfigChanged && isActive) {
         await driver.stop(updated.id)
-        await driver.ensureRunning(updated)
+        await driver.ensureClient(updated)
         broadcastToClients('runtimeEnv:changed')
       }
     }
@@ -159,7 +157,7 @@ export function registerRuntimeEnvHandlers(): void {
     if (!env || !driver) {
       throw new Error(`Runtime environment driver not found: ${id}`)
     }
-    await driver.ensureRunning(env)
+    await driver.ensureClient(env)
     return driver.getStatus(id)
   })
 

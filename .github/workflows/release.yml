@@ -16,8 +16,68 @@ permissions:
   contents: write
 
 jobs:
+  # ---- 独立执行单元 shuvix-execd（Rust 静态二进制，全平台 6 目标并行编译） ----
+  build-execd:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin-arm64
+            rust_target: aarch64-apple-darwin
+            bin: shuvix-execd
+          - os: macos-15
+            target: darwin-x64
+            rust_target: x86_64-apple-darwin
+            bin: shuvix-execd
+          - os: ubuntu-latest
+            target: linux-x64
+            rust_target: x86_64-unknown-linux-musl
+            bin: shuvix-execd
+          - os: ubuntu-latest
+            target: linux-arm64
+            rust_target: aarch64-unknown-linux-musl
+            bin: shuvix-execd
+          - os: windows-2022
+            target: win32-x64
+            rust_target: x86_64-pc-windows-msvc
+            bin: shuvix-execd.exe
+          - os: windows-2022
+            target: win32-arm64
+            rust_target: aarch64-pc-windows-msvc
+            bin: shuvix-execd.exe
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust toolchain
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.rust_target }}
+
+      - name: Build shuvix-execd (${{ matrix.target }})
+        shell: bash
+        run: node scripts/build-execd.mjs --target=${{ matrix.target }}
+
+      - name: Upload shuvix-execd (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: execd-${{ matrix.target }}
+          path: apps/desktop/resources/execd/${{ matrix.target }}/${{ matrix.bin }}
+          if-no-files-found: error
+
   # ---- macOS / Windows 构建 ----
   build:
+    needs: [build-execd]
     strategy:
       matrix:
         include:
@@ -71,6 +131,36 @@ jobs:
       # 带着本机的二进制，启动即崩
       - name: Add the other architecture's platform packages
         run: node .github/scripts/add-cross-natives.mjs --os=${{ matrix.platform == 'mac' && 'darwin' || 'win32' }} --cpu=x64 --cpu=arm64
+
+      # 下载当前平台双架构 + Unkernel Guest（linux-arm64）的 shuvix-execd
+      - name: Download shuvix-execd binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: execd-*
+          path: apps/desktop/resources/execd
+          merge-multiple: false
+
+      - name: Stage shuvix-execd into target subdirectories
+        shell: bash
+        run: |
+          for d in apps/desktop/resources/execd/execd-*; do
+            [ -d "$d" ] || continue
+            target="${d##*/execd-}"
+            mkdir -p "apps/desktop/resources/execd/$target"
+            mv "$d"/* "apps/desktop/resources/execd/$target/"
+            rmdir "$d"
+            chmod +x "apps/desktop/resources/execd/$target"/shuvix-execd 2>/dev/null || true
+          done
+          # 仅保留当前 OS 的双架构与 Unkernel 所需的 linux-arm64
+          KEEP_OS="${{ matrix.platform == 'mac' && 'darwin' || 'win32' }}"
+          for d in apps/desktop/resources/execd/*; do
+            name="$(basename "$d")"
+            case "$name" in
+              "${KEEP_OS}-"*|linux-arm64) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+          ls -lhR apps/desktop/resources/execd/
 
       - name: Sync version from tag
         shell: bash
@@ -197,6 +287,7 @@ jobs:
   # 从前一台 x64 机器打两个架构，给 arm64 编译 better-sqlite3 / node-pty 时用的还是 x64 的 gcc，arm64 包里装的
   # 是 x86-64 的模块，一启动就崩（v0.2.13 在 arm64 服务器上才看出来）。原生编译就没有「用错编译器」这回事
   build-linux:
+    needs: [build-execd]
     strategy:
       fail-fast: false
       matrix:
@@ -210,6 +301,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Download shuvix-execd (linux-x64 + linux-arm64)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: execd-linux-*
+          path: apps/desktop/resources/execd
+          merge-multiple: false
+
+      - name: Stage Linux shuvix-execd binaries
+        shell: bash
+        run: |
+          for d in apps/desktop/resources/execd/execd-*; do
+            [ -d "$d" ] || continue
+            target="${d##*/execd-}"
+            mkdir -p "apps/desktop/resources/execd/$target"
+            mv "$d"/* "apps/desktop/resources/execd/$target/"
+            rmdir "$d"
+            chmod +x "apps/desktop/resources/execd/$target/shuvix-execd"
+          done
+          ls -lhR apps/desktop/resources/execd/
 
       - name: Build Linux packages in Docker (glibc 2.31)
         env:

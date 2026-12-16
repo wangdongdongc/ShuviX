@@ -1,0 +1,39 @@
+[package]
+name = "shuvix-execd"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal standalone execution daemon for ShuviX (SEP v1)"
+license = "MIT"
+
+[[bin]]
+name = "shuvix-execd"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+globset = { version = "0.4", default-features = false }
+ignore = { version = "0.4", default-features = false }
+grep-searcher = { version = "0.1", default-features = false }
+grep-regex = { version = "0.1", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

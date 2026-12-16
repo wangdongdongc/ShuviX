@@ -232,5 +232,36 @@ for (const file of asars) {
   } else {
     console.log(`✅ ${rel} (${os} ${arch}): ${checked} native binaries, all ${arch}`)
   }
+
+  // 第三道：Resources/execd/<os>-<arch>/shuvix-execd(.exe) 存在且架构与目标包一致
+  const resourcesDir = path.dirname(file)
+  const execdName = os === 'win32' ? 'shuvix-execd.exe' : 'shuvix-execd'
+  const hostExecd = path.join(resourcesDir, 'execd', `${os}-${arch}`, execdName)
+  if (!existsSync(hostExecd)) {
+    failed = true
+    console.error(`❌ ${rel} (${os} ${arch}): missing ${path.relative(resourcesDir, hostExecd)}`)
+  } else {
+    const info = binaryInfo(hostExecd)
+    if (!info || info.os !== os || !info.cpus.includes(arch)) {
+      failed = true
+      console.error(
+        `❌ ${rel} (${os} ${arch}): ${path.relative(resourcesDir, hostExecd)} has wrong header (${info ? `${info.os}/${info.cpus.join('+')}` : 'unknown'})`
+      )
+    } else {
+      console.log(`✅ ${rel} (${os} ${arch}): shuvix-execd (${info.os}/${info.cpus.join('+')})`)
+    }
+  }
+  const guestExecd = path.join(resourcesDir, 'execd', 'linux-arm64', 'shuvix-execd')
+  if (existsSync(guestExecd)) {
+    const info = binaryInfo(guestExecd)
+    if (!info || info.os !== 'linux' || !info.cpus.includes('arm64')) {
+      failed = true
+      console.error(
+        `❌ ${rel}: execd/linux-arm64/shuvix-execd has wrong header (${info ? `${info.os}/${info.cpus.join('+')}` : 'unknown'})`
+      )
+    } else {
+      console.log(`✅ ${rel}: guest shuvix-execd (linux/arm64)`)
+    }
+  }
 }
 process.exit(failed ? 1 : 0)

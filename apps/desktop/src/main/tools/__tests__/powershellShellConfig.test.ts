@@ -17,7 +17,6 @@
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EventEmitter } from 'node:events'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -238,24 +237,36 @@ describe('shellInvocation', () => {
 
 // ─── C6：bgTaskService 的 spawn ──────────────────────────────────────────────
 
-/** 一个马上以 0 退出的假子进程（bgTaskService 只用 pid 与 exit / error 两个事件） */
-function fakeChild(): EventEmitter & { pid: number } {
-  const child = Object.assign(new EventEmitter(), { pid: 4242 })
-  setTimeout(() => child.emit('exit', 0, null), 5)
-  return child
-}
-
 describe('bgTaskService.runCommand 走 powershell', () => {
-  it('C6 — spawn 收到 C5 的调用形态、windowsHide、不 detach、stdin 为 ignore；任务记的是原命令', async () => {
+  it('C6 — execSpawn 收到 C5 的调用形态与 log_path；任务记的是原命令', async () => {
     vi.resetModules()
     // 同一张新模块图：期望值与被测代码用的是同一个 shell 模块实例
     const shell = await import('../../utils/toolUtils/shell')
     const bg = await import('../../services/bgTaskService')
 
-    const spawned: unknown[][] = []
-    spawnStub.impl = (...args: unknown[]) => {
-      spawned.push(args)
-      return fakeChild()
+    const spawned: Array<{
+      argv: string[]
+      cwd: string
+      log_path?: string
+      merge_stderr?: boolean
+    }> = []
+    const mockExecClient = {
+      execSpawn: vi.fn(
+        async (params: {
+          argv: string[]
+          cwd: string
+          log_path?: string
+          merge_stderr?: boolean
+        }) => {
+          spawned.push(params)
+          return {
+            execId: 'mock-exec-1',
+            pid: 4242,
+            waitExit: async () => ({ exec_id: 'mock-exec-1', exit_code: 0, signal: null }),
+            kill: async () => undefined
+          }
+        }
+      )
     }
     windowsWithPwsh()
 
@@ -268,19 +279,19 @@ describe('bgTaskService.runCommand 走 powershell', () => {
       description: 'what time is it',
       cwd: tmpdir(),
       background: false,
-      timeoutMs: 10_000
+      timeoutMs: 10_000,
+      execClient: mockExecClient as never
     })
 
     expect(outcome.kind).toBe('settled')
     expect(spawned).toHaveLength(1)
-    const [file, args, opts] = spawned[0] as [string, string[], Record<string, unknown>]
+    const call = spawned[0]!
     const expected = shell.shellInvocation('powershell', 'Get-Date')
-    expect(file).toBe(PF_PWSH)
-    expect(file).toBe(expected.file)
-    expect(args).toEqual(expected.args)
-    expect(opts.windowsHide).toBe(true)
-    expect(opts.detached).toBe(false)
-    expect((opts.stdio as unknown[])[0]).toBe('ignore')
+    expect(call.argv[0]).toBe(PF_PWSH)
+    expect(call.argv[0]).toBe(expected.file)
+    expect(call.argv.slice(1)).toEqual(expected.args)
+    expect(call.merge_stderr).toBe(true)
+    expect(call.log_path).toBeTruthy()
 
     // 面板 / 通知里显示的是模型写的那条命令（info 取自任务的 subject），不是塞了前导的 argv
     expect(outcome.info.command).toBe('Get-Date')

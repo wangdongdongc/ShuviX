@@ -9,17 +9,23 @@ import {
   DELETE_DESCRIPTION,
   MOVE_DESCRIPTION,
   type FileToolDeps,
-  type ReadDecoders,
-  type FileGuards
+  type ReadDecoders
 } from '@shuvix/agent-runtime'
-import { nodeFileSystemPort } from '../utils/toolUtils/nodeFileSystemPort'
+import { posix as posixPath } from 'node:path'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
+import {
+  createDesktopExecFileSystemPort,
+  nodeFileSystemPort
+} from '../utils/toolUtils/nodeFileSystemPort'
 import { resolveReadPath, resolveToCwd } from '../utils/toolUtils/pathUtils'
 import {
   getReadTime,
   assertNotModifiedSinceRead,
+  assertNotModifiedSinceReadAsync,
   recordRead,
   withFileLock
 } from '../utils/toolUtils/fileTime'
+import { expectedToolRemoteCwd, resolveToolExecEnv, toolRuntimeEnvId } from './toolExecEnv'
 import {
   resolveProjectConfig,
   getDesktopSecurityContext,
@@ -50,16 +56,6 @@ export const WRITE_DESCRIPTION =
 export const EDIT_DESCRIPTION =
   'Replace exact text in a file. `oldText` must match exactly, whitespace included.'
 
-/** 桌面 FileGuards —— 包 fileTime 的 per-session 读取时间 + 写锁 */
-function desktopGuards(sessionId: string): FileGuards {
-  return {
-    hasReadTime: (p) => !!getReadTime(sessionId, p),
-    assertNotModifiedSinceRead: (p) => assertNotModifiedSinceRead(sessionId, p),
-    recordRead: (p) => recordRead(sessionId, p),
-    withFileLock: (p, fn) => withFileLock(p, fn)
-  }
-}
-
 /**
  * 知识库变更管线模块（按需加载：它带着扫描 / git / 检索 / dao 依赖，普通写入不该为它付加载成本，文件工具的
  * 单测也不该因此被拖进数据库初始化）。所有回调共用一次加载 —— move 一次就回调两条；加载失败下次重来
@@ -85,11 +81,48 @@ export function bundleRelOf(absPath: string): string | null {
 
 export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoders): FileToolDeps {
   const sid = ctx.sessionId
+  const isRemote = (): boolean => toolRuntimeEnvId(sid) !== HOST_ENVIRONMENT_ID
+  let cachedRemoteCwd: string | undefined
+  const remotePort = createDesktopExecFileSystemPort(async () => {
+    const env = await resolveToolExecEnv(sid)
+    if (env.remoteCwd) cachedRemoteCwd = env.remoteCwd
+    return env.client
+  })
+
+  const activePort = (): FileToolDeps['port'] => (isRemote() ? remotePort : nodeFileSystemPort)
+  const dynamicPort: FileToolDeps['port'] = {
+    stat: (p) => activePort().stat(p),
+    readTextLines: (p) => activePort().readTextLines(p),
+    readFile: (p) => activePort().readFile(p),
+    readBytes: (p, offset, length) => activePort().readBytes(p, offset, length),
+    writeFile: (p, content) => activePort().writeFile(p, content),
+    readdir: (p) => activePort().readdir(p),
+    readLink: (p) => activePort().readLink!(p),
+    rename: (from, to) => activePort().rename!(from, to),
+    remove: (p) => activePort().remove!(p)
+  }
+
   return {
-    port: nodeFileSystemPort,
-    guards: desktopGuards(sid),
-    // read 用 resolveReadPath（含 macOS/NFD/弯引号变体探测）；write/edit 用 resolveToCwd
+    port: dynamicPort,
+    guards: {
+      hasReadTime: (p) => !!getReadTime(sid, p),
+      assertNotModifiedSinceRead: (p) =>
+        isRemote()
+          ? assertNotModifiedSinceReadAsync(sid, p, async (path) => {
+              const st = await remotePort.stat(path)
+              return st ? st.mtimeMs : null
+            })
+          : assertNotModifiedSinceRead(sid, p),
+      recordRead: (p) => recordRead(sid, p),
+      withFileLock: (p, fn) => withFileLock(p, fn)
+    },
+    // read 用 resolveReadPath（含 macOS/NFD/弯引号变体探测）；write/edit 用 resolveToCwd；
+    // 远程 POSIX 运行环境统一按 POSIX 路径解析到远程工作目录
     resolvePath: (p, mode) => {
+      if (isRemote()) {
+        const base = cachedRemoteCwd ?? expectedToolRemoteCwd(sid)
+        return posixPath.isAbsolute(p) ? posixPath.normalize(p) : posixPath.resolve(base, p)
+      }
       const cwd = resolveProjectConfig(sid).workingDirectory
       return mode === 'read' ? resolveReadPath(p, cwd) : resolveToCwd(p, cwd)
     },

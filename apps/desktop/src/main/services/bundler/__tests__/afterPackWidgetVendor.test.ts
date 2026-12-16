@@ -218,15 +218,27 @@ describe('AP-7 默认导出按平台找 Resources', () => {
     )
   })
 
+  function standardExecd(resourcesDir: string, platform: string): void {
+    const target = `${platform}-${process.arch}`
+    const binName = platform === 'win32' ? 'shuvix-execd.exe' : 'shuvix-execd'
+    const dir = join(resourcesDir, 'execd', target)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, binName), 'dummy-execd')
+  }
+
   it('AP-7 darwin：vendor 在 → 正常结束（有证书，跳过重签）', async () => {
     const out = join(tmp, 'mac')
-    standardVendor(join(out, `${PRODUCT}.app`, 'Contents', 'Resources'))
+    const resourcesDir = join(out, `${PRODUCT}.app`, 'Contents', 'Resources')
+    standardVendor(resourcesDir)
+    standardExecd(resourcesDir, 'darwin')
     await expect(afterPack.default(context('darwin', out))).resolves.toBeUndefined()
   })
 
   it.each(['linux', 'win32'])('AP-7 %s：vendor 在 → 正常结束', async (platform) => {
     const out = join(tmp, platform)
-    standardVendor(join(out, 'resources'))
+    const resourcesDir = join(out, 'resources')
+    standardVendor(resourcesDir)
+    standardExecd(resourcesDir, platform)
     await expect(afterPack.default(context(platform, out))).resolves.toBeUndefined()
   })
 })

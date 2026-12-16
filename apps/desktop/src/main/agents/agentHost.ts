@@ -87,7 +87,9 @@ import { mcpService } from '../services/mcpService'
 import { isCodemodeBuiltinMcpServer } from '../services/builtinMcp/names'
 import { botService } from '../services/botService'
 import { providerDao } from '../dao/providerDao'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { sessionRecords } from '../services/sessionRecords'
+import { resolveSessionExecEnv, sessionRuntimeEnvId } from '../services/sessionExecEnv'
 import { projectDao } from '../dao/projectDao'
 import { resolveInstructionContent } from '../services/instruction'
 import { chatFrontendRegistry } from '../frontend/core'
@@ -692,12 +694,28 @@ export function renderHostEnvironmentDetails(sessionId: string): string {
  * 档案要不要它、包标签、排次序在运行时（`composePersona`）。项目提示词与指令文件不在这里 —— 走活段落
  * （见 desktopPromptHost）。
  */
-export function desktopPromptBlocks(
-  ctx: PromptBlocksCtx
-): PromptBlockTexts | Promise<PromptBlockTexts> {
+export async function desktopPromptBlocks(ctx: PromptBlocksCtx): Promise<PromptBlockTexts> {
   // 派生 agent 的 sessionId 是 agentId、cwd 是 ''：工作目录与项目都按根会话查（与 resolveInstruction 同口径）
   const rootSessionId = ctx.rootSessionId ?? ctx.sessionId
-  const workingDirectory = ctx.cwd || rootWorkingDirectory(rootSessionId)
+  const isRemoteEnv = sessionRuntimeEnvId(rootSessionId) !== HOST_ENVIRONMENT_ID
+  let remoteCwd: string | undefined
+  let remoteOs: string | undefined
+  let remotePlatform: string | undefined
+  let remoteShell: string | undefined
+  if (isRemoteEnv) {
+    try {
+      const execEnv = await resolveSessionExecEnv(rootSessionId)
+      remoteCwd = execEnv.remoteCwd
+      if (execEnv.sysInfo) {
+        remoteOs = `${execEnv.sysInfo.os} (${execEnv.sysInfo.arch})`
+        remotePlatform = execEnv.sysInfo.os
+        remoteShell = execEnv.sysInfo.shell
+      }
+    } catch {
+      // 环境已删除或尚未就绪时降级回落，不阻断提示词渲染
+    }
+  }
+  const workingDirectory = remoteCwd || ctx.cwd || rootWorkingDirectory(rootSessionId)
   const shellTool = platformShellKind()
   const appVersion = (() => {
     try {
@@ -734,28 +752,31 @@ export function desktopPromptBlocks(
       ...(hasFiles
         ? {
             workingDirectory,
-            // 本会话的临时目录：派生 agent 用根会话的 —— 它的工具也按根会话的权限表走。
-            // 不提就是模型照习惯写 /tmp：文件工具每写一次都问，受限命令被沙箱拒了再申请越界
-            tempDirectoryLine: renderTempDirectory(language, {
-              dir: rootTempDirectory(rootSessionId),
-              commands: hasShell
-            })
+            ...(isRemoteEnv
+              ? {}
+              : {
+                  // 本会话的临时目录：派生 agent 用根会话的 —— 它的工具也按根会话的权限表走。
+                  // 不提就是模型照习惯写 /tmp：文件工具每写一次都问，受限命令被沙箱拒了再申请越界
+                  tempDirectoryLine: renderTempDirectory(language, {
+                    dir: rootTempDirectory(rootSessionId),
+                    commands: hasShell
+                  })
+                })
           }
         : {}),
       ...(hasShell
         ? {
-            isGitRepo: gitRepoLine(workingDirectory),
+            isGitRepo: isRemoteEnv ? undefined : gitRepoLine(workingDirectory),
             // Shell 一行说的是**命令工具**跑在哪个 shell 里，不是用户的登录 shell：模型据此选语法。
-            // 过去取 $SHELL —— 从开始菜单启动的 Windows 应用没有它，模型看到的是 `Shell: unknown`，
-            // 于是按 Windows 的直觉写 PowerShell，再被 bash 吞掉 `$`
             shell:
-              shellTool === 'powershell'
+              remoteShell ??
+              (shellTool === 'powershell'
                 ? powerShellEditionLabel(getPowerShellConfig().edition)
-                : (shellTool ?? 'unknown'),
-            os: `${osType()} ${osRelease()}`
+                : (shellTool ?? 'unknown')),
+            os: remoteOs ?? `${osType()} ${osRelease()}`
           }
         : {}),
-      platform: platform(),
+      platform: remotePlatform ?? platform(),
       // 本地日历日：与日期通知（dateNotice）同一口径 —— toISOString 是 UTC，东八区 0–8 点会说成前一天
       date: localDate(),
       language: formatLanguageDisplay(language),

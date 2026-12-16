@@ -1,11 +1,11 @@
 /**
- * ShuviX Runtime Interface (SRI) Layer 3 —— 可插拔运行环境载体驱动契约与注册表。
+ * ShuviX Runtime Interface (SRI v2) —— 可插拔执行环境载体驱动契约与注册表。
  *
- * 设计规范见 `docs/sri-runtime-interface-design.md`：
- *  - 每个远程运行环境载体（Unkernel、未来的 Docker、SSH、VM 等）只需实现 `RuntimeEnvironmentDriver`
- *    并向 `runtimeDriverRegistry` 注册；
- *  - Layer 2（`RemoteRuntimeBridge` / `SessionRuntimeRouter`）与 Layer 1（网关、消息服务、监控、IPC）
- *    全部只依赖本文件导出的抽象接口与注册表，不直接耦合任何具体环境实现。
+ * 解耦原则：
+ *  - `pi`（`SessionHost` / `DurableSession`）、SQLite、LLM 推理、策略审批、脱敏与 SyncHub
+ *    永远留在唯一权威宿主机；
+ *  - 每个执行环境载体（本机 host、Unkernel、未来的 Docker / SSH / VM）只需负责拉起
+ *    `shuvix-execd` 静态二进制并返回 SEP v1 `ExecClient`、管理工作区挂载与生命周期状态。
  */
 import {
   HOST_ENVIRONMENT_ID,
@@ -13,60 +13,20 @@ import {
   type RuntimeEnvironmentKind,
   type RuntimeEnvironmentStatus
 } from '@shuvix/chat-protocol/runtimeEnvironment'
-import type { RpcChannel } from './channel'
-
-/** 宿主机能力桥接接口（Layer 2 注入到 Layer 3 驱动，避免内聚子目录反向依赖平铺服务） */
-export interface HostCapabilityBridge {
-  handleRequest(envId: string, method: string, params: unknown): Promise<unknown>
-  handleStream(
-    envId: string,
-    method: string,
-    params: unknown,
-    emit: (event: unknown) => void
-  ): Promise<void>
-  handleNotify?(envId: string, method: string, params: unknown): void
-}
+import type { ExecClient } from '@shuvix/exec-client'
 
 export type RuntimeStatusListener = (status: RuntimeEnvironmentStatus) => void
 
-/** 远程运行环境交互式终端打开参数（SRI Layer 3 可选 PTY 能力） */
-export interface RuntimeTerminalOpenOptions {
-  cols: number
-  rows: number
-  /** 可选 guest 初始工作目录；若提供 projectId + hostProjectPath 且环境允许挂载，驱动优先落到挂载目录 */
-  cwd?: string
-  projectId?: string
-  hostProjectPath?: string
-}
-
-/** 远程运行环境交互式终端句柄（与 node-pty 同构的最小抽象） */
-export interface RuntimeTerminalHandle {
-  write(data: string): void
-  resize(cols: number, rows: number): void
-  kill(): void
-  onData(listener: (data: string) => void): () => void
-  onExit(listener: (info: { exitCode: number }) => void): () => void
-}
-
-/**
- * OCI-like 环境载体驱动接口（SRI Layer 3）。
- * 驱动只负责环境实例的拉起、双向 NDJSON `RpcChannel` 通道建立、工作区挂载、可选交互终端与生命周期管理，
- * 不关心 Agent、模型、工具、提示词或 SyncHub。
- */
 export interface RuntimeEnvironmentDriver {
   readonly kind: RuntimeEnvironmentKind
-  setCapabilityBridge(bridge: HostCapabilityBridge): void
-  /** 准备阶段：在设置页完成镜像下载、独立只读运行时提取与环境盘初始化（不常驻运行） */
+  /** 准备阶段：在设置页完成基础镜像缓存与环境盘初始化（不再安装任何 Node.js） */
   prepare?(env: RuntimeEnvironment): Promise<RuntimeEnvironmentStatus>
   /** 离线导入本地镜像文件（如 `.erofs`），用于网络受限场景 */
   importImage?(distro: string, sourceFilePath: string): Promise<void>
-  /** 可选：在目标运行环境中打开交互式 PTY 终端 */
-  openTerminal?(
-    env: RuntimeEnvironment,
-    options: RuntimeTerminalOpenOptions
-  ): Promise<RuntimeTerminalHandle>
-  ensureRunning(env: RuntimeEnvironment): Promise<RpcChannel>
-  getChannel(envId: string): RpcChannel | undefined
+  /** 确保环境运行并返回已鉴权握手的 SEP v1 `ExecClient` */
+  ensureClient(env: RuntimeEnvironment): Promise<ExecClient>
+  /** 同步获取已连接的 `ExecClient`（未运行返回 undefined） */
+  getClient(envId: string): ExecClient | undefined
   runningEnvIds(): string[]
   mountWorkspace(
     env: RuntimeEnvironment,
@@ -81,21 +41,16 @@ export interface RuntimeEnvironmentDriver {
 }
 
 /**
- * 运行环境驱动注册表：统一管理所有已注册的远程载体驱动，扇出状态变更并协调全局启停。
+ * 执行环境驱动注册表：统一管理所有已注册的环境载体驱动，扇出状态变更并协调全局启停。
  */
 export class RuntimeDriverRegistry {
   private readonly drivers = new Map<RuntimeEnvironmentKind, RuntimeEnvironmentDriver>()
   private readonly statusUnsubs = new Map<RuntimeEnvironmentKind, () => void>()
   private readonly listeners = new Set<RuntimeStatusListener>()
-  private bridge: HostCapabilityBridge | null = null
 
-  /** 注册驱动（同 kind 重复注册会替换旧驱动）；返回注销函数供测试隔离 */
   register(driver: RuntimeEnvironmentDriver): () => void {
     this.statusUnsubs.get(driver.kind)?.()
     this.drivers.set(driver.kind, driver)
-    if (this.bridge) {
-      driver.setCapabilityBridge(this.bridge)
-    }
     const unsub = driver.onStatusChange((status) => {
       for (const listener of this.listeners) {
         try {
@@ -119,15 +74,8 @@ export class RuntimeDriverRegistry {
     return this.drivers.get(kind)
   }
 
-  all(): RuntimeEnvironmentDriver[] {
-    return [...this.drivers.values()]
-  }
-
-  setCapabilityBridge(bridge: HostCapabilityBridge): void {
-    this.bridge = bridge
-    for (const driver of this.drivers.values()) {
-      driver.setCapabilityBridge(bridge)
-    }
+  listKinds(): RuntimeEnvironmentKind[] {
+    return [...this.drivers.keys()]
   }
 
   onStatusChange(listener: RuntimeStatusListener): () => void {
@@ -143,38 +91,32 @@ export class RuntimeDriverRegistry {
     }
     const driver = this.drivers.get(env.kind)
     if (!driver) {
-      return { envId: env.id, phase: 'stopped', readiness: 'unprepared', mountedProjects: [] }
+      return {
+        envId: env.id,
+        phase: 'error',
+        readiness: 'error',
+        error: `No driver registered for runtime kind "${env.kind}"`,
+        mountedProjects: []
+      }
     }
     return driver.getStatus(env.id)
   }
 
-  listStatuses(environments: RuntimeEnvironment[]): Record<string, RuntimeEnvironmentStatus> {
+  listStatuses(envs: RuntimeEnvironment[]): Record<string, RuntimeEnvironmentStatus> {
     const out: Record<string, RuntimeEnvironmentStatus> = {}
-    for (const env of environments) {
+    for (const env of envs) {
       out[env.id] = this.getStatusForEnv(env)
     }
     return out
   }
 
-  getChannelForEnv(env: RuntimeEnvironment): RpcChannel | undefined {
-    return this.drivers.get(env.kind)?.getChannel(env.id)
-  }
-
-  runningEntries(): Array<{ kind: RuntimeEnvironmentKind; envId: string; channel: RpcChannel }> {
-    const out: Array<{ kind: RuntimeEnvironmentKind; envId: string; channel: RpcChannel }> = []
-    for (const driver of this.drivers.values()) {
-      for (const envId of driver.runningEnvIds()) {
-        const channel = driver.getChannel(envId)
-        if (channel) {
-          out.push({ kind: driver.kind, envId, channel })
-        }
-      }
-    }
-    return out
+  async stop(envId: string): Promise<void> {
+    const targets = [...this.drivers.values()].filter((d) => d.runningEnvIds().includes(envId))
+    await Promise.all(targets.map((d) => d.stop(envId).catch(() => undefined)))
   }
 
   async stopAll(): Promise<void> {
-    await Promise.allSettled([...this.drivers.values()].map((d) => d.stopAll()))
+    await Promise.all([...this.drivers.values()].map((d) => d.stopAll().catch(() => undefined)))
   }
 }
 

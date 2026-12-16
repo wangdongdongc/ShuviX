@@ -3,14 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ShuviX iOS local runtime shell — runs @shuvix/agent-runtime and unkernel/web directly on device.",
+  "description": "ShuviX iOS native shell — runs @shuvix/agent-runtime in WKWebView (Nitro JIT) and lazy-boots zero-Node Alpine shuvix-execd in Unkernel.",
   "scripts": {
     "dev": "vite --host",
-    "build": "node headless/build.mjs && vite build",
-    "build:headless": "node headless/build.mjs",
+    "build": "vite build",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "sync": "node headless/build.mjs && vite build && cap sync ios",
+    "smoke": "node scripts/smoke-ios.mjs",
+    "sync": "vite build && node scripts/smoke-ios.mjs --skip-unkernel && cap sync ios",
     "open": "cap open ios"
   },
   "dependencies": {
@@ -24,6 +24,7 @@
     "@capacitor/cli": "^8.7.1",
     "@shuvix/agent-runtime": "*",
     "@shuvix/chat-protocol": "*",
+    "@shuvix/exec-client": "*",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",

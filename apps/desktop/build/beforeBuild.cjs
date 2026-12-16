@@ -19,7 +19,7 @@ exports.default = function ({ platform }) {
 // npm postinstall：Linux 开发机也用本地 SQLite 绑定，不依赖预编译件的 glibc。
 if (require.main === module && !process.env.CI) {
   configureNativeBuild(process.platform)
-  require('node:child_process').execSync('electron-rebuild -f -w better-sqlite3,node-pty', {
+  require('node:child_process').execSync('electron-rebuild -f -w better-sqlite3', {
     stdio: 'inherit'
   })
 }

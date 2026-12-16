@@ -40,10 +40,10 @@
  *     需要真人参与的命令就不该跑在这里：把命令交给用户，让他在自己的终端里执行。
  */
 
-import { spawn, type ChildProcess } from 'child_process'
 import {
   openSync,
   closeSync,
+  createWriteStream,
   readSync,
   statSync,
   existsSync,
@@ -52,12 +52,9 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import type { TaskInfo } from '@shuvix/agent-runtime'
-import {
-  killProcessTree,
-  sanitizeBinaryOutput,
-  shellInvocation,
-  type ShellKind
-} from '../utils/toolUtils/shell'
+import type { ExecClient, ExecProcessHandle } from '@shuvix/exec-client'
+import { sanitizeBinaryOutput, shellInvocation, type ShellKind } from '../utils/toolUtils/shell'
+import { getLocalExecClient } from '../utils/execd/localExecDriver'
 import { buildSpawnEnv, getToolResultsDir } from '../utils/paths'
 import { taskLogFileName } from '../utils/toolUtils/processToolOutput'
 import { recordInvocation } from './commandInvocation'
@@ -107,7 +104,7 @@ interface BgProc {
   sessionId: string
   /** 异步形态（调用方会放手）—— 后台并发上限只卡这一类 */
   background: boolean
-  child: ChildProcess
+  handle: ExecProcessHandle | null
   logPath: string
   /** 已请求停止 —— 退出时据此把状态记为 killed 而非 exited */
   stopRequested: boolean
@@ -168,6 +165,10 @@ export interface RunCommandParams {
    * 与沙箱的变量同一个地位：盖过同名的项目变量、写进「实际执行命令」的记录。有 `sandbox` 时不看它
    */
   tempEnv?: Record<string, string>
+  /** 目标运行环境的 ExecClient（缺省使用本机 LocalExecDriver） */
+  execClient?: ExecClient
+  /** 是否在远程运行环境中执行（远程环境使用 stream_output 流式落盘到宿主机 tool_results） */
+  isRemote?: boolean
 }
 
 /** 退出通知实现的注入口 —— 保留旧名，转接到枢纽（调用方是 sessionService） */
@@ -358,10 +359,14 @@ function formatExitNotice(task: TaskInfo, tail: string): string {
 export async function runCommand(params: RunCommandParams): Promise<CommandOutcome> {
   const { sessionId, toolCallId, command, description, cwd, extraEnv, background } = params
   const logPath = join(getToolResultsDir(sessionId), taskLogFileName(toolCallId))
-  const base = shellInvocation(params.shell, command)
-  const invocation = params.sandbox ? params.sandbox.wrap(base) : base
+  const isRemote = Boolean(params.isRemote && params.execClient)
+  const base = isRemote
+    ? { file: '/bin/sh', args: ['-c', command] }
+    : shellInvocation(params.shell, command)
+  const invocation = !isRemote && params.sandbox ? params.sandbox.wrap(base) : base
   // 宿主给的变量：沙箱计划的（TMPDIR 等），没套沙箱时是本会话的临时目录 —— 都盖过同名的项目变量
-  const hostEnv = params.sandbox ? params.sandbox.env : (params.tempEnv ?? {})
+  const hostEnv =
+    !isRemote && params.sandbox ? params.sandbox.env : isRemote ? {} : (params.tempEnv ?? {})
   // 工具卡上「实际执行命令」的那份记录：写出复现需要的变量（TMPDIR 等、会话 id），
   // 项目环境变量只列名字（见 commandInvocation.ts）
   // （与宿主变量同名的项目变量被宿主的值盖掉，只按实际生效的那份写一次）
@@ -379,43 +384,24 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
     hiddenEnv: Object.keys(projectEnv).filter((key) => !(key in shownEnv))
   })
 
-  // Windows 上不能用 'a'：libuv 以 append-only 访问权（FILE_APPEND_DATA，无 FILE_WRITE_DATA）
-  // 打开 O_APPEND 文件，而 MSYS2/cygwin 程序（Git for Windows 带的 ls / grep 等，PowerShell 里
-  // 照样能调到）对磁盘文件按偏移写，往这种继承句柄写字节拿不到 —— 日志恒为空，且最后一次
-  // 写失败会把退出码带成 1。
-  // logPath 按 toolCallId 唯一、不存在跨调用追加的场景，'w' 与 'a' 等价；POSIX 保持 'a'。
-  // 回归测试：services/__tests__/bgTaskService.test.ts
-  const fd = openSync(logPath, process.platform === 'win32' ? 'w' : 'a')
-  let child: ChildProcess
-  try {
-    child = spawn(invocation.file, invocation.args, {
-      cwd,
-      env: buildSpawnEnv({ ...extraEnv, ...hostEnv }),
-      // stdin 恒为 /dev/null（见文件头第 6 点）；stdout/stderr 同一个 fd
-      stdio: ['ignore', fd, fd],
-      detached: process.platform !== 'win32',
-      // Windows：GUI 进程（Electron）拉起控制台程序（powershell.exe）时，不带 CREATE_NO_WINDOW
-      // 就会给它新开一个可见的控制台窗口 —— 每条命令闪一下黑框。隐藏后子进程拿到的是
-      // 无窗口的控制台，命令里再起的 git/node 等继承它，也不会各自再弹。POSIX 上无作用
-      windowsHide: true
-    })
-  } finally {
-    // uv_spawn 在 spawn() 内部同步把 fd dup 进子进程，此处关闭是安全的
-    try {
-      closeSync(fd)
-    } catch {
-      /* 忽略 */
-    }
-  }
+  const spawnEnv: Record<string, string> = isRemote
+    ? { ...extraEnv }
+    : Object.fromEntries(
+        Object.entries(buildSpawnEnv({ ...extraEnv, ...hostEnv })).filter(
+          (entry): entry is [string, string] => typeof entry[1] === 'string'
+        )
+      )
 
+  // 同步完成进程簿记与任务枢纽登记（位于首个 await 之前），确保同 tick 并发发起的多条后台任务
+  // 立即可被 `runningBackgroundTasks(sessionId)` 观测并计入并发上限，且中途 stop/kill 不会漏杀。
   const proc: BgProc = {
     sessionId,
     background,
-    child,
+    handle: null,
     logPath,
     stopRequested: false,
     escalateTimer: null,
-    sandbox: params.sandbox
+    sandbox: isRemote ? undefined : params.sandbox
   }
   procs.set(toolCallId, proc)
 
@@ -429,7 +415,7 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
       kind: 'bash',
       command,
       cwd,
-      pid: child.pid ?? -1,
+      pid: -1,
       logPath,
       exitCode: null,
       signal: null,
@@ -441,24 +427,75 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
     formatNotice: (task) => formatExitNotice(task, readTail(logPath, NOTIFY_TAIL_BYTES)),
     stop: (force) => killProc(toolCallId, force)
   })
-  log.info(
-    `start ${toolCallId} pid=${child.pid} session=${sessionId} ` +
-      `${background ? 'background' : 'sync'}: ${command.slice(0, 80)}`
-  )
-
-  child.once('exit', (code, signal) => finishTask(toolCallId, code, signal))
-  child.once('error', (err) => {
-    log.error(`spawn failed ${toolCallId}: ${err.message}`)
-    // 失败原因写进日志：同步形态的结果就是日志全文，不写的话模型只拿到一个空输出 + exit -1
-    try {
-      appendFileSync(logPath, `[spawn failed] ${err.message}\n`)
-    } catch {
-      /* 忽略 */
-    }
-    finishTask(toolCallId, -1, null)
-  })
 
   ensureFstatTimer()
+
+  void (async () => {
+    let handle: ExecProcessHandle | null = null
+    let spawnErr: Error | null = null
+    try {
+      const client = params.execClient ?? (await getLocalExecClient())
+      if (proc.stopRequested) {
+        finishTask(toolCallId, null, 'SIGTERM')
+        return
+      }
+      handle = await client.execSpawn({
+        argv: [invocation.file, ...invocation.args],
+        cwd,
+        env: spawnEnv,
+        clear_env: !isRemote,
+        merge_stderr: true,
+        ...(isRemote
+          ? { stream_output: true, max_output_bytes: LOG_KILL_BYTES }
+          : { log_path: logPath }),
+        kill_on_disconnect: true
+      })
+    } catch (err) {
+      spawnErr = err instanceof Error ? err : new Error(String(err))
+    }
+
+    if (spawnErr || !handle) {
+      const msg = spawnErr?.message ?? 'spawn failed'
+      log.error(`spawn failed ${toolCallId}: ${msg}`)
+      try {
+        appendFileSync(logPath, `[spawn failed] ${msg}\n`)
+      } catch {
+        /* 忽略 */
+      }
+      finishTask(toolCallId, -1, null)
+      return
+    }
+
+    proc.handle = handle
+    taskRegistry.update(toolCallId, { subject: { pid: handle.pid } })
+    log.info(
+      `start ${toolCallId} pid=${handle.pid} session=${sessionId} ` +
+        `${background ? 'background' : 'sync'}: ${command.slice(0, 80)}`
+    )
+
+    if (proc.stopRequested) {
+      void handle.kill('SIGKILL', true).catch(() => undefined)
+    }
+
+    const streamDone: Promise<void> =
+      isRemote && handle.output
+        ? (async () => {
+            const ws = createWriteStream(logPath, { flags: 'w' })
+            try {
+              for await (const chunk of handle.output!) {
+                ws.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+              }
+            } catch {
+              // stream aborted/closed on exit
+            } finally {
+              await new Promise<void>((resolve) => ws.end(() => resolve()))
+            }
+          })()
+        : Promise.resolve()
+
+    const [ev] = await Promise.all([handle.waitExit(), streamDone])
+    finishTask(toolCallId, ev.exit_code, (ev.signal as NodeJS.Signals | null) ?? null)
+  })()
 
   const timeoutMs = params.timeoutMs
   const outcome = await taskRegistry.join(
@@ -543,27 +580,19 @@ function killProc(toolCallId: string, force: boolean): void {
   const proc = procs.get(toolCallId)
   if (!proc) return
   proc.stopRequested = true
+  const handle = proc.handle
+  if (!handle) return
 
   if (force || process.platform === 'win32') {
-    killProcessTree(proc.child.pid ?? -1)
+    void handle.kill('SIGKILL', true).catch(() => undefined)
     return
   }
 
-  const pid = proc.child.pid ?? -1
-  try {
-    // 负 pid = 整个进程组（spawn 时 detached，pid 即 pgid）
-    process.kill(-pid, 'SIGINT')
-  } catch {
-    try {
-      process.kill(pid, 'SIGINT')
-    } catch {
-      /* 已退出 */
-    }
-  }
+  void handle.kill('SIGINT', true).catch(() => undefined)
   proc.escalateTimer = setTimeout(() => {
     if (taskRegistry.get(toolCallId)?.endedAt === null) {
       log.warn(`escalate to SIGKILL ${toolCallId}`)
-      killProcessTree(pid)
+      void handle.kill('SIGKILL', true).catch(() => undefined)
     }
   }, KILL_ESCALATE_MS)
   proc.escalateTimer.unref?.()

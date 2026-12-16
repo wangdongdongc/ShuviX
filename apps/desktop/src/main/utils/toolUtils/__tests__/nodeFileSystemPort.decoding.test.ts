@@ -2,36 +2,31 @@
  * readDecodedTextLines 的流式解码边界：createReadStream 只给可控 chunk，
  * 验证多字节字符跨 chunk 时不丢字、不乱码，CRLF 也不被拆成两行。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Readable } from 'node:stream'
-
-const createReadStream = vi.hoisted(() => vi.fn())
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>()
-  return { ...actual, createReadStream }
-})
-
+import { describe, expect, it } from 'vitest'
+import type { ExecClient } from '@shuvix/exec-client'
 import { readDecodedTextLines } from '../nodeFileSystemPort'
 
-function mockByteStream(bytes: Buffer, chunkSize = 1): void {
-  const chunks = Array.from({ length: Math.ceil(bytes.length / chunkSize) }, (_, index) =>
-    bytes.subarray(index * chunkSize, (index + 1) * chunkSize)
-  )
-  createReadStream.mockImplementation(() => Readable.from(chunks))
+function fakeStreamClient(bytes: Buffer, chunkSize = 1): ExecClient {
+  return {
+    async *readStream() {
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const slice = bytes.subarray(i, i + chunkSize)
+        yield new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength)
+      }
+    }
+  } as unknown as ExecClient
 }
 
 async function collectLines(bytes: Buffer, encoding: string, chunkSize = 1): Promise<string[]> {
-  mockByteStream(bytes, chunkSize)
+  const client = fakeStreamClient(bytes, chunkSize)
   const lines: string[] = []
-  for await (const line of readDecodedTextLines('mock.out', encoding)) lines.push(line)
+  for await (const line of readDecodedTextLines('mock.out', encoding, false, () => client)) {
+    lines.push(line)
+  }
   return lines
 }
 
 describe('readDecodedTextLines - chunk 边界', () => {
-  beforeEach(() => {
-    createReadStream.mockReset()
-  })
-
   it.each([
     {
       encoding: 'UTF-8',
@@ -72,7 +67,6 @@ describe('readDecodedTextLines - chunk 边界', () => {
     'NFP-DEC-01 $encoding 以 1 字节 chunk 输入仍精确还原文本与 CRLF/CR 分行',
     async ({ encoding, hex, lines }) => {
       expect(await collectLines(Buffer.from(hex, 'hex'), encoding)).toEqual(lines)
-      expect(createReadStream).toHaveBeenCalledWith('mock.out')
     }
   )
 

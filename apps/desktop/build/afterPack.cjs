@@ -38,7 +38,37 @@ function checkWidgetVendor(resourcesDir) {
   console.log(`[afterPack] widget libraries: ${Object.keys(manifest.libraries).length} present`)
 }
 
+function checkExecdBinaries(resourcesDir, platform, arch) {
+  const execdRoot = path.join(resourcesDir, 'execd')
+  const binName = platform === 'win32' ? 'shuvix-execd.exe' : 'shuvix-execd'
+  const hostTarget = `${platform}-${arch}`
+  const hostBin = path.join(execdRoot, hostTarget, binName)
+  if (!fs.existsSync(hostBin)) {
+    throw new Error(
+      `[afterPack] ${hostBin} is missing: run "npm run build:execd -- --target=${hostTarget}" before packaging`
+    )
+  }
+  const sizeKiB = Math.round(fs.statSync(hostBin).size / 1024)
+  console.log(`[afterPack] shuvix-execd (${hostTarget}): ${sizeKiB} KiB present`)
+
+  // On macOS/Windows/Linux-x64, linux-arm64/shuvix-execd is a guest data payload mounted into Unkernel
+  // (read as bytes, never executed directly on the host). Clear host +x bit on macOS so Apple's
+  // codesign/notarization treats the Linux ELF purely as a sealed resource file.
+  const guestBin = path.join(execdRoot, 'linux-arm64', 'shuvix-execd')
+  if (fs.existsSync(guestBin)) {
+    if (platform === 'darwin') {
+      fs.chmodSync(guestBin, 0o644)
+    }
+    const guestKiB = Math.round(fs.statSync(guestBin).size / 1024)
+    console.log(`[afterPack] shuvix-execd guest (linux-arm64): ${guestKiB} KiB present`)
+  }
+}
+
 exports.checkWidgetVendor = checkWidgetVendor
+exports.checkExecdBinaries = checkExecdBinaries
+
+// electron-builder Arch enum: 0=ia32, 1=x64, 2=armv7l, 3=arm64, 4=universal
+const ARCH_NAMES = { 0: 'ia32', 1: 'x64', 2: 'arm', 3: 'arm64', 4: 'universal' }
 
 exports.default = async function (context) {
   const resourcesDir =
@@ -51,6 +81,8 @@ exports.default = async function (context) {
         )
       : path.join(context.appOutDir, 'resources')
   checkWidgetVendor(resourcesDir)
+  const arch = ARCH_NAMES[context.arch] || process.arch
+  checkExecdBinaries(resourcesDir, context.electronPlatformName, arch)
 
   if (context.electronPlatformName !== 'darwin') return
 

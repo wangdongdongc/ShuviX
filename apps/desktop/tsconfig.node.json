@@ -10,7 +10,8 @@
     "src/shared/**/*",
     "src/cli/**/*",
     "../../packages/chat-protocol/src/**/*",
-    "../../packages/agent-runtime/src/**/*"
+    "../../packages/agent-runtime/src/**/*",
+    "../../packages/exec-client/src/**/*"
   ],
   // svgSanitize 那组是**渲染端**代码（DOMParser / Element / Document.body），而本配置的
   // lib 只有 ES2022 —— 它们由 tsconfig.web.json 负责类型检查。两个单测也一并排除：
@@ -42,9 +43,9 @@
       "@shuvix/agent-runtime/sync/viewContracts": [
         "../../packages/agent-runtime/src/sync/viewContracts.ts"
       ],
-      // Guest 运行环境（Unkernel）专用轻量入口
-      "@shuvix/agent-runtime/guest": ["../../packages/agent-runtime/src/guestEntry.ts"],
-      "@shuvix/agent-runtime": ["../../packages/agent-runtime/src/index.ts"]
+      "@shuvix/agent-runtime": ["../../packages/agent-runtime/src/index.ts"],
+      "@shuvix/exec-client/*": ["../../packages/exec-client/src/*"],
+      "@shuvix/exec-client": ["../../packages/exec-client/src/index.ts"]
     }
   }
 }

@@ -1,45 +1,32 @@
 /**
- * Terminal Service — 管理 PTY 终端实例
+ * Terminal Service — 统一经 `shuvix-execd`（SEP v1 `pty.*`）管理所有本机与远程 PTY 终端实例。
  *
- * - 宿主机环境（默认 / `host`）：使用 `node-pty` 创建本地伪终端；
- * - 远程运行环境（如 Unkernel 等实现 SRI Layer 3 `openTerminal` 的驱动）：
- *   通过 `runtimeDriverRegistry` 打开远程 PTY，并复用同一套输出/输入/缩放/清理生命周期。
+ * - 本机环境（`host` / 缺省）：经 `getLocalExecClient().ptyOpen(...)` 打开本机伪终端（不再依赖 `node-pty`）；
+ * - 远程运行环境（Unkernel / 未来 Docker / SSH）：经 `runtimeDriverRegistry` 取得环境 `ExecClient`
+ *   并按需挂载工作区，复用完全相同的 `ptyOpen` / `write` / `resize` / `kill` 生命周期。
  */
-
-import * as pty from 'node-pty'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
+import type { ExecClient, PtyHandle } from '@shuvix/exec-client'
 import { isClientAlive, onClientGone, pushTo, type ClientRef } from '../ipc/registry'
 import { createLogger } from '../logger'
+import { getLocalExecClient } from '../utils/execd/localExecDriver'
 import { runtimeEnvStore } from './runtimeEnv'
-import { runtimeDriverRegistry, type RuntimeTerminalHandle } from './runtimeEnv/driver'
+import { runtimeDriverRegistry } from './runtimeEnv/driver'
 
 const log = createLogger('Terminal')
 
-interface TerminalBackend {
-  write(data: string): void
-  resize(cols: number, rows: number): void
-  kill(): void
-}
-
 interface TerminalInstance {
-  backend: TerminalBackend
-  /** 创建终端的客户端（桌面窗口 = 它的 webContents）—— pty 输出回送给它 */
+  handle: PtyHandle
   client: ClientRef
-  /** 撤掉「客户端没了就收掉」的监听（只有网络客户端有） */
   stopWatching?: () => void
-  /** 远程 PTY 清理数据/退出监听 */
   cleanupListeners?: () => void
 }
 
-/** 活跃的终端实例 Map: terminalId → TerminalInstance */
 const terminals = new Map<string, TerminalInstance>()
-/** 正在异步打开远程 PTY 的窗口取消回调：webContentsId → Set<cancel> */
 const pendingWindowCancels = new Map<number, Set<() => void>>()
-
 let counter = 0
 
-/** 获取用户默认 shell */
-function getDefaultShell(): string {
+function getDefaultLocalShell(): string {
   if (process.platform === 'win32') {
     return process.env.COMSPEC || 'powershell.exe'
   }
@@ -59,24 +46,67 @@ export interface CreateTerminalParams {
 
 function attachInstance(terminalId: string, instance: TerminalInstance, client: ClientRef): void {
   terminals.set(terminalId, instance)
-  // 网络客户端（浏览器）的终端随连接走：页面关了 / 断了就收掉 pty（桌面窗口的终端照旧在主窗口关闭时收）
   if (client.kind === 'network') {
     instance.stopWatching = onClientGone(client, () => destroyTerminal(terminalId))
   }
 }
 
-async function createRemoteTerminal(
-  params: CreateTerminalParams & { runtimeEnvId: string }
-): Promise<{ terminalId: string }> {
-  const { runtimeEnvId, projectId, cwd, cols = 80, rows = 24, client } = params
+async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
+  execClient: ExecClient
+  argv?: string[]
+  cwd?: string
+  env?: Record<string, string>
+  envLabel: string
+}> {
+  const { runtimeEnvId, projectId, cwd } = params
+  if (!runtimeEnvId || runtimeEnvId === HOST_ENVIRONMENT_ID) {
+    const execClient = await getLocalExecClient()
+    const env: Record<string, string> = {}
+    for (const [k, v] of Object.entries(process.env)) {
+      if (typeof v === 'string') env[k] = v
+    }
+    env.TERM ??= 'xterm-256color'
+    return {
+      execClient,
+      argv: [getDefaultLocalShell()],
+      cwd: cwd || process.env.HOME || '/',
+      env,
+      envLabel: HOST_ENVIRONMENT_ID
+    }
+  }
+
   const env = runtimeEnvStore.get(runtimeEnvId)
   if (!env) {
     throw new Error(`Runtime environment not found: ${runtimeEnvId}`)
   }
   const driver = runtimeDriverRegistry.get(env.kind)
-  if (!driver?.openTerminal) {
-    throw new Error(`Runtime environment "${env.name}" does not support interactive terminals`)
+  if (!driver) {
+    throw new Error(`Runtime environment "${env.name}" has no registered execution driver`)
   }
+  const execClient = await driver.ensureClient(env)
+  let guestCwd: string | undefined
+  if (projectId && cwd) {
+    guestCwd = (await driver.mountWorkspace(env, projectId, cwd)) ?? undefined
+  }
+  return {
+    execClient,
+    argv: [
+      '/bin/sh',
+      '-c',
+      'if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'
+    ],
+    cwd: guestCwd ?? execClient.info?.home_dir ?? '/home/user',
+    envLabel: runtimeEnvId
+  }
+}
+
+/**
+ * 创建一个新的终端实例（本机与远程环境走同一套 SEP v1 `pty.open` 路径）。
+ */
+export async function createTerminal(
+  params: CreateTerminalParams
+): Promise<{ terminalId: string }> {
+  const { cols = 80, rows = 24, client } = params
 
   let clientDisconnected = !isClientAlive(client)
   const stopEarlyWatch =
@@ -105,12 +135,17 @@ async function createRemoteTerminal(
     }
   }
 
-  let handle: RuntimeTerminalHandle
+  let handle: PtyHandle
+  let envLabel: string = HOST_ENVIRONMENT_ID
   try {
-    handle = await driver.openTerminal(env, {
-      cols,
-      rows,
-      ...(projectId && cwd ? { projectId, hostProjectPath: cwd } : {})
+    const target = await resolveTerminalTarget(params)
+    envLabel = target.envLabel
+    handle = await target.execClient.ptyOpen({
+      ...(target.argv ? { argv: target.argv } : {}),
+      ...(target.cwd ? { cwd: target.cwd } : {}),
+      ...(target.env ? { env: target.env } : {}),
+      cols: Math.max(10, Math.min(500, Math.round(cols))),
+      rows: Math.max(4, Math.min(200, Math.round(rows)))
     })
   } finally {
     stopEarlyWatch?.()
@@ -118,14 +153,15 @@ async function createRemoteTerminal(
   }
 
   if (clientDisconnected || !isClientAlive(client)) {
-    handle.kill()
-    throw new Error('Terminal client disconnected while opening remote environment')
+    void handle.kill().catch(() => undefined)
+    throw new Error('Terminal client disconnected while opening execution environment')
   }
 
   const terminalId = `term_${++counter}_${Date.now()}`
-  const instance: TerminalInstance = { backend: handle, client }
+  const instance: TerminalInstance = { handle, client }
   attachInstance(terminalId, instance, client)
 
+  const decoder = new TextDecoder('utf-8')
   let exited = false
   let unsubData: (() => void) | undefined
   let unsubExit: (() => void) | undefined
@@ -139,17 +175,26 @@ async function createRemoteTerminal(
   }
   instance.cleanupListeners = cleanup
 
-  unsubData = handle.onData((data) => {
+  unsubData = handle.onData((chunk) => {
     if (exited) return
-    pushTo(client, 'terminal:data', { terminalId, data })
+    const data = decoder.decode(chunk, { stream: true })
+    if (data) {
+      pushTo(client, 'terminal:data', { terminalId, data })
+    }
   })
-  unsubExit = handle.onExit(({ exitCode }) => {
+
+  unsubExit = handle.onExit((ev) => {
     if (exited) return
     exited = true
+    const tail = decoder.decode()
+    if (tail) {
+      pushTo(client, 'terminal:data', { terminalId, data: tail })
+    }
+    const exitCode = ev.exit_code ?? (ev.signal ? 128 : 0)
     pushTo(client, 'terminal:exit', { terminalId, exitCode })
     if (terminals.get(terminalId) === instance) terminals.delete(terminalId)
     cleanup()
-    log.info(`${terminalId} (env=${runtimeEnvId}) exited with code ${exitCode}`)
+    log.info(`${terminalId} (env=${envLabel}) exited with code ${exitCode}`)
   })
 
   if (exited) {
@@ -157,83 +202,33 @@ async function createRemoteTerminal(
     cleanup()
   }
 
-  log.info(`Created ${terminalId} (env=${runtimeEnvId}, projectId=${projectId ?? 'none'})`)
+  log.info(`Created ${terminalId} (env=${envLabel})`)
   return { terminalId }
 }
 
-/**
- * 创建一个新的终端实例
- * - 本机环境保持同步返回（兼容既有 IPC 与单测调用方式）；
- * - 远程运行环境返回 Promise，按需拉起环境并打开远程 PTY。
- */
-export function createTerminal(
-  params: CreateTerminalParams
-): { terminalId: string } | Promise<{ terminalId: string }> {
-  const { cwd, cols = 80, rows = 24, runtimeEnvId, client } = params
-
-  if (runtimeEnvId && runtimeEnvId !== HOST_ENVIRONMENT_ID) {
-    return createRemoteTerminal({ ...params, runtimeEnvId })
-  }
-
-  const terminalId = `term_${++counter}_${Date.now()}`
-  const shell = getDefaultShell()
-
-  const ptyProcess = pty.spawn(shell, [], {
-    name: 'xterm-256color',
-    cols,
-    rows,
-    cwd: cwd || process.env.HOME || '/',
-    env: process.env as Record<string, string>
-  })
-
-  const instance: TerminalInstance = { backend: ptyProcess, client }
-  attachInstance(terminalId, instance, client)
-
-  // PTY 输出 → 发起方（桌面窗口按 webContents 路由 —— BrowserWindow.id 与 webContents.id 是两套 ID，
-  // 主窗口偶然相等，悬浮窗会发散；它已经销毁就不发）
-  ptyProcess.onData((data) => {
-    pushTo(client, 'terminal:data', { terminalId, data })
-  })
-
-  // PTY 退出 → 通知发起方
-  ptyProcess.onExit(({ exitCode }) => {
-    pushTo(client, 'terminal:exit', { terminalId, exitCode })
-    if (terminals.get(terminalId) === instance) terminals.delete(terminalId)
-    instance.stopWatching?.()
-    log.info(`${terminalId} exited with code ${exitCode}`)
-  })
-
-  log.info(`Created ${terminalId} (shell=${shell}, cwd=${cwd})`)
-  return { terminalId }
-}
-
-/**
- * 向终端写入数据（用户键入）
- */
 export function writeTerminal(terminalId: string, data: string): void {
   const inst = terminals.get(terminalId)
   if (inst) {
-    inst.backend.write(data)
+    void inst.handle.write(data).catch(() => undefined)
   }
 }
 
-/**
- * 调整终端尺寸
- */
 export function resizeTerminal(terminalId: string, cols: number, rows: number): void {
   const inst = terminals.get(terminalId)
   if (inst) {
-    inst.backend.resize(cols, rows)
+    void inst.handle
+      .resize(
+        Math.max(10, Math.min(500, Math.round(cols))),
+        Math.max(4, Math.min(200, Math.round(rows)))
+      )
+      .catch(() => undefined)
   }
 }
 
-/**
- * 销毁终端实例
- */
 export function destroyTerminal(terminalId: string): void {
   const inst = terminals.get(terminalId)
   if (inst) {
-    inst.backend.kill()
+    void inst.handle.kill().catch(() => undefined)
     terminals.delete(terminalId)
     inst.stopWatching?.()
     inst.cleanupListeners?.()
@@ -241,9 +236,6 @@ export function destroyTerminal(terminalId: string): void {
   }
 }
 
-/**
- * 销毁指定窗口（按 webContents.id）关联的所有终端
- */
 export function destroyTerminalsByWindow(windowId: number): void {
   const cancels = pendingWindowCancels.get(windowId)
   if (cancels) {
@@ -254,7 +246,7 @@ export function destroyTerminalsByWindow(windowId: number): void {
   }
   for (const [id, inst] of terminals) {
     if (inst.client.kind === 'window' && inst.client.webContentsId === windowId) {
-      inst.backend.kill()
+      void inst.handle.kill().catch(() => undefined)
       terminals.delete(id)
       inst.cleanupListeners?.()
       log.info(`Destroyed ${id} (window closed)`)

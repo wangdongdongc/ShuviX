@@ -34,7 +34,8 @@ import {
   type SessionHost,
   type SessionHostDeps
 } from '@shuvix/agent-runtime'
-import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
+import { sessionRuntimeEnvId } from './sessionExecEnv'
+import { runtimeEnvStore } from './runtimeEnv'
 import {
   createDesktopToolHost,
   desktopPromptHost,
@@ -64,6 +65,7 @@ import { taskRegistry } from './taskRegistry'
 import { placeholderSigner, redactionVault } from './redaction/keys'
 import { redactionDecision } from './redactionPolicySeam'
 import { runtimeDriverRegistry } from './runtimeEnv/driver'
+import { stopLocalExecClient } from '../utils/execd/localExecDriver'
 
 const log = createLogger('SessionHost')
 
@@ -174,10 +176,20 @@ export function buildSessionHostDeps(
     today: () => localDate(),
     runtimeEnv: (sessionId) => {
       const settings = sessionRecords.pickSettings(sessionId, ['runtimeEnvSwitchedAt'])
+      const envId = sessionRuntimeEnvId(sessionId)
+      if (envId === 'host') {
+        return {
+          id: 'host',
+          name: 'Local Host',
+          details: renderHostEnvironmentDetails(sessionId),
+          switched: settings?.runtimeEnvSwitchedAt !== undefined
+        }
+      }
+      const env = runtimeEnvStore.get(envId)
       return {
-        id: HOST_ENVIRONMENT_ID,
-        name: 'Local Host',
-        details: renderHostEnvironmentDetails(sessionId),
+        id: envId,
+        name: env?.name ?? envId,
+        details: `Runtime environment: ${env?.name ?? envId} (${env?.kind ?? 'remote'})`,
         switched: settings?.runtimeEnvSwitchedAt !== undefined
       }
     },
@@ -353,6 +365,9 @@ export function installSessionHostQuitHook(
       }),
       runtimeDriverRegistry.stopAll().catch((err: unknown) => {
         log.warn(`退出时关停远程运行环境失败: ${errorText(err)}`)
+      }),
+      stopLocalExecClient().catch((err: unknown) => {
+        log.warn(`退出时关停本机执行单元失败: ${errorText(err)}`)
       })
     ]).then(() => undefined)
     void Promise.race([closing, capped]).finally(() => {

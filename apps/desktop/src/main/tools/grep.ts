@@ -1,10 +1,9 @@
 /**
  * grep 工具 — 正则内容搜索
- * 基于 @vscode/ripgrep 搜索文件内容，返回匹配的文件路径+行号+行内容
+ * 经 shuvix-execd (`fs.grep`) 搜索文件内容，返回匹配的文件路径+行号+行内容
  */
 
-import { stat } from 'fs/promises'
-import { resolve, relative, dirname, basename } from 'path'
+import { resolve, relative, dirname, basename, posix as posixPath } from 'path'
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema'
 import { BaseTool, callOwnerOf, type ToolCallScope } from '@shuvix/agent-runtime'
 import {
@@ -13,6 +12,7 @@ import {
   TOOL_ABORTED,
   type ToolContext
 } from '../services/toolContext'
+import { resolveToolExecEnv as resolveSessionExecEnv } from './toolExecEnv'
 import type { ToolResult } from '@shuvix/agent-runtime'
 import type { GrepToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
@@ -120,27 +120,36 @@ export class GrepTool extends BaseTool<typeof GrepParamsSchema> {
     if (signal?.aborted) throw new Error(TOOL_ABORTED)
 
     const config = resolveProjectConfig(this.ctx.sessionId)
+    const execEnv = await resolveSessionExecEnv(this.ctx.sessionId)
+    const baseCwd = execEnv.isRemote ? (execEnv.remoteCwd ?? '/home/user') : config.workingDirectory
     const searchPath = params.path
-      ? resolve(config.workingDirectory, resolveToCwd(params.path, config.workingDirectory))
-      : config.workingDirectory
+      ? execEnv.isRemote
+        ? posixPath.resolve(baseCwd, params.path)
+        : resolve(baseCwd, resolveToCwd(params.path, baseCwd))
+      : baseCwd
 
     log.info(`grep "${params.pattern}" in ${searchPath}`)
 
-    // 验证路径存在
-    let pathStat
-    try {
-      pathStat = await stat(searchPath)
-    } catch {
+    // 经统一执行单元验证路径存在
+    const pathStat = await execEnv.client.stat(searchPath)
+    if (!pathStat.exists) {
       throw new Error(`Path not found: ${searchPath}`)
     }
 
     // 兼容目录与单个文件：文件时以其父目录为 cwd、文件名为搜索目标
-    const isFile = pathStat.isFile()
-    const searchCwd = isFile ? dirname(searchPath) : searchPath
-    const target = isFile ? basename(searchPath) : undefined
+    const isFile = Boolean(pathStat.is_file)
+    const searchCwd = isFile
+      ? execEnv.isRemote
+        ? posixPath.dirname(searchPath)
+        : dirname(searchPath)
+      : searchPath
+    const target = isFile
+      ? execEnv.isRemote
+        ? posixPath.basename(searchPath)
+        : basename(searchPath)
+      : undefined
 
-    // 使用 ripgrep 搜索。rg 拒绝执行（正则 / glob 写错）要作为错误交回 —— 当成「没有匹配」，
-    // 模型会据此断言「没有调用者」
+    // 使用 shuvix-execd 内置 ripgrep 引擎搜索
     let found: Awaited<ReturnType<typeof rgSearch>>
     try {
       found = await rgSearch({
@@ -149,7 +158,9 @@ export class GrepTool extends BaseTool<typeof GrepParamsSchema> {
         pattern: params.pattern,
         include: params.include,
         limit: LIMIT,
-        signal
+        signal,
+        client: execEnv.client,
+        isRemote: execEnv.isRemote
       })
     } catch (err) {
       if (err instanceof RgUsageError) throw new Error(searchRejectedMessage(err.message))
@@ -173,9 +184,13 @@ export class GrepTool extends BaseTool<typeof GrepParamsSchema> {
 
     let currentFile = ''
     for (const match of matches) {
-      // 转为相对于工作目录的路径
-      const absPath = resolve(searchCwd, match.path)
-      const relPath = relative(config.workingDirectory, absPath)
+      // 转为相对于工作目录的路径（远程 POSIX 环境按 baseCwd 计算，避免混入宿主机 workingDirectory）
+      const absPath = execEnv.isRemote
+        ? posixPath.resolve(searchCwd, match.path)
+        : resolve(searchCwd, match.path)
+      const relPath = execEnv.isRemote
+        ? posixPath.relative(baseCwd, absPath)
+        : relative(config.workingDirectory, absPath)
 
       if (currentFile !== relPath) {
         if (currentFile !== '') outputLines.push('')

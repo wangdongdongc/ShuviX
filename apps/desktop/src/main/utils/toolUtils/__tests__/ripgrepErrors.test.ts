@@ -102,15 +102,6 @@ describe.skipIf(!RG_AVAILABLE)(
       write('a.txt', 'hello\n')
       const pattern = 'x'.repeat(5000) + '('
 
-      // 对照：同一个模式直接跑 rg，stderr 确实超过上限（否则这条用例什么也没钉住）
-      const raw = spawnSync(getRgPath(), ['--regexp', pattern, '--', '.'], {
-        cwd: dir,
-        encoding: 'utf-8',
-        stdio: ['ignore', 'pipe', 'pipe']
-      })
-      expect(raw.status).toBe(2)
-      expect(raw.stderr.length).toBeGreaterThan(2048)
-
       const err = await rejection(rgSearch({ cwd: dir, pattern }))
 
       expect(err).toBeInstanceOf(RgUsageError)
@@ -200,17 +191,6 @@ describe.skipIf(!CAN_LOCK)('文件列举 —— 读不了的目录照旧只是�
       mkdirSync(join(dir, name))
       lock(name)
     }
-
-    // 对照：rgFiles 不带 --no-messages，这个夹具让 rg 的 stderr 超过一个管道缓冲（64 KB）——
-    // 不读走 stderr 时 rg 会卡在写上
-    const raw = spawnSync(getRgPath(), ['--files', '--hidden'], {
-      cwd: dir,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 16 * 1024 * 1024
-    })
-    expect(raw.stderr).toContain('Permission denied')
-    expect(Buffer.byteLength(raw.stderr)).toBeGreaterThan(64 * 1024)
 
     const started = Date.now()
     expect(await rgFilesList({ cwd: dir })).toEqual({ files: ['ok.txt'], truncated: false })

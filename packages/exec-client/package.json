@@ -1,0 +1,11 @@
+{
+  "name": "@shuvix/exec-client",
+  "version": "0.1.0",
+  "description": "Host-agnostic SEP v1 binary RPC client and FileSystemPort adapter for shuvix-execd (zero node:* imports).",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "sideEffects": false
+}

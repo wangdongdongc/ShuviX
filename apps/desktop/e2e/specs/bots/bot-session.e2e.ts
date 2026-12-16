@@ -79,8 +79,8 @@ describe('bot 会话 = 一条普通有根会话', () => {
     expect(systemPrompt).toContain('<bot_profile name="scout"')
     expect(systemPrompt).toContain(BODY)
     expect(systemPrompt).toContain('</bot_profile>')
-    // 基座正文的锚点：记住这个人的那一节（2026-10-30 起 bot 正文不再引导子会话）
-    expect(systemPrompt).toContain('Remembering this person')
+    // 基座正文的锚点：长期记忆分两处的那一节（2026-10-30 起 bot 正文不再引导子会话）
+    expect(systemPrompt).toContain('Persistent memory is split across two places')
     expect(systemPrompt).not.toContain('create-sub-session')
 
     // 基座判据：bot 的工具面（自己动手干活，有 shell；没有设置工具 shuvix）

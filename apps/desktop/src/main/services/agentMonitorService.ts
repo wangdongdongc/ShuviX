@@ -21,7 +21,9 @@ import { agentService } from './agentService'
 import { peekSessionHost } from './sessionHost'
 import { sessionRecords } from './sessionRecords'
 import { sessionService } from './sessionService'
-import { sessionRuntimeRouter } from './sessionRuntimeRouter'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
+import { runtimeEnvStore } from './runtimeEnv'
+import { sessionRuntimeEnvId } from './sessionExecEnv'
 
 const log = createLogger('AgentMonitor')
 
@@ -76,41 +78,23 @@ export async function listAgentRuntimes(): Promise<AgentMonitorEntry[]> {
   }
 
   const entries: AgentMonitorEntry[] = []
-  const seenAgentIds = new Set<string>()
 
-  // 1. 聚合运行中远程运行环境里的活跃 Agent（经 SRI sessionRuntimeRouter，与具体驱动解耦）
-  try {
-    const remoteRows = await sessionRuntimeRouter.listRemoteMonitorRows()
-    for (const { envName, row } of remoteRows) {
-      const { conversationId: _conversationId, displayName, ...rest } = row
-      const title = titleOf(row.rootSessionId)
-      const baseDisplay =
-        row.kind === 'root' ? profileDisplayName(row.profileName) : (displayName ?? '')
-      seenAgentIds.add(row.agentId)
-      entries.push({
-        ...rest,
-        displayName: baseDisplay ? `${baseDisplay} · ${envName}` : envName,
-        runtimeEnvName: envName,
-        model: { ...row.model, provider: providerName(row.model.provider) },
-        ...(title === undefined ? {} : { rootSessionTitle: title })
-      })
-    }
-  } catch {
-    // 无运行中 Unkernel 或单测环境忽略
-  }
-
-  // 2. 本地宿主机 SessionHost 打开着的会话
+  // 所有会话（含绑定本机与远程执行环境的会话）统一由唯一权威宿主机 SessionHost 管理
   if (host !== undefined) {
     for (const sessionId of host.openSessionIds()) {
       const rows = await snapshotOf(host, sessionId)
       for (const row of rows) {
-        if (seenAgentIds.has(row.agentId)) continue
         const { conversationId: _conversationId, displayName, ...rest } = row
         const title = titleOf(row.rootSessionId)
+        const envId = sessionRuntimeEnvId(row.rootSessionId)
+        const envName = envId !== HOST_ENVIRONMENT_ID ? runtimeEnvStore.get(envId)?.name : undefined
+        const baseDisplay =
+          row.kind === 'root' ? profileDisplayName(row.profileName) : (displayName ?? '')
         entries.push({
           ...rest,
           displayName:
-            row.kind === 'root' ? profileDisplayName(row.profileName) : (displayName ?? ''),
+            envName && baseDisplay ? `${baseDisplay} · ${envName}` : (envName ?? baseDisplay),
+          ...(envName ? { runtimeEnvName: envName } : {}),
           model: { ...row.model, provider: providerName(row.model.provider) },
           ...(title === undefined ? {} : { rootSessionTitle: title })
         })
@@ -214,13 +198,6 @@ function orderGroup(members: AgentMonitorEntry[]): AgentMonitorEntry[] {
  * 没开着、没锁、不认识 / 已销毁的 agentId 都答 null（轮询与点击之间的正常竞态）。
  */
 export async function getAgentRuntimeDetail(agentId: string): Promise<AgentRuntimeInfo | null> {
-  // 优先检查是否运行在远程运行环境中
-  try {
-    const remoteInfo = await sessionRuntimeRouter.getRemoteRuntimeInfo(agentId)
-    if (remoteInfo) return remoteInfo
-  } catch {
-    // 单测或无活跃远程环境忽略
-  }
   const session = sessionService.getAgentSession(agentId)
   if (session) return await session.getRuntimeInfo()
   const host = peekSessionHost()

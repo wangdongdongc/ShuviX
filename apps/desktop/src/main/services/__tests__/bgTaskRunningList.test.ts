@@ -43,6 +43,7 @@ import {
 } from '../bgTaskService'
 import { taskRegistry } from '../taskRegistry'
 import { platformShellKind } from '../../utils/toolUtils/shell'
+import { stopLocalExecClient } from '../../utils/execd/localExecDriver'
 
 /** 本平台的命令工具背后的 shell（`sleep` / `echo` 在 PowerShell 里也是别名） */
 const SHELL = platformShellKind() ?? 'bash'
@@ -122,12 +123,13 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-afterAll(() => {
-  rmSync(USER_DATA_DIR, { recursive: true, force: true })
+afterAll(async () => {
+  await stopLocalExecClient()
+  rmSync(USER_DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 describe('BR-1 预热窗口里的后台任务（还没宣告）照样算、照样列', () => {
-  it('并行起 10 条：一条不少地返回，每条的状态 / 会话 / 描述 / pid 都对得上', () => {
+  it('并行起 10 条：一条不少地返回，每条的状态 / 会话 / 描述 / pid 都对得上', async () => {
     const S1 = nextSession()
     const started = Array.from({ length: 10 }, (_, i) => ({
       ...start(S1, { description: `job ${i}` }),
@@ -137,9 +139,15 @@ describe('BR-1 预热窗口里的后台任务（还没宣告）照样算、照�
     // 前提：它们都还在预热窗口里，枢纽的 list() 一条都不给（旧实现的列表就是从这里来的）
     expect(listBgTasks(S1)).toEqual([])
 
+    // 同步即可观测到全部 10 条（计入并发上限）
+    const immediate = runningBackgroundTasks(S1)
+    expect(immediate).toHaveLength(10)
+    expect(new Set(immediate.map((t) => t.toolCallId))).toEqual(new Set(started.map((s) => s.id)))
+
+    // 等待 shuvix-execd exec.spawn 回填真实 OS pid（仍在预热窗口内、未宣告）
+    await waitUntil(() => runningBackgroundTasks(S1).every((t) => t.pid > 0), 'exec.spawn 分配 pid')
+    expect(listBgTasks(S1)).toEqual([])
     const running = runningBackgroundTasks(S1)
-    expect(running).toHaveLength(10)
-    expect(new Set(running.map((t) => t.toolCallId))).toEqual(new Set(started.map((s) => s.id)))
 
     for (const s of started) {
       const info = running.find((t) => t.toolCallId === s.id)!

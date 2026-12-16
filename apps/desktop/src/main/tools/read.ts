@@ -7,7 +7,7 @@
  * 支持抓取 URL：HTML 等转换为 Markdown，其余文本原样返回（见 utils/toolUtils/urlFetch）
  */
 
-import { readFile, writeFile, mkdir } from 'fs/promises'
+import { writeFile, mkdir } from 'fs/promises'
 import { extname, join } from 'path'
 import { nativeImage } from 'electron'
 import type { MarkItDown } from 'markitdown-ts'
@@ -31,6 +31,7 @@ import {
   detectTextFile
 } from '../utils/toolUtils/binaryDetect'
 import { TOOL_ABORTED, type ToolContext } from '../services/toolContext'
+import { resolveToolExecEnv } from './toolExecEnv'
 import { makeDesktopFileToolDeps } from './fileToolDeps'
 import type { ToolResult } from '@shuvix/agent-runtime'
 import type { ReadToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
@@ -248,8 +249,19 @@ async function readImage(
   ext: string,
   sessionId: string
 ): Promise<ReadResult> {
+  const execEnv = await resolveToolExecEnv(sessionId)
+  const chunks: Uint8Array[] = []
+  let offset = 0
+  for (;;) {
+    const res = await execEnv.client.readBytes(absolutePath, offset, 512 * 1024)
+    if (res.data.byteLength > 0) {
+      chunks.push(res.data)
+      offset += res.data.byteLength
+    }
+    if (res.eof || res.data.byteLength === 0) break
+  }
   return imageResult({
-    buffer: await readFile(absolutePath),
+    buffer: Buffer.concat(chunks),
     label: displayPath,
     ext,
     mimeType: IMAGE_MIME_BY_EXT[ext] ?? 'image/png',

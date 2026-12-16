@@ -21,6 +21,7 @@
     "prettier": "3.8.1"
   },
   "scripts": {
+    "build:execd": "node scripts/build-execd.mjs",
     "dev": "npm run dev -w shuvix",
     "build": "npm run build -w shuvix",
     "dev:ext": "npm run dev -w @shuvix/extension",
@@ -29,9 +30,10 @@
     "dev:ios": "npm run dev -w @shuvix/ios",
     "build:ios": "npm run build -w @shuvix/ios",
     "typecheck:ios": "npm run typecheck -w @shuvix/ios",
+    "test:ios": "npm run smoke -w @shuvix/ios",
     "sync:ios": "npm run sync -w @shuvix/ios",
     "open:ios": "npm run open -w @shuvix/ios",
-    "typecheck": "npm run typecheck -w shuvix && npm run typecheck:ext && npm run typecheck -w @shuvix/atomic-editor",
+    "typecheck": "npm run typecheck -w shuvix && npm run typecheck:ext && npm run typecheck:ios && npm run typecheck -w @shuvix/atomic-editor",
     "lint": "npm run lint -w shuvix && eslint packages",
     "test": "npm run test -w shuvix && npm run test -w @shuvix/atomic-editor",
     "format": "prettier --write .",

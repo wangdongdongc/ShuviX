@@ -27,3 +27,10 @@ apps/extension/extension-key.pem
 
 # Widget libraries copied from node_modules by apps/desktop/scripts/vendor-widget-libs.mjs
 apps/desktop/resources/bundler/vendor/
+
+# Rust execution daemon build outputs & staged binaries
+crates/shuvix-execd/target/
+apps/desktop/resources/execd/
+apps/ios/public/runtime/shuvix-execd
+apps/ios/public/runtime/shuvix-execd.bin
+

@@ -23,6 +23,9 @@ extraResources:
   # extraResources 默认就在 Resources/ 下，路径保留 +x 权限
   - from: resources/cli
     to: cli
+  # 统一独立工具执行单元（Rust 静态二进制：本机目标 + Unkernel linux-arm64）
+  - from: resources/execd
+    to: execd
   # 内置 agent 档案（work / chat / coding … 的 md，一个 agent 一语言一文件）：**运行时就读这一份**
   # （agentService 按当前语言现读，见 getBuiltinAgentsDir），侧栏点内置行开的只读笔记本读的也是它 ——
   # 不再 ?raw 内联，避免「跑的是内联字符串、看的是另一份文件」
@@ -68,9 +71,9 @@ asarUnpack:
   # 主线程卡顿看门狗的 worker（与 sqlWorker 同策：worker 从解包目录加载）
   - out/main/stallWatchdogWorker.js
   - out/main/codemodeWorker.js
+  - out/main/unkernelHost.js
   - out/main/cli.js
   - out/main/chunks/**
-  - node_modules/@vscode/ripgrep/**
   - node_modules/esbuild-wasm/**
   - node_modules/@electric-sql/pglite/**
 # 启用原生模块重新编译（better-sqlite3 等）

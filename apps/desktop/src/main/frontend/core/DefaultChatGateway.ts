@@ -64,7 +64,7 @@ import { withUserWords, type UserWordsQuote } from '@shuvix/chat-protocol/userWo
 import { withoutMidRunNote } from '@shuvix/chat-protocol/midRunNote'
 import { withoutSystemTokens } from '@shuvix/chat-protocol/triggerEvent'
 import { isDrivingOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
-import { sessionRuntimeRouter } from '../../services/sessionRuntimeRouter'
+import { isMissingRuntimeEnv } from '../../services/sessionExecEnv'
 import { sessionRecords } from '../../services/sessionRecords'
 import {
   AgentCreationError,
@@ -167,36 +167,11 @@ export class DefaultChatGateway implements ChatGateway {
     // 驱动它的会话
     const source = drive === undefined ? (resent ?? currentInputOrigin()) : undefined
 
-    // SRI 统一路由：远程运行环境会话直接经 sessionRuntimeRouter 转发，不打开宿主机本地 SessionHost
-    if (sessionRuntimeRouter.isRemoteSession(sessionId)) {
-      if (sessionRuntimeRouter.isMissingRuntimeEnv(sessionId)) {
-        const error = t('chat.missingRuntimeEnvReadOnly')
-        chatFrontendRegistry.broadcast({ type: 'error', sessionId, error })
-        return { error }
-      }
-      let { text: promptText, display } = composerTokens(text, inlineTokens)
-      if (drive !== undefined) {
-        if (userWords) {
-          ;({ text: promptText, display } = withUserWords(promptText, display, userWords))
-        }
-        ;({ text: promptText, display } = withSessionSender(
-          promptText,
-          display,
-          this.senderOf(sessionId, drive.driven.parentId),
-          { userWords: userWords !== undefined }
-        ))
-      }
-      try {
-        const result = await sessionRuntimeRouter.promptRemote(sessionId, promptText)
-        if ('error' in result && result.error) {
-          chatFrontendRegistry.broadcast({ type: 'error', sessionId, error: result.error })
-        }
-        return result
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        chatFrontendRegistry.broadcast({ type: 'error', sessionId, error: msg })
-        return { error: msg }
-      }
+    // 已删除运行环境的会话冻结为只读保护态
+    if (isMissingRuntimeEnv(sessionId)) {
+      const error = t('chat.missingRuntimeEnvReadOnly')
+      chatFrontendRegistry.broadcast({ type: 'error', sessionId, error })
+      return { error }
     }
 
     // lastActiveAt 与日历不在这里 bump：门面在用户条目落下时按条目 id 入账（当场落下的在 onAdmitted，
@@ -533,16 +508,6 @@ export class DefaultChatGateway implements ChatGateway {
     sessionId: string,
     options?: { ensure?: boolean }
   ): Promise<AgentRuntimeInfo | null> {
-    if (sessionRuntimeRouter.isRemoteSession(sessionId)) {
-      const existing = await sessionRuntimeRouter.getRemoteRuntimeInfo(sessionId)
-      if (existing || !options?.ensure) return existing
-      try {
-        return await sessionRuntimeRouter.createAgentRemote(sessionId)
-      } catch (error) {
-        log.warn(`getInfo ensure (remote): agent not created session=${sessionId}: ${error}`)
-        return null
-      }
-    }
     if (options?.ensure) {
       const session = await sessionService.ensureAgentSession(sessionId)
       if (!session) return null
@@ -614,8 +579,6 @@ export class DefaultChatGateway implements ChatGateway {
     messageId: string
   ): Promise<{ text: string; ownWords?: string; source: InputSource } | undefined> {
     try {
-      // 远程运行环境会话由 Guest 独占 .sqlite 句柄，不经宿主机 peekAgentSession 并发打开
-      if (sessionRuntimeRouter.isRemoteSession(sessionId)) return undefined
       const agent =
         sessionService.getAgentSession(sessionId) ??
         (await sessionService.peekAgentSession(sessionId))

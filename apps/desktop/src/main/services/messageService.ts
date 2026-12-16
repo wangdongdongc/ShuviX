@@ -27,7 +27,7 @@ import { getSessionHost } from './sessionHost'
 import { isLegacySession } from './legacySession'
 import { mirroredAgentLocked, writeSessionMirror } from './sessionMirror'
 import { sessionRecords } from './sessionRecords'
-import { sessionRuntimeRouter } from './sessionRuntimeRouter'
+import { isMissingRuntimeEnv } from './sessionExecEnv'
 
 export class MessageService {
   /**
@@ -39,8 +39,6 @@ export class MessageService {
    */
   async listBySession(sessionId: string): Promise<ChatMessage[]> {
     if (isLegacySession(sessionId)) return readLegacyTranscript(sessionId)?.messages ?? []
-    const remoteMsgs = await sessionRuntimeRouter.getMessagesIfRemoteActive(sessionId)
-    if (remoteMsgs !== undefined) return remoteMsgs
     for (let attempt = 0; ; attempt++) {
       const session = await getSessionHost().peek(sessionId)
       if (session === undefined) return []
@@ -107,7 +105,6 @@ export class MessageService {
   async clear(sessionId: string): Promise<void> {
     const legacy = isLegacySession(sessionId, { rowRequired: true })
     const wasLocked = mirroredAgentLocked(sessionId)
-    await sessionRuntimeRouter.closeIfRemote(sessionId)
     await getSessionHost().delete(sessionId)
     if (legacy) sessionRecords.updateStorageKind(sessionId, CURRENT_SESSION_STORAGE_KIND)
     writeSessionMirror(sessionId, { agentLocked: false, runState: 'idle' })
@@ -168,13 +165,7 @@ export class MessageService {
     if (targetId === null || isLegacySession(sessionId)) return false
     const entryId = parseEntryId(targetId)
     if (entryId === undefined) return false
-    if (sessionRuntimeRouter.isMissingRuntimeEnv(sessionId)) return false
-    const remoteRolledBack = await sessionRuntimeRouter.rollbackIfRemoteActive(
-      sessionId,
-      entryId,
-      keep
-    )
-    if (remoteRolledBack !== undefined) return remoteRolledBack
+    if (isMissingRuntimeEnv(sessionId)) return false
     for (let attempt = 0; ; attempt++) {
       const session = await getSessionHost().peek(sessionId)
       if (session === undefined) return false

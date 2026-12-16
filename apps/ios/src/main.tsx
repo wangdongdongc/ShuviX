@@ -1,10 +1,41 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import { App } from './App'
-import './styles.css'
+/**
+ * ShuviX iOS 原生入口：
+ * 1. 先在进程内装配 `window.api`（`@shuvix/agent-runtime` + `IndexedDbStorage` + `ViewServer` + 懒启动 `shuvix-execd`）；
+ * 2. 再动态加载完整的 ShuviX 渲染层（`@renderer/i18n`、`@renderer/assets/main.css`、`@renderer/App` —
+ *    在 iPhone 上自动进入完整的 `<MobileShell />` 界面，零 iframe、零 Node.js）。
+ */
+import { createIosWindowApi } from './host/iosApiBridge'
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>
-)
+window.addEventListener('shuvixEdgeBack', () => {
+  window.history.back()
+})
+
+async function start(): Promise<void> {
+  const api = await createIosWindowApi()
+  ;(window as unknown as { api: unknown }).api = api
+
+  await import('@renderer/i18n')
+  await import('@renderer/assets/main.css')
+  const { settleFirstPaintBackground } = await import('@renderer/web/firstPaintBackground')
+  settleFirstPaintBackground()
+
+  const [{ StrictMode }, { createRoot }, { default: App }] = await Promise.all([
+    import('react'),
+    import('react-dom/client'),
+    import('@renderer/App')
+  ])
+
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  )
+}
+
+void start().catch((err) => {
+  const root = document.getElementById('root')
+  if (root) {
+    const msg = err instanceof Error ? err.message : String(err)
+    root.innerHTML = `<div style="padding:24px;font-family:-apple-system,sans-serif;color:#ef4444"><h3>ShuviX 启动失败</h3><pre style="white-space:pre-wrap">${msg}</pre></div>`
+  }
+})

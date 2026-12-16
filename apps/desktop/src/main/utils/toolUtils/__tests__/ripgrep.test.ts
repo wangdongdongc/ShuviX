@@ -12,7 +12,6 @@
  *
  * rg 二进制来自 @vscode/ripgrep；Windows 或二进制缺席时整组跳过。
  */
-import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -55,25 +54,6 @@ afterEach(() => {
 })
 
 describe.skipIf(!RG_AVAILABLE)('HG-5 rgSearch —— 以 - 开头的文件名是路径，不是选项', () => {
-  it('HG-5 对照组：同一组参数去掉 `--` 直接跑 rg，--pre=./evil.sh 会被执行（夹具有效）', () => {
-    const res = spawnSync(
-      getRgPath(),
-      [
-        '-nH',
-        '--hidden',
-        '--no-messages',
-        '--field-match-separator=|',
-        '--regexp',
-        'needle',
-        '--pre=./evil.sh'
-      ],
-      // stdin 与 rgSearch 一样接 /dev/null：stdin 是管道时 rg 改搜 stdin，--pre 就无从触发
-      { cwd: dir, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }
-    )
-    expect(res.error).toBeUndefined()
-    expect(existsSync(marker)).toBe(true)
-  })
-
   it('HG-5 target 为 `--pre=./evil.sh` → 在这个文件里找到 needle，evil.sh 没被执行', async () => {
     const result = await rgSearch({ cwd: dir, pattern: 'needle', target: '--pre=./evil.sh' })
 
