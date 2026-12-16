@@ -1,0 +1,16 @@
+{
+  "extends": "@electron-toolkit/tsconfig/tsconfig.web.json",
+  "include": ["src/**/*", "vite.config.ts"],
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+    "baseUrl": ".",
+    "paths": {
+      "@shuvix/chat-protocol": ["../../packages/chat-protocol/src/index.ts"],
+      "@shuvix/chat-protocol/*": ["../../packages/chat-protocol/src/*"],
+      "@shuvix/agent-runtime": ["../../packages/agent-runtime/src/index.ts"],
+      "@shuvix/agent-runtime/*": ["../../packages/agent-runtime/src/*"]
+    }
+  }
+}

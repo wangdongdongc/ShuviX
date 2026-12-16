@@ -1,0 +1,7 @@
+dist/
+headless/dist/
+public/runtime/
+ios/App/Pods/
+ios/App/Local.xcconfig
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
