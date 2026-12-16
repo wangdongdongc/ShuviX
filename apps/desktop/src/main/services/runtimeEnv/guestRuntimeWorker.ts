@@ -11,9 +11,7 @@
  *  - 存储（Mode B 宿主机 SQLite）、大模型流式推理、知识库（OKF）、提示词活段落、MCP 工具、
  *    锁/运行状态镜像与 `SessionView` 推送全部经 `AF_VSOCK` 受保护通道与宿主机通信。
  */
-import { execFile } from 'node:child_process'
 import {
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -45,6 +43,11 @@ import {
   type ToolHost
 } from '@shuvix/agent-runtime/guest'
 import { RpcChannel } from './channel'
+import {
+  DEFAULT_GUEST_BASH_TIMEOUT_MS,
+  MAX_GUEST_BASH_TIMEOUT_MS,
+  runGuestShellCommand
+} from './guestShell'
 
 const PORT = Number(process.env.SHUVIX_CHANNEL_PORT || '19001')
 const EXPECTED_TOKEN = process.env.SHUVIX_CHANNEL_TOKEN || ''
@@ -182,30 +185,25 @@ async function buildGuestBuiltinTools(
         type: 'object',
         properties: {
           command: { type: 'string', description: 'Shell command to execute via /bin/sh -c' },
-          timeoutMs: { type: 'number', description: 'Optional timeout in ms (default 60000)' }
+          timeoutMs: {
+            type: 'number',
+            description: `Optional timeout in ms (default ${DEFAULT_GUEST_BASH_TIMEOUT_MS}, max ${MAX_GUEST_BASH_TIMEOUT_MS})`
+          }
         },
         required: ['command']
       },
-      execute: async (rawArgs) => {
+      execute: async (rawArgs, _api, ctx) => {
         const args = rawArgs as { command: string; timeoutMs?: number }
-        const cwd = cwdOf(sessionId)
-        const timeout = Math.min(300_000, Math.max(1000, Number(args.timeoutMs) || 60_000))
-        return await new Promise((resolveResult) => {
-          execFile(
-            '/bin/sh',
-            ['-c', args.command],
-            { cwd: existsSync(cwd) ? cwd : '/', timeout, maxBuffer: 4 * 1024 * 1024 },
-            (err, stdout, stderr) => {
-              const code = err && typeof err.code === 'number' ? err.code : err ? 1 : 0
-              const out = [stdout, stderr].filter(Boolean).join('\n').trim()
-              const text = out ? `${out}\n\n[exitCode=${code}]` : `[exitCode=${code}]`
-              resolveResult({
-                output: [{ type: 'text', text }],
-                isError: code !== 0
-              })
-            }
-          )
+        const result = await runGuestShellCommand({
+          command: args.command,
+          cwd: cwdOf(sessionId),
+          timeoutMs: args.timeoutMs,
+          signal: ctx?.abortSignal
         })
+        return {
+          output: [{ type: 'text', text: result.text }],
+          isError: result.isError
+        }
       }
     },
     {

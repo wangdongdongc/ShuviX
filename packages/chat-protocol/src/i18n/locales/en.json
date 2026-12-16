@@ -1554,6 +1554,8 @@
     "subAgentReplyPlaceholder": "Task not finished? Continue the conversation...",
     "subAgentReplySend": "Send",
     "newTerminal": "New Terminal",
+    "newTerminalInEnv": "New terminal in \"{{name}}\"",
+    "chooseTerminalEnv": "New terminal in environment",
     "closeTerminal": "Close terminal",
     "files": "Files",
     "sessionPanelCollapse": "Collapse {{name}}",

@@ -11,8 +11,18 @@ import {
  */
 export function registerTerminalHandlers(): void {
   /** 创建终端实例 */
-  defineHandler('terminal:create', (ctx, params: { cwd?: string; cols?: number; rows?: number }) =>
-    createTerminal({ ...params, client: ctx.client })
+  defineHandler(
+    'terminal:create',
+    (
+      ctx,
+      params: {
+        cwd?: string
+        cols?: number
+        rows?: number
+        runtimeEnvId?: string
+        projectId?: string
+      }
+    ) => createTerminal({ ...params, client: ctx.client })
   )
 
   /** 向终端写入数据 */

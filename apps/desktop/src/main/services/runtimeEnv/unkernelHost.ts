@@ -164,8 +164,19 @@ let guestSock: any = null
 let guestChannel: RpcChannel | null = null
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mountedProjects = new Map<string, { hostPath: string; readOnly: boolean; handle: any }>()
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const activePtys = new Map<string, any>()
+let ptyCounter = 0
 
 async function shutdown(): Promise<void> {
+  for (const [, p] of activePtys) {
+    try {
+      await p?.close?.()
+    } catch {
+      // ignore
+    }
+  }
+  activePtys.clear()
   const ch = guestChannel
   guestChannel = null
   ch?.close('unkernelHost shutting down')
@@ -489,6 +500,101 @@ parentChannel.onRequest('host.unmountProject', async (raw) => {
     mountedProjects.delete(projectId)
   }
   return { ok: true }
+})
+
+parentChannel.onRequest('host.ptyOpen', async (raw) => {
+  if (!vm) throw new Error('Unkernel VM is not running')
+  const params = raw as { ptyId?: string; cols?: number; rows?: number; cwd?: string }
+  const cols = Math.max(10, Math.min(500, Math.round(params.cols ?? 80)))
+  const rows = Math.max(4, Math.min(200, Math.round(params.rows ?? 24)))
+  const ptyId =
+    typeof params.ptyId === 'string' && params.ptyId.trim()
+      ? params.ptyId
+      : `uk_pty_${++ptyCounter}_${Date.now()}`
+
+  const pty = await vm.spawn(
+    '/bin/sh',
+    ['-c', 'if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'],
+    {
+      pty: true,
+      cols,
+      rows,
+      term: 'xterm-256color',
+      ...(params.cwd ? { cwd: params.cwd } : {})
+    }
+  )
+
+  activePtys.set(ptyId, pty)
+
+  void (async () => {
+    const reader = pty.output.getReader()
+    const dec = new TextDecoder()
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        const data = dec.decode(value, { stream: true })
+        if (data) {
+          parentChannel.notify('host.ptyData', { ptyId, data })
+        }
+      }
+      const tail = dec.decode()
+      if (tail) {
+        parentChannel.notify('host.ptyData', { ptyId, data: tail })
+      }
+    } catch {
+      // ignore stream read errors on close/reset
+    }
+
+    let exitCode = 0
+    try {
+      const end = await pty.ended
+      if (end?.type === 'exit' && typeof end.code === 'number') {
+        exitCode = end.code
+      } else if (end?.type === 'signal' && typeof end.signal === 'number') {
+        exitCode = 128 + end.signal
+      }
+    } catch {
+      exitCode = 1
+    } finally {
+      activePtys.delete(ptyId)
+      parentChannel.notify('host.ptyExit', { ptyId, exitCode })
+    }
+  })()
+
+  return { ptyId }
+})
+
+parentChannel.onNotify('host.ptyWrite', (raw) => {
+  const { ptyId, data } = raw as { ptyId: string; data: string }
+  const pty = activePtys.get(ptyId)
+  if (pty && typeof data === 'string') {
+    void Promise.resolve(pty.write(data)).catch(() => undefined)
+  }
+})
+
+parentChannel.onNotify('host.ptyResize', (raw) => {
+  const { ptyId, cols, rows } = raw as { ptyId: string; cols: number; rows: number }
+  const pty = activePtys.get(ptyId)
+  if (pty) {
+    try {
+      pty.resize(
+        Math.max(10, Math.min(500, Math.round(cols))),
+        Math.max(4, Math.min(200, Math.round(rows)))
+      )
+    } catch {
+      // ignore
+    }
+  }
+})
+
+parentChannel.onNotify('host.ptyClose', (raw) => {
+  const { ptyId } = raw as { ptyId: string }
+  const pty = activePtys.get(ptyId)
+  if (pty) {
+    activePtys.delete(ptyId)
+    void Promise.resolve(pty.close?.()).catch(() => undefined)
+  }
 })
 
 parentChannel.onRequest('host.stop', async () => {

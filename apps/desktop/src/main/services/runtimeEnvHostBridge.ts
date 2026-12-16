@@ -24,6 +24,7 @@ import {
   type SubmitResult,
   type SyncSession
 } from '@shuvix/agent-runtime'
+import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
 import type { AgentRuntimeInfo } from '@shuvix/chat-protocol/chatApi'
 import type { ChatEvent } from '@shuvix/chat-protocol/events'
 import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
@@ -439,10 +440,8 @@ const capabilityBridge: HostCapabilityBridge = {
       const ctx = (params ?? {}) as PromptBlocksCtx
       const sid = ctx.rootSessionId ?? ctx.sessionId
       // 用宿主机项目真实路径让 desktopPromptBlocks 正确解析 AGENTS.md / CLAUDE.md / 项目提示词等全部块
-      const row = sid ? sessionRecords.pick(sid, ['projectId']) : undefined
-      const hostProjectPath = row?.projectId
-        ? projectDao.pick(row.projectId, ['path'])?.path
-        : undefined
+      // 复用 resolveRemoteSessionWorkspace，同步支持普通项目会话与 Bot 会话（settings.workProject / workingDirectory）
+      const hostProjectPath = sid ? resolveRemoteSessionWorkspace(sid)?.hostPath : undefined
       const blocks = await desktopPromptBlocks({
         ...ctx,
         cwd: hostProjectPath || ctx.cwd
@@ -609,6 +608,31 @@ export function boundRemoteEnvOf(sessionId: string): RuntimeEnvironment | undefi
   return runtimeDriverRegistry.get(env.kind) ? env : undefined
 }
 
+/**
+ * 解析会话需要挂载到远程运行环境的宿主机工作区（单一真源）：
+ * - 普通会话取 `sessions.projectId`，Bot 会话经 `projectContextIdOf` 回退取 `settings.workProject`；
+ * - 若有项目 ID，优先查 `projectDao` 实时路径，项目已删时回退 `settings.workingDirectory`；
+ * - 无项目 ID 但显式配置了 `settings.workingDirectory` 时，以 `workdir` 挂点挂载。
+ */
+export function resolveRemoteSessionWorkspace(
+  sessionId: string
+): { mountId: string; hostPath: string } | null {
+  const row = sessionRecords.pick(sessionId, ['projectId'])
+  const settings = sessionRecords.pickSettings(sessionId, ['workProject', 'workingDirectory'])
+  const rawProjectId = projectContextIdOf({ projectId: row?.projectId, settings })
+  const projectId = rawProjectId?.trim() || undefined
+  if (projectId) {
+    const proj = projectDao.pick(projectId, ['path'])
+    const hostPath = proj?.path?.trim() || settings?.workingDirectory?.trim()
+    if (hostPath) return { mountId: projectId, hostPath }
+  }
+  const fallbackDir = settings?.workingDirectory?.trim()
+  if (fallbackDir) {
+    return { mountId: 'workdir', hostPath: fallbackDir }
+  }
+  return null
+}
+
 async function prepareGuestChannel(
   sessionId: string,
   initialView?: SessionView
@@ -666,13 +690,10 @@ async function prepareGuestChannel(
   }
 
   let guestCwd = '/home/user'
-  const row = sessionRecords.pick(sessionId, ['projectId'])
-  if (row?.projectId) {
-    const proj = projectDao.pick(row.projectId, ['path'])
-    if (proj?.path) {
-      const mounted = await driver.mountWorkspace(env, row.projectId, proj.path)
-      if (mounted) guestCwd = mounted
-    }
+  const workspace = resolveRemoteSessionWorkspace(sessionId)
+  if (workspace) {
+    const mounted = await driver.mountWorkspace(env, workspace.mountId, workspace.hostPath)
+    if (mounted) guestCwd = mounted
   }
   guestSessionCwds.set(sessionId, guestCwd)
   ensureRemoteViewStream(sessionId, initialView)

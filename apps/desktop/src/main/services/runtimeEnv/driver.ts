@@ -29,9 +29,28 @@ export interface HostCapabilityBridge {
 
 export type RuntimeStatusListener = (status: RuntimeEnvironmentStatus) => void
 
+/** 远程运行环境交互式终端打开参数（SRI Layer 3 可选 PTY 能力） */
+export interface RuntimeTerminalOpenOptions {
+  cols: number
+  rows: number
+  /** 可选 guest 初始工作目录；若提供 projectId + hostProjectPath 且环境允许挂载，驱动优先落到挂载目录 */
+  cwd?: string
+  projectId?: string
+  hostProjectPath?: string
+}
+
+/** 远程运行环境交互式终端句柄（与 node-pty 同构的最小抽象） */
+export interface RuntimeTerminalHandle {
+  write(data: string): void
+  resize(cols: number, rows: number): void
+  kill(): void
+  onData(listener: (data: string) => void): () => void
+  onExit(listener: (info: { exitCode: number }) => void): () => void
+}
+
 /**
  * OCI-like 环境载体驱动接口（SRI Layer 3）。
- * 驱动只负责环境实例的拉起、双向 NDJSON `RpcChannel` 通道建立、工作区挂载与生命周期管理，
+ * 驱动只负责环境实例的拉起、双向 NDJSON `RpcChannel` 通道建立、工作区挂载、可选交互终端与生命周期管理，
  * 不关心 Agent、模型、工具、提示词或 SyncHub。
  */
 export interface RuntimeEnvironmentDriver {
@@ -41,6 +60,11 @@ export interface RuntimeEnvironmentDriver {
   prepare?(env: RuntimeEnvironment): Promise<RuntimeEnvironmentStatus>
   /** 离线导入本地镜像文件（如 `.erofs`），用于网络受限场景 */
   importImage?(distro: string, sourceFilePath: string): Promise<void>
+  /** 可选：在目标运行环境中打开交互式 PTY 终端 */
+  openTerminal?(
+    env: RuntimeEnvironment,
+    options: RuntimeTerminalOpenOptions
+  ): Promise<RuntimeTerminalHandle>
   ensureRunning(env: RuntimeEnvironment): Promise<RpcChannel>
   getChannel(envId: string): RpcChannel | undefined
   runningEnvIds(): string[]

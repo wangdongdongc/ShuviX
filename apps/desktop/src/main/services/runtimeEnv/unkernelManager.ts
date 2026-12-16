@@ -24,12 +24,21 @@ import {
   runtimeDriverRegistry,
   type HostCapabilityBridge,
   type RuntimeEnvironmentDriver,
-  type RuntimeStatusListener
+  type RuntimeStatusListener,
+  type RuntimeTerminalHandle,
+  type RuntimeTerminalOpenOptions
 } from './driver'
 
 export type { HostCapabilityBridge }
 
 const log = createLogger('UnkernelManager')
+
+interface PtySubscription {
+  dataListeners: Set<(data: string) => void>
+  exitListeners: Set<(info: { exitCode: number }) => void>
+  pendingData: string[]
+  exited?: { exitCode: number }
+}
 
 interface ManagedInstance {
   envId: string
@@ -37,6 +46,7 @@ interface ManagedInstance {
   channel: RpcChannel
   booting: Promise<void> | null
   status: RuntimeEnvironmentStatus
+  ptys: Map<string, PtySubscription>
 }
 
 interface PrepareState {
@@ -290,7 +300,8 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
       child,
       channel,
       booting: null,
-      status: { envId: env.id, phase: 'booting', mountedProjects: [] }
+      status: { envId: env.id, phase: 'booting', mountedProjects: [] },
+      ptys: new Map()
     }
     this.instances.set(env.id, inst)
     this.emit(inst.status)
@@ -322,6 +333,41 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
       this.emit(inst.status)
     })
 
+    channel.onNotify('host.ptyData', (raw) => {
+      const { ptyId, data } = raw as { ptyId?: string; data?: string }
+      if (!ptyId || typeof data !== 'string') return
+      const sub = inst.ptys.get(ptyId)
+      if (!sub) return
+      if (sub.dataListeners.size === 0) {
+        sub.pendingData.push(data)
+        return
+      }
+      for (const listener of sub.dataListeners) {
+        try {
+          listener(data)
+        } catch {
+          // ignore
+        }
+      }
+    })
+
+    channel.onNotify('host.ptyExit', (raw) => {
+      const { ptyId, exitCode } = raw as { ptyId?: string; exitCode?: number }
+      if (!ptyId) return
+      const sub = inst.ptys.get(ptyId)
+      if (!sub || sub.exited) return
+      inst.ptys.delete(ptyId)
+      const info = { exitCode: typeof exitCode === 'number' ? exitCode : 0 }
+      sub.exited = info
+      for (const listener of sub.exitListeners) {
+        try {
+          listener(info)
+        } catch {
+          // ignore
+        }
+      }
+    })
+
     channel.onFallbackRequest((method, params) => {
       if (!this.bridge) {
         return Promise.reject(new Error(`Host capability bridge not ready (${method})`))
@@ -342,6 +388,7 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
 
     child.on('exit', (code, signal) => {
       channel.close(`unkernelHost exited (code=${code}, signal=${signal})`)
+      this.flushInstancePtysOnExit(inst, code ?? 0)
       if (this.instances.get(env.id) === inst) {
         this.instances.delete(env.id)
         const failed = code !== 0 && code !== null && inst.status.phase !== 'stopped'
@@ -451,10 +498,120 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
     return res.guestPath
   }
 
+  async openTerminal(
+    env: RuntimeEnvironment,
+    options: RuntimeTerminalOpenOptions
+  ): Promise<RuntimeTerminalHandle> {
+    if (env.kind !== 'unikernel') {
+      throw new Error(`Environment ${env.id} is not a unikernel environment`)
+    }
+    const channel = await this.ensureRunning(env)
+    const inst = this.instances.get(env.id)
+    if (!inst) {
+      throw new Error(`Unkernel instance ${env.id} is not available`)
+    }
+
+    let guestCwd = options.cwd
+    if (options.projectId && options.hostProjectPath) {
+      const mounted = await this.mountWorkspace(env, options.projectId, options.hostProjectPath)
+      if (mounted) {
+        guestCwd = mounted
+      }
+    }
+
+    const ptyId = `uk_pty_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const sub: PtySubscription = {
+      dataListeners: new Set(),
+      exitListeners: new Set(),
+      pendingData: []
+    }
+    inst.ptys.set(ptyId, sub)
+
+    try {
+      await channel.call<{ ptyId: string }>('host.ptyOpen', {
+        ptyId,
+        cols: options.cols,
+        rows: options.rows,
+        ...(guestCwd ? { cwd: guestCwd } : {})
+      })
+    } catch (err) {
+      inst.ptys.delete(ptyId)
+      throw err
+    }
+
+    let closed = false
+    return {
+      write: (data: string) => {
+        if (closed || sub.exited || channel.isClosed) return
+        channel.notify('host.ptyWrite', { ptyId, data })
+      },
+      resize: (cols: number, rows: number) => {
+        if (closed || sub.exited || channel.isClosed) return
+        channel.notify('host.ptyResize', { ptyId, cols, rows })
+      },
+      kill: () => {
+        if (closed) return
+        closed = true
+        inst.ptys.delete(ptyId)
+        if (!channel.isClosed) {
+          channel.notify('host.ptyClose', { ptyId })
+        }
+      },
+      onData: (listener: (data: string) => void) => {
+        sub.dataListeners.add(listener)
+        if (sub.pendingData.length > 0) {
+          const queued = sub.pendingData.splice(0)
+          for (const chunk of queued) {
+            try {
+              listener(chunk)
+            } catch {
+              // ignore
+            }
+          }
+        }
+        return () => {
+          sub.dataListeners.delete(listener)
+        }
+      },
+      onExit: (listener: (info: { exitCode: number }) => void) => {
+        if (sub.exited) {
+          try {
+            listener(sub.exited)
+          } catch {
+            // ignore
+          }
+          return () => {}
+        }
+        sub.exitListeners.add(listener)
+        return () => {
+          sub.exitListeners.delete(listener)
+        }
+      }
+    }
+  }
+
+  private flushInstancePtysOnExit(inst: ManagedInstance, exitCode: number): void {
+    const entries = [...inst.ptys.entries()]
+    inst.ptys.clear()
+    for (const [, sub] of entries) {
+      if (sub.exited) continue
+      const info = { exitCode }
+      sub.exited = info
+      for (const listener of sub.exitListeners) {
+        try {
+          listener(info)
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   async stop(envId: string): Promise<void> {
     const inst = this.instances.get(envId)
     if (!inst) return
     inst.status = { envId, phase: 'stopped', mountedProjects: [] }
+    this.flushInstancePtysOnExit(inst, 0)
     try {
       if (!inst.channel.isClosed) {
         await Promise.race([

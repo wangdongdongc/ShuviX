@@ -1554,6 +1554,8 @@
     "subAgentReplyPlaceholder": "タスクが未完了ですか？会話を続ける...",
     "subAgentReplySend": "送信",
     "newTerminal": "新規ターミナル",
+    "newTerminalInEnv": "「{{name}}」で新規ターミナル",
+    "chooseTerminalEnv": "実行環境を選んで新規ターミナル",
     "closeTerminal": "ターミナルを閉じる",
     "files": "ファイル",
     "sessionPanelCollapse": "{{name}}を閉じる",

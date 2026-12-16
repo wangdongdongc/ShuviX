@@ -5,7 +5,7 @@ import { PictureInPicture2, Pin, PinOff, X } from 'lucide-react'
 import { useChatStore } from '@shuvix/chat-ui'
 import { useSidebarStore } from '../../stores/sidebarStore'
 import { useBottomPanelStore } from '../../stores/bottomPanelStore'
-import { useTerminalStore } from '../../stores/terminalStore'
+import { resolveCurrentSessionTerminalTarget, useTerminalStore } from '../../stores/terminalStore'
 // 会话面板真源在 @shuvix/app-shell；经桌面接线文件导入以确保宽度持久化订阅被加载
 import '../../stores/sessionPanelStore'
 import {
@@ -50,11 +50,11 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   const toggleSidebar = useSidebarStore((s) => s.toggle)
   const isSidebarOpen = useSidebarStore((s) => s.isOpen)
   const isBottomOpen = useBottomPanelStore((s) => s.isOpen)
-  /** 顶栏「底部栏（终端）」开关：首次打开且无终端时自动新建一个 */
+  /** 顶栏「底部栏（终端）」开关：首次打开且无终端时自动跟随当前会话运行环境新建一个 */
   const toggleBottomPanel = useCallback(() => {
     const bottom = useBottomPanelStore.getState()
     if (!bottom.isOpen && useTerminalStore.getState().tabs.length === 0) {
-      useTerminalStore.getState().createTab(useChatStore.getState().projectPath || undefined)
+      useTerminalStore.getState().createTab(resolveCurrentSessionTerminalTarget())
     }
     bottom.toggle()
   }, [])

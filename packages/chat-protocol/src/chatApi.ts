@@ -105,6 +105,8 @@ export interface SessionSettings {
    * 地方 —— 项目的设置照常生效，项目的归档与删除不碰它。判定经 `botSession.ts` 的 `projectContextIdOf`
    */
   workProject?: string
+  /** 会话工作目录路径快照（如 Bot 会话绑定的工作项目路径，项目已删除时用于兜底） */
+  workingDirectory?: string
   /** 触发器开出来的运行会话（侧栏行首是定时器图标）；只由主进程在创建时写 */
   triggerRun?: boolean
 

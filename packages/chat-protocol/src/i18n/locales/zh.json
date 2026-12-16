@@ -1554,6 +1554,8 @@
     "subAgentReplyPlaceholder": "任务还未完成？继续对话...",
     "subAgentReplySend": "发送",
     "newTerminal": "新建终端",
+    "newTerminalInEnv": "在「{{name}}」中新建终端",
+    "chooseTerminalEnv": "选择运行环境新建终端",
     "closeTerminal": "关闭终端",
     "files": "文件",
     "sessionPanelCollapse": "收起{{name}}",

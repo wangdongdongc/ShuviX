@@ -109,6 +109,8 @@ export interface SessionSettings {
    * 判定经 chat-protocol 的 projectContextIdOf / workProjectOf
    */
   workProject?: string
+  /** 会话工作目录路径快照（如 Bot 会话绑定的工作项目路径，项目已删除时用于兜底） */
+  workingDirectory?: string
   /** 触发器开出来的运行会话（侧栏行首是定时器图标） */
   triggerRun?: boolean
   /** 这条会话是某个目标的管理员：值是干活的那条会话的 id（`/goal`，docs/goal-mode-design.md §16） */

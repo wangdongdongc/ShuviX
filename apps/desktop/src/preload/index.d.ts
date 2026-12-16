@@ -1016,6 +1016,8 @@ declare global {
         cwd?: string
         cols?: number
         rows?: number
+        runtimeEnvId?: string
+        projectId?: string
       }) => Promise<{ terminalId: string }>
       write: (params: { terminalId: string; data: string }) => void
       resize: (params: { terminalId: string; cols: number; rows: number }) => void
