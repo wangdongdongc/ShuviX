@@ -17,6 +17,7 @@ import type { LsToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { BaseTool, buildTree, callOwnerOf, type ToolCallScope } from '@shuvix/agent-runtime'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
 import { rgFilesList } from '../utils/toolUtils/ripgrep'
+import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { createLogger } from '../logger'
 const log = createLogger('Tool:ls')
@@ -177,8 +178,6 @@ registerBuiltinTool({
   getLabel: () => t('tool.lsLabel'),
   getHint: () => t('tool.lsHint'),
   factory: (ctx) => new ListTool(ctx),
-  presentation: {
-    icon: 'FolderTree'
-  },
+  presentation: BUILTIN_TOOL_PRESENTATIONS.ls.presentation,
   describe: () => ({ description: LS_DESCRIPTION, parameters: LsParamsSchema })
 })

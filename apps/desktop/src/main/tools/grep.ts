@@ -17,6 +17,7 @@ import type { ToolResult } from '@shuvix/agent-runtime'
 import type { GrepToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
 import { rgSearch, RgUsageError } from '../utils/toolUtils/ripgrep'
+import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { createLogger } from '../logger'
 const log = createLogger('Tool:grep')
@@ -241,8 +242,6 @@ registerBuiltinTool({
   getLabel: () => t('tool.grepLabel'),
   getHint: () => t('tool.grepHint'),
   factory: (ctx) => new GrepTool(ctx),
-  presentation: {
-    icon: 'Search'
-  },
+  presentation: BUILTIN_TOOL_PRESENTATIONS.grep.presentation,
   describe: () => ({ description: GREP_DESCRIPTION, parameters: GrepParamsSchema })
 })

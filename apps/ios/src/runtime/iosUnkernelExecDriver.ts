@@ -314,6 +314,12 @@ export class IosUnkernelExecDriver {
     }
   }
 
+  async sync(): Promise<void> {
+    if (this.vm) {
+      await this.vm.sync?.().catch(() => undefined)
+    }
+  }
+
   async stop(): Promise<void> {
     const c = this.client
     this.client = null
@@ -337,7 +343,10 @@ export class IosUnkernelExecDriver {
       await (this.dataDisk as { close?: () => Promise<void> | void }).close?.()
       this.dataDisk = null
     }
-    this.netBackend = null
+    if (this.netBackend) {
+      await (this.netBackend as { close?: () => Promise<void> | void }).close?.()
+      this.netBackend = null
+    }
     if (this.status.phase !== 'error') {
       this.emitStatus({ phase: 'idle' })
     }

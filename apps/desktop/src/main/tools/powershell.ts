@@ -7,6 +7,7 @@
  * 外层先把 `$` 展开，内层拿到的已经是残缺的命令。
  */
 
+import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { stopCommandHint } from '../services/bgTaskService'
 import type { ToolContext } from '../services/toolContext'
@@ -102,21 +103,9 @@ registerBuiltinTool({
   execution: 'runtime',
   // 只在 Windows 上解析给 agent：macOS / Linux 上的命令工具是 bash
   platforms: POWERSHELL_PLATFORMS,
-  getLabel: () => t('tool.powershellLabel'),
+  getLabel: () => t(BUILTIN_TOOL_PRESENTATIONS.powershell.labelKey),
   getHint: () => t('tool.powershellHint'),
   factory: (ctx) => new PowerShellTool(ctx),
-  presentation: {
-    icon: 'Terminal',
-    iconColor: '#3b82f6',
-    // 与 bash 同一种终端形态详情；formItems 保留作降级
-    detailView: 'terminal',
-    formItems: [
-      {
-        field: 'command',
-        renderer: { type: 'code', language: 'powershell', wrap: true, lineNumbers: true }
-      }
-    ],
-    showUndeclaredFields: false
-  },
+  presentation: BUILTIN_TOOL_PRESENTATIONS.powershell.presentation,
   describe: () => ({ description: powershellDescription(), parameters: PowerShellParamsSchema })
 })

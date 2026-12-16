@@ -17,6 +17,7 @@ import type { ToolResult } from '@shuvix/agent-runtime'
 import type { GlobToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
 import { rgFilesList } from '../utils/toolUtils/ripgrep'
+import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { createLogger } from '../logger'
 const log = createLogger('Tool:glob')
@@ -184,8 +185,6 @@ registerBuiltinTool({
   getLabel: () => t('tool.globLabel'),
   getHint: () => t('tool.globHint'),
   factory: (ctx) => new GlobTool(ctx),
-  presentation: {
-    icon: 'FileSearch2'
-  },
+  presentation: BUILTIN_TOOL_PRESENTATIONS.glob.presentation,
   describe: () => ({ description: GLOB_DESCRIPTION, parameters: GlobParamsSchema })
 })

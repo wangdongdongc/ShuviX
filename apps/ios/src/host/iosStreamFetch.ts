@@ -60,16 +60,16 @@ interface PendingStream {
   buffered: Uint8Array[]
   ended: boolean
   error: Error | null
+  cleanupSignal: () => void
 }
 
-let installed = false
+let listenerPromise: Promise<void> | null = null
 let reqSeq = 0
 const active = new Map<string, PendingStream>()
 
 async function ensureListener(): Promise<void> {
-  if (installed) return
-  installed = true
-  await ShuviXStreamHttp.addListener('streamEvent', (ev) => {
+  if (listenerPromise) return await listenerPromise
+  listenerPromise = ShuviXStreamHttp.addListener('streamEvent', (ev) => {
     const entry = active.get(ev.requestId)
     if (!entry) return
 
@@ -88,6 +88,7 @@ async function ensureListener(): Promise<void> {
         },
         cancel() {
           active.delete(ev.requestId)
+          entry.cleanupSignal()
           void ShuviXStreamHttp.abort({ requestId: ev.requestId }).catch(() => undefined)
         }
       })
@@ -110,6 +111,7 @@ async function ensureListener(): Promise<void> {
 
     if (ev.type === 'end') {
       active.delete(ev.requestId)
+      entry.cleanupSignal()
       entry.ended = true
       if (entry.controller) {
         try {
@@ -126,6 +128,7 @@ async function ensureListener(): Promise<void> {
 
     if (ev.type === 'error') {
       active.delete(ev.requestId)
+      entry.cleanupSignal()
       const err = new Error(ev.message || 'iOS URLSession network error')
       entry.error = err
       if (entry.controller) {
@@ -139,7 +142,8 @@ async function ensureListener(): Promise<void> {
         entry.rejectResponse(err)
       }
     }
-  })
+  }).then(() => undefined)
+  return await listenerPromise
 }
 
 async function bodyToBase64(body: BodyInit | null | undefined): Promise<string | undefined> {
@@ -210,12 +214,14 @@ export function installIosNativeFetch(): void {
         controller: null,
         buffered: [],
         ended: false,
-        error: null
+        error: null,
+        cleanupSignal: () => undefined
       }
       active.set(requestId, entry)
 
       const onAbort = (): void => {
         active.delete(requestId)
+        entry.cleanupSignal()
         void ShuviXStreamHttp.abort({ requestId }).catch(() => undefined)
         const err = new DOMException('Aborted', 'AbortError')
         if (entry.controller) {
@@ -229,6 +235,9 @@ export function installIosNativeFetch(): void {
           reject(err)
         }
       }
+      entry.cleanupSignal = () => {
+        signal?.removeEventListener('abort', onAbort)
+      }
       signal?.addEventListener('abort', onAbort, { once: true })
 
       void ShuviXStreamHttp.start({
@@ -239,7 +248,7 @@ export function installIosNativeFetch(): void {
         ...(bodyBase64 ? { bodyBase64 } : {})
       }).catch((err) => {
         active.delete(requestId)
-        signal?.removeEventListener('abort', onAbort)
+        entry.cleanupSignal()
         if (!entry.responded) {
           entry.responded = true
           reject(err instanceof Error ? err : new Error(String(err)))

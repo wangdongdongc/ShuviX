@@ -1,4 +1,5 @@
 import type { GoalStartResult } from '@shuvix/chat-protocol/types/goal'
+import type { HostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import type {
   RuntimeEnvironment,
   RuntimeEnvironmentCreateParams,
@@ -390,6 +391,8 @@ declare global {
     app: {
       /** 当前运行平台 */
       platform: 'darwin' | 'win32' | 'linux' | 'web'
+      /** 宿主可选能力矩阵；缺省表示全开（桌面 / 远程 Web） */
+      capabilities?: Partial<HostCapabilities>
       openSettings: (tab?: string) => Promise<{ success: boolean }>
       /** 带草稿打开会话：主窗口切到它，草稿等它来取（web：本标签页回到聊天并带着草稿） */
       openSessionWithDraft: (params: {

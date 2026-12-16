@@ -61,6 +61,54 @@ export const taskListSummary: ToolSummaryBuilder = (args) => {
 }
 
 export const BUILTIN_TOOL_PRESENTATIONS: Record<string, BuiltinToolPresentationDef> = {
+  bash: {
+    labelKey: 'tool.bashLabel',
+    presentation: {
+      icon: 'Terminal',
+      iconColor: '#eab308',
+      // 展开态融成一段终端会话（提示符 + cwd + 命令 + 输出）；formItems 保留作降级
+      detailView: 'terminal',
+      formItems: [
+        {
+          field: 'command',
+          renderer: { type: 'code', language: 'bash', wrap: true, lineNumbers: true }
+        }
+      ],
+      showUndeclaredFields: false
+    }
+  },
+  powershell: {
+    labelKey: 'tool.powershellLabel',
+    presentation: {
+      icon: 'Terminal',
+      iconColor: '#3b82f6',
+      // 与 bash 同一种终端形态详情；formItems 保留作降级
+      detailView: 'terminal',
+      formItems: [
+        {
+          field: 'command',
+          renderer: { type: 'code', language: 'powershell', wrap: true, lineNumbers: true }
+        }
+      ],
+      showUndeclaredFields: false
+    }
+  },
+  ls: {
+    labelKey: 'tool.lsLabel',
+    presentation: { icon: 'FolderTree' }
+  },
+  grep: {
+    labelKey: 'tool.grepLabel',
+    presentation: { icon: 'Search' }
+  },
+  glob: {
+    labelKey: 'tool.globLabel',
+    presentation: { icon: 'FileSearch2' }
+  },
+  skill: {
+    labelKey: 'tool.skillLabel',
+    presentation: { icon: 'BookOpen', iconColor: '#10b981' }
+  },
   read: {
     labelKey: 'tool.readLabel',
     presentation: { icon: 'FileText' },
@@ -285,4 +333,19 @@ export const BUILTIN_TOOL_PRESENTATIONS: Record<string, BuiltinToolPresentationD
         .filter(Boolean)
         .join(' · ') || undefined
   }
+}
+
+/**
+ * 将 `BUILTIN_TOOL_PRESENTATIONS` 按指定翻译函数解析成下发给渲染层的 `Record<string, ToolPresentation>`。
+ * 桌面、iOS、扩展端统一复用此函数，确保 `label` 与 `icon`/`detailView`/`formItems` 永不漂移。
+ */
+export function resolveBuiltinToolPresentations(
+  t: (key: string) => string
+): Record<string, ToolPresentation> {
+  const out: Record<string, ToolPresentation> = {}
+  for (const [name, def] of Object.entries(BUILTIN_TOOL_PRESENTATIONS)) {
+    const label = t(def.labelKey)
+    out[name] = def.presentation ? { label, ...def.presentation } : { label }
+  }
+  return out
 }

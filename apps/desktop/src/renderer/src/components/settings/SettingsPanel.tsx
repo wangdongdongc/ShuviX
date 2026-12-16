@@ -20,6 +20,7 @@ import {
   Box
 } from 'lucide-react'
 import { SettingsContainer, type SettingsTab } from '@shuvix/app-shell'
+import { getHostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { GeneralSettings } from './GeneralSettings'
 import { ArchivedSettings } from './ArchivedSettings'
@@ -90,6 +91,7 @@ export type StackedExtraTab = SettingsTab & { after?: string }
  */
 function useStackedTabValues(active: boolean, epoch: number): Record<string, React.ReactNode> {
   const { t } = useTranslation()
+  const caps = getHostCapabilities(window.api.app.capabilities)
   const [values, setValues] = useState<Record<string, React.ReactNode>>({})
   useEffect(() => {
     if (!active) return
@@ -101,31 +103,37 @@ function useStackedTabValues(active: boolean, epoch: number): Record<string, Rea
       .listEnabled()
       .then((list) => put('providers', list.length > 0 ? list.length : undefined))
       .catch(() => put('providers', undefined))
-    void window.api.mcp
-      .list()
-      .then((list) => {
-        const on = list.filter((server) => !!server.isEnabled).length
-        put('mcp', on > 0 ? on : undefined)
-      })
-      .catch(() => put('mcp', undefined))
+    if (caps.mcpExternal) {
+      void window.api.mcp
+        .list()
+        .then((list) => {
+          const on = list.filter((server) => !!server.isEnabled).length
+          put('mcp', on > 0 ? on : undefined)
+        })
+        .catch(() => put('mcp', undefined))
+    }
     // 标签页的清单是 admin：这台设备被策略拒了就不写数
-    void window.api.browserView
-      .listTabs()
-      .then((list) =>
-        put(
-          'browser',
-          list.length > 0 ? t('browser.manager.tabCount', { count: list.length }) : undefined
+    if (caps.browserView) {
+      void window.api.browserView
+        .listTabs()
+        .then((list) =>
+          put(
+            'browser',
+            list.length > 0 ? t('browser.manager.tabCount', { count: list.length }) : undefined
+          )
         )
-      )
-      .catch(() => put('browser', undefined))
-    void window.api.network
-      .status()
-      .then((status) => put('network', status.enabled ? t('mobile.on') : t('mobile.off')))
-      .catch(() => put('network', undefined))
+        .catch(() => put('browser', undefined))
+    }
+    if (caps.networkServer) {
+      void window.api.network
+        .status()
+        .then((status) => put('network', status.enabled ? t('mobile.on') : t('mobile.off')))
+        .catch(() => put('network', undefined))
+    }
     return () => {
       alive = false
     }
-  }, [active, epoch, t])
+  }, [active, epoch, t, caps.mcpExternal, caps.browserView, caps.networkServer])
   return values
 }
 
@@ -279,9 +287,19 @@ export function SettingsPanel({
     }
   ]
 
+  const caps = getHostCapabilities(window.api.app.capabilities)
+  const visibleTabs = tabs.filter((tab) => {
+    if (tab.id === 'mcp' && !caps.mcpExternal) return false
+    if (tab.id === 'network' && !caps.networkServer) return false
+    if (tab.id === 'voice' && !caps.localVoice) return false
+    if (tab.id === 'triggers' && !caps.triggers) return false
+    if (tab.id === 'telegramBots' && !caps.telegramBots) return false
+    return true
+  })
+
   if (stacked) {
     // 额外的分区：点了名排在谁后面的插到那里，其余排在最后
-    const ordered: SettingsTab[] = [...tabs]
+    const ordered: SettingsTab[] = [...visibleTabs]
     for (const { after, ...tab } of extraTabs) {
       const index = after === undefined ? -1 : ordered.findIndex((entry) => entry.id === after)
       if (index < 0) ordered.push(tab)
@@ -315,7 +333,7 @@ export function SettingsPanel({
 
   return (
     <SettingsContainer
-      tabs={tabs}
+      tabs={visibleTabs}
       activeTab={activeSettingsTab}
       onTabChange={(id) => setActiveSettingsTab(id as typeof activeSettingsTab)}
       title={t('settings.title')}

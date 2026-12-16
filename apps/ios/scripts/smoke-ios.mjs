@@ -267,10 +267,10 @@ async function checkHeadlessUi() {
           await waitFor(() => document.querySelector('[data-mobile-shell]'), '[data-mobile-shell]');
           await sleep(400);
 
-          // 2. Verify all 4 bottom nav tabs render & can be clicked without crashing
+          // 2. Verify bottom nav tabs render (widgets hidden on iOS via HostCapabilities) & can be clicked
           const navButtons = Array.from(document.querySelectorAll('nav button'));
-          if (navButtons.length < 4) {
-            throw new Error('Expected >= 4 bottom nav buttons, found ' + navButtons.length);
+          if (navButtons.length < 3) {
+            throw new Error('Expected >= 3 bottom nav buttons, found ' + navButtons.length);
           }
           for (let i = 0; i < navButtons.length; i++) {
             navButtons[i].click();
@@ -343,7 +343,30 @@ async function checkHeadlessUi() {
           const sessions = await window.api.session.list();
           const sessionId = sessions[0]?.id || 'created';
 
-          // 5. Verify appLog.tail returns real parseable log lines (prevents undefined.split crash)
+          // 5. Verify tool presentations, Library builtin registries, and appLog.tail contract
+          const presentations = await window.api.tools.presentations();
+          if (
+            presentations?.bash?.label !== '命令' ||
+            presentations?.bash?.detailView !== 'terminal' ||
+            presentations?.bash?.formItems?.[0]?.renderer?.language !== 'bash'
+          ) {
+            throw new Error('bash tool presentation mismatch: ' + JSON.stringify(presentations?.bash));
+          }
+          const toolDefs = await window.api.tools.definitions();
+          if (!Array.isArray(toolDefs) || toolDefs.length < 9) {
+            throw new Error('tools.definitions expected >= 9, got ' + toolDefs?.length);
+          }
+          const [agents, policies, hooks] = await Promise.all([
+            window.api.subAgent.list(),
+            window.api.policy.list(),
+            window.api.hook.list()
+          ]);
+          if (!agents.length || !policies.length || !hooks.length) {
+            throw new Error(
+              'Builtin Library registries empty: ' +
+                JSON.stringify({ agents: agents.length, policies: policies.length, hooks: hooks.length })
+            );
+          }
           const logTail = await window.api.appLog.tail();
           if (typeof logTail?.text !== 'string' || !logTail.text.includes('ShuviX iOS host initialized')) {
             throw new Error('appLog.tail returned invalid text: ' + JSON.stringify(logTail));

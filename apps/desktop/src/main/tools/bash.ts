@@ -8,6 +8,7 @@
  * 提示词绝不指向 agent 没有的东西。设置页的 describe() 读全局开关。
  */
 
+import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { stopCommandHint } from '../services/bgTaskService'
 import { sandboxGloballyActive } from '../services/sandbox'
@@ -66,22 +67,10 @@ registerBuiltinTool({
   execution: 'runtime',
   // Windows 上不解析给 agent：那里的命令工具是 powershell（见 shellCommand.ts 文件头）
   platforms: BASH_PLATFORMS,
-  getLabel: () => t('tool.bashLabel'),
+  getLabel: () => t(BUILTIN_TOOL_PRESENTATIONS.bash.labelKey),
   getHint: () => t('tool.bashHint'),
   factory: (ctx) => new BashTool(ctx),
-  presentation: {
-    icon: 'Terminal',
-    iconColor: '#eab308',
-    // 展开态融成一段终端会话（提示符 + cwd + 命令 + 输出）；formItems 保留作降级
-    detailView: 'terminal',
-    formItems: [
-      {
-        field: 'command',
-        renderer: { type: 'code', language: 'bash', wrap: true, lineNumbers: true }
-      }
-    ],
-    showUndeclaredFields: false
-  },
+  presentation: BUILTIN_TOOL_PRESENTATIONS.bash.presentation,
   // 设置页展示的是「此刻新建的会话会拿到什么」—— 读全局开关，与已在跑的会话无关
   describe: () => {
     const sandboxed = sandboxGloballyActive()

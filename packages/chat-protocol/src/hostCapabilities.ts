@@ -1,0 +1,63 @@
+/**
+ * 宿主能力矩阵（HostCapabilities）：声明当前宿主（Desktop / Remote Web / iOS）实际支持哪些可选能力域。
+ *
+ * - 桌面端与远程 Web 默认全部开启（`DEFAULT_HOST_CAPABILITIES`）；
+ * - 移动端（如 iOS 原生壳）显式关闭不支持的桌面专属能力，UI 据此隐藏空壳入口，
+ *   不再用 `() => []` 假装支持而给用户展示空白设置页。
+ */
+export interface HostCapabilities {
+  /** 外部 MCP 服务器（stdio / http） */
+  mcpExternal: boolean
+  /** 局域网远程访问服务 */
+  networkServer: boolean
+  /** 本地语音（Qwen3 Python TTS） */
+  localVoice: boolean
+  /** 定时触发器 */
+  triggers: boolean
+  /** Telegram Bot 令牌注册表 */
+  telegramBots: boolean
+  /** 桌面内置浏览器视图与标签管理 */
+  browserView: boolean
+  /** Chrome MV3 侧边栏扩展桥 */
+  chromeExtension: boolean
+  /** 桌面数据库连接凭证 */
+  dbCredentials: boolean
+  /** 网页搜索 API / 浏览器引擎配置 */
+  webSearchConfig: boolean
+  /** 自动检查更新 */
+  autoUpdate: boolean
+  /** 小组件应用 */
+  widgets: boolean
+}
+
+export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
+  mcpExternal: true,
+  networkServer: true,
+  localVoice: true,
+  triggers: true,
+  telegramBots: true,
+  browserView: true,
+  chromeExtension: true,
+  dbCredentials: true,
+  webSearchConfig: true,
+  autoUpdate: true,
+  widgets: true
+}
+
+export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
+  mcpExternal: false,
+  networkServer: false,
+  localVoice: false,
+  triggers: false,
+  telegramBots: false,
+  browserView: false,
+  chromeExtension: false,
+  dbCredentials: false,
+  webSearchConfig: false,
+  autoUpdate: false,
+  widgets: false
+}
+
+export function getHostCapabilities(partial?: Partial<HostCapabilities>): HostCapabilities {
+  return partial ? { ...DEFAULT_HOST_CAPABILITIES, ...partial } : { ...DEFAULT_HOST_CAPABILITIES }
+}

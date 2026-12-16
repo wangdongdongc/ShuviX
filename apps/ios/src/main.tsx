@@ -36,6 +36,14 @@ void start().catch((err) => {
   const root = document.getElementById('root')
   if (root) {
     const msg = err instanceof Error ? err.message : String(err)
-    root.innerHTML = `<div style="padding:24px;font-family:-apple-system,sans-serif;color:#ef4444"><h3>ShuviX 启动失败</h3><pre style="white-space:pre-wrap">${msg}</pre></div>`
+    const wrap = document.createElement('div')
+    wrap.style.cssText = 'padding:24px;font-family:-apple-system,sans-serif;color:#ef4444'
+    const h3 = document.createElement('h3')
+    h3.textContent = 'ShuviX 启动失败'
+    const pre = document.createElement('pre')
+    pre.style.whiteSpace = 'pre-wrap'
+    pre.textContent = msg
+    wrap.append(h3, pre)
+    root.replaceChildren(wrap)
   }
 })

@@ -5,6 +5,7 @@ import Capacitor
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
@@ -14,6 +15,27 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.makeKeyAndVisible()
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        guard let vc = window?.rootViewController as? ShuviXViewController else { return }
+        if bgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskId)
+            bgTaskId = .invalid
+        }
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "ShuviXBackgroundFlush") { [weak self] in
+            if let id = self?.bgTaskId, id != .invalid {
+                UIApplication.shared.endBackgroundTask(id)
+                self?.bgTaskId = .invalid
+            }
+        }
+        vc.bridge?.triggerWindowJSEvent(eventName: "shuvixBackground")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            if let id = self?.bgTaskId, id != .invalid {
+                UIApplication.shared.endBackgroundTask(id)
+                self?.bgTaskId = .invalid
+            }
+        }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -32,10 +54,17 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
         bridge?.registerPluginInstance(ShuviXNetPlugin())
         bridge?.registerPluginInstance(ShuviXFsPlugin())
+        bridge?.registerPluginInstance(ShuviXSystemPlugin())
     }
 
     override open func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMemoryWarning),
+            name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil
+        )
         view.backgroundColor = .systemBackground
         webView?.isOpaque = false
         webView?.backgroundColor = .systemBackground
@@ -48,6 +77,14 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         pan.delegate = self
         webView?.addGestureRecognizer(pan)
         edgeBackGesture = pan
+    }
+
+    @objc private func handleMemoryWarning() {
+        bridge?.triggerWindowJSEvent(eventName: "shuvixMemoryWarning")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     @objc private func handleEdgeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
@@ -87,8 +124,13 @@ public class ShuviXStreamHttpPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
         config.timeoutIntervalForResource = 600
+        config.waitsForConnectivity = true
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
+
+    deinit {
+        session.invalidateAndCancel()
+    }
 
     @objc func start(_ call: CAPPluginCall) {
         guard
@@ -161,18 +203,28 @@ public class ShuviXStreamHttpPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        if let requestId = requestIdFor(dataTask),
-           let http = response as? HTTPURLResponse {
-            var headerMap: [String: String] = [:]
-            for (k, v) in http.allHeaderFields {
-                headerMap[String(describing: k)] = String(describing: v)
+        if let requestId = requestIdFor(dataTask) {
+            if let http = response as? HTTPURLResponse {
+                var headerMap: [String: String] = [:]
+                for (k, v) in http.allHeaderFields {
+                    headerMap[String(describing: k)] = String(describing: v)
+                }
+                notifyListeners("streamEvent", data: [
+                    "requestId": requestId,
+                    "type": "headers",
+                    "status": http.statusCode,
+                    "headers": headerMap
+                ])
+            } else {
+                _ = cleanup(dataTask)
+                notifyListeners("streamEvent", data: [
+                    "requestId": requestId,
+                    "type": "error",
+                    "message": "Non-HTTP response received"
+                ])
+                completionHandler(.cancel)
+                return
             }
-            notifyListeners("streamEvent", data: [
-                "requestId": requestId,
-                "type": "headers",
-                "status": http.statusCode,
-                "headers": headerMap
-            ])
         }
         completionHandler(.allow)
     }
@@ -220,7 +272,6 @@ public class ShuviXNetPlugin: CAPPlugin, CAPBridgedPlugin {
     private let queue = DispatchQueue(label: "dev.shuvix.ios.net", qos: .userInitiated)
     private let lock = NSLock()
     private var connections: [String: NWConnection] = [:]
-    private var closedIds: Set<String> = []
 
     @objc func connect(_ call: CAPPluginCall) {
         guard
@@ -237,7 +288,6 @@ public class ShuviXNetPlugin: CAPPlugin, CAPBridgedPlugin {
         let conn = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
         lock.lock()
         connections[connId] = conn
-        closedIds.remove(connId)
         lock.unlock()
 
         conn.stateUpdateHandler = { [weak self] state in
@@ -335,7 +385,6 @@ public class ShuviXNetPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         lock.lock()
         let conn = connections.removeValue(forKey: connId)
-        closedIds.insert(connId)
         lock.unlock()
         conn?.cancel()
         call.resolve()
@@ -395,12 +444,10 @@ public class ShuviXNetPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func emitClose(connId: String, error: String?) {
         lock.lock()
-        let alreadyClosed = closedIds.contains(connId)
-        closedIds.insert(connId)
         let conn = connections.removeValue(forKey: connId)
         lock.unlock()
-        if alreadyClosed { return }
-        conn?.cancel()
+        guard let conn = conn else { return }
+        conn.cancel()
         var payload: [String: Any] = [
             "connId": connId,
             "type": "close"
@@ -409,6 +456,28 @@ public class ShuviXNetPlugin: CAPPlugin, CAPBridgedPlugin {
             payload["error"] = error
         }
         notifyListeners("netEvent", data: payload)
+    }
+}
+
+/// Native iOS system helpers (e.g. reliable external URL opening via UIApplication.shared.open).
+@objc(ShuviXSystemPlugin)
+public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "ShuviXSystemPlugin"
+    public let jsName = "ShuviXSystem"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise)
+    ]
+
+    @objc func openExternal(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url"), let url = URL(string: urlStr) else {
+            call.resolve(["success": false])
+            return
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:]) { ok in
+                call.resolve(["success": ok])
+            }
+        }
     }
 }
 

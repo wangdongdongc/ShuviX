@@ -11,6 +11,7 @@
  * `createSyncBridge(ipcRenderer)`）。
  */
 import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
+import type { HostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import type { LiveDocResult } from '@shuvix/chat-protocol/liveDocument'
 import type { SyncLinkChannel } from '@shuvix/chat-protocol/sync'
 import {
@@ -151,7 +152,11 @@ export type CommonApiOverrides = {
 
 /** 桌面 preload 交给 `buildApi` 的 override（公共的 + 本宿主的平台与视图同步桥） */
 export type DesktopApiOverrides = CommonApiOverrides & {
-  app: { platform: 'darwin' | 'win32' | 'linux'; pathForFile: (file: File) => string }
+  app: {
+    platform: 'darwin' | 'win32' | 'linux'
+    pathForFile: (file: File) => string
+    capabilities?: Partial<HostCapabilities>
+  }
   sync: SyncLinkChannel
 }
 
@@ -160,7 +165,7 @@ export type DesktopApi = BuiltApi<typeof API_TABLE, DesktopApiOverrides>
 
 /** 浏览器里的 web 客户端交给 `buildApi` 的 override（公共的 + 平台 'web' + WebSocket 上的视图同步渠道） */
 export type WebApiOverrides = CommonApiOverrides & {
-  app: { platform: 'web' }
+  app: { platform: 'web'; capabilities?: Partial<HostCapabilities> }
   sync: SyncLinkChannel
 }
 

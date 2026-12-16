@@ -20,6 +20,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getHostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import {
   ChevronLeft,
   LayoutGrid,
@@ -153,6 +154,11 @@ export function MobileShell(): React.JSX.Element {
 
 function MobileShellBody(): React.JSX.Element {
   const { t } = useTranslation()
+  const hostCaps = getHostCapabilities(window.api.app.capabilities)
+  const visibleMobileTabs = useMemo(
+    () => TABS.filter((entry) => entry.key !== 'widgets' || hostCaps.widgets),
+    [hostCaps.widgets]
+  )
   const [tab, setTab] = useState<MobileTab>('sessions')
   const [visited, setVisited] = useState<Set<MobileTab>>(() => new Set(['sessions']))
   const [chatOpen, setChatOpen] = useState(false)
@@ -684,18 +690,22 @@ function MobileShellBody(): React.JSX.Element {
                 onStackedDepthChange={setSettingsDepth}
                 // 「浏览器」那几页收起时重新取一遍行尾的数（里面可能开过、关过标签页）
                 stackedValuesEpoch={browserStack.length > 0 ? 1 : 0}
-                extraTabs={[
-                  {
-                    // 那台电脑上的内置浏览器：点了不进分区，整屏推入它自己的一摞页面
-                    id: 'browser',
-                    after: 'mcp',
-                    group: 'capabilities',
-                    label: t('browser.manager.title'),
-                    icon: <Compass size={14} />,
-                    content: null,
-                    onOpen: openBrowser
-                  }
-                ]}
+                extraTabs={
+                  hostCaps.browserView
+                    ? [
+                        {
+                          // 那台电脑上的内置浏览器：点了不进分区，整屏推入它自己的一摞页面
+                          id: 'browser',
+                          after: 'mcp',
+                          group: 'capabilities',
+                          label: t('browser.manager.title'),
+                          icon: <Compass size={14} />,
+                          content: null,
+                          onOpen: openBrowser
+                        }
+                      ]
+                    : []
+                }
               />
             </section>
           )}
@@ -721,7 +731,7 @@ function MobileShellBody(): React.JSX.Element {
           className="flex-shrink-0 flex border-t border-border-secondary/60 bg-bg-secondary/80 pb-[env(safe-area-inset-bottom)]"
           style={widgetAppOpen || pushedPageOpen ? { display: 'none' } : undefined}
         >
-          {TABS.map(({ key, labelKey, Icon }) => (
+          {visibleMobileTabs.map(({ key, labelKey, Icon }) => (
             <button
               key={key}
               type="button"
