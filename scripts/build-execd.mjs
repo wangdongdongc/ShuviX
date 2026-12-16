@@ -42,9 +42,9 @@ function parseArgs() {
   for (const arg of args) {
     if (arg === '--host-only') hostOnly = true
     else if (arg === '--offline') offline = true
-    else if (arg.startsWith('--targets=')) {
-      targets = arg
-        .slice('--targets='.length)
+    else if (arg.startsWith('--targets=') || arg.startsWith('--target=')) {
+      const value = arg.slice(arg.indexOf('=') + 1)
+      targets = value
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
