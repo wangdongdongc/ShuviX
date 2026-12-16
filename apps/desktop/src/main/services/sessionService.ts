@@ -1118,20 +1118,20 @@ export class SessionService {
     if (row.settings.runState === 'busy') return false
 
     const normalized = runtimeEnvId.trim() || HOST_ENVIRONMENT_ID
-    const nextEnvId = normalized === HOST_ENVIRONMENT_ID ? undefined : normalized
-    if (nextEnvId) {
-      const target = runtimeEnvStore.get(nextEnvId)
+    const isTargetHost = normalized === HOST_ENVIRONMENT_ID
+    if (!isTargetHost) {
+      const target = runtimeEnvStore.get(normalized)
       if (!target || target.kind === 'host') return false
       if (!runtimeDriverRegistry.get(target.kind)) return false
       const status = runtimeDriverRegistry.getStatusForEnv(target)
       if ((status.readiness ?? 'ready') !== 'ready') return false
     }
 
-    const currentEnvId = row.settings.runtimeEnvId
-    if ((currentEnvId || undefined) === nextEnvId) return true
+    const currentEnvId = row.settings.runtimeEnvId || HOST_ENVIRONMENT_ID
+    if (currentEnvId === normalized) return true
 
     // 释放旧运行环境的 Agent 锁与 .sqlite 句柄，确保新环境独占接管（INV-1）
-    if (currentEnvId && currentEnvId !== HOST_ENVIRONMENT_ID) {
+    if (currentEnvId !== HOST_ENVIRONMENT_ID) {
       if (!sessionRuntimeRouter.isMissingRuntimeEnv(id)) {
         await sessionRuntimeRouter.destroyAgentRemote(id).catch(() => undefined)
       }
@@ -1144,8 +1144,10 @@ export class SessionService {
     }
 
     clearAgentScopedState(id)
+    // 显式写入 normalized（切回本机时写 'host' 而非 undefined）：
+    // sessionDao.updateSettings 基于 json_set 跳过 undefined 字段，写 'host' 才能真正覆盖旧的远程环境 ID
     sessionRecords.updateSettings(id, {
-      runtimeEnvId: nextEnvId,
+      runtimeEnvId: normalized,
       runtimeEnvSwitchedAt: Date.now()
     })
     writeSessionMirror(id, { agentLocked: false, runState: 'idle' })

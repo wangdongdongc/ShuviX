@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   daoInsert: vi.fn(),
   daoPick: vi.fn<(id: string, cols: string[]) => unknown>(),
   daoFindById: vi.fn(),
+  daoUpdateSettings: vi.fn(),
   findByKey: vi.fn<(key: string) => string | undefined>(),
   runtimeEnvGet: vi.fn<(id: string) => RuntimeEnvironment | undefined>(),
   aclInitialize: vi.fn()
@@ -41,7 +42,7 @@ vi.mock('../../dao/sessionDao', () => ({
     findChildren: vi.fn(() => []),
     updateProjectId: vi.fn(),
     updateTitle: vi.fn(),
-    updateSettings: vi.fn(),
+    updateSettings: mocks.daoUpdateSettings,
     pickSettings: () => undefined,
     existsWithWorkingDirectory: () => false,
     existsWithTempDirOwner: () => false
@@ -307,5 +308,32 @@ describe('SessionService.insertForkRow 运行环境复制', () => {
     )
     expect(forkedHost.settings.runtimeEnvId).toBeUndefined()
     expect('runtimeEnvId' in forkedHost.settings).toBe(false)
+  })
+})
+
+describe('SessionService.updateRuntimeEnv 切回宿主机', () => {
+  it('ENV-S13 从已失效的 unikernel 环境切回 host 时显式写入 runtimeEnvId: "host"（不被 json_set 跳过）', async () => {
+    mocks.daoUpdateSettings.mockClear()
+    mocks.runtimeEnvGet.mockReturnValue(undefined)
+    mocks.daoPick.mockImplementation((id: string) => {
+      if (id === 'sess-missing-env') {
+        return {
+          id,
+          storageKind: 'durable-sqlite-1',
+          settings: { runtimeEnvId: 'uk-deleted', runState: 'idle' }
+        }
+      }
+      return undefined
+    })
+
+    const ok = await sessionService.updateRuntimeEnv('sess-missing-env', HOST_ENVIRONMENT_ID)
+    expect(ok).toBe(true)
+    expect(mocks.daoUpdateSettings).toHaveBeenCalledWith(
+      'sess-missing-env',
+      expect.objectContaining({
+        runtimeEnvId: HOST_ENVIRONMENT_ID,
+        runtimeEnvSwitchedAt: expect.any(Number)
+      })
+    )
   })
 })
