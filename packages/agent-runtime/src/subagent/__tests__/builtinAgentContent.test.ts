@@ -66,17 +66,17 @@ describe('BA bot 基座档案', () => {
     'bot.md': {
       goneDescription: 'hands every real task to a sub-session',
       goneBody: ["You don't do the work yourself", 'never for a task', 'You have no shell'],
-      present: ['## Working', 'You do the work yourself']
+      present: ['`<bot_profile>`']
     },
     'bot.zh.md': {
       goneDescription: '把真正的活交给子会话',
       goneBody: ['活不是你自己干的', '绝不用来干活', '你没有 shell'],
-      present: ['## 干活', '活由你自己用手上的工具干']
+      present: ['`<bot_profile>`']
     },
     'bot.ja.md': {
       goneDescription: '実作業はすべてサブセッションに渡す',
       goneBody: ['作業は自分ではしません', '作業には使いません', 'シェルがありません'],
-      present: ['## 作業', '作業は自分のツールで自分で行います']
+      present: ['`<bot_profile>`']
     }
   } as const
   const TOOLS =

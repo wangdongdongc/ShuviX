@@ -48,17 +48,12 @@ describe('KG-1..4 知识库围栏正文', () => {
   it('KG-3 正文只有清单 + 几句话：给入口不给内容', () => {
     const text = renderKnowledgeGuide([{ name: 'notes' }, { name: 'project', label: 'Acme' }])!
 
-    // 入口：用哪个工具、什么时候搜、什么值得交、交了说一句
+    // 入口：用哪个工具、可 search 与 submit（由知识库管理员审核）
     expect(text).toContain('`search`')
+    expect(text).toContain('`submit`')
     expect(text).toContain('`knowledge` tool')
-    expect(text).toContain(
-      'Submit only what a later session will need and cannot read off the repository'
-    )
-    // 2026-11-12 收紧：做完的事不是知识、多数任务没有可交的、被删减或否决之后不再交一次
-    expect(text).toContain('Finished work is not knowledge')
-    expect(text).toContain('Most tasks leave nothing to submit.')
-    expect(text).toContain('do not submit it again')
-    expect(text.replace(/\n/g, ' ')).toContain('Say in one line what you submitted.')
+    expect(text).toContain('to the base the subject belongs to')
+    expect(text).toContain('knowledge librarian')
     expect(text).not.toContain('`create`')
     // 「留空 base 搜全部」是怎么用，归工具描述（KT-12 钉在那边），围栏不再重复付一遍
     expect(text).not.toContain('`base` out')
@@ -241,7 +236,7 @@ describe('KG-O1..O6 顶层简讯', () => {
     const paragraphs = text.split('\n\n')
     expect(paragraphs.filter(isOutlineParagraph)).toHaveLength(1)
     expect(isOutlineParagraph(paragraphs[1])).toBe(true)
-    expect(paragraphs[2]).toContain('`search` them')
+    expect(paragraphs[2]).toContain('`search`')
   })
 
   it('KG-O4 没有库带简讯（缺省 / null）：与加这个功能之前一字不差', () => {

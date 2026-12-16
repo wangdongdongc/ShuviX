@@ -427,8 +427,8 @@ describe('chat 档案钉板(不归属项目的会话的创建基座)', () => {
     for (const language of LANGS) {
       for (const name of [CHAT_PROFILE_NAME, WORK_PROFILE_NAME]) {
         const body = profile(name, language).systemPrompt
-        // 防空 body：两份都还有「做事方式」一节（确认破坏性操作的 `ask`）
-        expect(body, `${name}.${language}`).toContain('`ask`')
+        // 防空 body：两份都保留反引号路径链接约定
+        expect(body, `${name}.${language}`).toContain('`src/app.ts`')
         for (const term of [...HANDOFF, 'prompt-session', 'agent_profile']) {
           expect(body, `${name}.${language} 不应出现 ${term}`).not.toContain(term)
         }
@@ -852,18 +852,12 @@ describe('bot 档案钉板（bot 会话的基座）', () => {
     expect(BASE_PROFILE_NAMES.has(BOT_PROFILE_NAME)).toBe(true)
   })
 
-  it('RPer-2 三语正文都有「记住这个人」一节，且不再引导子会话', () => {
-    // 2026-10-30 起 bot 的倾向是持续记录、整理用户偏好，而不是拆活、写工单、验收：记什么、怎么整理
-    // 只由这一节表达（宿主前言只管机制），翻译漏掉它就等于在那门语言里静默关掉它。
-    // 子会话动作只由 session 工具描述教 —— 正文再点名，就把项目管理的倾向带回来了
-    const MEMORY_HEADING: Record<(typeof LANGS)[number], string> = {
-      en: '## Remembering this person',
-      zh: '## 记住这个人',
-      ja: '## この人を覚えておく'
-    }
+  it('RPer-2 三语正文都有持久化记忆存储分工说明，且不再引导子会话', () => {
     for (const language of LANGS) {
       const body = profile(BOT_PROFILE_NAME, language).systemPrompt
-      expect(body, `bot.${language}`).toContain(MEMORY_HEADING[language])
+      expect(body, `bot.${language}`).toContain('`knowledge`')
+      expect(body, `bot.${language}`).toContain('`submit`')
+      expect(body, `bot.${language}`).toContain('`bot`')
       for (const anchor of ['create-sub-session', 'prompt-session', 'agent_profile', '`coding`']) {
         expect(body, `bot.${language} 不应点名 ${anchor}`).not.toContain(anchor)
       }

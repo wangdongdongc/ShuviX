@@ -65,49 +65,16 @@ describe('派发清单点名了哪些 agent', () => {
   )
 })
 
-describe('explore 的回报设计（实测驱动，改 md 时别写回去）', () => {
-  it.each(LANGS)('%s：要求引用代码，而不是转述', (language) => {
-    // 转述实测 15~20% 重搜，引用降到 10%
-    const s = build(EXPLORE_SPEC, language).systemPrompt.toLowerCase()
-    const hints = [
-      "quote the code, don't describe",
-      '引用代码，不要描述代码',
-      'コードを説明せず、引用する'
-    ]
-    expect(
-      hints.some((h) => s.includes(h.toLowerCase())),
-      `explore.${language} 缺该要求`
-    ).toBe(true)
-  })
-
-  it.each(LANGS)('%s：要求收口搜索空间（完备性声明）', (language) => {
-    // 明确「这就是全部」把重搜率压到 5%
-    const s = build(EXPLORE_SPEC, language).systemPrompt.toLowerCase()
-    const hints = ['close the search space', '把搜索空间收口', '検索空間を閉じる']
-    expect(
-      hints.some((h) => s.includes(h.toLowerCase())),
-      `explore.${language} 缺该要求`
-    ).toBe(true)
-  })
-
-  it.each(LANGS)('%s：不再要求罗列「查过但没找到的地方」', (language) => {
-    // 改前那条指令实测让重搜率涨 10~15pp —— 读起来像是在邀请对方补查。
-    // 保留的只是「被问的东西确实不存在时明说」，那是收口不是开口。
+describe('explore 的精简契约', () => {
+  it.each(LANGS)('%s：保留深度参数约定，不再要求罗列「查过但没找到的地方」', (language) => {
     const s = build(EXPLORE_SPEC, language).systemPrompt
+    expect(s, `explore.${language} 缺 medium`).toContain('"medium"')
+    expect(s, `explore.${language} 缺 very thorough`).toContain('"very thorough"')
     const removed = [
       'Say what you looked for and did NOT find',
       '说明你找过但**没有**找到什么、在哪些地方找过',
       '探したが**見つからなかった**もの、そしてどこを探したかを明記する'
     ]
     for (const r of removed) expect(s, `explore.${language} 又出现了 ${r}`).not.toContain(r)
-  })
-
-  it.each(LANGS)('%s：仍保留「不要报告没读过的路径」这条', (language) => {
-    const s = build(EXPLORE_SPEC, language).systemPrompt.toLowerCase()
-    const hints = ['did not actually read', '没有真正读过', '実際に読んでいない']
-    expect(
-      hints.some((h) => s.includes(h.toLowerCase())),
-      `explore.${language} 缺该约束`
-    ).toBe(true)
   })
 })

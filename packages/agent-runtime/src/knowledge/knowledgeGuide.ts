@@ -81,14 +81,9 @@ export function renderKnowledgeGuide(bases: readonly KnowledgeGuideBase[]): stri
   ]
   if (bases.some((b) => b.outline)) paragraphs.push(OUTLINE_NOTE)
   if (bases.some((b) => !b.readonly)) {
-    paragraphs.push(`\`search\` them with the \`knowledge\` tool before working on something you do not already know the
-answer for. Submit only what a later session will need and cannot read off the repository — a
-decision and why, a limit or pitfall that will bite again, a convention the code does not state, a
-standing preference of the user — to the base the subject belongs to, written as what holds, not
-as what you did. Finished work is not knowledge: no record of what you changed, tried or tested,
-no progress or plans. Most tasks leave nothing to submit. The librarian may keep only part of a
-submission or turn it down; pass on what it said and do not submit it again. Say in one line what
-you submitted.`)
+    paragraphs.push(
+      'Use the `knowledge` tool to `search` these bases or `submit` durable entries to the base the subject belongs to (reviewed by the knowledge librarian).'
+    )
   }
   for (const b of bases) if (b.note) paragraphs.push(b.note)
   return paragraphs.join('\n\n')

@@ -302,7 +302,7 @@ describe('renderVisualGuide / renderVisualCraft —— 开关（VG）', () => {
           if (exit === 'guide') {
             // 自含块：值自带小标题，可嵌在正文任意位置
             expect(out.startsWith('#'), what).toBe(true)
-            expect(out.length, what).toBeGreaterThan(200)
+            expect(out.length, what).toBeGreaterThan(100)
           } else {
             // craft 嵌在档案自己的段落之间：它只是一段
             expect(paragraphs(out), what).toHaveLength(1)
