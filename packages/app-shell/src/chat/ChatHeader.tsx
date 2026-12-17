@@ -83,12 +83,16 @@ export function ChatHeader({
   )
 
   const rightPad = caps.actionsLeading
-    ? 'pr-[calc(0.5rem+var(--shuvix-top-trailing-status-w,0px))]'
+    ? 'pr-[calc(0.5rem+max(var(--shuvix-top-trailing-status-w,0px),var(--shuvix-safe-right,env(safe-area-inset-right,0px))))]'
     : 'pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))]'
+
+  const effectiveHeightClass = caps.actionsLeading
+    ? 'min-h-[max(2.75rem,calc(var(--shuvix-top-trailing-status-h,0px)-var(--shuvix-safe-top-leading,0px)))]'
+    : heightClassName
 
   return (
     <div
-      className={`${drag} flex-shrink-0 flex items-center gap-1 ${leftPad} ${rightPad} transition-[opacity,padding] duration-200 ${heightClassName} ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
+      className={`${drag} flex-shrink-0 flex items-center gap-1 ${leftPad} ${rightPad} transition-[opacity,padding] duration-200 ${effectiveHeightClass} ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
     >
       {caps.actionsLeading ? (
         <>

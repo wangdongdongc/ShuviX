@@ -229,6 +229,16 @@ body:has([data-mobile-shell]) [data-context-menu] [role='menuitem'] {
 [data-flat-list] > [data-session-row]:last-child [data-session-detail] {
   border-bottom: 0;
 }
+/*
+ * iPhone Duo 竖向控制轨形态下的移动对话页：顶栏底线与底部输入框通栏铺满，
+ * 仅消息滚动区在状态环所在侧留出安全区避让，防止顶部用户气泡撞上右上角时钟/信号环。
+ */
+html[data-vertical-bar-edge='trailing'] [data-mobile-page='chat'] [data-virtuoso-scroller] {
+  padding-right: var(--shuvix-safe-right, env(safe-area-inset-right, 0px));
+}
+html[data-vertical-bar-edge='leading'] [data-mobile-page='chat'] [data-virtuoso-scroller] {
+  padding-left: var(--shuvix-safe-left, env(safe-area-inset-left, 0px));
+}
 @keyframes mobile-sheet-in {
   from {
     transform: translateY(100%);

@@ -358,7 +358,7 @@ export function SessionItem({
           {subCountBadge}
         </div>
       )}
-      {onMenu && (
+      {onMenu && !detail && (
         <RowMenuButton
           className={`absolute right-1 ${
             active ? 'opacity-45 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'

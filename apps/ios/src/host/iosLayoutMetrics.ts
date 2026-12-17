@@ -15,6 +15,7 @@ export interface IosLayoutMetrics {
   verticalBarTopOffset: number
   topTrailingOnlyStatusBar?: boolean
   topTrailingStatusWidth?: number
+  topTrailingStatusHeight?: number
 }
 
 interface ShuviXSystemLayoutPlugin {
@@ -45,6 +46,7 @@ export function applyIosLayoutMetrics(raw: Partial<IosLayoutMetrics>): void {
   const verticalBarEdge = normalizeEdge(raw.verticalBarEdge)
   const topTrailingOnlyStatusBar = raw.topTrailingOnlyStatusBar === true
   const topTrailingStatusWidth = clampPx(raw.topTrailingStatusWidth)
+  const topTrailingStatusHeight = clampPx(raw.topTrailingStatusHeight)
 
   root.dataset.iosNative = 'true'
   root.dataset.verticalBarEdge = verticalBarEdge
@@ -68,6 +70,7 @@ export function applyIosLayoutMetrics(raw: Partial<IosLayoutMetrics>): void {
   root.style.setProperty('--shuvix-top-leading-inset', `${topLeadingInset}px`)
   root.style.setProperty('--shuvix-vertical-bar-top', `${verticalBarTopOffset}px`)
   root.style.setProperty('--shuvix-top-trailing-status-w', `${topTrailingStatusWidth}px`)
+  root.style.setProperty('--shuvix-top-trailing-status-h', `${topTrailingStatusHeight}px`)
 
   window.dispatchEvent(new Event('shuvix-layout-metrics'))
 }

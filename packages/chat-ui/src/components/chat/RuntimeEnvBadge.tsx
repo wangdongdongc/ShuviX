@@ -124,7 +124,13 @@ export function RuntimeEnvBadge({
             className={`flex-shrink-0 ${isMissing ? 'text-warning' : 'text-text-tertiary'}`}
           />
         )}
-        <span className={touch ? 'min-w-0 truncate' : 'min-w-0 max-w-[120px] truncate'}>
+        <span
+          className={
+            touch
+              ? 'min-w-0 max-w-[76px] sm:max-w-[120px] truncate'
+              : 'min-w-0 max-w-[120px] truncate'
+          }
+        >
           {label}
         </span>
       </span>
@@ -180,7 +186,13 @@ export function RuntimeEnvBadge({
             className={`flex-shrink-0 ${isMissing ? 'text-warning' : 'text-text-tertiary'}`}
           />
         )}
-        <span className={touch ? 'min-w-0 truncate' : 'min-w-0 max-w-[120px] truncate'}>
+        <span
+          className={
+            touch
+              ? 'min-w-0 max-w-[76px] sm:max-w-[120px] truncate'
+              : 'min-w-0 max-w-[120px] truncate'
+          }
+        >
           {label}
         </span>
         <ChevronDown size={13} className="flex-shrink-0 opacity-70" />

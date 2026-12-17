@@ -40,7 +40,7 @@ export function StatusBanner({ sessionId, leading }: StatusBannerProps): React.J
 
   return (
     <div
-      className={`flex-shrink-0 flex items-center gap-2 px-4 py-1 bg-bg-secondary/60 border-b border-border-secondary/30 transition-opacity duration-200 ${
+      className={`flex-shrink-0 flex items-center gap-2 pl-[calc(1rem+var(--shuvix-safe-left,env(safe-area-inset-left,0px)))] pr-[calc(1rem+var(--shuvix-safe-right,env(safe-area-inset-right,0px)))] py-1 bg-bg-secondary/60 border-b border-border-secondary/30 transition-opacity duration-200 ${
         dim ? 'opacity-30 hover:opacity-100' : ''
       }`}
     >

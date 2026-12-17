@@ -185,10 +185,10 @@ export function SettingsContainer({
   return (
     <div className="h-full bg-bg-primary flex flex-col">
       <div
-        className={`${draggableHeader ? 'titlebar-drag ' : ''}flex items-center px-6 pb-4 border-b border-border-secondary bg-bg-secondary ${
+        className={`${draggableHeader ? 'titlebar-drag ' : ''}flex items-center border-b border-border-secondary bg-bg-secondary ${
           macTrafficLights
-            ? 'pt-10'
-            : 'pt-[calc(1rem+var(--shuvix-safe-top,env(safe-area-inset-top,0px)))]'
+            ? 'px-6 pt-10 pb-4'
+            : 'pl-6 pr-[calc(1.5rem+max(var(--shuvix-top-trailing-status-w,0px),var(--shuvix-safe-right,env(safe-area-inset-right,0px))))] pt-[calc(0.75rem+var(--shuvix-safe-top-leading,var(--shuvix-safe-top,env(safe-area-inset-top,0px))))] pb-3 min-h-[max(3.5rem,var(--shuvix-top-trailing-status-h,0px))]'
         }`}
       >
         <h2 className="text-base font-semibold text-text-primary">{title}</h2>
@@ -204,7 +204,7 @@ export function SettingsContainer({
          */}
         <div
           data-settings-nav
-          className="w-48 flex-shrink-0 border-r border-border-secondary pt-4 pb-[calc(1rem+var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px)))] px-3 space-y-1 bg-bg-secondary overflow-y-auto"
+          className="w-40 lg:w-48 flex-shrink-0 border-r border-border-secondary pt-4 pb-[calc(1rem+var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px)))] px-3 space-y-1 bg-bg-secondary overflow-y-auto"
         >
           {tabs.map((tab) => (
             <TabButton

@@ -35,7 +35,7 @@ import { useSettingsChatHost } from './host/settingsChatHost'
 import { SessionRuntime } from './host/SessionRuntime'
 import { hostMediaResolver, isWebHost } from './host/hostMedia'
 import { useCompactLayout } from './mobile/useCompactLayout'
-import { useTopTrailingOnlyStatusBar } from './mobile/useVerticalBarEdge'
+import { useTopTrailingOnlyStatusBar, useVerticalBarEdge } from './mobile/useVerticalBarEdge'
 import { MobileShell } from './mobile/MobileShell'
 import { installLongPressContextMenu } from './mobile/longPress'
 
@@ -129,6 +129,7 @@ function MainOrSettings(): React.JSX.Element {
   /** 中屏（iPhone Duo 展开态 / iPad 竖屏 / 桌面窄窗）：默认收起侧栏，展开时仍为两列并排 */
   const drawerSidebar = useDrawerSidebar()
   const topTrailingOnlyStatusBar = useTopTrailingOnlyStatusBar()
+  const verticalBarEdge = useVerticalBarEdge()
   const coarsePointer = useCoarsePointer()
   const noHover = useNoHover()
 
@@ -233,9 +234,14 @@ function MainOrSettings(): React.JSX.Element {
 
   // 设置窗口：只渲染设置面板；主窗口：侧边栏（两列并排，中屏默认收起）+ 聊天区 + 预览面板
   const effectiveSidebarWidth = drawerSidebar ? Math.min(sidebarWidth, 260) : sidebarWidth
+  // iPhone Duo 展开横屏（verticalBarEdge === 'trailing'）时，右侧仅右上角有状态环，
+  // 外层不再加 paddingRight 截断顶栏/横幅/底栏与居中输入框，改为由顶栏与横幅内部自行避让。
   const webOuterHorizontalSafeStyle: React.CSSProperties | undefined = isWebHost
     ? {
-        paddingRight: 'var(--shuvix-safe-right, env(safe-area-inset-right, 0px))',
+        paddingRight:
+          verticalBarEdge === 'trailing'
+            ? undefined
+            : 'var(--shuvix-safe-right, env(safe-area-inset-right, 0px))',
         paddingLeft: 'var(--shuvix-safe-left, env(safe-area-inset-left, 0px))'
       }
     : undefined
@@ -288,7 +294,11 @@ function MainOrSettings(): React.JSX.Element {
         <div
           data-settings-overlay=""
           className="fixed inset-0 z-50 flex flex-col bg-bg-primary"
-          style={webOuterHorizontalSafeStyle}
+          style={
+            isWebHost
+              ? { paddingLeft: 'var(--shuvix-safe-left, env(safe-area-inset-left, 0px))' }
+              : undefined
+          }
         >
           <SettingsPanel
             headerRight={

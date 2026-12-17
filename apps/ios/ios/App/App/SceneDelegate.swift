@@ -187,6 +187,9 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         let topTrailingStatusWidth: CGFloat = topTrailingOnlyStatusBar
             ? max(ceil(topTrailingCornerWidth) + 12, 136)
             : 0
+        let topTrailingStatusHeight: CGFloat = topTrailingOnlyStatusBar
+            ? max(ceil(topTrailingHeight) + 6, safeTop)
+            : 0
 
         let topTrailingInset = topTrailingWidth > 0 ? max(0, ceil(topTrailingWidth - safeRight)) : 0
         let topLeadingInset = topLeadingWidth > 0 ? max(0, ceil(topLeadingWidth - safeLeft)) : 0
@@ -213,7 +216,8 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
             "topLeadingInset": Int(topLeadingInset),
             "verticalBarTopOffset": Int(verticalBarTopOffset),
             "topTrailingOnlyStatusBar": topTrailingOnlyStatusBar,
-            "topTrailingStatusWidth": Int(topTrailingStatusWidth)
+            "topTrailingStatusWidth": Int(topTrailingStatusWidth),
+            "topTrailingStatusHeight": Int(topTrailingStatusHeight)
         ]
     }
 

@@ -28,7 +28,7 @@ import { NotebookSessionView } from '../notebook/NotebookSessionView'
 import { subscribeAgentMonitor, useAgentMonitorStore } from '../../stores/agentMonitorStore'
 import { hostMediaResolver } from '../../host/hostMedia'
 import { useOverlaySessionPanel } from '../../hooks/useInputCapabilities'
-import { useTopTrailingOnlyStatusBar } from '../../mobile/useVerticalBarEdge'
+import { useTopTrailingOnlyStatusBar, useVerticalBarEdge } from '../../mobile/useVerticalBarEdge'
 
 /**
  * 聊天主视图（桌面外壳）—— 经共享 <ChatBody> 渲染顶栏 + 欢迎/笔记本/对话三态，
@@ -67,6 +67,10 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   const isMac = getSessionChannelApi().app.platform === 'darwin'
   const overlaySessionPanel = useOverlaySessionPanel()
   const topTrailingOnlyStatusBar = useTopTrailingOnlyStatusBar()
+  const verticalBarEdge = useVerticalBarEdge()
+  // iPhone Duo 展开态（竖屏仅有右上状态环、横屏右侧有状态环）统一把控制按钮簇前置到左上角，
+  // 避免横竖屏旋转时顶栏按钮左右镜像跳变，同时为右上角系统状态环留出净空。
+  const leadingHeaderActions = topTrailingOnlyStatusBar || verticalBarEdge === 'trailing'
 
   // agent 监控轮询订阅（全局引用计数）：会话视图常驻，驱动横幅上的 profile 标记。
   // 订阅放这里而非 chip 内 —— chip 只在 root entry 出现后渲染，由它自持订阅则新会话
@@ -145,7 +149,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
           <X size={16} />
         </button>
       </>
-    ) : topTrailingOnlyStatusBar ? (
+    ) : leadingHeaderActions ? (
       <>
         <PanelToggleButton side="left" open={isSidebarOpen} onClick={toggleSidebar} />
         <PanelToggleButton
@@ -223,7 +227,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
         // macOS 主窗为 hiddenInset：交通灯常驻窗口左上角。侧边栏展开且非浮层抽屉时它落在侧边栏上，
         // 否则顶栏顶到窗口左缘 → 标题会被交通灯压住，故此时改由顶栏留白。悬浮窗无交通灯 → 不留。
         macTrafficLights: isMac && !isFloating && !isSidebarOpen,
-        actionsLeading: topTrailingOnlyStatusBar && !isFloating
+        actionsLeading: leadingHeaderActions && !isFloating
       }}
       headerHeightClassName="h-11"
       onOpenSessionConfig={() => setShowSessionConfig(true)}

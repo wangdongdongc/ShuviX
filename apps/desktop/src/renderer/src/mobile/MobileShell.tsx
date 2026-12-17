@@ -530,7 +530,11 @@ function MobileShellBody(): React.JSX.Element {
       ? verticalBarEdge === 'trailing'
         ? `${safeTop} ${safeLeft}`
         : `${safeTop} ${safeRight}`
-      : safeTopX
+      : isVerticalRail
+        ? safeTop
+        : safeTopX
+  // 竖向控制轨收起（推入分组列表/资料库子页/小组件等）时，外层不裁背景与底栏，由顶部与列表内容自行避让侧边安全区
+  const pushedContentSafeX = isVerticalRail && !tabBarVisible ? `${safeLeft} ${safeRight}` : ''
 
   const tabBarNav = isVerticalRail ? (
     <nav
@@ -628,7 +632,9 @@ function MobileShellBody(): React.JSX.Element {
                 {scope ? (
                   <>
                     {/* 第二层的顶栏：返回（写着上一层的名字）在上，那一组的名字是大标题 */}
-                    <div className="flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0">
+                    <div
+                      className={`flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0 ${pushedContentSafeX}`}
+                    >
                       <button
                         type="button"
                         data-mobile-scope-back=""
@@ -641,7 +647,9 @@ function MobileShellBody(): React.JSX.Element {
                       {/* 那一组的菜单「⋯」：列表画进来 */}
                       <div ref={setMenuSlot} data-mobile-scope-menu-slot="" className="ml-auto" />
                     </div>
-                    <div data-mobile-scope-title="">{pageTitle(scope.label)}</div>
+                    <div data-mobile-scope-title="" className={pushedContentSafeX}>
+                      {pageTitle(scope.label)}
+                    </div>
                   </>
                 ) : (
                   <>
@@ -687,7 +695,10 @@ function MobileShellBody(): React.JSX.Element {
                 )}
                 {/* 列表与日历都挂着、只切显示：切回列表时项目的展开状态与滚动位置都还在。列表就是桌面的侧栏，
                   只是密度换成手指的那一档（Sidebar mode="sessions" → density touch） */}
-                <div className="flex-1 min-h-0 relative" data-mobile-list="">
+                <div
+                  className={`flex-1 min-h-0 relative ${pushedContentSafeX}`}
+                  data-mobile-list=""
+                >
                   <div
                     className="absolute inset-0"
                     style={view !== 'sessions' && !scope ? { display: 'none' } : undefined}
@@ -750,7 +761,9 @@ function MobileShellBody(): React.JSX.Element {
                 {libraryPage ? (
                   <>
                     {/* 推入页的顶栏：返回写着上一层的名字，右边是这一组的菜单「⋯」（列表画进来） */}
-                    <div className="flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0">
+                    <div
+                      className={`flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0 ${pushedContentSafeX}`}
+                    >
                       <button
                         type="button"
                         data-mobile-library-back=""
@@ -770,12 +783,14 @@ function MobileShellBody(): React.JSX.Element {
                         className="ml-auto"
                       />
                     </div>
-                    <div data-mobile-library-title="">{pageTitle(libraryPage.label)}</div>
+                    <div data-mobile-library-title="" className={pushedContentSafeX}>
+                      {pageTitle(libraryPage.label)}
+                    </div>
                   </>
                 ) : (
                   pageTitle(t('mobile.tabLibrary'))
                 )}
-                <div className="flex-1 min-h-0">
+                <div className={`flex-1 min-h-0 ${pushedContentSafeX}`}>
                   <Sidebar mode="library" onOpenSession={openChat} libraryDrill={libraryDrill} />
                 </div>
               </section>
@@ -784,7 +799,7 @@ function MobileShellBody(): React.JSX.Element {
               <section
                 data-mobile-page="settings"
                 data-mobile-scale=""
-                className="absolute inset-0 flex flex-col"
+                className={`absolute inset-0 flex flex-col ${pushedContentSafeX}`}
                 style={tab === 'settings' ? undefined : { display: 'none' }}
               >
                 <SettingsPanel
@@ -895,12 +910,12 @@ function MobileShellBody(): React.JSX.Element {
         </div>
       )}
 
-      {/* 对话页：整屏推入 */}
+      {/* 对话页：整屏推入（竖向控制轨形态下外层仅保纵向安全区，顶栏底线与底部输入卡片通栏延伸） */}
       {chatOpen && (
         <div
           data-mobile-page="chat"
           data-mobile-scale=""
-          className={`absolute inset-0 ${safeAll} bg-bg-primary`}
+          className={`absolute inset-0 ${isVerticalRail ? `${safeTop} ${safeBottom}` : safeAll} bg-bg-primary`}
         >
           <MobileChatView onBack={closeChat} />
         </div>

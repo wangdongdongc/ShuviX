@@ -24,7 +24,8 @@ import {
   AlertCircle,
   KeyRound,
   LogOut,
-  ExternalLink
+  ExternalLink,
+  ChevronLeft
 } from 'lucide-react'
 import {
   API_PROTOCOL_OPTIONS,
@@ -651,6 +652,29 @@ export function ProviderTab({
     stacked && !!selectedProvider
   )
 
+  // 中屏窄容器（如 iPhone Duo 展开竖屏 / 桌面窄设置窗）：左侧已有设置导航栏，
+  // 若提供商页自身宽度 < 620px 再强拆两栏会导致右侧详情与模型名严重截断，改为栏内单列钻入。
+  const splitContainerRef = useRef<HTMLDivElement>(null)
+  const [narrowSplit, setNarrowSplit] = useState(false)
+  const [narrowDetailOpen, setNarrowDetailOpen] = useState(false)
+  useEffect(() => {
+    if (stacked) return
+    const el = splitContainerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const update = (width: number): void => {
+      if (width <= 0) return
+      setNarrowSplit(width < 620)
+    }
+    update(el.getBoundingClientRect().width)
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        update(entry.contentRect.width)
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [stacked])
+
   useStackedSubPage(
     stacked && selectedProvider
       ? {
@@ -730,65 +754,147 @@ export function ProviderTab({
   }
 
   return (
-    <div className="flex flex-1 min-h-0 h-full">
-      {/* 左侧：提供商列表 */}
-      <div className="w-[220px] flex-shrink-0 border-r border-border-secondary flex flex-col">
-        <div className="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
-          {sortedProviders.map((p) => {
-            const isSelected = selectedProviderId === p.id
-            const classifierOnly = !!p.isBuiltin && isClassifierOnlyProvider(p.name)
-            const hasModels = providerModels[p.id]
-            // 只做分类的提供商没有对话模型行，「没有启用的模型」对它不成立
-            const noEnabledModels =
-              !!p.isEnabled && !classifierOnly && hasModels && !hasModels.some((m) => m.isEnabled)
-            return (
+    <div ref={splitContainerRef} className="flex flex-1 min-h-0 h-full">
+      {narrowSplit ? (
+        narrowDetailOpen && selectedProvider ? (
+          <div className="flex-1 min-w-0 flex flex-col">
+            <div className="flex-shrink-0 flex items-center gap-1 px-3 py-2 border-b border-border-secondary bg-bg-secondary/40">
               <button
-                key={p.id}
-                data-provider-row={p.id}
-                onClick={() => handleSelectProvider(p.id)}
-                className={`group w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
-                  isSelected
-                    ? 'bg-accent/10 text-accent'
-                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-                } ${!p.isEnabled ? 'opacity-60' : ''}`}
+                type="button"
+                data-provider-narrow-back=""
+                onClick={() => setNarrowDetailOpen(false)}
+                className="inline-flex items-center gap-0.5 rounded-lg px-2 py-1 text-xs font-medium text-accent hover:bg-bg-hover active:bg-bg-active transition-colors"
               >
-                <ProviderIcon name={p.name} />
-                <div className="min-w-0 flex-1 flex items-center gap-1.5">
-                  <div className="text-xs font-medium truncate">{p.displayName || p.name}</div>
-                  {classifierOnly && <ClassifierTag />}
-                </div>
-                {noEnabledModels && (
-                  <TriangleAlert
-                    size={10}
-                    className="text-amber-500 shrink-0"
-                    aria-label={t('settings.noEnabledModels')}
-                  />
-                )}
-                <span onClick={(e) => e.stopPropagation()} className="shrink-0">
-                  <Toggle
-                    on={!!p.isEnabled}
-                    onClick={() => handleToggleProvider(p.id, !p.isEnabled)}
-                  />
-                </span>
+                <ChevronLeft size={15} aria-hidden="true" />
+                <span>{t('settings.tabProviders')}</span>
               </button>
-            )
-          })}
-        </div>
-        {providerCrud && (
-          <div className="border-t border-border-secondary p-2">
-            <button
-              onClick={() => setShowAddDialog(true)}
-              className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-dashed border-border-secondary text-[11px] text-text-secondary hover:text-text-primary hover:border-accent/40 hover:bg-accent/5 transition-colors"
-            >
-              <Plus size={12} />
-              {t('settings.addProvider')}
-            </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto">{detail}</div>
           </div>
-        )}
-      </div>
+        ) : (
+          <div className="flex-1 min-w-0 overflow-y-auto py-2 px-3 space-y-1">
+            {sortedProviders.map((p) => {
+              const classifierOnly = !!p.isBuiltin && isClassifierOnlyProvider(p.name)
+              const hasModels = providerModels[p.id]
+              const noEnabledModels =
+                !!p.isEnabled && !classifierOnly && hasModels && !hasModels.some((m) => m.isEnabled)
+              return (
+                <StackedListRow
+                  key={p.id}
+                  rowProps={{ 'data-provider-row': p.id }}
+                  icon={<ProviderIcon name={p.name} />}
+                  label={p.displayName || p.name}
+                  tag={classifierOnly ? <ClassifierTag /> : undefined}
+                  dimmed={!p.isEnabled}
+                  onClick={() => {
+                    handleSelectProvider(p.id)
+                    setNarrowDetailOpen(true)
+                  }}
+                  trailing={
+                    <>
+                      {noEnabledModels && (
+                        <TriangleAlert
+                          size={14}
+                          className="text-amber-500 shrink-0"
+                          aria-label={t('settings.noEnabledModels')}
+                        />
+                      )}
+                      <span
+                        data-provider-toggle={p.id}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        className="shrink-0"
+                      >
+                        <Toggle
+                          on={!!p.isEnabled}
+                          onClick={() => handleToggleProvider(p.id, !p.isEnabled)}
+                        />
+                      </span>
+                    </>
+                  }
+                />
+              )
+            })}
+            {providerCrud && (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  data-add-provider=""
+                  onClick={() => setShowAddDialog(true)}
+                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-border-secondary text-xs text-text-secondary hover:text-text-primary hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                >
+                  <Plus size={14} />
+                  {t('settings.addProvider')}
+                </button>
+              </div>
+            )}
+          </div>
+        )
+      ) : (
+        <>
+          {/* 左侧：提供商列表 */}
+          <div className="w-[220px] flex-shrink-0 border-r border-border-secondary flex flex-col">
+            <div className="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
+              {sortedProviders.map((p) => {
+                const isSelected = selectedProviderId === p.id
+                const classifierOnly = !!p.isBuiltin && isClassifierOnlyProvider(p.name)
+                const hasModels = providerModels[p.id]
+                // 只做分类的提供商没有对话模型行，「没有启用的模型」对它不成立
+                const noEnabledModels =
+                  !!p.isEnabled &&
+                  !classifierOnly &&
+                  hasModels &&
+                  !hasModels.some((m) => m.isEnabled)
+                return (
+                  <button
+                    key={p.id}
+                    data-provider-row={p.id}
+                    onClick={() => handleSelectProvider(p.id)}
+                    className={`group w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
+                      isSelected
+                        ? 'bg-accent/10 text-accent'
+                        : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                    } ${!p.isEnabled ? 'opacity-60' : ''}`}
+                  >
+                    <ProviderIcon name={p.name} />
+                    <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                      <div className="text-xs font-medium truncate">{p.displayName || p.name}</div>
+                      {classifierOnly && <ClassifierTag />}
+                    </div>
+                    {noEnabledModels && (
+                      <TriangleAlert
+                        size={10}
+                        className="text-amber-500 shrink-0"
+                        aria-label={t('settings.noEnabledModels')}
+                      />
+                    )}
+                    <span onClick={(e) => e.stopPropagation()} className="shrink-0">
+                      <Toggle
+                        on={!!p.isEnabled}
+                        onClick={() => handleToggleProvider(p.id, !p.isEnabled)}
+                      />
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            {providerCrud && (
+              <div className="border-t border-border-secondary p-2">
+                <button
+                  onClick={() => setShowAddDialog(true)}
+                  className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-dashed border-border-secondary text-[11px] text-text-secondary hover:text-text-primary hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                >
+                  <Plus size={12} />
+                  {t('settings.addProvider')}
+                </button>
+              </div>
+            )}
+          </div>
 
-      {/* 右侧：详情面板 */}
-      <div className="flex-1 min-w-0 overflow-y-auto">{detail}</div>
+          {/* 右侧：详情面板 */}
+          <div className="flex-1 min-w-0 overflow-y-auto">{detail}</div>
+        </>
+      )}
 
       {dialogs}
     </div>
