@@ -22,6 +22,8 @@ export interface IosLayoutMetrics {
 interface ShuviXSystemLayoutPlugin {
   getLayoutMetrics(): Promise<Partial<IosLayoutMetrics>>
   setVerticalRail(options: { visible: boolean; groups: unknown[] }): Promise<void>
+  setAppearance(options: { mode: string; backgroundColor?: string }): Promise<void>
+  appReady(): Promise<void>
 }
 
 const ShuviXSystemLayout = registerPlugin<ShuviXSystemLayoutPlugin>('ShuviXSystem')
@@ -124,4 +126,66 @@ export function installIosLayoutMetricsBridge(): void {
     .catch(() => {
       // 旧版原生壳或非 Capacitor 环境静默回退到纯 CSS env(safe-area-inset-*)
     })
+}
+
+/**
+ * 将当前主题模式（`light` / `dark` / `system`）与页面底色同步给原生 iOS 壳：
+ * - 更新 `window.overrideUserInterfaceStyle`（状态栏、键盘、原生 Liquid Glass 轨与背景色一致）；
+ * - 持久化到 `UserDefaults`，下次冷启动在 WKWebView 渲染首帧前就铺对底色，避免深/浅色闪烁。
+ */
+export function installIosAppearanceBridge(
+  subscribeEvents?: (listener: (event: { type?: string; keys?: string[] }) => void) => () => void
+): void {
+  let lastKey = ''
+
+  const sync = (): void => {
+    let mode = 'system'
+    try {
+      const stored = window.localStorage.getItem('theme')
+      if (stored === 'light' || stored === 'dark' || stored === 'system') {
+        mode = stored
+      }
+    } catch {
+      // ignore
+    }
+    const rawBg = document.body ? window.getComputedStyle(document.body).backgroundColor : ''
+    const backgroundColor =
+      rawBg && rawBg !== 'transparent' && rawBg !== 'rgba(0, 0, 0, 0)' ? rawBg : undefined
+    const nextKey = `${mode}|${backgroundColor ?? ''}`
+    if (nextKey === lastKey) return
+    lastKey = nextKey
+    void ShuviXSystemLayout.setAppearance({ mode, backgroundColor }).catch(() => {
+      // 旧版原生壳或非 Capacitor 环境静默忽略
+    })
+  }
+
+  sync()
+  new MutationObserver(sync).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme']
+  })
+  if (subscribeEvents) {
+    subscribeEvents((ev) => {
+      if (
+        ev.type === 'settings.changed' &&
+        (!ev.keys ||
+          ev.keys.some(
+            (k) => k === 'general.theme' || k === 'general.lightTheme' || k === 'general.darkTheme'
+          ))
+      ) {
+        requestAnimationFrame(sync)
+      }
+    })
+  }
+}
+
+let appReadyNotified = false
+
+/** 通知原生壳首帧 UI 已完成绘制，触发启动镜像层平滑淡出（幂等）。 */
+export function notifyIosAppReady(): void {
+  if (appReadyNotified) return
+  appReadyNotified = true
+  void ShuviXSystemLayout.appReady().catch(() => {
+    // 旧版原生壳或非 Capacitor 环境静默忽略
+  })
 }

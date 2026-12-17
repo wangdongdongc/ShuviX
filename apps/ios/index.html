@@ -9,8 +9,29 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>ShuviX</title>
+    <script>
+      // 在 CSS 加载前同步设置主题，避免闪烁。样式要等入口脚本跑起来才动态加载，那之前先垫上明暗与上次记下的这个主题的底色，
+      // 样式到了再撤掉（@renderer/web/firstPaintBackground.ts）
+      ;(function () {
+        try {
+          var mode = localStorage.getItem('theme') || 'system'
+          if (mode === 'system') {
+            mode = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+          }
+          var themeId =
+            mode === 'light'
+              ? localStorage.getItem('lightTheme') || 'github-light'
+              : localStorage.getItem('darkTheme') || 'github-dark'
+          var root = document.documentElement
+          root.setAttribute('data-theme', themeId)
+          root.style.colorScheme = mode === 'light' ? 'light' : 'dark'
+          var bg = localStorage.getItem('themeBg:' + themeId)
+          if (bg) root.style.backgroundColor = bg
+        } catch (e) {}
+      })()
+    </script>
   </head>
-  <body>
+  <body style="margin: 0">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

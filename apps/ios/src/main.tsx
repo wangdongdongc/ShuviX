@@ -5,7 +5,11 @@
  *    在 iPhone 上自动进入完整的 `<MobileShell />` 界面，零 iframe、零 Node.js）。
  */
 import { createIosWindowApi } from './host/iosApiBridge'
-import { installIosLayoutMetricsBridge } from './host/iosLayoutMetrics'
+import {
+  installIosAppearanceBridge,
+  installIosLayoutMetricsBridge,
+  notifyIosAppReady
+} from './host/iosLayoutMetrics'
 
 installIosLayoutMetricsBridge()
 
@@ -21,6 +25,7 @@ async function start(): Promise<void> {
   await import('@renderer/assets/main.css')
   const { settleFirstPaintBackground } = await import('@renderer/web/firstPaintBackground')
   settleFirstPaintBackground()
+  installIosAppearanceBridge(api.events.subscribe)
 
   const [{ StrictMode }, { createRoot }, { default: App }] = await Promise.all([
     import('react'),
@@ -36,6 +41,7 @@ async function start(): Promise<void> {
 }
 
 void start().catch((err) => {
+  notifyIosAppReady()
   const root = document.getElementById('root')
   if (root) {
     const msg = err instanceof Error ? err.message : String(err)

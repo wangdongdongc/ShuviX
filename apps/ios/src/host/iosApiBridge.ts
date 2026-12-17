@@ -95,6 +95,7 @@ import {
 } from './iosBuiltinRegistries'
 import { readHostText, writeHostText } from './iosNativeFs'
 import { installIosNativeFetch } from './iosStreamFetch'
+import { notifyIosAppReady } from './iosLayoutMetrics'
 
 interface ShuviXSystemPlugin {
   openExternal(opts: { url: string }): Promise<{ success: boolean }>
@@ -1025,6 +1026,10 @@ class IosAppHost {
   }
 
   private handleSend(channel: string, args: unknown[]): void {
+    if (channel === 'app:window-ready') {
+      notifyIosAppReady()
+      return
+    }
     if (channel === 'terminal:write') {
       const p = args[0] as { id?: string; data?: string } | undefined
       if (p?.id && typeof p.data === 'string') {

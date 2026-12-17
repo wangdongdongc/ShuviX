@@ -11,8 +11,13 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
 
+        let systemStyle = windowScene.traitCollection.userInterfaceStyle
         window = UIWindow(windowScene: windowScene)
-        window?.rootViewController = ShuviXViewController()
+        window?.overrideUserInterfaceStyle = ShuviXViewController.storedUserInterfaceStyle()
+        window?.backgroundColor = ShuviXViewController.storedBackgroundColor()
+        let vc = ShuviXViewController()
+        vc.initialSystemUserInterfaceStyle = systemStyle
+        window?.rootViewController = vc
         window?.makeKeyAndVisible()
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
@@ -49,9 +54,97 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 }
 
 class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate {
+    private static let appearanceModeKey = "shuvix.appearance.mode"
+    private static let appearanceBgKey = "shuvix.appearance.bg"
+
+    var initialSystemUserInterfaceStyle: UIUserInterfaceStyle = .unspecified
+
     private var edgeBackGesture: UIScreenEdgePanGestureRecognizer?
     private var lastLayoutMetricsJson: String?
     private var nativeRailView: NativeVerticalRailView?
+    private var launchOverlayView: UIView?
+    private var launchOverlayFallbackWorkItem: DispatchWorkItem?
+
+    static func storedUserInterfaceStyle() -> UIUserInterfaceStyle {
+        switch UserDefaults.standard.string(forKey: appearanceModeKey) {
+        case "light":
+            return .light
+        case "dark":
+            return .dark
+        default:
+            return .unspecified
+        }
+    }
+
+    static func parseCssColor(_ raw: String?) -> UIColor? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.hasPrefix("#") {
+            let hex = String(trimmed.dropFirst())
+            guard hex.count == 6, let val = UInt32(hex, radix: 16) else { return nil }
+            let r = CGFloat((val >> 16) & 0xFF) / 255.0
+            let g = CGFloat((val >> 8) & 0xFF) / 255.0
+            let b = CGFloat(val & 0xFF) / 255.0
+            return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+        }
+        if trimmed.hasPrefix("rgb(") || trimmed.hasPrefix("rgba("),
+           let open = trimmed.firstIndex(of: "("),
+           let close = trimmed.lastIndex(of: ")"),
+           open < close {
+            let body = trimmed[trimmed.index(after: open)..<close]
+            let parts = body.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count >= 3,
+                  let r = Double(parts[0]),
+                  let g = Double(parts[1]),
+                  let b = Double(parts[2]) else {
+                return nil
+            }
+            let a = parts.count >= 4 ? (Double(parts[3]) ?? 1.0) : 1.0
+            if a <= 0.01 { return nil }
+            return UIColor(
+                red: CGFloat(max(0, min(255, r))) / 255.0,
+                green: CGFloat(max(0, min(255, g))) / 255.0,
+                blue: CGFloat(max(0, min(255, b))) / 255.0,
+                alpha: CGFloat(max(0, min(1, a)))
+            )
+        }
+        return nil
+    }
+
+    static func storedBackgroundColor() -> UIColor {
+        if storedUserInterfaceStyle() != .unspecified,
+           let saved = parseCssColor(UserDefaults.standard.string(forKey: appearanceBgKey)) {
+            return saved
+        }
+        return .systemBackground
+    }
+
+    private func applyStoredAppearance() {
+        let style = Self.storedUserInterfaceStyle()
+        let bg = Self.storedBackgroundColor()
+        overrideUserInterfaceStyle = style
+        view.window?.overrideUserInterfaceStyle = style
+        view.window?.backgroundColor = bg
+        view.backgroundColor = bg
+        webView?.backgroundColor = bg
+        webView?.scrollView.backgroundColor = bg
+    }
+
+    func updateAppearance(mode: String, backgroundColor: String?) {
+        let normalized: String
+        switch mode {
+        case "light", "dark":
+            normalized = mode
+        default:
+            normalized = "system"
+        }
+        UserDefaults.standard.set(normalized, forKey: Self.appearanceModeKey)
+        if let bg = backgroundColor, !bg.isEmpty {
+            UserDefaults.standard.set(bg, forKey: Self.appearanceBgKey)
+        }
+        applyStoredAppearance()
+    }
 
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
@@ -68,10 +161,8 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
             name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil
         )
-        view.backgroundColor = .systemBackground
         webView?.isOpaque = false
-        webView?.backgroundColor = .systemBackground
-        webView?.scrollView.backgroundColor = .systemBackground
+        applyStoredAppearance()
         webView?.scrollView.contentInsetAdjustmentBehavior = .never
         webView?.scrollView.bounces = false
 
@@ -101,6 +192,8 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         view.addSubview(rail)
         nativeRailView = rail
 
+        installLaunchOverlay()
+
         if #available(iOS 27.1, *) {
             registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: ShuviXViewController, _) in
                 self.pushLayoutMetricsToWeb()
@@ -129,9 +222,61 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         layoutNativeRail()
     }
 
+    private func installLaunchOverlay() {
+        let overlay = UIView()
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.overrideUserInterfaceStyle = initialSystemUserInterfaceStyle
+        overlay.backgroundColor = .systemBackground
+        overlay.isUserInteractionEnabled = false
+
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = "ShuviX"
+        label.font = .systemFont(ofSize: 28, weight: .semibold)
+        label.textColor = .label
+        label.textAlignment = .center
+
+        overlay.addSubview(label)
+        view.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: view.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: overlay.centerYAnchor)
+        ])
+        launchOverlayView = overlay
+
+        let fallback = DispatchWorkItem { [weak self] in
+            self?.dismissLaunchOverlay()
+        }
+        launchOverlayFallbackWorkItem = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
+    }
+
+    func dismissLaunchOverlay() {
+        launchOverlayFallbackWorkItem?.cancel()
+        launchOverlayFallbackWorkItem = nil
+        guard let overlay = launchOverlayView else { return }
+        launchOverlayView = nil
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState]
+        ) {
+            overlay.alpha = 0
+        } completion: { _ in
+            overlay.removeFromSuperview()
+        }
+    }
+
     private func layoutNativeRail() {
         guard let rail = nativeRailView else { return }
         view.bringSubviewToFront(rail)
+        if let overlay = launchOverlayView {
+            view.bringSubviewToFront(overlay)
+        }
         let metrics = currentLayoutMetrics()
         let edge = (metrics["verticalBarEdge"] as? String) ?? "none"
         let safeLeft = CGFloat((metrics["safeLeft"] as? Int) ?? 0)
@@ -676,7 +821,9 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getLayoutMetrics", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setVerticalRail", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "setVerticalRail", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setAppearance", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "appReady", returnType: CAPPluginReturnPromise)
     ]
 
     @objc func openExternal(_ call: CAPPluginCall) {
@@ -706,6 +853,25 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
                 visible: visible,
                 groups: rawGroups
             )
+            call.resolve(["ok": true])
+        }
+    }
+
+    @objc func setAppearance(_ call: CAPPluginCall) {
+        let mode = call.getString("mode") ?? "system"
+        let backgroundColor = call.getString("backgroundColor")
+        DispatchQueue.main.async {
+            (self.bridge?.viewController as? ShuviXViewController)?.updateAppearance(
+                mode: mode,
+                backgroundColor: backgroundColor
+            )
+            call.resolve(["ok": true])
+        }
+    }
+
+    @objc func appReady(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            (self.bridge?.viewController as? ShuviXViewController)?.dismissLaunchOverlay()
             call.resolve(["ok": true])
         }
     }
