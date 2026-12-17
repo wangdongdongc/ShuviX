@@ -54,6 +54,7 @@ import { MobileChatView } from './MobileChatView'
 import { BottomSheet } from './BottomSheet'
 import { installLongPressContextMenu } from './longPress'
 import { usePhoneFontSize } from './phoneFontSize'
+import { useVerticalBarEdge } from './useVerticalBarEdge'
 import { detailDepthOf } from './detailHistory'
 import { panelDepthOf } from './panelHistory'
 import { MobileProjectSettings } from './MobileProjectSettings'
@@ -470,7 +471,11 @@ function MobileShellBody(): React.JSX.Element {
   // 跟踪项在收件箱里（资料库不再有它的入口）
   const trackingAdapter = useTrackingAdapter(openFromInbox)
 
+  const verticalBarEdge = useVerticalBarEdge()
+  const isVerticalRail = verticalBarEdge !== 'none'
+
   // 顶层的顶栏：视图切换（会话 / 收件箱 / 日历）与新建。进了某一组，新建在底部的工具栏里，顶栏右边是那一组的「⋯」
+  // iPhone Duo 竖向控制栏激活时，新建按钮移入右侧/左侧竖排控制轨顶部，给顶栏留出更多横向空间并避开角区状态栏
   const sessionsActions = (
     <>
       <SidebarViewSwitch
@@ -480,22 +485,24 @@ function MobileShellBody(): React.JSX.Element {
         inboxCount={waiting.length + unread.length}
         views={PHONE_SIDEBAR_VIEWS}
         size="touch"
-        className="mr-1"
+        className={isVerticalRail ? undefined : 'mr-1'}
       />
-      <button
-        type="button"
-        data-mobile-new-chat=""
-        className={headerIcon}
-        onClick={() => setNewChatOpen(true)}
-        aria-label={t('mobile.newChat')}
-      >
-        <SquarePen size={20} />
-      </button>
+      {!isVerticalRail && (
+        <button
+          type="button"
+          data-mobile-new-chat=""
+          className={headerIcon}
+          onClick={() => setNewChatOpen(true)}
+          aria-label={t('mobile.newChat')}
+        >
+          <SquarePen size={20} />
+        </button>
+      )}
     </>
   )
 
   const pageTitle = (label: string, actions?: React.ReactNode): React.JSX.Element => (
-    <div className="flex items-center gap-1 pl-5 pr-2 pt-3 pb-2 flex-shrink-0">
+    <div className="flex items-center gap-1 pl-[calc(1.25rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-3 pb-2 flex-shrink-0">
       <h1 className="flex-1 min-w-0 truncate text-[28px] leading-9 font-bold tracking-tight text-text-primary">
         {label}
       </h1>
@@ -503,250 +510,327 @@ function MobileShellBody(): React.JSX.Element {
     </div>
   )
 
+  const safeTop = 'pt-[var(--shuvix-safe-top,env(safe-area-inset-top,0px))]'
+  const safeLeft = 'pl-[var(--shuvix-safe-left,env(safe-area-inset-left,0px))]'
+  const safeRight = 'pr-[var(--shuvix-safe-right,env(safe-area-inset-right,0px))]'
+  const safeTopX = `${safeTop} ${safeLeft} ${safeRight}`
+  const safeAll = `${safeTopX} pb-[var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px))]`
+  const safeBottom = 'pb-[var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px))]'
+
+  const tabBarVisible = !(widgetAppOpen || pushedPageOpen)
+
+  // iPhone Duo 竖向控制轨直接落在系统预留的侧边安全区列内（位于右上/左上状态环正下方），
+  // 避免在侧边安全区之外再叠一层 68px 挤压主内容；推入子页收起控制轨时由外层补回对应侧安全区。
+  const railWidthClass =
+    verticalBarEdge === 'trailing'
+      ? 'w-[max(72px,var(--shuvix-safe-right,env(safe-area-inset-right,0px)))]'
+      : 'w-[max(72px,var(--shuvix-safe-left,env(safe-area-inset-left,0px)))]'
+  const tabLayerSafeClass =
+    isVerticalRail && tabBarVisible
+      ? verticalBarEdge === 'trailing'
+        ? `${safeTop} ${safeLeft}`
+        : `${safeTop} ${safeRight}`
+      : safeTopX
+
+  const tabBarNav = isVerticalRail ? (
+    <nav
+      data-mobile-tabbar=""
+      data-mobile-rail={verticalBarEdge}
+      className={`flex-shrink-0 flex flex-col items-center gap-3 ${railWidthClass} px-2 pt-[var(--shuvix-vertical-bar-top,172px)] pb-[calc(0.75rem+var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px)))] bg-bg-primary`}
+      style={tabBarVisible ? undefined : { display: 'none' }}
+    >
+      {tab === 'sessions' && !scope && (
+        <button
+          type="button"
+          data-mobile-new-chat=""
+          onClick={() => setNewChatOpen(true)}
+          aria-label={t('mobile.newChat')}
+          className="flex h-12 w-12 items-center justify-center rounded-full bg-bg-secondary border border-border-secondary/60 text-accent shadow-sm active:bg-bg-hover"
+        >
+          <SquarePen size={20} />
+        </button>
+      )}
+      <div className="flex w-full flex-col items-center gap-1 rounded-[24px] bg-bg-secondary/90 border border-border-secondary/50 p-1.5 shadow-sm">
+        {visibleMobileTabs.map(({ key, labelKey, Icon }) => (
+          <button
+            key={key}
+            type="button"
+            data-mobile-tab={key}
+            aria-current={tab === key ? 'page' : undefined}
+            onClick={() => selectTab(key)}
+            className={`w-full flex flex-col items-center justify-center gap-0.5 rounded-[18px] py-2 px-1 text-[10px] leading-tight transition-colors ${
+              tab === key
+                ? 'bg-accent/12 text-accent font-medium'
+                : 'text-text-tertiary active:bg-bg-hover'
+            }`}
+          >
+            <Icon size={20} />
+            <span className="truncate max-w-full">{t(labelKey)}</span>
+          </button>
+        ))}
+      </div>
+    </nav>
+  ) : (
+    <nav
+      data-mobile-tabbar=""
+      className={`flex-shrink-0 flex border-t border-border-secondary/60 bg-bg-secondary/80 ${safeBottom}`}
+      style={tabBarVisible ? undefined : { display: 'none' }}
+    >
+      {visibleMobileTabs.map(({ key, labelKey, Icon }) => (
+        <button
+          key={key}
+          type="button"
+          data-mobile-tab={key}
+          aria-current={tab === key ? 'page' : undefined}
+          onClick={() => selectTab(key)}
+          className={`flex-1 flex flex-col items-center gap-0.5 pt-1.5 pb-1 text-[11px] ${
+            tab === key ? 'text-accent' : 'text-text-tertiary'
+          }`}
+        >
+          <Icon size={21} />
+          <span>{t(labelKey)}</span>
+        </button>
+      ))}
+    </nav>
+  )
+
   return (
     <div
       data-mobile-shell=""
+      data-vertical-bar-edge={isVerticalRail ? verticalBarEdge : undefined}
       className="relative h-[100dvh] w-full overflow-hidden bg-bg-primary text-text-primary"
       style={{ '--app-font-size': `${fontSize}px` } as React.CSSProperties}
     >
       {/* 标签页（对话页推入时藏起来但不卸载：回来还在原处） */}
       <div
-        className="absolute inset-0 flex flex-col pt-[env(safe-area-inset-top)]"
+        className={`absolute inset-0 flex ${
+          isVerticalRail
+            ? verticalBarEdge === 'leading'
+              ? 'flex-row-reverse'
+              : 'flex-row'
+            : 'flex-col'
+        } ${tabLayerSafeClass}`}
         style={chatOpen ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}
         aria-hidden={chatOpen}
       >
-        <div className="flex-1 min-h-0 relative">
-          {visited.has('sessions') && (
-            <section
-              data-mobile-page="sessions"
-              className="absolute inset-0 flex flex-col"
-              style={tab === 'sessions' ? undefined : { display: 'none' }}
-            >
-              {scope ? (
-                <>
-                  {/* 第二层的顶栏：返回（写着上一层的名字）在上，那一组的名字是大标题 */}
-                  <div className="flex items-center pl-2 pr-2 pt-2 flex-shrink-0">
-                    <button
-                      type="button"
-                      data-mobile-scope-back=""
-                      onClick={closeScope}
-                      className="flex h-9 items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
-                    >
-                      <ChevronLeft size={22} aria-hidden="true" />
-                      <span>{t('mobile.tabSessions')}</span>
-                    </button>
-                    {/* 那一组的菜单「⋯」：列表画进来 */}
-                    <div ref={setMenuSlot} data-mobile-scope-menu-slot="" className="ml-auto" />
-                  </div>
-                  <div data-mobile-scope-title="">{pageTitle(scope.label)}</div>
-                </>
-              ) : (
-                <>
-                  {/* 大标题跟着视图走：会话 / 收件箱 / 日历 */}
-                  <div data-mobile-view-title={view}>
-                    {pageTitle(
-                      view === 'sessions'
-                        ? t('mobile.tabSessions')
-                        : t(SIDEBAR_VIEW_LABEL_KEYS[view]),
-                      sessionsActions
-                    )}
-                  </div>
-                  {/* 搜索（只有分组列表那种视图有）：按标题找会话，列表就地换成结果 */}
-                  {view === 'sessions' && (
-                    <div className="flex flex-shrink-0 items-center gap-2 px-3 pb-3">
-                      <label className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-[10px] bg-bg-secondary px-2.5 text-text-tertiary">
-                        <Search size={16} aria-hidden="true" className="shrink-0" />
-                        <input
-                          data-mobile-search=""
-                          type="search"
-                          enterKeyHint="search"
-                          value={query}
-                          onChange={(e) => setQuery(e.target.value)}
-                          placeholder={t('mobile.search')}
-                          aria-label={t('mobile.search')}
-                          className="min-w-0 flex-1 appearance-none bg-transparent text-text-primary outline-none placeholder:text-text-tertiary [&::-webkit-search-cancel-button]:hidden"
-                        />
-                        {query && (
-                          <button
-                            type="button"
-                            data-mobile-search-clear=""
-                            onClick={() => setQuery('')}
-                            aria-label={t('mobile.cancel')}
-                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-bg-hover text-text-secondary"
-                          >
-                            <X size={14} aria-hidden="true" />
-                          </button>
-                        )}
-                      </label>
+        <div
+          className={`flex-1 min-w-0 min-h-0 flex flex-col relative ${
+            isVerticalRail && !groupOpen && !libraryOpen ? safeBottom : ''
+          }`}
+        >
+          <div className="flex-1 min-h-0 relative">
+            {visited.has('sessions') && (
+              <section
+                data-mobile-page="sessions"
+                className="absolute inset-0 flex flex-col"
+                style={tab === 'sessions' ? undefined : { display: 'none' }}
+              >
+                {scope ? (
+                  <>
+                    {/* 第二层的顶栏：返回（写着上一层的名字）在上，那一组的名字是大标题 */}
+                    <div className="flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0">
+                      <button
+                        type="button"
+                        data-mobile-scope-back=""
+                        onClick={closeScope}
+                        className="flex h-9 items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
+                      >
+                        <ChevronLeft size={22} aria-hidden="true" />
+                        <span>{t('mobile.tabSessions')}</span>
+                      </button>
+                      {/* 那一组的菜单「⋯」：列表画进来 */}
+                      <div ref={setMenuSlot} data-mobile-scope-menu-slot="" className="ml-auto" />
                     </div>
-                  )}
-                </>
-              )}
-              {/* 列表与日历都挂着、只切显示：切回列表时项目的展开状态与滚动位置都还在。列表就是桌面的侧栏，
+                    <div data-mobile-scope-title="">{pageTitle(scope.label)}</div>
+                  </>
+                ) : (
+                  <>
+                    {/* 大标题跟着视图走：会话 / 收件箱 / 日历 */}
+                    <div data-mobile-view-title={view}>
+                      {pageTitle(
+                        view === 'sessions'
+                          ? t('mobile.tabSessions')
+                          : t(SIDEBAR_VIEW_LABEL_KEYS[view]),
+                        sessionsActions
+                      )}
+                    </div>
+                    {/* 搜索（只有分组列表那种视图有）：按标题找会话，列表就地换成结果 */}
+                    {view === 'sessions' && (
+                      <div className="flex flex-shrink-0 items-center gap-2 px-3 pb-3">
+                        <label className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-[10px] bg-bg-secondary px-2.5 text-text-tertiary">
+                          <Search size={16} aria-hidden="true" className="shrink-0" />
+                          <input
+                            data-mobile-search=""
+                            type="search"
+                            enterKeyHint="search"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            placeholder={t('mobile.search')}
+                            aria-label={t('mobile.search')}
+                            className="min-w-0 flex-1 appearance-none bg-transparent text-text-primary outline-none placeholder:text-text-tertiary [&::-webkit-search-cancel-button]:hidden"
+                          />
+                          {query && (
+                            <button
+                              type="button"
+                              data-mobile-search-clear=""
+                              onClick={() => setQuery('')}
+                              aria-label={t('mobile.cancel')}
+                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-bg-hover text-text-secondary"
+                            >
+                              <X size={14} aria-hidden="true" />
+                            </button>
+                          )}
+                        </label>
+                      </div>
+                    )}
+                  </>
+                )}
+                {/* 列表与日历都挂着、只切显示：切回列表时项目的展开状态与滚动位置都还在。列表就是桌面的侧栏，
                   只是密度换成手指的那一档（Sidebar mode="sessions" → density touch） */}
-              <div className="flex-1 min-h-0 relative" data-mobile-list="">
-                <div
-                  className="absolute inset-0"
-                  style={view !== 'sessions' && !scope ? { display: 'none' } : undefined}
-                >
-                  <Sidebar
-                    mode="sessions"
-                    onOpenSession={openChat}
-                    drill={drill}
-                    onEditProject={editProject}
-                  />
-                </div>
-                {viewsMounted.has('inbox') && (
-                  // 收件箱视图：桌面侧栏里那同一个组件，字号按手机放大
+                <div className="flex-1 min-h-0 relative" data-mobile-list="">
                   <div
                     className="absolute inset-0"
-                    data-mobile-inbox=""
-                    data-mobile-scale=""
-                    style={view === 'inbox' && !scope ? undefined : { display: 'none' }}
+                    style={view !== 'sessions' && !scope ? { display: 'none' } : undefined}
                   >
-                    <InboxPanel tracking={trackingAdapter} onSelectSession={openFromInbox} />
-                  </div>
-                )}
-                {viewsMounted.has('calendar') && (
-                  <div
-                    className="absolute inset-0"
-                    data-mobile-scale=""
-                    data-sidebar-density="touch"
-                    style={view === 'calendar' && !scope ? undefined : { display: 'none' }}
-                  >
-                    <CalendarPanel mobile onOpenSession={openChat} />
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-          {visited.has('widgets') && (
-            <section
-              data-mobile-page="widgets"
-              data-mobile-scale=""
-              data-widget-app-open={widgetAppOpen ? '' : undefined}
-              className={`absolute inset-0 flex flex-col ${
-                widgetAppOpen ? 'pb-[env(safe-area-inset-bottom)]' : ''
-              }`}
-              style={tab === 'widgets' ? undefined : { display: 'none' }}
-            >
-              {/* 应用开着：没有页头（应用自己的顶栏有返回），标签栏也收起（见下）—— 应用占满整屏 */}
-              {!widgetAppOpen && pageTitle(t('mobile.tabWidgets'))}
-              <div className="flex-1 min-h-0">
-                <WidgetPanel mobile />
-              </div>
-            </section>
-          )}
-          {visited.has('library') && (
-            <section
-              data-mobile-page="library"
-              data-mobile-scale=""
-              className="absolute inset-0 flex flex-col"
-              style={tab === 'library' ? undefined : { display: 'none' }}
-            >
-              {libraryPage ? (
-                <>
-                  {/* 推入页的顶栏：返回写着上一层的名字，右边是这一组的菜单「⋯」（列表画进来） */}
-                  <div className="flex items-center pl-2 pr-2 pt-2 flex-shrink-0">
-                    <button
-                      type="button"
-                      data-mobile-library-back=""
-                      onClick={backInLibrary}
-                      className="flex h-9 max-w-[70%] items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
-                    >
-                      <ChevronLeft size={22} className="flex-shrink-0" aria-hidden="true" />
-                      <span className="truncate">
-                        {libraryStack.length > 1
-                          ? libraryStack[libraryStack.length - 2].label
-                          : t('mobile.tabLibrary')}
-                      </span>
-                    </button>
-                    <div
-                      ref={setLibraryMenuSlot}
-                      data-mobile-library-menu-slot=""
-                      className="ml-auto"
+                    <Sidebar
+                      mode="sessions"
+                      onOpenSession={openChat}
+                      drill={drill}
+                      onEditProject={editProject}
                     />
                   </div>
-                  <div data-mobile-library-title="">{pageTitle(libraryPage.label)}</div>
-                </>
-              ) : (
-                pageTitle(t('mobile.tabLibrary'))
-              )}
-              <div className="flex-1 min-h-0">
-                <Sidebar mode="library" onOpenSession={openChat} libraryDrill={libraryDrill} />
-              </div>
-            </section>
-          )}
-          {visited.has('settings') && (
-            <section
-              data-mobile-page="settings"
-              data-mobile-scale=""
-              className="absolute inset-0 flex flex-col"
-              style={tab === 'settings' ? undefined : { display: 'none' }}
-            >
-              <SettingsPanel
-                stacked
-                active={tab === 'settings' && !chatOpen}
-                onStackedDepthChange={setSettingsDepth}
-                // 「浏览器」那几页收起时重新取一遍行尾的数（里面可能开过、关过标签页）
-                stackedValuesEpoch={browserStack.length > 0 ? 1 : 0}
-                extraTabs={
-                  hostCaps.browserView
-                    ? [
-                        {
-                          // 那台电脑上的内置浏览器：点了不进分区，整屏推入它自己的一摞页面
-                          id: 'browser',
-                          after: 'mcp',
-                          group: 'capabilities',
-                          label: t('browser.manager.title'),
-                          icon: <Compass size={14} />,
-                          content: null,
-                          onOpen: openBrowser
-                        }
-                      ]
-                    : []
-                }
-              />
-            </section>
-          )}
-        </div>
+                  {viewsMounted.has('inbox') && (
+                    // 收件箱视图：桌面侧栏里那同一个组件，字号按手机放大
+                    <div
+                      className="absolute inset-0"
+                      data-mobile-inbox=""
+                      data-mobile-scale=""
+                      style={view === 'inbox' && !scope ? undefined : { display: 'none' }}
+                    >
+                      <InboxPanel tracking={trackingAdapter} onSelectSession={openFromInbox} />
+                    </div>
+                  )}
+                  {viewsMounted.has('calendar') && (
+                    <div
+                      className="absolute inset-0"
+                      data-mobile-scale=""
+                      data-sidebar-density="touch"
+                      style={view === 'calendar' && !scope ? undefined : { display: 'none' }}
+                    >
+                      <CalendarPanel mobile onOpenSession={openChat} />
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+            {visited.has('widgets') && (
+              <section
+                data-mobile-page="widgets"
+                data-mobile-scale=""
+                data-widget-app-open={widgetAppOpen ? '' : undefined}
+                className={`absolute inset-0 flex flex-col ${
+                  widgetAppOpen && !isVerticalRail ? safeBottom : ''
+                }`}
+                style={tab === 'widgets' ? undefined : { display: 'none' }}
+              >
+                {/* 应用开着：没有页头（应用自己的顶栏有返回），标签栏也收起（见下）—— 应用占满整屏 */}
+                {!widgetAppOpen && pageTitle(t('mobile.tabWidgets'))}
+                <div className="flex-1 min-h-0">
+                  <WidgetPanel mobile />
+                </div>
+              </section>
+            )}
+            {visited.has('library') && (
+              <section
+                data-mobile-page="library"
+                data-mobile-scale=""
+                className="absolute inset-0 flex flex-col"
+                style={tab === 'library' ? undefined : { display: 'none' }}
+              >
+                {libraryPage ? (
+                  <>
+                    {/* 推入页的顶栏：返回写着上一层的名字，右边是这一组的菜单「⋯」（列表画进来） */}
+                    <div className="flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0">
+                      <button
+                        type="button"
+                        data-mobile-library-back=""
+                        onClick={backInLibrary}
+                        className="flex h-9 max-w-[70%] items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
+                      >
+                        <ChevronLeft size={22} className="flex-shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {libraryStack.length > 1
+                            ? libraryStack[libraryStack.length - 2].label
+                            : t('mobile.tabLibrary')}
+                        </span>
+                      </button>
+                      <div
+                        ref={setLibraryMenuSlot}
+                        data-mobile-library-menu-slot=""
+                        className="ml-auto"
+                      />
+                    </div>
+                    <div data-mobile-library-title="">{pageTitle(libraryPage.label)}</div>
+                  </>
+                ) : (
+                  pageTitle(t('mobile.tabLibrary'))
+                )}
+                <div className="flex-1 min-h-0">
+                  <Sidebar mode="library" onOpenSession={openChat} libraryDrill={libraryDrill} />
+                </div>
+              </section>
+            )}
+            {visited.has('settings') && (
+              <section
+                data-mobile-page="settings"
+                data-mobile-scale=""
+                className="absolute inset-0 flex flex-col"
+                style={tab === 'settings' ? undefined : { display: 'none' }}
+              >
+                <SettingsPanel
+                  stacked
+                  active={tab === 'settings' && !chatOpen}
+                  onStackedDepthChange={setSettingsDepth}
+                  // 「浏览器」那几页收起时重新取一遍行尾的数（里面可能开过、关过标签页）
+                  stackedValuesEpoch={browserStack.length > 0 ? 1 : 0}
+                  extraTabs={
+                    hostCaps.browserView
+                      ? [
+                          {
+                            // 那台电脑上的内置浏览器：点了不进分区，整屏推入它自己的一摞页面
+                            id: 'browser',
+                            after: 'mcp',
+                            group: 'capabilities',
+                            label: t('browser.manager.title'),
+                            icon: <Compass size={14} />,
+                            content: null,
+                            onOpen: openBrowser
+                          }
+                        ]
+                      : []
+                  }
+                />
+              </section>
+            )}
+          </div>
 
-        {/* 某一组的会话列表开着：底部是那一组的工具栏（列表画进这个槽里），标签栏收起 —— 回到顶层才换页 */}
-        <div
-          ref={setToolbarSlot}
-          data-mobile-scope-toolbar-slot=""
-          className="flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 pb-[env(safe-area-inset-bottom)]"
-          style={groupOpen ? undefined : { display: 'none' }}
-        />
-        {/* 资料库某一组的那一页：底部是它的工具栏（数量 · 新建），同样由列表画进这个槽里 */}
-        <div
-          ref={setLibraryToolbarSlot}
-          data-mobile-library-toolbar-slot=""
-          className="flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 pb-[env(safe-area-inset-bottom)]"
-          style={libraryOpen ? undefined : { display: 'none' }}
-        />
-        {/* 底部标签栏：只有四个顶层页面有 —— 小组件整屏开着、或任何一页推入的页面开着时收起 */}
-        <nav
-          data-mobile-tabbar=""
-          className="flex-shrink-0 flex border-t border-border-secondary/60 bg-bg-secondary/80 pb-[env(safe-area-inset-bottom)]"
-          style={widgetAppOpen || pushedPageOpen ? { display: 'none' } : undefined}
-        >
-          {visibleMobileTabs.map(({ key, labelKey, Icon }) => (
-            <button
-              key={key}
-              type="button"
-              data-mobile-tab={key}
-              aria-current={tab === key ? 'page' : undefined}
-              onClick={() => selectTab(key)}
-              className={`flex-1 flex flex-col items-center gap-0.5 pt-1.5 pb-1 text-[11px] ${
-                tab === key ? 'text-accent' : 'text-text-tertiary'
-              }`}
-            >
-              <Icon size={21} />
-              <span>{t(labelKey)}</span>
-            </button>
-          ))}
-        </nav>
+          {/* 某一组的会话列表开着：底部是那一组的工具栏（列表画进这个槽里），标签栏收起 —— 回到顶层才换页 */}
+          <div
+            ref={setToolbarSlot}
+            data-mobile-scope-toolbar-slot=""
+            className={`flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 ${safeBottom}`}
+            style={groupOpen ? undefined : { display: 'none' }}
+          />
+          {/* 资料库某一组的那一页：底部是它的工具栏（数量 · 新建），同样由列表画进这个槽里 */}
+          <div
+            ref={setLibraryToolbarSlot}
+            data-mobile-library-toolbar-slot=""
+            className={`flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 ${safeBottom}`}
+            style={libraryOpen ? undefined : { display: 'none' }}
+          />
+        </div>
+        {/* 底部标签栏 / iPhone Duo 竖向控制轨：只有四个顶层页面有 —— 小组件整屏开着、或任何一页推入的页面开着时收起 */}
+        {tabBarNav}
 
         <BottomSheet
           open={newChatOpen}
@@ -781,10 +865,7 @@ function MobileShellBody(): React.JSX.Element {
 
       {/* 项目设置：整屏推入（盖住会话页与它的工具栏） */}
       {projectSettings && !chatOpen && (
-        <div
-          data-mobile-page="project"
-          className="absolute inset-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] bg-bg-primary"
-        >
+        <div data-mobile-page="project" className={`absolute inset-0 ${safeAll} bg-bg-primary`}>
           <div className="relative h-full">
             <MobileProjectSettings
               // 换了项目就是另一份（名称那一格的草稿不能带过去）
@@ -802,10 +883,7 @@ function MobileShellBody(): React.JSX.Element {
 
       {/* 浏览器：整屏推入（盖住设置页与标签栏）。字号是这几页自己定的，不按比例放大 */}
       {browserStack.length > 0 && !chatOpen && (
-        <div
-          data-mobile-page="browser"
-          className="absolute inset-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] bg-bg-primary"
-        >
+        <div data-mobile-page="browser" className={`absolute inset-0 ${safeAll} bg-bg-primary`}>
           <div className="relative h-full">
             <MobileBrowserPages
               stack={browserStack}
@@ -822,7 +900,7 @@ function MobileShellBody(): React.JSX.Element {
         <div
           data-mobile-page="chat"
           data-mobile-scale=""
-          className="absolute inset-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] bg-bg-primary"
+          className={`absolute inset-0 ${safeAll} bg-bg-primary`}
         >
           <MobileChatView onBack={closeChat} />
         </div>

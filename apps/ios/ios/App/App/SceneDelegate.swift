@@ -49,6 +49,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate {
     private var edgeBackGesture: UIScreenEdgePanGestureRecognizer?
+    private var lastLayoutMetricsJson: String?
 
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
@@ -77,6 +78,154 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         pan.delegate = self
         webView?.addGestureRecognizer(pan)
         edgeBackGesture = pan
+
+        if #available(iOS 27.1, *) {
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: ShuviXViewController, _) in
+                self.pushLayoutMetricsToWeb()
+            }
+        }
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (self: ShuviXViewController, _) in
+                self.pushLayoutMetricsToWeb()
+            }
+        }
+    }
+
+    override open func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        pushLayoutMetricsToWeb()
+    }
+
+    override open func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        pushLayoutMetricsToWeb()
+    }
+
+    func currentLayoutMetrics() -> [String: Any] {
+        let insets = view.safeAreaInsets
+        let bounds = view.bounds
+        let safeTop = max(0, ceil(insets.top))
+        let safeRight = max(0, ceil(insets.right))
+        let safeBottom = max(0, ceil(insets.bottom))
+        let safeLeft = max(0, ceil(insets.left))
+
+        var verticalBarEdge = "none"
+        if #available(iOS 27.1, *) {
+            switch traitCollection.verticalBarEdge {
+            case .leading:
+                verticalBarEdge = "leading"
+            case .trailing:
+                verticalBarEdge = "trailing"
+            case .unspecified:
+                verticalBarEdge = "none"
+            @unknown default:
+                verticalBarEdge = "none"
+            }
+        }
+
+        let horizontalSizeClass = traitCollection.horizontalSizeClass == .regular ? "regular" : "compact"
+
+        var occlusionRects: [CGRect] = []
+        if #available(iOS 27.1, *) {
+            for region in view.reservedRegions(kind: .occlusion) where region.isActive {
+                occlusionRects.append(region.frame)
+            }
+        }
+        var candidateRects = occlusionRects
+        if let sb = view.window?.windowScene?.statusBarManager,
+           !sb.isStatusBarHidden,
+           !sb.statusBarFrame.isEmpty {
+            let converted = view.convert(sb.statusBarFrame, from: nil)
+            candidateRects.append(converted)
+        }
+
+        var topTrailingWidth: CGFloat = 0
+        var topTrailingCornerWidth: CGFloat = 0
+        var topTrailingHeight: CGFloat = 0
+        var topLeadingWidth: CGFloat = 0
+        var topLeadingHeight: CGFloat = 0
+
+        if bounds.width > 0 {
+            let topBandLimit = max(safeTop + 180, bounds.height * 0.4)
+            for rect in candidateRects {
+                guard !rect.isEmpty, rect.width < bounds.width * 0.65, rect.minY < topBandLimit else {
+                    continue
+                }
+                // 仅当遮挡区在纵向上真正侵入 safeTop 下方的顶栏区域（44pt 高）时，才需要给顶栏加水平避让；
+                // 若 safeTop 已经把顶栏整体推到状态栏下方（如展开态内屏），按钮直接贴右边缘对齐即可。
+                let overlapsHeaderBand = rect.maxY > safeTop + 8 && rect.minY < safeTop + 48
+                if rect.maxX >= bounds.width - 24 {
+                    if overlapsHeaderBand {
+                        topTrailingWidth = max(topTrailingWidth, bounds.width - rect.minX)
+                    }
+                    topTrailingCornerWidth = max(topTrailingCornerWidth, bounds.width - rect.minX)
+                    topTrailingHeight = max(topTrailingHeight, rect.maxY)
+                } else if rect.minX <= 24 {
+                    if overlapsHeaderBand {
+                        topLeadingWidth = max(topLeadingWidth, rect.maxX)
+                    }
+                    topLeadingHeight = max(topLeadingHeight, rect.maxY)
+                }
+            }
+        }
+
+        // iOS 27.1+ 可直接用 `reservedRegions(kind: .occlusion)` 判断左上角是否真有系统遮挡：
+        // iPhone Duo 展开态下，legacy `statusBarFrame` 仍报全宽，但实际视觉遮挡仅在右上角，
+        // 左侧抽屉（左上角）没有任何遮挡，只需极小的圆角留白（12pt）即可。
+        let topLeftOccluded: Bool
+        if !occlusionRects.isEmpty && bounds.width > 0 {
+            let topBandLimit = max(safeTop + 60, 100)
+            topLeftOccluded = occlusionRects.contains { rect in
+                !rect.isEmpty && rect.minY < topBandLimit && rect.minX < bounds.width * 0.5
+            }
+        } else {
+            // 非 iOS 27.1 或无 occlusion 信息：按常规全宽顶栏保守处理，或 Regular 宽度下无左侧遮挡时收缩
+            topLeftOccluded = !(horizontalSizeClass == "regular" && safeTop > 44)
+        }
+        let leadingSafeTop: CGFloat = topLeftOccluded ? safeTop : min(safeTop, 12)
+        let topTrailingOnlyStatusBar = !topLeftOccluded && verticalBarEdge == "none" && safeTop > 44
+        let topTrailingStatusWidth: CGFloat = topTrailingOnlyStatusBar
+            ? max(ceil(topTrailingCornerWidth) + 12, 136)
+            : 0
+
+        let topTrailingInset = topTrailingWidth > 0 ? max(0, ceil(topTrailingWidth - safeRight)) : 0
+        let topLeadingInset = topLeadingWidth > 0 ? max(0, ceil(topLeadingWidth - safeLeft)) : 0
+        let verticalBarTopOffset: CGFloat
+        if verticalBarEdge == "trailing" {
+            let measured = topTrailingHeight > 0 ? max(0, ceil(topTrailingHeight - safeTop) + 16) : 0
+            verticalBarTopOffset = max(measured, 172)
+        } else if verticalBarEdge == "leading" {
+            let measured = topLeadingHeight > 0 ? max(0, ceil(topLeadingHeight - safeTop) + 16) : 0
+            verticalBarTopOffset = max(measured, 172)
+        } else {
+            verticalBarTopOffset = 0
+        }
+
+        return [
+            "safeTop": Int(safeTop),
+            "leadingSafeTop": Int(leadingSafeTop),
+            "safeRight": Int(safeRight),
+            "safeBottom": Int(safeBottom),
+            "safeLeft": Int(safeLeft),
+            "verticalBarEdge": verticalBarEdge,
+            "horizontalSizeClass": horizontalSizeClass,
+            "topTrailingInset": Int(topTrailingInset),
+            "topLeadingInset": Int(topLeadingInset),
+            "verticalBarTopOffset": Int(verticalBarTopOffset),
+            "topTrailingOnlyStatusBar": topTrailingOnlyStatusBar,
+            "topTrailingStatusWidth": Int(topTrailingStatusWidth)
+        ]
+    }
+
+    func pushLayoutMetricsToWeb() {
+        let metrics = currentLayoutMetrics()
+        guard let data = try? JSONSerialization.data(withJSONObject: metrics, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8),
+              json != lastLayoutMetricsJson else {
+            return
+        }
+        lastLayoutMetricsJson = json
+        bridge?.triggerWindowJSEvent(eventName: "shuvixLayoutMetrics", data: json)
     }
 
     @objc private func handleMemoryWarning() {
@@ -465,7 +614,8 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ShuviXSystemPlugin"
     public let jsName = "ShuviXSystem"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getLayoutMetrics", returnType: CAPPluginReturnPromise)
     ]
 
     @objc func openExternal(_ call: CAPPluginCall) {
@@ -477,6 +627,13 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
             UIApplication.shared.open(url, options: [:]) { ok in
                 call.resolve(["success": ok])
             }
+        }
+    }
+
+    @objc func getLayoutMetrics(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let metrics = (self.bridge?.viewController as? ShuviXViewController)?.currentLayoutMetrics() ?? [:]
+            call.resolve(metrics)
         }
     }
 }

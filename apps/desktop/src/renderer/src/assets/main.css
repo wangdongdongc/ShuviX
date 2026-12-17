@@ -125,6 +125,16 @@ body:has([data-mobile-shell]) [data-context-menu] [role='menuitem'] {
 [data-settings-stacked] [data-settings-row] > :first-child {
   min-width: 5em;
 }
+/* 较窄双栏设置页（如 iPhone Duo 展开态 ~626pt）：行内控件放不下时允许换行，避免标签被挤成竖排单字 */
+@media (max-width: 760px) {
+  [data-settings-row] {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  [data-settings-row] > :first-child {
+    min-width: 5em;
+  }
+}
 /*
  * 叠放设置里分区页的样子（2026-11-15，照 iOS 设置的分组列表）：每一节是一张没有边框的圆角卡片，组名是卡片上方
  * 的小灰字，行至少 44px 高。只换外观 —— 控件还是桌面那一套（分段、下拉、开关），放不下时照上面那条换行。

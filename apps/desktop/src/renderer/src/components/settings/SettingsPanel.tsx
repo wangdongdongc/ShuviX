@@ -80,6 +80,8 @@ export interface SettingsPanelProps {
    * 分区）收起时换一个数 —— 那几页里可能改了行尾写的东西（开了几个标签页）
    */
   stackedValuesEpoch?: number
+  /** 头部右侧插槽（如 iOS 展开态页内设置的关闭按钮） */
+  headerRight?: React.ReactNode
 }
 
 /** 手机布局额外的分区；`after` = 排在哪个分区后面（缺省排在最后） */
@@ -142,7 +144,8 @@ export function SettingsPanel({
   active = true,
   extraTabs = [],
   onStackedDepthChange,
-  stackedValuesEpoch = 0
+  stackedValuesEpoch = 0,
+  headerRight
 }: SettingsPanelProps = {}): React.JSX.Element {
   const { t } = useTranslation()
   const { activeSettingsTab, setActiveSettingsTab } = useSettingsStore()
@@ -339,6 +342,7 @@ export function SettingsPanel({
       title={t('settings.title')}
       draggableHeader
       macTrafficLights={window.api.app.platform === 'darwin'}
+      headerRight={headerRight}
     />
   )
 }

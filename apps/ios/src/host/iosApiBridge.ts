@@ -1076,7 +1076,10 @@ class IosAppHost {
           window.open(url, '_blank', 'noopener,noreferrer')
           return { success: true }
         },
-        openSettings: () => ({ success: true }),
+        openSettings: (tab?: string) => {
+          window.dispatchEvent(new CustomEvent('shuvix-open-settings-overlay', { detail: { tab } }))
+          return { success: true }
+        },
         openSessionWithDraft: () => ({ success: true }),
         takeSessionDraft: () => null,
         openFolder: () => ({ success: true }),

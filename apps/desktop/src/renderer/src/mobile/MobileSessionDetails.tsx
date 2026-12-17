@@ -109,7 +109,7 @@ export function MobileSessionDetails({
       // 对话页那一层已经让出了刘海与底部的安全区，这里只管盖满它
       className="absolute inset-0 z-30 flex flex-col bg-bg-primary"
     >
-      <div className="flex flex-shrink-0 items-center px-2 pt-2">
+      <div className="flex flex-shrink-0 items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2">
         <button
           type="button"
           data-mobile-details-back=""

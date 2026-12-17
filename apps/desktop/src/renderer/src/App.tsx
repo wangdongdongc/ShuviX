@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { X } from 'lucide-react'
 import { useChatStore } from '@shuvix/chat-ui'
 import { useSettingsStore } from './stores/settingsStore'
 import { CHAT_CONTAINER_ATTR } from './stores/browserStore'
@@ -32,8 +33,9 @@ import {
 } from '@shuvix/app-shell'
 import { useSettingsChatHost } from './host/settingsChatHost'
 import { SessionRuntime } from './host/SessionRuntime'
-import { hostMediaResolver } from './host/hostMedia'
+import { hostMediaResolver, isWebHost } from './host/hostMedia'
 import { useCompactLayout } from './mobile/useCompactLayout'
+import { useTopTrailingOnlyStatusBar } from './mobile/useVerticalBarEdge'
 import { MobileShell } from './mobile/MobileShell'
 import { installLongPressContextMenu } from './mobile/longPress'
 
@@ -124,10 +126,35 @@ function MainOrSettings(): React.JSX.Element {
   const isBottomOpen = useBottomPanelStore((s) => s.isOpen)
   /** 浏览器里的 web 客户端开在窄屏上（手机）：换成手机布局；桌面应用的窗口恒为 false */
   const compact = useCompactLayout()
-  /** 中屏（iPad 竖屏 / 分屏 / 桌面窄窗）：侧栏改为带遮罩的侧滑抽屉，不挤对话列 */
+  /** 中屏（iPhone Duo 展开态 / iPad 竖屏 / 桌面窄窗）：默认收起侧栏，展开时仍为两列并排 */
   const drawerSidebar = useDrawerSidebar()
+  const topTrailingOnlyStatusBar = useTopTrailingOnlyStatusBar()
   const coarsePointer = useCoarsePointer()
   const noHover = useNoHover()
+
+  const [settingsOverlayOpen, setSettingsOverlayOpen] = useState(false)
+
+  // iOS 原生壳在非紧凑布局（如 iPhone Duo 展开态 / iPad）无法开独立窗口或新标签页：
+  // 通过 `shuvix-open-settings-overlay` 在当前页内弹出设置面板（不影响桌面与浏览器）
+  useEffect(() => {
+    if (!isWebHost) return
+    const onOpen = (ev: Event): void => {
+      const tab = (ev as CustomEvent<{ tab?: string }>).detail?.tab
+      if (typeof tab === 'string' && tab.length > 0) {
+        useSettingsStore
+          .getState()
+          .setActiveSettingsTab(
+            tab as Parameters<
+              ReturnType<typeof useSettingsStore.getState>['setActiveSettingsTab']
+            >[0]
+          )
+      }
+      useSharedSidebarStore.getState().setOpen(false)
+      setSettingsOverlayOpen(true)
+    }
+    window.addEventListener('shuvix-open-settings-overlay', onOpen)
+    return () => window.removeEventListener('shuvix-open-settings-overlay', onOpen)
+  }, [])
 
   // ========== 核心流程 hook ==========
   useAppInit()
@@ -204,58 +231,79 @@ function MainOrSettings(): React.JSX.Element {
   const pinnedMode =
     activeSessionId && pinnedSessionIds.has(activeSessionId) ? 'placeholder' : undefined
 
-  // 设置窗口：只渲染设置面板；主窗口：侧边栏（宽屏推挤 / 中屏浮层抽屉）+ 聊天区 + 预览面板
-  const closeDrawer = (): void => {
-    useSharedSidebarStore.getState().setOpen(false)
-  }
+  // 设置窗口：只渲染设置面板；主窗口：侧边栏（两列并排，中屏默认收起）+ 聊天区 + 预览面板
+  const effectiveSidebarWidth = drawerSidebar ? Math.min(sidebarWidth, 260) : sidebarWidth
+  const webOuterHorizontalSafeStyle: React.CSSProperties | undefined = isWebHost
+    ? {
+        paddingRight: 'var(--shuvix-safe-right, env(safe-area-inset-right, 0px))',
+        paddingLeft: 'var(--shuvix-safe-left, env(safe-area-inset-left, 0px))'
+      }
+    : undefined
+  const webSidebarColumnSafeStyle: React.CSSProperties | undefined = isWebHost
+    ? {
+        paddingTop:
+          'var(--shuvix-safe-top-leading, var(--shuvix-safe-top, env(safe-area-inset-top, 0px)))',
+        paddingBottom: 'min(var(--shuvix-safe-bottom, env(safe-area-inset-bottom, 0px)), 12px)'
+      }
+    : undefined
+  const webChatColumnSafeStyle: React.CSSProperties | undefined = isWebHost
+    ? {
+        paddingTop: topTrailingOnlyStatusBar
+          ? 'var(--shuvix-safe-top-leading, var(--shuvix-safe-top, env(safe-area-inset-top, 0px)))'
+          : 'var(--shuvix-safe-top, env(safe-area-inset-top, 0px))',
+        paddingBottom: 'var(--shuvix-safe-bottom, env(safe-area-inset-bottom, 0px))'
+      }
+    : undefined
+
   const content = isSettingsWindow ? (
     <SettingsPanel stacked={compact} />
   ) : compact ? (
     <MobileShell />
   ) : (
-    <div className="relative flex h-full bg-bg-primary">
-      {drawerSidebar ? (
-        <>
-          {isSidebarOpen && (
-            <div
-              data-sidebar-backdrop=""
-              className="fixed inset-0 z-30 bg-black/35 transition-opacity"
-              onClick={closeDrawer}
-              aria-hidden="true"
-            />
-          )}
-          <div
-            data-sidebar-drawer=""
-            className={`fixed inset-y-0 left-0 z-40 w-[min(300px,82vw)] bg-bg-primary shadow-2xl border-r border-border-secondary/50 transition-transform duration-200 ease-out ${
-              isSidebarOpen ? 'translate-x-0' : '-translate-x-full pointer-events-none'
-            }`}
-          >
-            <Sidebar onOpenSession={closeDrawer} />
-          </div>
-        </>
-      ) : (
-        <>
-          <div
-            className={`flex-shrink-0 overflow-hidden ${isSidebarResizing ? '' : 'transition-[width] duration-200 ease-in-out'}`}
-            style={{ width: isSidebarOpen ? sidebarWidth : 0 }}
-          >
-            <div className="h-full" style={{ width: sidebarWidth }}>
-              <Sidebar chatVisible={pinnedMode !== 'placeholder'} />
-            </div>
-          </div>
-          {isSidebarOpen && <SidebarResizeHandle />}
-        </>
-      )}
+    <div className="relative flex h-full bg-bg-primary" style={webOuterHorizontalSafeStyle}>
+      <div
+        className={`flex-shrink-0 overflow-hidden ${isWebHost ? 'bg-bg-secondary/50' : ''} ${isSidebarResizing ? '' : 'transition-[width] duration-200 ease-in-out'}`}
+        style={{ width: isSidebarOpen ? effectiveSidebarWidth : 0 }}
+      >
+        <div
+          className="h-full"
+          style={{ width: effectiveSidebarWidth, ...webSidebarColumnSafeStyle }}
+        >
+          <Sidebar chatVisible={pinnedMode !== 'placeholder'} />
+        </div>
+      </div>
+      {isSidebarOpen && !drawerSidebar && <SidebarResizeHandle />}
       {/* 聊天区列：上为聊天区，下为底部栏（终端） */}
       <div
         {...{ [CHAT_CONTAINER_ATTR]: true }}
         className="flex flex-1 flex-col min-w-0 bg-bg-primary"
+        style={webChatColumnSafeStyle}
       >
         <div className="flex-1 min-h-0">
           <ChatView pinnedMode={pinnedMode} />
         </div>
         {isBottomOpen && <BottomPanel />}
       </div>
+      {settingsOverlayOpen && (
+        <div
+          data-settings-overlay=""
+          className="fixed inset-0 z-50 flex flex-col bg-bg-primary"
+          style={webOuterHorizontalSafeStyle}
+        >
+          <SettingsPanel
+            headerRight={
+              <button
+                type="button"
+                onClick={() => setSettingsOverlayOpen(false)}
+                aria-label="Close"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary active:bg-bg-active"
+              >
+                <X size={18} />
+              </button>
+            }
+          />
+        </div>
+      )}
     </div>
   )
 

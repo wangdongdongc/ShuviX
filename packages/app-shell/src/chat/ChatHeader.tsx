@@ -20,6 +20,11 @@ export interface ChatHeaderCaps {
   sessionConfig?: boolean
   /** macOS 交通灯左侧留白 —— 无边框窗口里顶栏顶到窗口左缘时开启，避免标题被交通灯压住 */
   macTrafficLights?: boolean
+  /**
+   * 按钮簇前置到顶栏左侧（iPhone Duo 展开态：状态栏仅在右上角，将控制按钮移到左上角与侧边栏顶栏齐平，
+   * 标题放在按钮右侧并避让右上角状态栏）。桌面与其他端缺省为 false。
+   */
+  actionsLeading?: boolean
 }
 
 export interface ChatHeaderProps {
@@ -48,38 +53,53 @@ export function ChatHeader({
   const noDrag = caps.windowDrag ? 'titlebar-no-drag' : ''
   // 交通灯组自窗口左缘 16px 起、宽 52px（三个 12px 按钮 + 两处 8px 间隔）→ 右缘 68px，再留 10px 余量。
   // 与侧边栏的展开/收起同步过渡（duration-200），标题随之平移而非瞬跳
-  const leftPad = caps.macTrafficLights ? 'pl-[78px]' : 'pl-2'
+  const leftPad = caps.macTrafficLights ? 'pl-[78px]' : caps.actionsLeading ? 'pl-3' : 'pl-2'
+
+  const titleNode = (
+    <div className="flex items-center gap-0.5 min-w-0 flex-1">
+      {sessionTitle &&
+        (caps.sessionConfig ? (
+          <button
+            type="button"
+            data-session-config-trigger=""
+            onClick={onOpenSessionConfig}
+            className={`${noDrag} text-[14px] font-medium text-text-secondary hover:text-text-primary transition-colors px-2.5 py-1.5 rounded-lg hover:bg-bg-hover/50 active:bg-bg-active/70 truncate min-w-0`}
+            title={t('sessionConfig.title')}
+          >
+            <RedactedText text={sessionTitle} />
+          </button>
+        ) : (
+          <span className="text-[14px] font-medium text-text-secondary px-2.5 py-1.5 truncate min-w-0">
+            <RedactedText text={sessionTitle} />
+          </span>
+        ))}
+    </div>
+  )
+
+  const actionsNode = rightActions && (
+    <div className={`${noDrag} flex items-center self-stretch gap-0.5 flex-shrink-0`}>
+      {rightActions}
+    </div>
+  )
+
+  const rightPad = caps.actionsLeading
+    ? 'pr-[calc(0.5rem+var(--shuvix-top-trailing-status-w,0px))]'
+    : 'pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))]'
 
   return (
     <div
-      className={`${drag} flex-shrink-0 flex items-center ${leftPad} pr-2 transition-[opacity,padding] duration-200 ${heightClassName} ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
+      className={`${drag} flex-shrink-0 flex items-center gap-1 ${leftPad} ${rightPad} transition-[opacity,padding] duration-200 ${heightClassName} ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
     >
-      {/* 左侧：会话标题（开启 sessionConfig 时点击打开会话设置；容器不加 no-drag，剩余空间可拖动窗口） */}
-      <div className="flex items-center gap-0.5 min-w-0 flex-1">
-        {sessionTitle &&
-          (caps.sessionConfig ? (
-            <button
-              type="button"
-              data-session-config-trigger=""
-              onClick={onOpenSessionConfig}
-              className={`${noDrag} text-[14px] font-medium text-text-secondary hover:text-text-primary transition-colors px-2.5 py-1.5 rounded-lg hover:bg-bg-hover/50 active:bg-bg-active/70 truncate min-w-0`}
-              title={t('sessionConfig.title')}
-            >
-              <RedactedText text={sessionTitle} />
-            </button>
-          ) : (
-            <span className="text-[14px] font-medium text-text-secondary px-2.5 py-1.5 truncate min-w-0">
-              <RedactedText text={sessionTitle} />
-            </span>
-          ))}
-      </div>
-
-      {/* 右侧：宿主专属按钮簇。self-stretch：容器撑满顶栏高度（按钮照旧垂直居中），
-          会话工具栏据此把当前标签的下划线画到顶栏底边、压在会话面板的上边线上 */}
-      {rightActions && (
-        <div className={`${noDrag} flex items-center self-stretch gap-0.5 flex-shrink-0`}>
-          {rightActions}
-        </div>
+      {caps.actionsLeading ? (
+        <>
+          {actionsNode}
+          {titleNode}
+        </>
+      ) : (
+        <>
+          {titleNode}
+          {actionsNode}
+        </>
       )}
     </div>
   )

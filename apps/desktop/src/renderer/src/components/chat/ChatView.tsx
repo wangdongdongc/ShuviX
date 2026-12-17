@@ -27,7 +27,8 @@ import { BrowserWindowButton } from './BrowserWindowButton'
 import { NotebookSessionView } from '../notebook/NotebookSessionView'
 import { subscribeAgentMonitor, useAgentMonitorStore } from '../../stores/agentMonitorStore'
 import { hostMediaResolver } from '../../host/hostMedia'
-import { useDrawerSidebar, useOverlaySessionPanel } from '../../hooks/useInputCapabilities'
+import { useOverlaySessionPanel } from '../../hooks/useInputCapabilities'
+import { useTopTrailingOnlyStatusBar } from '../../mobile/useVerticalBarEdge'
 
 /**
  * 聊天主视图（桌面外壳）—— 经共享 <ChatBody> 渲染顶栏 + 欢迎/笔记本/对话三态，
@@ -64,8 +65,8 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   // （widget 经网络服务转发，点开在新标签页里）
   const isWeb = getSessionChannelApi().app.platform === 'web'
   const isMac = getSessionChannelApi().app.platform === 'darwin'
-  const drawerSidebar = useDrawerSidebar()
   const overlaySessionPanel = useOverlaySessionPanel()
+  const topTrailingOnlyStatusBar = useTopTrailingOnlyStatusBar()
 
   // agent 监控轮询订阅（全局引用计数）：会话视图常驻，驱动横幅上的 profile 标记。
   // 订阅放这里而非 chip 内 —— chip 只在 root entry 出现后渲染，由它自持订阅则新会话
@@ -144,6 +145,21 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
           <X size={16} />
         </button>
       </>
+    ) : topTrailingOnlyStatusBar ? (
+      <>
+        <PanelToggleButton side="left" open={isSidebarOpen} onClick={toggleSidebar} />
+        <PanelToggleButton
+          side="bottom"
+          open={isBottomOpen}
+          onClick={toggleBottomPanel}
+          title={t('panel.terminal')}
+        />
+        <BrowserWindowButton />
+        {pinnedMode !== 'placeholder' && activeSessionId && (
+          <BotBindingChip sessionId={activeSessionId} />
+        )}
+        {sessionTools}
+      </>
     ) : (
       <>
         {/* bot 会话的工作位置胶囊（非 bot 会话自己渲染为空） */}
@@ -206,7 +222,8 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
         sessionConfig: true,
         // macOS 主窗为 hiddenInset：交通灯常驻窗口左上角。侧边栏展开且非浮层抽屉时它落在侧边栏上，
         // 否则顶栏顶到窗口左缘 → 标题会被交通灯压住，故此时改由顶栏留白。悬浮窗无交通灯 → 不留。
-        macTrafficLights: isMac && !isFloating && (!isSidebarOpen || drawerSidebar)
+        macTrafficLights: isMac && !isFloating && !isSidebarOpen,
+        actionsLeading: topTrailingOnlyStatusBar && !isFloating
       }}
       headerHeightClassName="h-11"
       onOpenSessionConfig={() => setShowSessionConfig(true)}

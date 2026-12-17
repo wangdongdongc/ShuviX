@@ -29,7 +29,7 @@ export function BottomSheet({
       />
       <div
         role="dialog"
-        className={`absolute inset-x-0 bottom-0 flex flex-col rounded-t-2xl bg-bg-secondary border-t border-border-secondary/60 pb-[env(safe-area-inset-bottom)] ${
+        className={`absolute inset-x-0 bottom-0 flex flex-col rounded-t-2xl bg-bg-secondary border-t border-border-secondary/60 pb-[var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px))] pl-[var(--shuvix-safe-left,env(safe-area-inset-left,0px))] pr-[var(--shuvix-safe-right,env(safe-area-inset-right,0px))] ${
           tall ? 'h-[85%]' : 'max-h-[85%]'
         }`}
         style={{ animation: 'mobile-sheet-in 220ms cubic-bezier(0.32, 0.72, 0, 1)' }}

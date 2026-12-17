@@ -34,7 +34,7 @@ export function TouchSheet({
       <div
         ref={panelRef}
         role="dialog"
-        className="touch-sheet absolute inset-x-0 bottom-0 flex max-h-[80%] flex-col rounded-t-2xl border-t border-border-secondary/60 bg-bg-secondary pb-[env(safe-area-inset-bottom)]"
+        className="touch-sheet absolute inset-x-0 bottom-0 flex max-h-[80%] flex-col rounded-t-2xl border-t border-border-secondary/60 bg-bg-secondary pb-[env(safe-area-inset-bottom)] pl-[var(--shuvix-safe-left,env(safe-area-inset-left,0px))] pr-[var(--shuvix-safe-right,env(safe-area-inset-right,0px))]"
       >
         <div className="flex flex-shrink-0 justify-center pt-2 pb-1">
           <span className="h-1 w-9 rounded-full bg-text-tertiary/40" />

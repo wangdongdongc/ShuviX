@@ -193,7 +193,7 @@ export function RuntimeEnvBadge({
             ref={panelRef}
             data-runtime-env-picker-panel=""
             style={panelStyle}
-            className="picker-panel rounded-xl py-1.5 shadow-xl"
+            className="picker-panel rounded-2xl border border-border-secondary/25 bg-bg-primary/70 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.12)] backdrop-blur-2xl backdrop-saturate-150 py-1.5 overflow-hidden"
           >
             <div className="px-2.5 py-1 text-[10.5px] font-medium text-text-tertiary">
               {t('runtimeEnv.switchEnv')}

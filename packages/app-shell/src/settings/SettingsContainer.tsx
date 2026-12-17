@@ -46,6 +46,8 @@ export interface SettingsContainerProps {
   draggableHeader?: boolean
   /** macOS 交通灯顶部留白（桌面用） */
   macTrafficLights?: boolean
+  /** 头部右侧插槽（如 iOS 展开态页内设置的关闭按钮） */
+  headerRight?: ReactNode
   /**
    * 叠放布局（web 客户端的手机布局）：先是一列分区（`showList`），点一项进去，头部换成返回键 + 分区名
    * （`onBack` 回到那一列）。缺省 = 左侧 tab 导航 + 右侧内容（桌面与扩展）
@@ -65,6 +67,7 @@ export function SettingsContainer({
   title,
   draggableHeader = false,
   macTrafficLights = false,
+  headerRight,
   stacked
 }: SettingsContainerProps): React.JSX.Element {
   const active = tabs.find((t) => t.id === activeTab) ?? tabs[0]
@@ -183,10 +186,15 @@ export function SettingsContainer({
     <div className="h-full bg-bg-primary flex flex-col">
       <div
         className={`${draggableHeader ? 'titlebar-drag ' : ''}flex items-center px-6 pb-4 border-b border-border-secondary bg-bg-secondary ${
-          macTrafficLights ? 'pt-10' : 'pt-4'
+          macTrafficLights
+            ? 'pt-10'
+            : 'pt-[calc(1rem+var(--shuvix-safe-top,env(safe-area-inset-top,0px)))]'
         }`}
       >
         <h2 className="text-base font-semibold text-text-primary">{title}</h2>
+        {headerRight && (
+          <div className="titlebar-no-drag ml-auto flex items-center">{headerRight}</div>
+        )}
       </div>
 
       <div className="flex flex-1 min-h-0">
@@ -196,7 +204,7 @@ export function SettingsContainer({
          */}
         <div
           data-settings-nav
-          className="w-48 flex-shrink-0 border-r border-border-secondary py-4 px-3 space-y-1 bg-bg-secondary overflow-y-auto"
+          className="w-48 flex-shrink-0 border-r border-border-secondary pt-4 pb-[calc(1rem+var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px)))] px-3 space-y-1 bg-bg-secondary overflow-y-auto"
         >
           {tabs.map((tab) => (
             <TabButton
@@ -210,7 +218,9 @@ export function SettingsContainer({
           ))}
         </div>
 
-        <div className="flex-1 min-w-0 flex flex-col">{active?.content}</div>
+        <div className="flex-1 min-w-0 flex flex-col pb-[var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px))]">
+          {active?.content}
+        </div>
       </div>
     </div>
   )

@@ -5,6 +5,9 @@
  *    在 iPhone 上自动进入完整的 `<MobileShell />` 界面，零 iframe、零 Node.js）。
  */
 import { createIosWindowApi } from './host/iosApiBridge'
+import { installIosLayoutMetricsBridge } from './host/iosLayoutMetrics'
+
+installIosLayoutMetricsBridge()
 
 window.addEventListener('shuvixEdgeBack', () => {
   window.history.back()

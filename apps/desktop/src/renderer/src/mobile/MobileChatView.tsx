@@ -233,7 +233,7 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
   const header = (
     <div
       data-mobile-chat-header=""
-      className="flex h-12 flex-shrink-0 items-center border-b border-border-secondary/40 px-1"
+      className="flex h-12 flex-shrink-0 items-center border-b border-border-secondary/40 pl-[calc(0.25rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.25rem+var(--shuvix-top-trailing-inset,0px))]"
     >
       <div className="flex w-16 flex-shrink-0 items-center">
         <button
