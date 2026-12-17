@@ -79,8 +79,16 @@ function StepGroupViewImpl({
       args={block.args}
       result={block.result}
       details={block.details}
-      // 未回填（result === undefined）即仍在执行 —— 不按真值判，空串结果（只交回图片的工具）是已完成
-      status={block.result === undefined ? 'running' : block.isError ? 'error' : 'done'}
+      // 未回填（result === undefined）且未标记 skipped 即仍在执行 —— 不按真值判，空串结果（只交回图片的工具）是已完成
+      status={
+        block.skipped
+          ? 'skipped'
+          : block.result === undefined
+            ? 'running'
+            : block.isError
+              ? 'error'
+              : 'done'
+      }
     />
   )
 }

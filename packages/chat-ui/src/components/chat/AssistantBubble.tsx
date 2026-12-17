@@ -9,7 +9,8 @@ import {
   RefreshCw,
   Volume2,
   Square,
-  Loader2
+  Loader2,
+  AlertTriangle
 } from 'lucide-react'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useRestoreForCopy } from '../../hooks/useRedaction'
@@ -410,6 +411,17 @@ export const AssistantBubble = memo(function AssistantBubble({
             </div>
           )
         })()}
+
+        {/* 模型输出达到 max_tokens 上限被截断（stopReason === 'length'）：明确告知为何提前停止 */}
+        {!isStreaming && anchor.metadata?.truncated && (
+          <div
+            data-truncated-notice=""
+            className="flex items-center gap-1.5 mt-1.5 text-xs text-warning"
+          >
+            <AlertTriangle size={12} className="flex-shrink-0" />
+            <span>{t('chat.outputTruncated')}</span>
+          </div>
+        )}
 
         {/* 操作行 —— 收在正文左下角，与用户消息气泡下方那行同形。
             仅在这条消息真有可操作项时渲染：流式期间全部按钮都不满足条件，

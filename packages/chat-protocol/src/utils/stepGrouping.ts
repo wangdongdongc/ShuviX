@@ -40,7 +40,7 @@ function groupableStep(block: AssistantBlock, options?: GroupStepsOptions): Step
   if (block.type === 'thinking') return block
   if (block.type !== 'tool') return null
   if (!block.toolName) return null
-  if (options?.keepRunningSeparate && block.result === undefined) return null
+  if (options?.keepRunningSeparate && block.result === undefined && !block.skipped) return null
   if (options?.keepErrorsSeparate && block.isError) return null
   // 带审批决定的调用与 `ask` 默认随其他工具一起折叠（仅大纲等调用方按需单独保留）
   if (options?.keepAnswersSeparate && toolAnswersOf(block.details).length > 0) return null

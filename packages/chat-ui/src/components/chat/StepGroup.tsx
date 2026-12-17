@@ -41,11 +41,11 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
   const [expanded, setExpanded] = useState(false)
   const presentations = useChatStore((s) => s.toolPresentations)
 
-  // 组内当前仍在执行的步骤（未落定的工具调用或正在生成的思考块）
+  // 组内当前仍在执行的步骤（未落定且未跳过的工具调用，或正在生成的思考块）
   const activeBlock = useMemo(() => {
     for (let i = blocks.length - 1; i >= 0; i--) {
       const b = blocks[i]
-      if (b.type === 'tool' && b.result === undefined) return b
+      if (b.type === 'tool' && b.result === undefined && !b.skipped) return b
       if (b.type === 'thinking' && isLiveThinkingGenerating(b)) return b
     }
     return undefined
@@ -55,7 +55,7 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
       blocks
         .filter(
           (b): b is Extract<StepBlock, { type: 'tool' }> =>
-            b.type === 'tool' && b.result === undefined && !liveToolMetaOf(b)
+            b.type === 'tool' && b.result === undefined && !b.skipped && !liveToolMetaOf(b)
         )
         .map((b) => b.toolCallId),
     [blocks]
@@ -254,7 +254,15 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
               args={b.args}
               result={b.result}
               details={b.details}
-              status={b.result === undefined ? 'running' : b.isError ? 'error' : 'done'}
+              status={
+                b.skipped
+                  ? 'skipped'
+                  : b.result === undefined
+                    ? 'running'
+                    : b.isError
+                      ? 'error'
+                      : 'done'
+              }
             />
           )
         })}

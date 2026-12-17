@@ -242,9 +242,11 @@ function toolRow(
   current: boolean
 ): Pick<Row, 'line' | 'expand' | 'search'> {
   const label = toolLabel(block)
-  // 询问只对得上还没结果的块：toolCallId 会被重用（中转每轮从 call_0 数起），旧的已完成块不能显示成「在问」
+  // 询问只对得上还没结果且未跳过的块：toolCallId 会被重用（中转每轮从 call_0 数起），旧的已完成/已跳过块不能显示成「在问」
   const ask =
-    block.result === undefined ? ctx.asks.find((a) => a.id === block.toolCallId) : undefined
+    block.result === undefined && !block.skipped
+      ? ctx.asks.find((a) => a.id === block.toolCallId)
+      : undefined
   if (ask) ctx.matchedAsks.add(ask.id)
   let line: string
   let status: string
@@ -258,8 +260,8 @@ function toolRow(
     line = `${label} — waiting for the user's approval`
     status = "waiting for the user's approval"
   } else if (block.result === undefined) {
-    // 只有当前这一张卡里的块可能还在跑：更早的卡里没回填结果的块是没跑完就断了的
-    const running = current && ctx.busy
+    // 只有当前这一张卡里未跳过的块可能还在跑：更早的卡里或被跳过（截断/中止）的块不会再执行
+    const running = current && ctx.busy && !block.skipped
     line = `${label} — ${running ? 'running' : 'did not finish'}`
     status = running ? 'running' : 'did not finish'
   } else if (block.isError) {

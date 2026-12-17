@@ -644,10 +644,11 @@ describe('P3-02 · pure projector: aborted partial and compaction', () => {
       ).toEqual(['message'])
       expect(assistant(view, '1').metadata?.stopped, String(errorMessage)).toBe(true)
     }
-    // 正常收尾（stop / toolUse / length）：没有这个键
-    for (const stopReason of ['stop', 'toolUse', 'length'] as const) {
+    // 正常收尾（stop / toolUse）：没有这个键（length 截断带 stopped + truncated）
+    for (const stopReason of ['stop', 'toolUse'] as const) {
       const card = assistant(P([A(1, [text('done')], 0, { stopReason })]), '1')
       expect(card.metadata, stopReason).not.toHaveProperty('stopped')
+      expect(card.metadata, stopReason).not.toHaveProperty('truncated')
     }
     expect(assistant(P([A(1, [text('done')], 0, { usage: null })]), '1').metadata).toStrictEqual({})
     // 带错误文案的失败轮：仍是一行 error_event，没有卡、也就没有 stopped

@@ -122,10 +122,12 @@ export interface AssistantMeta {
    */
   retried?: RetriedInfo
   /**
-   * 这次 LLM 调用没有正常结束（`stopReason` 是 aborted / error 但没塌成错误行）：被中止时截断的正文看着像终答，
-   * 任务列表据此判「已停止」而不是「完成」（taskList.ts）
+   * 这次 LLM 调用没有正常结束（`stopReason` 是 aborted / length，或 error 但没塌成错误行）：
+   * 被中止或超长截断的正文看着像终答，任务列表据此判「已停止」而不是「完成」（taskList.ts）
    */
   stopped?: true
+  /** 这次 LLM 调用因达到 max_tokens 输出上限而被截断（`stopReason === 'length'`） */
+  truncated?: true
 }
 
 /** 折叠掉的重试：次数与最后一次的错误文案 */
@@ -465,7 +467,7 @@ export function toolResultImage(details?: ToolResultDetails): ToolResultImage | 
 
 /**
  * 工具调用块 —— `result` / `isError` / `details` 由随后的 toolResult 回填；
- * 未回填（result === undefined）即「仍在执行」。
+ * 未回填（result === undefined）且未标记 `skipped` 即「仍在执行」。
  */
 export interface AssistantToolBlock {
   type: 'tool'
@@ -474,6 +476,8 @@ export interface AssistantToolBlock {
   args?: Record<string, unknown>
   result?: string
   isError?: boolean
+  /** 工具从未执行（例如该轮因输出超长截断 / 中止而结束，未进入工具执行阶段） */
+  skipped?: true
   details?: ToolResultDetails
   /** 完整输出已落盘（durable 的 `spilled` 诊断）：模型可用 read 工具取回的那个位置 */
   spill?: { path: string }

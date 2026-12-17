@@ -143,7 +143,7 @@ function tool(
   toolCallId: string,
   toolName: string,
   args: Record<string, unknown>,
-  opts: { result?: string | null; isError?: boolean } = {}
+  opts: { result?: string | null; isError?: boolean; skipped?: true } = {}
 ): AssistantToolBlock {
   const result = opts.result === undefined ? 'ok' : opts.result
   return {
@@ -152,7 +152,8 @@ function tool(
     toolName,
     args,
     ...(result === null ? {} : { result }),
-    ...(opts.isError === undefined ? {} : { isError: opts.isError })
+    ...(opts.isError === undefined ? {} : { isError: opts.isError }),
+    ...(opts.skipped === undefined ? {} : { skipped: opts.skipped })
   }
 }
 
@@ -920,5 +921,50 @@ describe('taskListDisplay（TL-X）', () => {
     expect(statusesOf(out.items)).toStrictEqual([C, C, C])
     expect(statusesOf(input.items)).toStrictEqual([C, I, P])
     expect(out.items).not.toBe(input.items)
+  })
+})
+
+// ─── 截断 / 跳过收尾（TL-01…TL-02） ────────────────────────
+
+describe('截断 / 跳过收尾（TL-01…TL-02）', () => {
+  it('TL-01 末条助手消息纯文本带 stopped + truncated → endedWithAnswer: false，taskListDisplay 为 stopped 且未完成步骤不标 completed', () => {
+    const snapshot = taskListOfMessages([
+      user('u1', 'go'),
+      assistant('a1', [planItems('p1', list(C, I, P))]),
+      assistant('a2', [text('halfway answer')], { stopped: true, truncated: true })
+    ])
+    expect(snapshot).toStrictEqual({
+      items: list(C, I, P),
+      endedWithAnswer: false,
+      requestId: 'u1'
+    })
+    const display = taskListDisplay(snapshot!, false)
+    expect(display.phase).toBe('stopped')
+    expect(statusesOf(display.items)).toStrictEqual([C, I, P])
+  })
+
+  it('TL-02 被跳过的 update_plan 工具块（skipped: true, 无 result）不参与任务列表折叠', () => {
+    // 仅有一条 skipped 的建表调用 → 折不出列表
+    expect(
+      taskListOfMessages([
+        user('u1', 'go'),
+        assistant('a1', [planItems('p1', X, { result: null, skipped: true })], {
+          stopped: true,
+          truncated: true
+        })
+      ])
+    ).toBeUndefined()
+
+    // 已有列表，后续一条 skipped 的 advance 调用 → 不推进
+    const snapshot = taskListOfMessages([
+      user('u1', 'go'),
+      assistant('a1', [planItems('p1', X)]),
+      assistant('a2', [planAdvance('p2', { result: null, skipped: true })], { stopped: true })
+    ])
+    expect(snapshot).toStrictEqual({
+      items: X,
+      endedWithAnswer: false,
+      requestId: 'u1'
+    })
   })
 })

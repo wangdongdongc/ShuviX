@@ -900,10 +900,17 @@ function buildMessage(sessionId: string, slot: Slot): ChatMessage {
     }
     case 'card': {
       const { card, tools } = assistantCard(id, sessionId, slot.facts.message, slot.hint)
+      const stopped = card.metadata?.stopped === true
       slot.fills.forEach((fill, index) => {
         const result = fill === undefined ? undefined : firstMessage(fill, 'toolResult')
         const target = tools[index]
-        if (result !== undefined && target !== undefined) fillToolResult(result, fill!.data, target)
+        if (target === undefined) return
+        if (result !== undefined) {
+          fillToolResult(result, fill!.data, target)
+        } else if (stopped) {
+          // 该轮因超长截断 / 中止 / 出错收尾，未进入工具执行阶段，不会再有 toolResult 回填
+          target.skipped = true
+        }
       })
       return card
     }
@@ -935,11 +942,14 @@ function assistantCard(
       ...(usage === undefined ? {} : { usage }),
       ...(images === undefined ? {} : { images }),
       ...(hint === undefined ? {} : { retried: retriedCopy(hint) }),
-      // 这次调用被中止 / 以出错收尾（没带错误文案、所以没塌成错误行）：一段被截断的正文看着像终答，
-      // 读者（任务列表的「完成 / 已停止」）要分得清
-      ...(message.stopReason === 'aborted' || message.stopReason === 'error'
+      // 这次调用被中止 / 达到输出上限被截断 / 以出错收尾（没带错误文案、所以没塌成错误行）：
+      // 一段被截断的正文看着像终答，读者（任务列表的「完成 / 已停止」）要分得清
+      ...(message.stopReason === 'aborted' ||
+      message.stopReason === 'error' ||
+      message.stopReason === 'length'
         ? { stopped: true as const }
-        : {})
+        : {}),
+      ...(message.stopReason === 'length' ? { truncated: true as const } : {})
     }
   }
   return { card, tools }

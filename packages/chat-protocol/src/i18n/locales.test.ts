@@ -646,4 +646,14 @@ describe('i18n 语言包', () => {
       }
     }
   })
+
+  it('I18N-01 (stopped/truncated) chat.outputTruncated 与 toolCall.skipped 三语均存在且非空', () => {
+    for (const key of ['chat.outputTruncated', 'toolCall.skipped'] as const) {
+      for (const [lang, bundle] of Object.entries({ en, zh, ja })) {
+        const value = leaf(bundle, key)
+        expect(typeof value, `${lang} ${key}`).toBe('string')
+        expect(value?.trim(), `${lang} ${key}`).toBeTruthy()
+      }
+    }
+  })
 })
