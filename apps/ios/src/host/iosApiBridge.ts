@@ -82,11 +82,16 @@ import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkerne
 import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
+  IOS_BUILTIN_NOTE_PREFIX,
   listIosBuiltinAgents,
   listIosBuiltinBots,
   listIosBuiltinHooks,
   listIosBuiltinKnowledge,
-  listIosBuiltinPolicies
+  listIosBuiltinPolicies,
+  listIosBuiltinSkillGroups,
+  listIosBuiltinSkills,
+  listIosKnowledgeMentions,
+  readIosBuiltinNote
 } from './iosBuiltinRegistries'
 import { readHostText, writeHostText } from './iosNativeFs'
 import { installIosNativeFetch } from './iosStreamFetch'
@@ -305,10 +310,13 @@ interface RequiredCoreIosHandlers {
     'list' | 'setDefault' | 'start' | 'prepare' | 'stop'
   >
   terminal: Pick<InvokeMethodsOf<'terminal'>, 'create' | 'destroy'>
-  files: Pick<InvokeMethodsOf<'files'>, 'scan' | 'scanDir'>
-  subAgent: Pick<InvokeMethodsOf<'subAgent'>, 'list'>
-  policy: Pick<InvokeMethodsOf<'policy'>, 'list' | 'getSource'>
-  hook: Pick<InvokeMethodsOf<'hook'>, 'list' | 'getSource'>
+  files: Pick<InvokeMethodsOf<'files'>, 'scan' | 'scanDir' | 'read'>
+  subAgent: Pick<InvokeMethodsOf<'subAgent'>, 'list' | 'openBuiltinNote'>
+  policy: Pick<InvokeMethodsOf<'policy'>, 'list' | 'getSource' | 'openBuiltinNote'>
+  hook: Pick<InvokeMethodsOf<'hook'>, 'list' | 'getSource' | 'openBuiltinNote'>
+  skill: Pick<InvokeMethodsOf<'skill'>, 'list' | 'listGrouped' | 'openNote'>
+  bot: Pick<InvokeMethodsOf<'bot'>, 'list' | 'openNote'>
+  knowledge: Pick<InvokeMethodsOf<'knowledge'>, 'list' | 'openNote'>
   appLog: Pick<InvokeMethodsOf<'appLog'>, 'info' | 'tail'>
 }
 
@@ -892,6 +900,42 @@ class IosAppHost {
       ...s,
       workingDirectory: SANDBOX_CWD
     }
+  }
+
+  private async openOrReuseBuiltinNote(notebookPath: string, title: string): Promise<SessionInfo> {
+    const existing = this.data.sessions.find(
+      (s) => (s.settings as { notebookPath?: string } | undefined)?.notebookPath === notebookPath
+    )
+    if (existing) {
+      existing.lastActiveAt = Date.now()
+      await this.persist()
+      return this.toSessionInfo(existing)
+    }
+    const now = Date.now()
+    const def = this.resolveDefaultModel()
+    const session: Session = {
+      id: makeId('note'),
+      title: title || notebookPath.split('/').pop() || 'Note',
+      projectId: null,
+      parentId: null,
+      provider: def.provider,
+      model: def.model,
+      systemPrompt: '',
+      modelMetadata: {
+        thinkingLevel: this.data.settings['general.defaultThinkingLevel'] || 'off'
+      },
+      settings: {
+        enabledTools: [],
+        runtimeEnvId: IOS_SANDBOX_ENV_ID,
+        notebookPath
+      } as SessionSettings,
+      createdAt: now,
+      updatedAt: now,
+      lastActiveAt: now
+    }
+    this.data.sessions.unshift(session)
+    await this.persist()
+    return this.toSessionInfo(session)
   }
 
   private runtimeEnvs(): RuntimeEnvironment[] {
@@ -1764,8 +1808,38 @@ class IosAppHost {
         unattended: () => [],
         attend: () => ({ success: true }),
         pendingInputs: () => ({}),
-        monitorList: () => [],
-        monitorDetail: () => null
+        monitorList: async () => {
+          type MonitorRow = Awaited<ReturnType<ShuviXAPI['agent']['monitorList']>>[number]
+          const rows: MonitorRow[] = []
+          for (const sid of this.sessionHost.openSessionIds()) {
+            const ds = this.sessionHost.get(sid)
+            if (!ds || ds.closed) continue
+            try {
+              const snap = await ds.monitorSnapshot()
+              const sess = this.data.sessions.find((row) => row.id === sid)
+              for (const r of snap) {
+                rows.push({
+                  ...r,
+                  rootSessionId: sid,
+                  rootSessionTitle: sess?.title || sid
+                } as unknown as MonitorRow)
+              }
+            } catch {
+              // ignore race on closing session
+            }
+          }
+          return rows
+        },
+        monitorDetail: async (agentId) => {
+          const ds = this.sessionHost.get(agentId)
+          if (!ds || ds.closed || !ds.lock) return null
+          try {
+            const info = await ds.agentInfo(ds.lock.conversationId)
+            return (info ?? null) as Awaited<ReturnType<ShuviXAPI['agent']['monitorDetail']>>
+          } catch {
+            return null
+          }
+        }
       },
 
       message: {
@@ -1893,7 +1967,48 @@ class IosAppHost {
           }
         },
         watch: () => undefined,
-        unwatch: () => undefined
+        unwatch: () => undefined,
+        read: async (params) => {
+          const lang = this.data.settings['general.language'] || 'zh'
+          if (params.path.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
+            const content = readIosBuiltinNote(params.path, lang)
+            if (content === null) {
+              return { kind: 'error', path: params.path, message: 'Builtin note not found' }
+            }
+            return {
+              kind: 'text',
+              path: params.path,
+              content,
+              size: content.length,
+              lines: content.split('\n').length,
+              ext: 'md'
+            }
+          }
+          if (iosUnkernelExecDriver.getStatus().phase !== 'running') {
+            return { kind: 'error', path: params.path, message: 'Sandbox is not running' }
+          }
+          try {
+            const client = await iosUnkernelExecDriver.ensureClient()
+            const target = resolvePosixPath(SANDBOX_CWD, params.path)
+            const r = await client.readBytes(target, 0, 512 * 1024)
+            const content = decodeUtf8(r.data)
+            const dot = target.lastIndexOf('.')
+            return {
+              kind: 'text',
+              path: target,
+              content,
+              size: r.data.byteLength,
+              lines: content.split('\n').length,
+              ext: dot === -1 ? '' : target.slice(dot + 1)
+            }
+          } catch (err) {
+            return {
+              kind: 'error',
+              path: params.path,
+              message: err instanceof Error ? err.message : String(err)
+            }
+          }
+        }
       },
 
       // ── Safe typed fallbacks for desktop-only / optional subsystems ──────
@@ -1907,10 +2022,20 @@ class IosAppHost {
           invalid: [],
           archived: []
         }),
+        openNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}bot/${params.fileName.replace(/\.md$/, '')}`,
+            params.title || params.fileName.replace(/\.md$/, '')
+          ),
         listArchived: () => []
       },
       knowledge: {
-        list: () => listIosBuiltinKnowledge(this.data.settings['general.language'] || 'zh')
+        list: () => listIosBuiltinKnowledge(this.data.settings['general.language'] || 'zh'),
+        openNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${params.path}`,
+            params.title || params.path.split('/').pop()?.replace(/\.md$/, '') || 'Guide'
+          )
       },
       library: {
         timeline: () => ({ entries: [], sessions: {} })
@@ -1927,26 +2052,62 @@ class IosAppHost {
       },
       subAgent: {
         list: () => listIosBuiltinAgents(this.data.settings['general.language'] || 'zh'),
+        openNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.fileName.replace(/\.md$/, '')}`,
+            params.title || params.fileName.replace(/\.md$/, '')
+          ),
+        openBuiltinNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.name}`,
+            params.title || params.name
+          ),
         listInvalid: () => []
       },
       policy: {
         list: () => listIosBuiltinPolicies(this.data.settings['general.language'] || 'zh'),
         getSource: (params) =>
           getIosBuiltinPolicySource(params.name, this.data.settings['general.language'] || 'zh'),
+        openNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.fileName.replace(/\.md$/, '')}`,
+            params.title || params.fileName.replace(/\.md$/, '')
+          ),
+        openBuiltinNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.name}`,
+            params.title || params.name
+          ),
         listInvalid: () => []
       },
       hook: {
         list: () => listIosBuiltinHooks(this.data.settings['general.language'] || 'zh'),
         getSource: (params) =>
           getIosBuiltinHookSource(params.name, this.data.settings['general.language'] || 'zh'),
+        openNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.fileName.replace(/\.md$/, '')}`,
+            params.title || params.fileName.replace(/\.md$/, '')
+          ),
+        openBuiltinNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.name}`,
+            params.title || params.name
+          ),
         listInvalid: () => []
       },
       tracking: {
         list: () => []
       },
       skill: {
-        list: () => [],
-        listGrouped: () => [],
+        list: () => listIosBuiltinSkills(this.data.settings['general.language'] || 'zh'),
+        listGrouped: () =>
+          listIosBuiltinSkillGroups(this.data.settings['general.language'] || 'zh'),
+        openNote: (params) =>
+          this.openOrReuseBuiltinNote(
+            `${IOS_BUILTIN_NOTE_PREFIX}skill/${params.name}`,
+            params.title || params.name
+          ),
         listExternalDirs: () => []
       },
       widget: {
@@ -1954,7 +2115,8 @@ class IosAppHost {
         listArchived: () => []
       },
       mentions: {
-        listKnowledgeEntries: () => [],
+        listKnowledgeEntries: () =>
+          listIosKnowledgeMentions(this.data.settings['general.language'] || 'zh'),
         listSessions: () => []
       },
       artifact: {

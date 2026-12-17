@@ -10,7 +10,8 @@ import {
   builtinMdFileNames,
   parseBotDefinitionFile
 } from '@shuvix/agent-runtime'
-import type { KnowledgeEntry } from '@shuvix/chat-protocol/knowledge'
+import type { KnowledgeEntry, KnowledgeMentionEntry } from '@shuvix/chat-protocol/knowledge'
+import type { Skill, SkillGroup } from '../../../desktop/src/main/types/skill'
 
 const AGENT_MDS = import.meta.glob<string>(
   '../../../../packages/agent-runtime/src/subagent/builtinAgents/md/*.md',
@@ -28,6 +29,12 @@ const HOOK_MDS = import.meta.glob<string>(
 )
 
 const MANUAL_MDS = import.meta.glob<string>('../../../desktop/resources/knowledge/shuvix/*/*.md', {
+  query: '?raw',
+  import: 'default',
+  eager: true
+})
+
+const SKILL_MDS = import.meta.glob<string>('../../../desktop/resources/skills/*/*/SKILL.md', {
   query: '?raw',
   import: 'default',
   eager: true
@@ -199,4 +206,138 @@ export function listIosBuiltinKnowledge(language: string): {
     bundleNames: { 'builtin/shuvix': 'ShuviX' },
     bundleDirs: {}
   }
+}
+
+export function listIosKnowledgeMentions(language: string): KnowledgeMentionEntry[] {
+  const { entries } = listIosBuiltinKnowledge(language)
+  return entries.map((e) => ({
+    path: e.path,
+    baseName: 'shuvix',
+    bundlePath: '/' + e.path.replace(/^builtin\/shuvix\//, ''),
+    title: e.title,
+    description: e.description,
+    bundleLabel: 'ShuviX'
+  }))
+}
+
+function parseSkillFrontmatter(raw: string): { name?: string; description?: string; body: string } {
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/)
+  if (!m) return { body: raw }
+  const out: { name?: string; description?: string; body: string } = { body: m[2] }
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^(name|description):\s*(.+)$/)
+    if (!kv) continue
+    const val = kv[2].trim().replace(/^['"]|['"]$/g, '')
+    if (kv[1] === 'name') out.name = val
+    else if (kv[1] === 'description') out.description = val
+  }
+  return out
+}
+
+export function listIosBuiltinSkills(language: string): Skill[] {
+  const short = (language || 'zh').slice(0, 2).toLowerCase()
+  const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
+  const byDir = new Map<string, string>()
+  for (const [fullPath, content] of Object.entries(SKILL_MDS)) {
+    const m = fullPath.match(/\/skills\/(en|ja|zh)\/([^/]+)\/SKILL\.md$/)
+    if (!m) continue
+    const [, lang, dirName] = m
+    if (lang === preferredLang || (lang === 'en' && !byDir.has(dirName))) {
+      byDir.set(dirName, content)
+    }
+  }
+  return [...byDir.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dirEntry, raw]) => {
+      const parsed = parseSkillFrontmatter(raw)
+      return {
+        name: parsed.name || dirEntry,
+        description: parsed.description || '',
+        content: parsed.body,
+        basePath: `ios-builtin://skill/${dirEntry}`,
+        isEnabled: true,
+        source: 'builtin' as const,
+        dirName: 'builtin'
+      }
+    })
+}
+
+export function listIosBuiltinSkillGroups(language: string): SkillGroup[] {
+  const skills = listIosBuiltinSkills(language)
+  if (skills.length === 0) return []
+  return [
+    {
+      dirName: 'builtin',
+      dirPath: 'ios-builtin://skills',
+      isDefault: true,
+      isShared: false,
+      label: 'ShuviX',
+      isEnabled: true,
+      skills
+    }
+  ]
+}
+
+export const IOS_BUILTIN_NOTE_PREFIX = 'ios-builtin://'
+
+/** 按 `ios-builtin://<kind>/<id>` 读取只读内置笔记原文，供 `files.read` 与笔记本查看器使用 */
+export function readIosBuiltinNote(uri: string, language: string): string | null {
+  if (!uri.startsWith(IOS_BUILTIN_NOTE_PREFIX)) return null
+  const rest = uri.slice(IOS_BUILTIN_NOTE_PREFIX.length)
+  const slash = rest.indexOf('/')
+  if (slash === -1) return null
+  const kind = rest.slice(0, slash)
+  const id = rest.slice(slash + 1)
+
+  if (kind === 'agent') {
+    for (const fileName of builtinMdFileNames(id, language)) {
+      const raw = readAgentMd(fileName)
+      if (raw !== null) return raw
+    }
+    return null
+  }
+  if (kind === 'policy') {
+    const res = getIosBuiltinPolicySource(id, language)
+    return 'text' in res ? res.text : null
+  }
+  if (kind === 'hook') {
+    const res = getIosBuiltinHookSource(id, language)
+    return 'text' in res ? res.text : null
+  }
+  if (kind === 'bot') {
+    const cleanName = id.replace(/\.md$/, '')
+    const seed = BUILTIN_BOT_SEEDS.find((s) => s.name === cleanName)
+    return seed ? seed.render(language) : null
+  }
+  if (kind === 'skill') {
+    const short = (language || 'zh').slice(0, 2).toLowerCase()
+    const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
+    let fallback: string | null = null
+    for (const [fullPath, content] of Object.entries(SKILL_MDS)) {
+      const m = fullPath.match(/\/skills\/(en|ja|zh)\/([^/]+)\/SKILL\.md$/)
+      if (!m) continue
+      const [, lang, dirName] = m
+      const parsed = parseSkillFrontmatter(content)
+      if (dirName !== id && parsed.name !== id) continue
+      if (lang === preferredLang) return content
+      if (lang === 'en') fallback = content
+    }
+    return fallback
+  }
+  if (kind === 'knowledge') {
+    const fileName = id.replace(/^builtin\/shuvix\//, '')
+    const short = (language || 'zh').slice(0, 2).toLowerCase()
+    const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
+    let fallback: string | null = null
+    for (const [fullPath, content] of Object.entries(MANUAL_MDS)) {
+      const m = fullPath.match(/\/shuvix\/(en|ja|zh)\/([^/]+\.md)$/)
+      if (!m) continue
+      const [, lang, name] = m
+      if (name !== fileName) continue
+      if (lang === preferredLang) return content
+      if (lang === 'en') fallback = content
+    }
+    return fallback
+  }
+  return null
 }

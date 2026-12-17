@@ -356,19 +356,24 @@ async function checkHeadlessUi() {
           if (!Array.isArray(toolDefs) || toolDefs.length < 9) {
             throw new Error('tools.definitions expected >= 9, got ' + toolDefs?.length);
           }
-          const [agents, policies, hooks, botsRes, knowledgeRes] = await Promise.all([
-            window.api.subAgent.list(),
-            window.api.policy.list(),
-            window.api.hook.list(),
-            window.api.bot.list(),
-            window.api.knowledge.list()
-          ]);
+          const [agents, policies, hooks, botsRes, knowledgeRes, skills, monitorRows] =
+            await Promise.all([
+              window.api.subAgent.list(),
+              window.api.policy.list(),
+              window.api.hook.list(),
+              window.api.bot.list(),
+              window.api.knowledge.list(),
+              window.api.skill.list(),
+              window.api.agent.monitorList()
+            ]);
           if (
             !agents.length ||
             !policies.length ||
             !hooks.length ||
             !botsRes?.bots?.length ||
-            !knowledgeRes?.entries?.length
+            !knowledgeRes?.entries?.length ||
+            !skills?.length ||
+            !Array.isArray(monitorRows)
           ) {
             throw new Error(
               'Builtin Library registries empty: ' +
@@ -377,9 +382,21 @@ async function checkHeadlessUi() {
                   policies: policies.length,
                   hooks: hooks.length,
                   bots: botsRes?.bots?.length ?? 0,
-                  knowledge: knowledgeRes?.entries?.length ?? 0
+                  knowledge: knowledgeRes?.entries?.length ?? 0,
+                  skills: skills?.length ?? 0
                 })
             );
+          }
+          // Verify opening a builtin manual note & reading its markdown content works end-to-end
+          const noteSess = await window.api.knowledge.openNote({
+            path: knowledgeRes.entries[0].path,
+            title: knowledgeRes.entries[0].title
+          });
+          const notePath = noteSess?.settings?.notebookPath;
+          if (!notePath) throw new Error('knowledge.openNote did not return notebookPath');
+          const noteRead = await window.api.files.read({ sessionId: noteSess.id, path: notePath });
+          if (noteRead?.kind !== 'text' || !noteRead.content?.length) {
+            throw new Error('files.read on builtin note failed: ' + JSON.stringify(noteRead));
           }
           const logTail = await window.api.appLog.tail();
           if (typeof logTail?.text !== 'string' || !logTail.text.includes('ShuviX iOS host initialized')) {
