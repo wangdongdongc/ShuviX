@@ -36,6 +36,7 @@ import { SessionRuntime } from './host/SessionRuntime'
 import { hostMediaResolver, isWebHost } from './host/hostMedia'
 import { useCompactLayout } from './mobile/useCompactLayout'
 import { useTopTrailingOnlyStatusBar, useVerticalBarEdge } from './mobile/useVerticalBarEdge'
+import { useSuppressNativeVerticalRail } from './mobile/nativeRailBridge'
 import { MobileShell } from './mobile/MobileShell'
 import { installLongPressContextMenu } from './mobile/longPress'
 
@@ -134,6 +135,7 @@ function MainOrSettings(): React.JSX.Element {
   const noHover = useNoHover()
 
   const [settingsOverlayOpen, setSettingsOverlayOpen] = useState(false)
+  useSuppressNativeVerticalRail(settingsOverlayOpen)
 
   // iOS 原生壳在非紧凑布局（如 iPhone Duo 展开态 / iPad）无法开独立窗口或新标签页：
   // 通过 `shuvix-open-settings-overlay` 在当前页内弹出设置面板（不影响桌面与浏览器）
@@ -234,15 +236,18 @@ function MainOrSettings(): React.JSX.Element {
 
   // 设置窗口：只渲染设置面板；主窗口：侧边栏（两列并排，中屏默认收起）+ 聊天区 + 预览面板
   const effectiveSidebarWidth = drawerSidebar ? Math.min(sidebarWidth, 260) : sidebarWidth
-  // iPhone Duo 展开横屏（verticalBarEdge === 'trailing'）时，右侧仅右上角有状态环，
-  // 外层不再加 paddingRight 截断顶栏/横幅/底栏与居中输入框，改为由顶栏与横幅内部自行避让。
+  // iPhone Duo 展开横屏（verticalBarEdge !== 'none'）时，对应侧由 VerticalRail 承接，
+  // 外层不再重复加该侧 padding 截断顶栏/横幅/底栏与居中输入框。
   const webOuterHorizontalSafeStyle: React.CSSProperties | undefined = isWebHost
     ? {
         paddingRight:
           verticalBarEdge === 'trailing'
             ? undefined
             : 'var(--shuvix-safe-right, env(safe-area-inset-right, 0px))',
-        paddingLeft: 'var(--shuvix-safe-left, env(safe-area-inset-left, 0px))'
+        paddingLeft:
+          verticalBarEdge === 'leading'
+            ? undefined
+            : 'var(--shuvix-safe-left, env(safe-area-inset-left, 0px))'
       }
     : undefined
   const webSidebarColumnSafeStyle: React.CSSProperties | undefined = isWebHost

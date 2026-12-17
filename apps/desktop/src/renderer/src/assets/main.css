@@ -230,14 +230,81 @@ body:has([data-mobile-shell]) [data-context-menu] [role='menuitem'] {
   border-bottom: 0;
 }
 /*
- * iPhone Duo 竖向控制轨形态下的移动对话页：顶栏底线与底部输入框通栏铺满，
- * 仅消息滚动区在状态环所在侧留出安全区避让，防止顶部用户气泡撞上右上角时钟/信号环。
+ * iPhone Duo 竖向控制轨（VerticalRail）Liquid Glass 材质：
+ * 半透明磨砂玻璃 + 顶部高光内描边 + 柔和投影，浅色与深色模式各自匹配。
  */
-html[data-vertical-bar-edge='trailing'] [data-mobile-page='chat'] [data-virtuoso-scroller] {
-  padding-right: var(--shuvix-safe-right, env(safe-area-inset-right, 0px));
+.liquid-glass-surface {
+  background: color-mix(in srgb, var(--color-bg-primary) 58%, rgba(255, 255, 255, 0.72));
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--color-border-secondary) 40%, rgba(255, 255, 255, 0.85));
+  box-shadow:
+    0 6px 20px -6px rgba(0, 0, 0, 0.12),
+    0 1px 3px rgba(0, 0, 0, 0.05),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.88),
+    inset 0 -0.5px 0.5px rgba(0, 0, 0, 0.04);
 }
-html[data-vertical-bar-edge='leading'] [data-mobile-page='chat'] [data-virtuoso-scroller] {
-  padding-left: var(--shuvix-safe-left, env(safe-area-inset-left, 0px));
+.dark .liquid-glass-surface {
+  background: color-mix(in srgb, var(--color-bg-secondary) 55%, rgba(255, 255, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 8px 24px -6px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.2),
+    inset 0 -0.5px 0.5px rgba(0, 0, 0, 0.35);
+}
+/*
+ * iPhone Duo 竖向控制轨（VerticalRail）：
+ * - 分组会话 / 资料库子页经 Portal 投射到侧边胶囊的工具栏，切换为竖排 40px 圆形纯图标按钮；
+ * - 矮宽触控横屏（如外屏横屏）收紧控制轨顶部留白，避免按钮溢出底边，同时让单行胶囊输入框充分利用正文区宽度。
+ */
+[data-mobile-rail] [data-scope-toolbar],
+[data-mobile-rail] [data-library-toolbar] {
+  flex-direction: column;
+  height: auto;
+  padding: 0;
+  gap: 0.25rem;
+}
+[data-mobile-rail] [data-scope-toolbar] button,
+[data-mobile-rail] [data-library-toolbar] button,
+[data-mobile-rail] [data-mobile-scope-menu-slot] button,
+[data-mobile-rail] [data-mobile-library-menu-slot] button {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 9999px;
+}
+[data-mobile-rail] [data-scope-count],
+[data-mobile-rail] [data-library-count],
+[data-mobile-rail] [data-scope-toolbar] > span,
+[data-mobile-rail] [data-library-toolbar] > span,
+[data-mobile-shell][data-vertical-bar-edge] [data-settings-back-bar] {
+  display: none;
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+  [data-mobile-rail] {
+    padding-top: max(3.75rem, min(var(--shuvix-vertical-bar-top, 112px), 108px));
+    gap: 0.5rem;
+  }
+  [data-mobile-page='chat'] [data-mobile-chat-header] {
+    height: 2.5rem;
+    padding-left: calc(0.5rem + var(--shuvix-safe-left, env(safe-area-inset-left, 0px)));
+    padding-right: calc(0.5rem + var(--shuvix-safe-right, env(safe-area-inset-right, 0px)));
+  }
+  [data-mobile-page='chat'] [data-mobile-chat-title] {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 56%;
+    flex-direction: row;
+    gap: 0.375rem;
+  }
+  [data-mobile-page='chat'] [data-mobile-chat-subtitle] {
+    font-size: 12px;
+  }
+  [data-mobile-page='chat'] [data-mobile-chat-subtitle]::before {
+    content: '·';
+    margin-right: 0.375rem;
+    opacity: 0.55;
+  }
 }
 @keyframes mobile-sheet-in {
   from {

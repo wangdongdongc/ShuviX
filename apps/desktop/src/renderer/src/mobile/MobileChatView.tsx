@@ -75,9 +75,23 @@ import {
 import { MobileSessionDetails } from './MobileSessionDetails'
 import { useSessionLocation } from './useSessionLocation'
 import { PullDownMenu, type PullDownItem } from './PullDownMenu'
+import { useVerticalBarEdge } from './useVerticalBarEdge'
+import {
+  useNativeVerticalRail,
+  useSuppressNativeVerticalRail,
+  type NativeRailSpec
+} from './nativeRailBridge'
+import {
+  VerticalRail,
+  VerticalRailAction,
+  VerticalRailCapsule,
+  VerticalRailCircleButton
+} from './VerticalRail'
 
 export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.Element {
   const { t } = useTranslation()
+  const verticalBarEdge = useVerticalBarEdge()
+  const isVerticalRail = verticalBarEdge !== 'none'
   const activeSessionId = useChatStore((s) => s.activeSessionId)
   const session = useChatStore((s) => s.sessions.find((x) => x.id === s.activeSessionId))
   const title = session?.title ?? ''
@@ -230,10 +244,71 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
     if (action === 'details') pushDetail('index')
   }
 
+  const nativeChatRailSpec: NativeRailSpec | null = isVerticalRail
+    ? {
+        visible: true,
+        groups: [
+          {
+            id: 'chat-nav',
+            zone: 'top',
+            items: [
+              {
+                id: 'chat-back',
+                symbol: 'chevron.left',
+                tint: 'accent',
+                badge: others,
+                accessibilityLabel:
+                  others > 0
+                    ? `${t('mobile.back')} · ${t('mobile.othersWaiting', { count: others })}`
+                    : t('mobile.back')
+              }
+            ]
+          },
+          {
+            id: 'chat-actions',
+            zone: 'bottom',
+            items: [
+              {
+                id: 'chat-details',
+                symbol: 'info.circle',
+                disabled: !activeSessionId,
+                dot: asks > 0 ? 'warning' : replying ? 'accent' : undefined,
+                accessibilityLabel: t('mobile.details')
+              },
+              {
+                id: 'chat-menu',
+                symbol: 'ellipsis',
+                disabled: !activeSessionId,
+                accessibilityLabel: t('mobile.moreActions')
+              }
+            ]
+          }
+        ]
+      }
+    : null
+
+  useNativeVerticalRail(20, nativeChatRailSpec, ({ id, rect }) => {
+    if (id === 'chat-back') {
+      onBack()
+    } else if (id === 'chat-details' && activeSessionId) {
+      pushDetail('index')
+    } else if (id === 'chat-menu' && activeSessionId) {
+      setMenuAnchor({
+        right:
+          verticalBarEdge === 'leading'
+            ? Math.min(window.innerWidth - 12, rect.right + 220)
+            : rect.left - 8,
+        bottom: rect.top
+      })
+    }
+  })
+
+  useSuppressNativeVerticalRail(detail !== null || panel.length > 0 || !!forkError)
+
   const header = (
     <div
       data-mobile-chat-header=""
-      className="flex h-12 flex-shrink-0 items-center border-b border-border-secondary/40 pl-[calc(0.25rem+max(var(--shuvix-safe-left,env(safe-area-inset-left,0px)),var(--shuvix-top-leading-inset,0px)))] pr-[calc(0.25rem+max(var(--shuvix-safe-right,env(safe-area-inset-right,0px)),var(--shuvix-top-trailing-inset,0px)))]"
+      className="relative flex h-12 flex-shrink-0 items-center border-b border-border-secondary/40 pl-[calc(0.25rem+max(var(--shuvix-safe-left,env(safe-area-inset-left,0px)),var(--shuvix-top-leading-inset,0px)))] pr-[calc(0.25rem+max(var(--shuvix-safe-right,env(safe-area-inset-right,0px)),var(--shuvix-top-trailing-inset,0px)))]"
     >
       <div className="flex w-16 flex-shrink-0 items-center">
         <button
@@ -292,7 +367,7 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
           </span>
         )}
       </button>
-      <div className="flex w-16 flex-shrink-0 items-center justify-end">
+      <div className="ml-auto flex w-16 flex-shrink-0 items-center justify-end">
         <button
           type="button"
           data-mobile-chat-menu=""
@@ -312,127 +387,194 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
     </div>
   )
 
+  const chatBody = (
+    <ChatBody
+      className="relative flex flex-col flex-1 min-w-0 min-h-0 h-full"
+      header={isVerticalRail ? <></> : header}
+      banner={activeSessionId ? <StatusBanner sessionId={activeSessionId} /> : undefined}
+      welcome={<WelcomeView />}
+      renderNotebook={(path, sid) => <NotebookSessionView key={sid} path={path} sessionId={sid} />}
+      conversationEmptyState={(sid) => (
+        <MobileEmptyChat
+          // 换了会话就是另一份（几台 MCP、权限表几行都是按会话取的，上一条的数不能留在这一条上）
+          key={sid}
+          sessionId={sid}
+          onOpenSection={(section) => pushDetail(section, true)}
+        />
+      )}
+      overlays={
+        <>
+          {detail && activeSessionId && (
+            <MobileSessionDetails
+              // 换了会话就是另一份详情（名称那一格的草稿不能带过去）
+              key={activeSessionId}
+              sessionId={activeSessionId}
+              page={detail}
+              direct={detailDirect}
+              onOpenSection={(section: SessionConfigSection) => pushDetail(section)}
+              onBack={backFromDetail}
+            />
+          )}
+          {menuAnchor && activeSessionId && (
+            <PullDownMenu
+              anchor={menuAnchor}
+              groups={menuGroups}
+              onPick={pickMenu}
+              onClose={closeMenu}
+            />
+          )}
+          {forkError && (
+            <ConfirmDialog
+              title={t('chat.forkFailedTitle')}
+              description={t(forkRefusalKey(forkError))}
+              confirmText={t('common.close')}
+              danger={false}
+              onConfirm={clearForkError}
+              onCancel={clearForkError}
+            />
+          )}
+          {activeSessionId &&
+            panel.map((page, index) => {
+              // 一摞都挂着、只露最上面那一页：退回来时下面那一页还在原处（滚动位置、搜索词）
+              const top = index === panel.length - 1
+              const dir = filesDirOf(page)
+              const taskId = taskIdOf(page)
+              const artifact = artifactKeyOf(page)
+              let content: React.ReactNode = null
+              if (dir !== null) {
+                const parent = index > 0 ? filesDirOf(panel[index - 1]) : null
+                content = (
+                  <MobileFilesPage
+                    sessionId={activeSessionId}
+                    dir={dir}
+                    backLabel={
+                      parent === null
+                        ? t('mobile.detailsBack')
+                        : parent
+                          ? basename(parent)
+                          : t('mobile.files')
+                    }
+                    onBack={backFromPanel}
+                    onOpenDir={(next) => pushPanel(filesPage(next))}
+                    onMentionInserted={closePanel}
+                  />
+                )
+              } else if (page === 'tasks') {
+                content = (
+                  <MobileTasksPage
+                    sessionId={activeSessionId}
+                    onBack={backFromPanel}
+                    onOpenTask={(id) => pushPanel(taskPage(id))}
+                  />
+                )
+              } else if (taskId !== null) {
+                content = (
+                  <MobileTaskDetailPage
+                    sessionId={activeSessionId}
+                    taskId={taskId}
+                    onBack={backFromPanel}
+                  />
+                )
+              } else if (page === 'artifacts') {
+                content = (
+                  <MobileArtifactsPage
+                    sessionId={activeSessionId}
+                    onBack={backFromPanel}
+                    onOpenArtifact={(a) => pushPanel(artifactPage(a.sessionId, a.name))}
+                  />
+                )
+              } else if (artifact !== null) {
+                content = (
+                  <MobileArtifactDetailPage
+                    sessionId={activeSessionId}
+                    artifactKey={artifact}
+                    onBack={backFromPanel}
+                  />
+                )
+              }
+              return (
+                <div
+                  key={`${activeSessionId}:${page}`}
+                  data-mobile-panel-layer={page}
+                  style={top ? undefined : { display: 'none' }}
+                >
+                  {content}
+                </div>
+              )
+            })}
+        </>
+      }
+    />
+  )
+
   return (
     <MediaUrlProvider value={hostMediaResolver}>
-      <ChatBody
-        className="relative flex flex-col h-full"
-        header={header}
-        banner={activeSessionId ? <StatusBanner sessionId={activeSessionId} /> : undefined}
-        welcome={<WelcomeView />}
-        renderNotebook={(path, sid) => (
-          <NotebookSessionView key={sid} path={path} sessionId={sid} />
-        )}
-        conversationEmptyState={(sid) => (
-          <MobileEmptyChat
-            // 换了会话就是另一份（几台 MCP、权限表几行都是按会话取的，上一条的数不能留在这一条上）
-            key={sid}
-            sessionId={sid}
-            onOpenSection={(section) => pushDetail(section, true)}
-          />
-        )}
-        overlays={
-          <>
-            {detail && activeSessionId && (
-              <MobileSessionDetails
-                // 换了会话就是另一份详情（名称那一格的草稿不能带过去）
-                key={activeSessionId}
-                sessionId={activeSessionId}
-                page={detail}
-                direct={detailDirect}
-                onOpenSection={(section: SessionConfigSection) => pushDetail(section)}
-                onBack={backFromDetail}
-              />
-            )}
-            {menuAnchor && activeSessionId && (
-              <PullDownMenu
-                anchor={menuAnchor}
-                groups={menuGroups}
-                onPick={pickMenu}
-                onClose={closeMenu}
-              />
-            )}
-            {forkError && (
-              <ConfirmDialog
-                title={t('chat.forkFailedTitle')}
-                description={t(forkRefusalKey(forkError))}
-                confirmText={t('common.close')}
-                danger={false}
-                onConfirm={clearForkError}
-                onCancel={clearForkError}
-              />
-            )}
-            {activeSessionId &&
-              panel.map((page, index) => {
-                // 一摞都挂着、只露最上面那一页：退回来时下面那一页还在原处（滚动位置、搜索词）
-                const top = index === panel.length - 1
-                const dir = filesDirOf(page)
-                const taskId = taskIdOf(page)
-                const artifact = artifactKeyOf(page)
-                let content: React.ReactNode = null
-                if (dir !== null) {
-                  const parent = index > 0 ? filesDirOf(panel[index - 1]) : null
-                  content = (
-                    <MobileFilesPage
-                      sessionId={activeSessionId}
-                      dir={dir}
-                      backLabel={
-                        parent === null
-                          ? t('mobile.detailsBack')
-                          : parent
-                            ? basename(parent)
-                            : t('mobile.files')
-                      }
-                      onBack={backFromPanel}
-                      onOpenDir={(next) => pushPanel(filesPage(next))}
-                      onMentionInserted={closePanel}
+      {isVerticalRail ? (
+        <div
+          className={`relative flex h-full w-full ${
+            verticalBarEdge === 'leading' ? 'flex-row-reverse' : 'flex-row'
+          }`}
+        >
+          {chatBody}
+          <VerticalRail edge={verticalBarEdge} roleName="chat">
+            <VerticalRailCircleButton
+              data-mobile-back=""
+              onClick={onBack}
+              badge={others}
+              aria-label={
+                others > 0
+                  ? `${t('mobile.back')} · ${t('mobile.othersWaiting', { count: others })}`
+                  : t('mobile.back')
+              }
+            >
+              <ChevronLeft size={24} aria-hidden="true" />
+            </VerticalRailCircleButton>
+            <VerticalRailCapsule>
+              <VerticalRailAction
+                data-mobile-chat-title=""
+                onClick={() => activeSessionId && pushDetail('index')}
+                disabled={!activeSessionId}
+                aria-label={t('mobile.details')}
+                title={title || t('mobile.details')}
+                label={t('mobile.details')}
+              >
+                <span className="relative inline-flex items-center justify-center">
+                  <Info size={19} aria-hidden="true" />
+                  {(asks > 0 || replying) && (
+                    <span
+                      className={`absolute -top-0.5 -right-1 h-2 w-2 rounded-full ${
+                        asks > 0 ? 'bg-warning' : 'bg-accent animate-pulse'
+                      }`}
                     />
-                  )
-                } else if (page === 'tasks') {
-                  content = (
-                    <MobileTasksPage
-                      sessionId={activeSessionId}
-                      onBack={backFromPanel}
-                      onOpenTask={(id) => pushPanel(taskPage(id))}
-                    />
-                  )
-                } else if (taskId !== null) {
-                  content = (
-                    <MobileTaskDetailPage
-                      sessionId={activeSessionId}
-                      taskId={taskId}
-                      onBack={backFromPanel}
-                    />
-                  )
-                } else if (page === 'artifacts') {
-                  content = (
-                    <MobileArtifactsPage
-                      sessionId={activeSessionId}
-                      onBack={backFromPanel}
-                      onOpenArtifact={(a) => pushPanel(artifactPage(a.sessionId, a.name))}
-                    />
-                  )
-                } else if (artifact !== null) {
-                  content = (
-                    <MobileArtifactDetailPage
-                      sessionId={activeSessionId}
-                      artifactKey={artifact}
-                      onBack={backFromPanel}
-                    />
-                  )
-                }
-                return (
-                  <div
-                    key={`${activeSessionId}:${page}`}
-                    data-mobile-panel-layer={page}
-                    style={top ? undefined : { display: 'none' }}
-                  >
-                    {content}
-                  </div>
-                )
-              })}
-          </>
-        }
-      />
+                  )}
+                </span>
+              </VerticalRailAction>
+              <VerticalRailAction
+                data-mobile-chat-menu=""
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  setMenuAnchor({
+                    right:
+                      verticalBarEdge === 'leading'
+                        ? Math.min(window.innerWidth - 12, rect.right + 220)
+                        : rect.left - 8,
+                    bottom: rect.top
+                  })
+                }}
+                aria-haspopup="menu"
+                aria-expanded={menuAnchor !== null}
+                aria-label={t('mobile.moreActions')}
+                disabled={!activeSessionId}
+                label={t('mobile.moreActions')}
+              >
+                <CircleEllipsis size={20} aria-hidden="true" />
+              </VerticalRailAction>
+            </VerticalRailCapsule>
+          </VerticalRail>
+        </div>
+      ) : (
+        chatBody
+      )}
     </MediaUrlProvider>
   )
 }

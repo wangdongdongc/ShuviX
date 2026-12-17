@@ -1,5 +1,13 @@
 import { getSessionChannelApi, getHostApi, useChatHost } from '@shuvix/chat-ui'
-import { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react'
+import {
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useCallback,
+  useMemo,
+  useSyncExternalStore
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { Send, Square, X, Zap, CornerDownLeft, CirclePause, Lock } from 'lucide-react'
 import { TokenChip } from './TokenChip'
@@ -81,7 +89,30 @@ const QUEUE_TIERS = [
 ]
 
 // 输入框高度：统一紧凑单行（44px，与原笔记本模式一致），内容超出自动增高至上限；不提供拖拽调高
+/** 矮宽触控横屏（如 iPhone Duo 外屏横屏 / 手机横屏）：输入卡片收拢为单行宽幅胶囊，释放纵向对话空间 */
+const COMPACT_LANDSCAPE_QUERY =
+  '(pointer: coarse) and (orientation: landscape) and (max-height: 480px)'
+
+function subscribeCompactLandscape(onChange: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => undefined
+  }
+  const mq = window.matchMedia(COMPACT_LANDSCAPE_QUERY)
+  mq.addEventListener('change', onChange)
+  return () => mq.removeEventListener('change', onChange)
+}
+
+function snapshotCompactLandscape(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia(COMPACT_LANDSCAPE_QUERY).matches
+}
+
+function useCompactLandscape(): boolean {
+  return useSyncExternalStore(subscribeCompactLandscape, snapshotCompactLandscape, () => false)
+}
+
 const MIN_H = 44
+const COMPACT_SINGLE_ROW_MIN_H = 34
 const MAX_H = 480
 
 export interface InputAreaProps {
@@ -231,6 +262,7 @@ export function InputArea({
    * 回车就发送的话写不了第二行）、只有发送键发送；运行中只出一个「立即」，长按才选「追加」
    */
   const touch = useChatDensity() === 'touch'
+  const compactLandscape = useCompactLandscape()
   // 运行中长按「立即」弹出的两档发法。记下弹出时的那段文字：文字变了（发掉、被别处改掉）菜单就不算数；
   // 一敲键（handleInputChange）、运行起停（下面）都直接关掉 —— 改回同样的字、下一轮恰好同样的字，它都不自己冒出来
   const [queueMenuFor, setQueueMenuFor] = useState<string | null>(null)
@@ -627,8 +659,9 @@ export function InputArea({
       viewportH > 0 && viewportH < 640
         ? Math.min(MAX_H, Math.max(120, Math.floor(viewportH * 0.42)))
         : MAX_H
-    el.style.height = Math.min(Math.max(el.scrollHeight, MIN_H), maxH) + 'px'
-  }, [inputText])
+    const minH = compactLandscape ? COMPACT_SINGLE_ROW_MIN_H : MIN_H
+    el.style.height = Math.min(Math.max(el.scrollHeight, minH), maxH) + 'px'
+  }, [inputText, compactLandscape])
 
   /** 程序化改写文本（@ 选中 / 整体退格）后应用待定光标 */
   useLayoutEffect(() => {
@@ -1508,6 +1541,17 @@ export function InputArea({
     </div>
   )
 
+  const compactSingleRow =
+    compactLandscape &&
+    !inline &&
+    !isLegacy &&
+    !accessory &&
+    !isInterrupted &&
+    pendingImages.length === 0 &&
+    !shownSendError &&
+    hints.items.length === 0
+  const effectiveMinH = compactSingleRow ? COMPACT_SINGLE_ROW_MIN_H : MIN_H
+
   return (
     <div
       className={
@@ -1531,12 +1575,16 @@ export function InputArea({
       <CacheBreakConfirmHost />
       <div
         ref={wrapRef}
-        className={`relative max-w-3xl mx-auto p-2 ${inline ? '' : 'pointer-events-auto'}`}
+        data-chat-input-wrap=""
+        data-compact-single-row={compactSingleRow ? '' : undefined}
+        className={`relative mx-auto ${
+          compactSingleRow ? 'max-w-none px-4 py-1.5' : 'max-w-3xl p-2'
+        } ${inline ? '' : 'pointer-events-auto'}`}
       >
         {/* 卡片本体：磨砂模糊背景（悬浮时透出并虚化正文）+ 柔和阴影。
             询问面板长在这张卡片里时（笔记本）整张换语义描边 + 一圈极淡外环 */}
         <div
-          className={`border rounded-2xl bg-bg-primary/80 backdrop-blur-md shadow-md transition-colors ${
+          className={`border ${compactSingleRow ? 'rounded-[24px]' : 'rounded-2xl'} bg-bg-primary/80 backdrop-blur-md shadow-md transition-colors ${
             isLegacy
               ? 'border-border-secondary/40'
               : accessory && pendingTone === 'warning'
@@ -1635,126 +1683,152 @@ export function InputArea({
                 onDismiss={hints.dismiss}
               />
 
-              <div className="relative">
-                {/* 斜杠命令自动补全浮层 */}
-                {slash.showPopover && (
-                  <SlashCommandPopover
-                    filter={slash.filter}
-                    commands={commands}
-                    onSelect={handleSlashSelect}
-                    selectedIndex={slash.selectedIndex}
-                  />
+              <div className={compactSingleRow ? 'flex items-end gap-1.5 px-2 py-1' : undefined}>
+                {compactSingleRow && (
+                  <div className="flex items-center pb-0.5 flex-shrink-0">{attachButton}</div>
                 )}
-
-                {/* @ 工作区文件引用自动补全浮层 */}
-                {at.showPopover && (
-                  <AtMentionPopover
-                    suggestions={at.suggestions}
-                    onSelect={applyAtSelect}
-                    selectedIndex={at.selectedIndex}
-                  />
-                )}
-
-                {/* 斜杠命令芯片：绝对定位在 textarea 首行，text-indent 让出空间 */}
-                {slashChip && (
-                  <span
-                    ref={chipRef}
-                    className="absolute left-4 top-2 z-10 pointer-events-auto text-sm"
-                  >
-                    <TokenChip
-                      token={{
-                        type: 'cmd',
-                        id: slashChip.commandId,
-                        displayText: `/${slashChip.commandId}`,
-                        payload: expandCommandTemplate(slashChip.template, inputText.trim()),
-                        name: slashChip.name
-                      }}
+                <div className={compactSingleRow ? 'relative flex-1 min-w-0' : 'relative'}>
+                  {/* 斜杠命令自动补全浮层 */}
+                  {slash.showPopover && (
+                    <SlashCommandPopover
+                      filter={slash.filter}
+                      commands={commands}
+                      onSelect={handleSlashSelect}
+                      selectedIndex={slash.selectedIndex}
                     />
-                  </span>
+                  )}
+
+                  {/* @ 工作区文件引用自动补全浮层 */}
+                  {at.showPopover && (
+                    <AtMentionPopover
+                      suggestions={at.suggestions}
+                      onSelect={applyAtSelect}
+                      selectedIndex={at.selectedIndex}
+                    />
+                  )}
+
+                  {/* 斜杠命令芯片：绝对定位在 textarea 首行，text-indent 让出空间 */}
+                  {slashChip && (
+                    <span
+                      ref={chipRef}
+                      className="absolute left-4 top-2 z-10 pointer-events-auto text-sm"
+                    >
+                      <TokenChip
+                        token={{
+                          type: 'cmd',
+                          id: slashChip.commandId,
+                          displayText: `/${slashChip.commandId}`,
+                          payload: expandCommandTemplate(slashChip.template, inputText.trim()),
+                          name: slashChip.name
+                        }}
+                      />
+                    </span>
+                  )}
+
+                  {/* @ 引用 / 粘贴芯片镜像层：覆于 textarea 之上，仅把命中画成胶囊（其余文字透明露出下层，逐字对齐） */}
+                  <MentionHighlighter
+                    ref={backdropRef}
+                    text={inputText}
+                    mentions={at.mentions}
+                    pasteChips={paste.chips}
+                    secretChips={secrets.chips}
+                    hintSpans={hints.spans}
+                    className={`absolute inset-0 z-[2] pointer-events-none select-none overflow-hidden whitespace-pre-wrap break-words text-sm text-transparent ${
+                      compactSingleRow ? 'px-2 py-1.5' : 'px-4 pt-2 pb-2'
+                    }`}
+                    style={{
+                      minHeight: `${effectiveMinH}px`,
+                      textIndent: chipWidth > 0 ? `${chipWidth + 4}px` : undefined
+                    }}
+                  />
+
+                  <textarea
+                    ref={textareaRef}
+                    value={inputText}
+                    onChange={(e) => handleInputChange(e.target.value, e.target.selectionStart)}
+                    onKeyDown={handleKeyDown}
+                    onPaste={handleTextareaPaste}
+                    onScroll={(e) => {
+                      if (backdropRef.current)
+                        backdropRef.current.scrollTop = e.currentTarget.scrollTop
+                    }}
+                    disabled={sendBlocked}
+                    placeholder={
+                      // 旧格式会话根本不渲染输入框（P4-01），这里的只读提示只给 durable + `send:false`
+                      sendBlocked
+                        ? t('chat.legacySessionReadOnly')
+                        : isAgentClosing
+                          ? t('input.placeholderClosing')
+                          : isStreaming
+                            ? t('input.placeholderSteer')
+                            : touch
+                              ? // 手机：没有拖放，也没有 Shift+回车（回车本身就是换行）
+                                t('input.placeholderTouch')
+                              : slashChip
+                                ? slashChip.kind === 'builtin' &&
+                                  slashChip.commandId === GOAL_COMMAND_ID
+                                  ? t('goal.placeholder')
+                                  : slashChip.kind === 'builtin' &&
+                                      slashChip.commandId === COMPACT_COMMAND_ID
+                                    ? t('compact.placeholder')
+                                    : t('input.placeholder')
+                                : pathOfFile
+                                  ? t('input.placeholderFiles')
+                                  : modelSupportsVision
+                                    ? t('input.placeholderVision')
+                                    : t('input.placeholder')
+                    }
+                    rows={1}
+                    style={{
+                      minHeight: `${effectiveMinH}px`,
+                      textIndent: chipWidth > 0 ? `${chipWidth + 4}px` : undefined
+                    }}
+                    className={`relative z-[1] w-full bg-transparent text-sm text-text-primary placeholder:text-text-tertiary resize-none outline-none overflow-y-auto ${
+                      compactSingleRow ? 'px-2 py-1.5' : 'px-4 pt-2 pb-2'
+                    }`}
+                  />
+                </div>
+                {compactSingleRow && (
+                  <div className="flex items-center gap-1 pb-0.5 flex-shrink-0 text-text-tertiary whitespace-nowrap">
+                    <div className="max-w-[140px] min-w-0 flex items-center">
+                      <ModelPicker readonly={!canEdit} />
+                    </div>
+                    <RuntimeEnvBadge readonly={isStreaming || isAgentClosing} iconOnly />
+                    <ContextIndicator
+                      sessionId={activeSessionId}
+                      fallbackMaxContextTokens={maxContextTokens}
+                      fallbackUsedContextTokens={usedContextTokens}
+                      modelKey={activeModel || undefined}
+                    />
+                    {sendStopButtons}
+                  </div>
                 )}
-
-                {/* @ 引用 / 粘贴芯片镜像层：覆于 textarea 之上，仅把命中画成胶囊（其余文字透明露出下层，逐字对齐） */}
-                <MentionHighlighter
-                  ref={backdropRef}
-                  text={inputText}
-                  mentions={at.mentions}
-                  pasteChips={paste.chips}
-                  secretChips={secrets.chips}
-                  hintSpans={hints.spans}
-                  className="absolute inset-0 z-[2] pointer-events-none select-none overflow-hidden whitespace-pre-wrap break-words text-sm text-transparent px-4 pt-2 pb-2"
-                  style={{
-                    minHeight: `${MIN_H}px`,
-                    textIndent: chipWidth > 0 ? `${chipWidth + 4}px` : undefined
-                  }}
-                />
-
-                <textarea
-                  ref={textareaRef}
-                  value={inputText}
-                  onChange={(e) => handleInputChange(e.target.value, e.target.selectionStart)}
-                  onKeyDown={handleKeyDown}
-                  onPaste={handleTextareaPaste}
-                  onScroll={(e) => {
-                    if (backdropRef.current)
-                      backdropRef.current.scrollTop = e.currentTarget.scrollTop
-                  }}
-                  disabled={sendBlocked}
-                  placeholder={
-                    // 旧格式会话根本不渲染输入框（P4-01），这里的只读提示只给 durable + `send:false`
-                    sendBlocked
-                      ? t('chat.legacySessionReadOnly')
-                      : isAgentClosing
-                        ? t('input.placeholderClosing')
-                        : isStreaming
-                          ? t('input.placeholderSteer')
-                          : touch
-                            ? // 手机：没有拖放，也没有 Shift+回车（回车本身就是换行）
-                              t('input.placeholderTouch')
-                            : slashChip
-                              ? slashChip.kind === 'builtin' &&
-                                slashChip.commandId === GOAL_COMMAND_ID
-                                ? t('goal.placeholder')
-                                : slashChip.kind === 'builtin' &&
-                                    slashChip.commandId === COMPACT_COMMAND_ID
-                                  ? t('compact.placeholder')
-                                  : t('input.placeholder')
-                              : pathOfFile
-                                ? t('input.placeholderFiles')
-                                : modelSupportsVision
-                                  ? t('input.placeholderVision')
-                                  : t('input.placeholder')
-                  }
-                  rows={1}
-                  style={{
-                    minHeight: `${MIN_H}px`,
-                    textIndent: chipWidth > 0 ? `${chipWidth + 4}px` : undefined
-                  }}
-                  className="relative z-[1] w-full bg-transparent text-sm text-text-primary placeholder:text-text-tertiary px-4 pt-2 pb-2 resize-none outline-none overflow-y-auto"
-                />
               </div>
 
               {/* 底部工具行（统一布局）：选择器居左；右侧为上下文用量环，最右为发送/停止 */}
-              <div
-                className={`@container flex items-center text-text-tertiary whitespace-nowrap ${
-                  touch ? 'gap-2 px-2.5 pb-2.5 pt-1' : 'gap-1.5 px-2 pb-1.5 pt-0.5'
-                }`}
-              >
-                {attachButton}
-                {pickers}
+              {!compactSingleRow && (
+                <div
+                  className={`@container flex items-center text-text-tertiary whitespace-nowrap ${
+                    touch ? 'gap-2 px-2.5 pb-2.5 pt-1' : 'gap-1.5 px-2 pb-1.5 pt-0.5'
+                  }`}
+                >
+                  {attachButton}
+                  {pickers}
 
-                {/* 弹性空白 → 把右侧按钮簇推到最右 */}
-                <span className="flex-1" />
+                  {/* 弹性空白 → 把右侧按钮簇推到最右 */}
+                  <span className="flex-1" />
 
-                {/* 统一上下文入口（用量环 + 百分比 + 变更提示点；点击展开磨砂详情浮窗） */}
-                <ContextIndicator
-                  sessionId={activeSessionId}
-                  fallbackMaxContextTokens={maxContextTokens}
-                  fallbackUsedContextTokens={usedContextTokens}
-                  modelKey={activeModel || undefined}
-                />
+                  {/* 统一上下文入口（用量环 + 百分比 + 变更提示点；点击展开磨砂详情浮窗） */}
+                  <ContextIndicator
+                    sessionId={activeSessionId}
+                    fallbackMaxContextTokens={maxContextTokens}
+                    fallbackUsedContextTokens={usedContextTokens}
+                    modelKey={activeModel || undefined}
+                  />
 
-                {sendStopButtons}
-              </div>
+                  {sendStopButtons}
+                </div>
+              )}
             </>
           )}
         </div>

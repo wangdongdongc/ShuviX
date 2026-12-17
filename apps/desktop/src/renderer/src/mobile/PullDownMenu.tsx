@@ -46,6 +46,10 @@ export function PullDownMenu({
     }
   }, [onClose])
   const shown = groups.filter((group) => group.length > 0)
+  const openUpward =
+    typeof window !== 'undefined' &&
+    window.innerHeight > 0 &&
+    anchor.bottom + 260 > window.innerHeight
   return createPortal(
     <div data-mobile-pulldown-layer="" className="fixed inset-0 z-[70]" onClick={onClose}>
       <div
@@ -54,7 +58,9 @@ export function PullDownMenu({
         onClick={(e) => e.stopPropagation()}
         className="absolute w-[230px] overflow-hidden rounded-[14px] border border-border-secondary bg-bg-secondary text-[16px] text-text-primary shadow-[0_8px_30px_rgba(0,0,0,0.35)]"
         style={{
-          top: anchor.bottom + 6,
+          ...(openUpward
+            ? { bottom: Math.max(12, window.innerHeight - anchor.bottom) }
+            : { top: anchor.bottom + 6 }),
           right: Math.max(8, window.innerWidth - anchor.right)
         }}
       >

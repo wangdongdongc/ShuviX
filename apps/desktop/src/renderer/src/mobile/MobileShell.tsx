@@ -55,6 +55,19 @@ import { BottomSheet } from './BottomSheet'
 import { installLongPressContextMenu } from './longPress'
 import { usePhoneFontSize } from './phoneFontSize'
 import { useVerticalBarEdge } from './useVerticalBarEdge'
+import {
+  useNativeVerticalRail,
+  useNativeVerticalRailEnabled,
+  useSuppressNativeVerticalRail,
+  type NativeRailItem,
+  type NativeRailSpec
+} from './nativeRailBridge'
+import {
+  VerticalRail,
+  VerticalRailAction,
+  VerticalRailCapsule,
+  VerticalRailCircleButton
+} from './VerticalRail'
 import { detailDepthOf } from './detailHistory'
 import { panelDepthOf } from './panelHistory'
 import { MobileProjectSettings } from './MobileProjectSettings'
@@ -518,62 +531,341 @@ function MobileShellBody(): React.JSX.Element {
   const safeBottom = 'pb-[var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px))]'
 
   const tabBarVisible = !(widgetAppOpen || pushedPageOpen)
+  const scopeRailVisible = isVerticalRail && groupOpen
+  const libraryRailVisible = isVerticalRail && libraryOpen
+  const settingsRailVisible = isVerticalRail && tab === 'settings' && settingsDepth > 0
+  const anyRailVisible =
+    isVerticalRail && (tabBarVisible || groupOpen || libraryOpen || settingsRailVisible)
 
-  // iPhone Duo 竖向控制轨直接落在系统预留的侧边安全区列内（位于右上/左上状态环正下方），
-  // 避免在侧边安全区之外再叠一层 68px 挤压主内容；推入子页收起控制轨时由外层补回对应侧安全区。
-  const railWidthClass =
-    verticalBarEdge === 'trailing'
-      ? 'w-[max(72px,var(--shuvix-safe-right,env(safe-area-inset-right,0px)))]'
-      : 'w-[max(72px,var(--shuvix-safe-left,env(safe-area-inset-left,0px)))]'
-  const tabLayerSafeClass =
-    isVerticalRail && tabBarVisible
-      ? verticalBarEdge === 'trailing'
-        ? `${safeTop} ${safeLeft}`
-        : `${safeTop} ${safeRight}`
-      : isVerticalRail
-        ? safeTop
-        : safeTopX
-  // 竖向控制轨收起（推入分组列表/资料库子页/小组件等）时，外层不裁背景与底栏，由顶部与列表内容自行避让侧边安全区
-  const pushedContentSafeX = isVerticalRail && !tabBarVisible ? `${safeLeft} ${safeRight}` : ''
+  // 监听 Portal 投射到侧边槽内的按钮增删与 aria-pressed 变化，同步给原生 Liquid Glass 控制轨
+  const nativeRailEnabled = useNativeVerticalRailEnabled()
+  const [slotTick, setSlotTick] = useState(0)
+  useEffect(() => {
+    if (!nativeRailEnabled || !(scopeRailVisible || libraryRailVisible)) return
+    const targets = scopeRailVisible
+      ? [menuSlot, toolbarSlot]
+      : [libraryMenuSlot, libraryToolbarSlot]
+    const obs = new MutationObserver(() => setSlotTick((n) => n + 1))
+    for (const el of targets) {
+      if (el) {
+        obs.observe(el, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['aria-pressed', 'disabled']
+        })
+      }
+    }
+    return () => obs.disconnect()
+  }, [
+    nativeRailEnabled,
+    scopeRailVisible,
+    libraryRailVisible,
+    menuSlot,
+    toolbarSlot,
+    libraryMenuSlot,
+    libraryToolbarSlot
+  ])
+
+  const nativeShellRailSpec = useMemo<NativeRailSpec | null>(() => {
+    void slotTick
+    if (!isVerticalRail) return null
+    if (scopeRailVisible) {
+      const actionItems: NativeRailItem[] = []
+      const menuBtn = menuSlot?.querySelector<HTMLButtonElement>('button')
+      if (menuBtn) {
+        actionItems.push({
+          id: 'scope-menu',
+          symbol: 'ellipsis',
+          accessibilityLabel: menuBtn.getAttribute('aria-label') ?? t('mobile.moreActions')
+        })
+      }
+      const filterBtn = toolbarSlot?.querySelector<HTMLButtonElement>('[data-scope-filter]')
+      if (filterBtn) {
+        actionItems.push({
+          id: 'scope-filter',
+          symbol: 'line.3.horizontal.decrease',
+          active: filterBtn.getAttribute('aria-pressed') === 'true',
+          accessibilityLabel: filterBtn.getAttribute('aria-label') ?? t('mobile.filterUnread')
+        })
+      }
+      const newBtn = toolbarSlot?.querySelector<HTMLButtonElement>('[data-scope-new-chat]')
+      if (newBtn) {
+        actionItems.push({
+          id: 'scope-new',
+          symbol: 'square.and.pencil',
+          accessibilityLabel: newBtn.getAttribute('aria-label') ?? t('sidebar.newChat')
+        })
+      }
+      return {
+        visible: true,
+        groups: [
+          {
+            id: 'scope-nav',
+            zone: 'top',
+            items: [
+              {
+                id: 'scope-back',
+                symbol: 'chevron.left',
+                tint: 'accent',
+                accessibilityLabel: t('mobile.tabSessions')
+              }
+            ]
+          },
+          ...(actionItems.length > 0
+            ? [{ id: 'scope-actions', zone: 'bottom' as const, items: actionItems }]
+            : [])
+        ]
+      }
+    }
+    if (libraryRailVisible) {
+      const actionItems: NativeRailItem[] = []
+      const menuBtn = libraryMenuSlot?.querySelector<HTMLButtonElement>('button')
+      if (menuBtn) {
+        actionItems.push({
+          id: 'library-menu',
+          symbol: 'ellipsis',
+          accessibilityLabel: menuBtn.getAttribute('aria-label') ?? t('mobile.moreActions')
+        })
+      }
+      const newBtn = libraryToolbarSlot?.querySelector<HTMLButtonElement>('[data-library-new]')
+      if (newBtn) {
+        actionItems.push({
+          id: 'library-new',
+          symbol: 'plus',
+          accessibilityLabel: newBtn.getAttribute('aria-label') ?? undefined
+        })
+      }
+      return {
+        visible: true,
+        groups: [
+          {
+            id: 'library-nav',
+            zone: 'top',
+            items: [
+              {
+                id: 'library-back',
+                symbol: 'chevron.left',
+                tint: 'accent',
+                accessibilityLabel:
+                  libraryStack.length > 1
+                    ? libraryStack[libraryStack.length - 2].label
+                    : t('mobile.tabLibrary')
+              }
+            ]
+          },
+          ...(actionItems.length > 0
+            ? [{ id: 'library-actions', zone: 'bottom' as const, items: actionItems }]
+            : [])
+        ]
+      }
+    }
+    if (settingsRailVisible) {
+      return {
+        visible: true,
+        groups: [
+          {
+            id: 'settings-nav',
+            zone: 'top',
+            items: [
+              {
+                id: 'settings-back',
+                symbol: 'chevron.left',
+                accessibilityLabel: t('mobile.back')
+              }
+            ]
+          }
+        ]
+      }
+    }
+    if (tabBarVisible) {
+      const tabSymbols: Record<MobileTab, string> = {
+        sessions: 'bubble.left.and.bubble.right',
+        widgets: 'square.grid.2x2',
+        library: 'books.vertical',
+        settings: 'gearshape'
+      }
+      return {
+        visible: true,
+        groups: [
+          {
+            id: 'home-tabs',
+            zone: 'top',
+            items: visibleMobileTabs.map(({ key, labelKey }) => ({
+              id: `tab:${key}`,
+              symbol: tabSymbols[key],
+              active: tab === key,
+              accessibilityLabel: t(labelKey)
+            }))
+          },
+          ...(tab === 'sessions' && !scope
+            ? [
+                {
+                  id: 'home-new',
+                  zone: 'bottom' as const,
+                  items: [
+                    {
+                      id: 'new-chat',
+                      symbol: 'square.and.pencil',
+                      tint: 'accent' as const,
+                      accessibilityLabel: t('mobile.newChat')
+                    }
+                  ]
+                }
+              ]
+            : [])
+        ]
+      }
+    }
+    return { visible: false, groups: [] }
+  }, [
+    slotTick,
+    isVerticalRail,
+    scopeRailVisible,
+    libraryRailVisible,
+    settingsRailVisible,
+    tabBarVisible,
+    tab,
+    scope,
+    visibleMobileTabs,
+    menuSlot,
+    toolbarSlot,
+    libraryMenuSlot,
+    libraryToolbarSlot,
+    libraryStack,
+    t
+  ])
+
+  useNativeVerticalRail(10, nativeShellRailSpec, ({ id }) => {
+    if (id === 'new-chat') {
+      setNewChatOpen(true)
+    } else if (id.startsWith('tab:')) {
+      selectTab(id.slice(4) as MobileTab)
+    } else if (id === 'scope-back') {
+      closeScope()
+    } else if (id === 'scope-menu') {
+      menuSlot?.querySelector<HTMLButtonElement>('button')?.click()
+    } else if (id === 'scope-filter') {
+      toolbarSlot?.querySelector<HTMLButtonElement>('[data-scope-filter]')?.click()
+    } else if (id === 'scope-new') {
+      toolbarSlot?.querySelector<HTMLButtonElement>('[data-scope-new-chat]')?.click()
+    } else if (id === 'library-back') {
+      backInLibrary()
+    } else if (id === 'library-menu') {
+      libraryMenuSlot?.querySelector<HTMLButtonElement>('button')?.click()
+    } else if (id === 'library-new') {
+      libraryToolbarSlot?.querySelector<HTMLButtonElement>('[data-library-new]')?.click()
+    } else if (id === 'settings-back') {
+      document
+        .querySelector<HTMLButtonElement>('[data-mobile-page="settings"] [data-settings-back]')
+        ?.click()
+    }
+  })
+
+  useSuppressNativeVerticalRail(
+    newChatOpen || !!projectSettings || browserStack.length > 0 || widgetAppOpen
+  )
+
+  // iPhone Duo 竖向控制轨直接落在系统预留的侧边安全区列内（位于右上/左上状态环正下方）：
+  // 顶层标签页、会话分组子页与资料库子页均由侧边控制轨承载导航与主操作，正文 100% 留给内容。
+  const tabLayerSafeClass = anyRailVisible
+    ? verticalBarEdge === 'trailing'
+      ? `${safeTop} ${safeLeft}`
+      : `${safeTop} ${safeRight}`
+    : isVerticalRail
+      ? safeTop
+      : safeTopX
+  // 仅当竖向控制轨完全收起（如设置子页、小组件整屏）时，由内部内容自行避让侧边安全区
+  const pushedContentSafeX = isVerticalRail && !anyRailVisible ? `${safeLeft} ${safeRight}` : ''
 
   const tabBarNav = isVerticalRail ? (
-    <nav
-      data-mobile-tabbar=""
-      data-mobile-rail={verticalBarEdge}
-      className={`flex-shrink-0 flex flex-col items-center gap-3 ${railWidthClass} px-2 pt-[var(--shuvix-vertical-bar-top,172px)] pb-[calc(0.75rem+var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px)))] bg-bg-primary`}
-      style={tabBarVisible ? undefined : { display: 'none' }}
-    >
-      {tab === 'sessions' && !scope && (
-        <button
-          type="button"
-          data-mobile-new-chat=""
-          onClick={() => setNewChatOpen(true)}
-          aria-label={t('mobile.newChat')}
-          className="flex h-12 w-12 items-center justify-center rounded-full bg-bg-secondary border border-border-secondary/60 text-accent shadow-sm active:bg-bg-hover"
-        >
-          <SquarePen size={20} />
-        </button>
-      )}
-      <div className="flex w-full flex-col items-center gap-1 rounded-[24px] bg-bg-secondary/90 border border-border-secondary/50 p-1.5 shadow-sm">
-        {visibleMobileTabs.map(({ key, labelKey, Icon }) => (
-          <button
-            key={key}
-            type="button"
-            data-mobile-tab={key}
-            aria-current={tab === key ? 'page' : undefined}
-            onClick={() => selectTab(key)}
-            className={`w-full flex flex-col items-center justify-center gap-0.5 rounded-[18px] py-2 px-1 text-[10px] leading-tight transition-colors ${
-              tab === key
-                ? 'bg-accent/12 text-accent font-medium'
-                : 'text-text-tertiary active:bg-bg-hover'
-            }`}
+    <>
+      <VerticalRail edge={verticalBarEdge} roleName="tabbar" hidden={!tabBarVisible} className="">
+        {tab === 'sessions' && !scope && (
+          <VerticalRailCircleButton
+            data-mobile-new-chat=""
+            onClick={() => setNewChatOpen(true)}
+            aria-label={t('mobile.newChat')}
           >
-            <Icon size={20} />
-            <span className="truncate max-w-full">{t(labelKey)}</span>
-          </button>
-        ))}
-      </div>
-    </nav>
+            <SquarePen size={20} />
+          </VerticalRailCircleButton>
+        )}
+        <VerticalRailCapsule>
+          {visibleMobileTabs.map(({ key, labelKey, Icon }) => (
+            <VerticalRailAction
+              key={key}
+              data-mobile-tab={key}
+              aria-current={tab === key ? 'page' : undefined}
+              active={tab === key}
+              onClick={() => selectTab(key)}
+              label={t(labelKey)}
+            >
+              <Icon size={20} />
+            </VerticalRailAction>
+          ))}
+        </VerticalRailCapsule>
+      </VerticalRail>
+      <VerticalRail edge={verticalBarEdge} roleName="scope" hidden={!scopeRailVisible}>
+        <VerticalRailCircleButton
+          data-mobile-scope-back=""
+          onClick={closeScope}
+          aria-label={t('mobile.tabSessions')}
+        >
+          <ChevronLeft size={24} aria-hidden="true" />
+        </VerticalRailCircleButton>
+        <VerticalRailCapsule>
+          <div
+            ref={setMenuSlot}
+            data-mobile-scope-menu-slot=""
+            className="flex flex-col items-center empty:hidden"
+          />
+          <div
+            ref={setToolbarSlot}
+            data-mobile-scope-toolbar-slot=""
+            className="flex flex-col items-center empty:hidden"
+          />
+        </VerticalRailCapsule>
+      </VerticalRail>
+      <VerticalRail edge={verticalBarEdge} roleName="library" hidden={!libraryRailVisible}>
+        <VerticalRailCircleButton
+          data-mobile-library-back=""
+          onClick={backInLibrary}
+          aria-label={
+            libraryStack.length > 1
+              ? libraryStack[libraryStack.length - 2].label
+              : t('mobile.tabLibrary')
+          }
+        >
+          <ChevronLeft size={24} aria-hidden="true" />
+        </VerticalRailCircleButton>
+        <VerticalRailCapsule>
+          <div
+            ref={setLibraryMenuSlot}
+            data-mobile-library-menu-slot=""
+            className="flex flex-col items-center empty:hidden"
+          />
+          <div
+            ref={setLibraryToolbarSlot}
+            data-mobile-library-toolbar-slot=""
+            className="flex flex-col items-center empty:hidden"
+          />
+        </VerticalRailCapsule>
+      </VerticalRail>
+      <VerticalRail edge={verticalBarEdge} roleName="settings" hidden={!settingsRailVisible}>
+        <VerticalRailCircleButton
+          onClick={() =>
+            document
+              .querySelector<HTMLButtonElement>(
+                '[data-mobile-page="settings"] [data-settings-back]'
+              )
+              ?.click()
+          }
+          aria-label={t('mobile.back')}
+        >
+          <ChevronLeft size={24} aria-hidden="true" />
+        </VerticalRailCircleButton>
+      </VerticalRail>
+    </>
   ) : (
     <nav
       data-mobile-tabbar=""
@@ -619,7 +911,7 @@ function MobileShellBody(): React.JSX.Element {
       >
         <div
           className={`flex-1 min-w-0 min-h-0 flex flex-col relative ${
-            isVerticalRail && !groupOpen && !libraryOpen ? safeBottom : ''
+            isVerticalRail ? safeBottom : ''
           }`}
         >
           <div className="flex-1 min-h-0 relative">
@@ -631,22 +923,24 @@ function MobileShellBody(): React.JSX.Element {
               >
                 {scope ? (
                   <>
-                    {/* 第二层的顶栏：返回（写着上一层的名字）在上，那一组的名字是大标题 */}
-                    <div
-                      className={`flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0 ${pushedContentSafeX}`}
-                    >
-                      <button
-                        type="button"
-                        data-mobile-scope-back=""
-                        onClick={closeScope}
-                        className="flex h-9 items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
+                    {/* 竖向控制轨形态下，返回/菜单/工具栏已统一移至侧边轨，正文区只留大标题与列表 */}
+                    {!isVerticalRail && (
+                      <div
+                        className={`flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0 ${pushedContentSafeX}`}
                       >
-                        <ChevronLeft size={22} aria-hidden="true" />
-                        <span>{t('mobile.tabSessions')}</span>
-                      </button>
-                      {/* 那一组的菜单「⋯」：列表画进来 */}
-                      <div ref={setMenuSlot} data-mobile-scope-menu-slot="" className="ml-auto" />
-                    </div>
+                        <button
+                          type="button"
+                          data-mobile-scope-back=""
+                          onClick={closeScope}
+                          className="flex h-9 items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
+                        >
+                          <ChevronLeft size={22} aria-hidden="true" />
+                          <span>{t('mobile.tabSessions')}</span>
+                        </button>
+                        {/* 那一组的菜单「⋯」：列表画进来 */}
+                        <div ref={setMenuSlot} data-mobile-scope-menu-slot="" className="ml-auto" />
+                      </div>
+                    )}
                     <div data-mobile-scope-title="" className={pushedContentSafeX}>
                       {pageTitle(scope.label)}
                     </div>
@@ -760,29 +1054,31 @@ function MobileShellBody(): React.JSX.Element {
               >
                 {libraryPage ? (
                   <>
-                    {/* 推入页的顶栏：返回写着上一层的名字，右边是这一组的菜单「⋯」（列表画进来） */}
-                    <div
-                      className={`flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0 ${pushedContentSafeX}`}
-                    >
-                      <button
-                        type="button"
-                        data-mobile-library-back=""
-                        onClick={backInLibrary}
-                        className="flex h-9 max-w-[70%] items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
-                      >
-                        <ChevronLeft size={22} className="flex-shrink-0" aria-hidden="true" />
-                        <span className="truncate">
-                          {libraryStack.length > 1
-                            ? libraryStack[libraryStack.length - 2].label
-                            : t('mobile.tabLibrary')}
-                        </span>
-                      </button>
+                    {/* 竖向控制轨形态下，返回/菜单/工具栏已统一移至侧边轨，正文区只留大标题与列表 */}
+                    {!isVerticalRail && (
                       <div
-                        ref={setLibraryMenuSlot}
-                        data-mobile-library-menu-slot=""
-                        className="ml-auto"
-                      />
-                    </div>
+                        className={`flex items-center pl-[calc(0.5rem+var(--shuvix-top-leading-inset,0px))] pr-[calc(0.5rem+var(--shuvix-top-trailing-inset,0px))] pt-2 flex-shrink-0 ${pushedContentSafeX}`}
+                      >
+                        <button
+                          type="button"
+                          data-mobile-library-back=""
+                          onClick={backInLibrary}
+                          className="flex h-9 max-w-[70%] items-center gap-0.5 rounded-full pl-1 pr-3 text-[16px] text-accent active:bg-bg-hover"
+                        >
+                          <ChevronLeft size={22} className="flex-shrink-0" aria-hidden="true" />
+                          <span className="truncate">
+                            {libraryStack.length > 1
+                              ? libraryStack[libraryStack.length - 2].label
+                              : t('mobile.tabLibrary')}
+                          </span>
+                        </button>
+                        <div
+                          ref={setLibraryMenuSlot}
+                          data-mobile-library-menu-slot=""
+                          className="ml-auto"
+                        />
+                      </div>
+                    )}
                     <div data-mobile-library-title="" className={pushedContentSafeX}>
                       {pageTitle(libraryPage.label)}
                     </div>
@@ -829,20 +1125,24 @@ function MobileShellBody(): React.JSX.Element {
             )}
           </div>
 
-          {/* 某一组的会话列表开着：底部是那一组的工具栏（列表画进这个槽里），标签栏收起 —— 回到顶层才换页 */}
-          <div
-            ref={setToolbarSlot}
-            data-mobile-scope-toolbar-slot=""
-            className={`flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 ${safeBottom}`}
-            style={groupOpen ? undefined : { display: 'none' }}
-          />
-          {/* 资料库某一组的那一页：底部是它的工具栏（数量 · 新建），同样由列表画进这个槽里 */}
-          <div
-            ref={setLibraryToolbarSlot}
-            data-mobile-library-toolbar-slot=""
-            className={`flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 ${safeBottom}`}
-            style={libraryOpen ? undefined : { display: 'none' }}
-          />
+          {/* 某一组的会话列表开着：非竖向轨形态下底部是那一组的工具栏（竖向轨形态已迁入侧边胶囊） */}
+          {!isVerticalRail && (
+            <>
+              <div
+                ref={setToolbarSlot}
+                data-mobile-scope-toolbar-slot=""
+                className={`flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 ${safeBottom}`}
+                style={groupOpen ? undefined : { display: 'none' }}
+              />
+              {/* 资料库某一组的那一页：底部是它的工具栏（数量 · 新建），同样由列表画进这个槽里 */}
+              <div
+                ref={setLibraryToolbarSlot}
+                data-mobile-library-toolbar-slot=""
+                className={`flex-shrink-0 border-t border-border-secondary/60 bg-bg-secondary/80 ${safeBottom}`}
+                style={libraryOpen ? undefined : { display: 'none' }}
+              />
+            </>
+          )}
         </div>
         {/* 底部标签栏 / iPhone Duo 竖向控制轨：只有四个顶层页面有 —— 小组件整屏开着、或任何一页推入的页面开着时收起 */}
         {tabBarNav}
@@ -910,12 +1210,16 @@ function MobileShellBody(): React.JSX.Element {
         </div>
       )}
 
-      {/* 对话页：整屏推入（竖向控制轨形态下外层仅保纵向安全区，顶栏底线与底部输入卡片通栏延伸） */}
+      {/* 对话页：整屏推入（竖向控制轨形态下 MobileChatView 自持侧边控制轨，外层只留纵向与非轨侧安全区） */}
       {chatOpen && (
         <div
           data-mobile-page="chat"
           data-mobile-scale=""
-          className={`absolute inset-0 ${isVerticalRail ? `${safeTop} ${safeBottom}` : safeAll} bg-bg-primary`}
+          className={`absolute inset-0 ${
+            isVerticalRail
+              ? `${safeTop} ${safeBottom} ${verticalBarEdge === 'trailing' ? safeLeft : safeRight}`
+              : safeAll
+          } bg-bg-primary`}
         >
           <MobileChatView onBack={closeChat} />
         </div>

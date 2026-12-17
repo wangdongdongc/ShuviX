@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 import Foundation
 import Network
 import Capacitor
@@ -50,6 +51,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate {
     private var edgeBackGesture: UIScreenEdgePanGestureRecognizer?
     private var lastLayoutMetricsJson: String?
+    private var nativeRailView: NativeVerticalRailView?
 
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
@@ -79,6 +81,26 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         webView?.addGestureRecognizer(pan)
         edgeBackGesture = pan
 
+        let rail = NativeVerticalRailView()
+        rail.onAction = { [weak self] itemId, rectInSelf in
+            guard let self = self else { return }
+            let payload: [String: Any] = [
+                "id": itemId,
+                "rect": [
+                    "left": Int(round(rectInSelf.minX)),
+                    "top": Int(round(rectInSelf.minY)),
+                    "right": Int(round(rectInSelf.maxX)),
+                    "bottom": Int(round(rectInSelf.maxY))
+                ]
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let json = String(data: data, encoding: .utf8) {
+                self.bridge?.triggerWindowJSEvent(eventName: "shuvixNativeRailAction", data: json)
+            }
+        }
+        view.addSubview(rail)
+        nativeRailView = rail
+
         if #available(iOS 27.1, *) {
             registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: ShuviXViewController, _) in
                 self.pushLayoutMetricsToWeb()
@@ -99,6 +121,39 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
     override open func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         pushLayoutMetricsToWeb()
+        layoutNativeRail()
+    }
+
+    func updateNativeVerticalRail(visible: Bool, groups: [[String: Any]]) {
+        nativeRailView?.update(visible: visible, groups: groups)
+        layoutNativeRail()
+    }
+
+    private func layoutNativeRail() {
+        guard let rail = nativeRailView else { return }
+        view.bringSubviewToFront(rail)
+        let metrics = currentLayoutMetrics()
+        let edge = (metrics["verticalBarEdge"] as? String) ?? "none"
+        let safeLeft = CGFloat((metrics["safeLeft"] as? Int) ?? 0)
+        let safeRight = CGFloat((metrics["safeRight"] as? Int) ?? 0)
+        let safeTop = CGFloat((metrics["safeTop"] as? Int) ?? 0)
+        let safeBottom = CGFloat((metrics["safeBottom"] as? Int) ?? 0)
+        let rawTopOffset = CGFloat((metrics["verticalBarTopOffset"] as? Int) ?? 172)
+        let bounds = view.bounds
+        let topOffset: CGFloat
+        if bounds.height > 0 && bounds.height <= 480 {
+            topOffset = max(58, min(rawTopOffset, 96))
+        } else {
+            topOffset = max(safeTop + 12, rawTopOffset)
+        }
+        rail.applyLayout(
+            in: bounds,
+            edge: edge,
+            safeLeft: safeLeft,
+            safeRight: safeRight,
+            topOffset: topOffset,
+            bottomInset: max(32, safeBottom + 16)
+        )
     }
 
     func currentLayoutMetrics() -> [String: Any] {
@@ -217,7 +272,8 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
             "verticalBarTopOffset": Int(verticalBarTopOffset),
             "topTrailingOnlyStatusBar": topTrailingOnlyStatusBar,
             "topTrailingStatusWidth": Int(topTrailingStatusWidth),
-            "topTrailingStatusHeight": Int(topTrailingStatusHeight)
+            "topTrailingStatusHeight": Int(topTrailingStatusHeight),
+            "nativeVerticalRailSupported": true
         ]
     }
 
@@ -619,7 +675,8 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "ShuviXSystem"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "getLayoutMetrics", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "getLayoutMetrics", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setVerticalRail", returnType: CAPPluginReturnPromise)
     ]
 
     @objc func openExternal(_ call: CAPPluginCall) {
@@ -638,6 +695,424 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async {
             let metrics = (self.bridge?.viewController as? ShuviXViewController)?.currentLayoutMetrics() ?? [:]
             call.resolve(metrics)
+        }
+    }
+
+    @objc func setVerticalRail(_ call: CAPPluginCall) {
+        let visible = call.getBool("visible") ?? false
+        let rawGroups = call.getArray("groups") as? [[String: Any]] ?? []
+        DispatchQueue.main.async {
+            (self.bridge?.viewController as? ShuviXViewController)?.updateNativeVerticalRail(
+                visible: visible,
+                groups: rawGroups
+            )
+            call.resolve(["ok": true])
+        }
+    }
+}
+
+/// Pass-through host view that renders genuine iOS 26/27 SwiftUI `GlassEffectContainer` +
+/// interactive `.glassEffect()` with fluid liquid-glass morphing (`glassEffectID`),
+/// SF Symbol `.replace` transitions, and spring-animated sliding active indicators.
+private final class NativeVerticalRailView: UIView {
+    var onAction: ((String, CGRect) -> Void)?
+
+    private let model = NativeRailModel()
+    private var hostingController: UIHostingController<AnyView>?
+    private var specVisible = false
+    private var currentEdge = "none"
+    private var lastSignature: String = ""
+    private var topContentHeight: CGFloat = 0
+    private var bottomContentHeight: CGFloat = 0
+    private var currentBottomInset: CGFloat = 16
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isHidden = true
+
+        let rootView: AnyView
+        if #available(iOS 26.0, *) {
+            rootView = AnyView(
+                LiquidGlassRailSwiftUIView(model: model) { [weak self] itemId, globalRect in
+                    self?.dispatchAction(itemId: itemId, globalRect: globalRect)
+                }
+            )
+        } else {
+            rootView = AnyView(
+                FallbackRailSwiftUIView(model: model) { [weak self] itemId, globalRect in
+                    self?.dispatchAction(itemId: itemId, globalRect: globalRect)
+                }
+            )
+        }
+
+        let host = UIHostingController(rootView: rootView)
+        if #available(iOS 16.4, *) {
+            host.safeAreaRegions = []
+        }
+        host.view.backgroundColor = .clear
+        host.view.isOpaque = false
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        hostingController = host
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, specVisible, alpha > 0.01 else { return nil }
+        let pillMinX = (bounds.width - 56) * 0.5
+        var inZone = false
+        if topContentHeight > 0 {
+            let topRect = CGRect(x: pillMinX, y: -4, width: 56, height: topContentHeight + 12)
+            if topRect.contains(point) { inZone = true }
+        }
+        if !inZone && bottomContentHeight > 0 {
+            let bottomY = bounds.height - currentBottomInset - bottomContentHeight - 8
+            let bottomRect = CGRect(x: pillMinX, y: bottomY, width: 56, height: bottomContentHeight + 12)
+            if bottomRect.contains(point) { inZone = true }
+        }
+        guard inZone else { return nil }
+        return super.hitTest(point, with: event)
+    }
+
+    func update(visible: Bool, groups: [[String: Any]]) {
+        let parsedGroups = NativeRailGroupModel.parse(groups)
+        specVisible = visible && !parsedGroups.isEmpty
+        let sig = (try? JSONSerialization.data(withJSONObject: ["v": specVisible, "g": groups], options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        if sig == lastSignature {
+            syncHiddenState()
+            return
+        }
+        lastSignature = sig
+
+        let topGroups = parsedGroups.filter { $0.zone != "bottom" }
+        let bottomGroups = parsedGroups.filter { $0.zone == "bottom" }
+        topContentHeight = Self.estimateHeight(for: topGroups)
+        bottomContentHeight = Self.estimateHeight(for: bottomGroups)
+
+        let shouldShow = specVisible && (currentEdge == "leading" || currentEdge == "trailing")
+        if shouldShow {
+            isHidden = false
+        }
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+            model.visible = shouldShow
+            model.topGroups = topGroups
+            model.bottomGroups = bottomGroups
+        }
+        if !shouldShow {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                guard let self = self, !self.model.visible else { return }
+                self.isHidden = true
+            }
+        }
+    }
+
+    private static func estimateHeight(for groups: [NativeRailGroupModel]) -> CGFloat {
+        var totalH: CGFloat = 0
+        for (idx, g) in groups.enumerated() {
+            let count = g.items.count
+            totalH += CGFloat(count) * 40 + CGFloat(max(0, count - 1)) * 4 + 8
+            if idx > 0 { totalH += 12 }
+        }
+        return totalH
+    }
+
+    func applyLayout(
+        in bounds: CGRect,
+        edge: String,
+        safeLeft: CGFloat,
+        safeRight: CGFloat,
+        topOffset: CGFloat,
+        bottomInset: CGFloat
+    ) {
+        currentEdge = edge
+        currentBottomInset = bottomInset
+        if model.bottomInset != bottomInset {
+            model.bottomInset = bottomInset
+        }
+        syncHiddenState()
+        guard edge == "leading" || edge == "trailing", bounds.width > 0 else { return }
+        let railWidth = max(72, edge == "trailing" ? safeRight : safeLeft)
+        let x = edge == "trailing" ? bounds.width - railWidth : 0
+        let height = max(0, bounds.height - topOffset)
+        frame = CGRect(x: x, y: topOffset, width: railWidth, height: height)
+    }
+
+    private func syncHiddenState() {
+        let shouldShow = specVisible && (currentEdge == "leading" || currentEdge == "trailing")
+        if shouldShow {
+            isHidden = false
+            if !model.visible {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                    model.visible = true
+                }
+            }
+        } else {
+            if model.visible {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                    model.visible = false
+                }
+            }
+            isHidden = true
+        }
+    }
+
+    private func dispatchAction(itemId: String, globalRect: CGRect) {
+        guard let hostView = superview else { return }
+        let rectInHost = hostView.convert(globalRect, from: nil)
+        onAction?(itemId, rectInHost)
+    }
+}
+
+private struct NativeRailItemModel: Identifiable, Equatable {
+    let id: String
+    let symbol: String
+    let active: Bool
+    let disabled: Bool
+    let tint: String
+    let badge: Int
+    let dot: String?
+    let accessibilityLabel: String?
+}
+
+private struct NativeRailGroupModel: Identifiable, Equatable {
+    let id: String
+    let zone: String
+    let items: [NativeRailItemModel]
+
+    static func parse(_ rawGroups: [[String: Any]]) -> [NativeRailGroupModel] {
+        var result: [NativeRailGroupModel] = []
+        for (idx, g) in rawGroups.enumerated() {
+            guard let rawItems = g["items"] as? [[String: Any]], !rawItems.isEmpty else { continue }
+            let gid = (g["id"] as? String) ?? "group-\(idx)"
+            let zone = (g["zone"] as? String) ?? "top"
+            let items: [NativeRailItemModel] = rawItems.map { item in
+                NativeRailItemModel(
+                    id: (item["id"] as? String) ?? "",
+                    symbol: (item["symbol"] as? String) ?? "circle",
+                    active: (item["active"] as? Bool) ?? false,
+                    disabled: (item["disabled"] as? Bool) ?? false,
+                    tint: (item["tint"] as? String) ?? "default",
+                    badge: (item["badge"] as? Int) ?? 0,
+                    dot: item["dot"] as? String,
+                    accessibilityLabel: item["accessibilityLabel"] as? String
+                )
+            }
+            result.append(NativeRailGroupModel(id: gid, zone: zone, items: items))
+        }
+        return result
+    }
+}
+
+private final class NativeRailModel: ObservableObject {
+    @Published var visible: Bool = false
+    @Published var topGroups: [NativeRailGroupModel] = []
+    @Published var bottomGroups: [NativeRailGroupModel] = []
+    @Published var bottomInset: CGFloat = 16
+}
+
+@available(iOS 26.0, *)
+private struct LiquidGlassRailSwiftUIView: View {
+    @ObservedObject var model: NativeRailModel
+    let onTap: (String, CGRect) -> Void
+
+    @Namespace private var glassNS
+    @Namespace private var selectionNS
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.visible {
+                GlassEffectContainer(spacing: 14) {
+                    VStack(spacing: 0) {
+                        // Top zone: Navigation anchor (tabs / back / panel toggles) — fixed Y position
+                        VStack(spacing: 12) {
+                            ForEach(Array(model.topGroups.enumerated()), id: \.offset) { index, group in
+                                VStack(spacing: 4) {
+                                    ForEach(group.items) { item in
+                                        RailItemButtonView(
+                                            item: item,
+                                            groupKey: "top-\(index)",
+                                            selectionNS: selectionNS,
+                                            onTap: onTap
+                                        )
+                                    }
+                                }
+                                .padding(4)
+                                .frame(width: 48)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .glassEffectID("rail-top-\(index)", in: glassNS)
+                            }
+                        }
+
+                        Spacer(minLength: 12)
+
+                        // Bottom zone: Contextual page actions — anchored to bottom thumb zone
+                        if !model.bottomGroups.isEmpty {
+                            VStack(spacing: 12) {
+                                ForEach(Array(model.bottomGroups.enumerated()), id: \.offset) { index, group in
+                                    VStack(spacing: 4) {
+                                        ForEach(group.items) { item in
+                                            RailItemButtonView(
+                                                item: item,
+                                                groupKey: "bottom-\(index)",
+                                                selectionNS: selectionNS,
+                                                onTap: onTap
+                                            )
+                                        }
+                                    }
+                                    .padding(4)
+                                    .frame(width: 48)
+                                    .glassEffect(.regular.interactive(), in: .capsule)
+                                    .glassEffectID("rail-bottom-\(index)", in: glassNS)
+                                }
+                            }
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        }
+                    }
+                    .padding(.bottom, model.bottomInset)
+                }
+                .transition(.scale(scale: 0.9).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+    }
+}
+
+private struct FallbackRailSwiftUIView: View {
+    @ObservedObject var model: NativeRailModel
+    let onTap: (String, CGRect) -> Void
+
+    @Namespace private var selectionNS
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.visible {
+                VStack(spacing: 0) {
+                    VStack(spacing: 12) {
+                        ForEach(Array(model.topGroups.enumerated()), id: \.offset) { index, group in
+                            VStack(spacing: 4) {
+                                ForEach(group.items) { item in
+                                    RailItemButtonView(
+                                        item: item,
+                                        groupKey: "top-\(index)",
+                                        selectionNS: selectionNS,
+                                        onTap: onTap
+                                    )
+                                }
+                            }
+                            .padding(4)
+                            .frame(width: 48)
+                            .background(.ultraThinMaterial, in: Capsule())
+                        }
+                    }
+                    Spacer(minLength: 12)
+                    if !model.bottomGroups.isEmpty {
+                        VStack(spacing: 12) {
+                            ForEach(Array(model.bottomGroups.enumerated()), id: \.offset) { index, group in
+                                VStack(spacing: 4) {
+                                    ForEach(group.items) { item in
+                                        RailItemButtonView(
+                                            item: item,
+                                            groupKey: "bottom-\(index)",
+                                            selectionNS: selectionNS,
+                                            onTap: onTap
+                                        )
+                                    }
+                                }
+                                .padding(4)
+                                .frame(width: 48)
+                                .background(.ultraThinMaterial, in: Capsule())
+                            }
+                        }
+                        .transition(.scale(scale: 0.88).combined(with: .opacity))
+                    }
+                }
+                .padding(.bottom, model.bottomInset)
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+    }
+}
+
+private struct RailItemButtonView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let item: NativeRailItemModel
+    let groupKey: String
+    let selectionNS: Namespace.ID
+    let onTap: (String, CGRect) -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            Button {
+                onTap(item.id, proxy.frame(in: .global))
+            } label: {
+                ZStack {
+                    if item.active {
+                        Circle()
+                            .fill(
+                                Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.09)
+                            )
+                            .matchedGeometryEffect(id: "active-\(groupKey)", in: selectionNS)
+                    }
+                    railSymbolImage(symbol: item.symbol, active: item.active)
+                        .foregroundStyle(
+                            item.active
+                                ? Color.accentColor
+                                : Color.primary
+                        )
+                }
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(item.disabled)
+            .opacity(item.disabled ? 0.32 : 1.0)
+            .accessibilityLabel(item.accessibilityLabel ?? "")
+            .overlay(alignment: .topTrailing) {
+                if item.badge > 0 {
+                    Text(item.badge > 99 ? "99+" : "\(item.badge)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 18, minHeight: 18)
+                        .background(Color.accentColor, in: Capsule())
+                        .offset(x: 2, y: -2)
+                        .allowsHitTesting(false)
+                } else if let dot = item.dot, !dot.isEmpty {
+                    Circle()
+                        .fill(dot == "warning" ? Color.orange : Color.accentColor)
+                        .frame(width: 7, height: 7)
+                        .offset(x: -5, y: 5)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .frame(width: 40, height: 40)
+    }
+
+    @ViewBuilder
+    private func railSymbolImage(symbol: String, active: Bool) -> some View {
+        let weight: Font.Weight = active ? .semibold : .medium
+        if #available(iOS 17.0, *) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: weight))
+                .contentTransition(.symbolEffect(.replace))
+        } else {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: weight))
         }
     }
 }

@@ -1,7 +1,16 @@
 import { getSessionChannelApi, getHostApi } from '@shuvix/chat-ui'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { PictureInPicture2, Pin, PinOff, X } from 'lucide-react'
+import {
+  FolderOpen,
+  PanelBottom,
+  PanelLeft,
+  PictureInPicture2,
+  Pin,
+  PinOff,
+  SlidersHorizontal,
+  X
+} from 'lucide-react'
 import { useChatStore } from '@shuvix/chat-ui'
 import { useSidebarStore } from '../../stores/sidebarStore'
 import { useBottomPanelStore } from '../../stores/bottomPanelStore'
@@ -29,6 +38,13 @@ import { subscribeAgentMonitor, useAgentMonitorStore } from '../../stores/agentM
 import { hostMediaResolver } from '../../host/hostMedia'
 import { useOverlaySessionPanel } from '../../hooks/useInputCapabilities'
 import { useTopTrailingOnlyStatusBar, useVerticalBarEdge } from '../../mobile/useVerticalBarEdge'
+import {
+  useNativeVerticalRail,
+  useSuppressNativeVerticalRail,
+  type NativeRailSpec
+} from '../../mobile/nativeRailBridge'
+import { VerticalRail, VerticalRailAction, VerticalRailCapsule } from '../../mobile/VerticalRail'
+import { useSessionPanelStore } from '../../stores/sessionPanelStore'
 
 /**
  * 聊天主视图（桌面外壳）—— 经共享 <ChatBody> 渲染顶栏 + 欢迎/笔记本/对话三态，
@@ -68,9 +84,13 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   const overlaySessionPanel = useOverlaySessionPanel()
   const topTrailingOnlyStatusBar = useTopTrailingOnlyStatusBar()
   const verticalBarEdge = useVerticalBarEdge()
-  // iPhone Duo 展开态（竖屏仅有右上状态环、横屏右侧有状态环）统一把控制按钮簇前置到左上角，
-  // 避免横竖屏旋转时顶栏按钮左右镜像跳变，同时为右上角系统状态环留出净空。
-  const leadingHeaderActions = topTrailingOnlyStatusBar || verticalBarEdge === 'trailing'
+  // iPhone Duo 展开横屏（verticalBarEdge !== 'none'）：窗口与会话主操作统一放进侧边竖向控制轨，
+  // 顶栏保持极简只留标题；展开竖屏（topTrailingOnlyStatusBar）则把按钮簇前置到左上角避让右上状态环。
+  const useDesktopVerticalRail = verticalBarEdge !== 'none' && pinnedMode !== 'floating'
+  const leadingHeaderActions = topTrailingOnlyStatusBar && !useDesktopVerticalRail
+  const sessionPanelActiveTool = useSessionPanelStore((s) =>
+    activeSessionId ? (s.openBySession[activeSessionId] ?? null) : null
+  )
 
   // agent 监控轮询订阅（全局引用计数）：会话视图常驻，驱动横幅上的 profile 标记。
   // 订阅放这里而非 chip 内 —— chip 只在 root entry 出现后渲染，由它自持订阅则新会话
@@ -219,8 +239,9 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
       </div>
     ) : undefined
 
-  return (
+  const chatBody = (
     <ChatBody
+      className="relative flex flex-col flex-1 min-w-0 h-full"
       headerCaps={{
         windowDrag: true,
         sessionConfig: true,
@@ -231,7 +252,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
       }}
       headerHeightClassName="h-11"
       onOpenSessionConfig={() => setShowSessionConfig(true)}
-      rightActions={rightActions}
+      rightActions={useDesktopVerticalRail ? undefined : rightActions}
       // 会话面板（共享组件）：媒体/PDF 走本窗口的解析器（桌面 shuvix-preview://，web 客户端 /files/preview），
       // Files 内容注入桌面 caps（系统文件管理器打开目录 / 定位条目；web 客户端里显示路径并给一个复制按钮）
       sessionPanel={
@@ -279,5 +300,134 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
         ) : undefined
       }
     />
+  )
+
+  const toggleFilesPanel = useCallback((): void => {
+    if (!activeSessionId) return
+    const store = useSessionPanelStore.getState()
+    if (sessionPanelActiveTool) {
+      store.close(activeSessionId)
+    } else {
+      store.show(activeSessionId, 'files')
+    }
+  }, [activeSessionId, sessionPanelActiveTool])
+
+  const nativeDesktopRailSpec: NativeRailSpec | null = useDesktopVerticalRail
+    ? {
+        visible: true,
+        groups: [
+          {
+            id: 'desktop-panels',
+            zone: 'top',
+            items: [
+              {
+                id: 'desktop-sidebar',
+                symbol: 'sidebar.left',
+                active: isSidebarOpen,
+                accessibilityLabel: t('panel.sidebar')
+              },
+              {
+                id: 'desktop-terminal',
+                symbol: 'rectangle.bottomthird.inset.filled',
+                active: isBottomOpen,
+                accessibilityLabel: t('panel.terminal')
+              }
+            ]
+          },
+          ...(activeSessionId
+            ? [
+                {
+                  id: 'desktop-session',
+                  zone: 'bottom' as const,
+                  items: [
+                    ...(pinnedMode !== 'placeholder'
+                      ? [
+                          {
+                            id: 'desktop-files',
+                            symbol: 'folder',
+                            active: sessionPanelActiveTool !== null,
+                            accessibilityLabel: t('mobile.files')
+                          }
+                        ]
+                      : []),
+                    {
+                      id: 'desktop-config',
+                      symbol: 'slider.horizontal.3',
+                      accessibilityLabel: t('sessionConfig.title')
+                    }
+                  ]
+                }
+              ]
+            : [])
+        ]
+      }
+    : null
+
+  useNativeVerticalRail(10, nativeDesktopRailSpec, ({ id }) => {
+    if (id === 'desktop-sidebar') toggleSidebar()
+    else if (id === 'desktop-terminal') toggleBottomPanel()
+    else if (id === 'desktop-files') toggleFilesPanel()
+    else if (id === 'desktop-config' && activeSessionId) setShowSessionConfig(true)
+  })
+
+  useSuppressNativeVerticalRail(showSessionConfig)
+
+  if (!useDesktopVerticalRail) {
+    return chatBody
+  }
+
+  return (
+    <div
+      className={`flex h-full w-full ${
+        verticalBarEdge === 'leading' ? 'flex-row-reverse' : 'flex-row'
+      }`}
+    >
+      {chatBody}
+      <VerticalRail edge={verticalBarEdge} roleName="desktop">
+        <VerticalRailCapsule>
+          <VerticalRailAction
+            onClick={toggleSidebar}
+            active={isSidebarOpen}
+            aria-label={t('panel.sidebar')}
+            title={t('panel.sidebar')}
+            label={t('panel.sidebar')}
+          >
+            <PanelLeft size={19} aria-hidden="true" />
+          </VerticalRailAction>
+          <VerticalRailAction
+            onClick={toggleBottomPanel}
+            active={isBottomOpen}
+            aria-label={t('panel.terminal')}
+            title={t('panel.terminal')}
+            label={t('panel.terminal')}
+          >
+            <PanelBottom size={19} aria-hidden="true" />
+          </VerticalRailAction>
+        </VerticalRailCapsule>
+        {activeSessionId && (
+          <VerticalRailCapsule>
+            {pinnedMode !== 'placeholder' && (
+              <VerticalRailAction
+                onClick={toggleFilesPanel}
+                active={sessionPanelActiveTool !== null}
+                aria-label={t('mobile.files')}
+                title={t('mobile.files')}
+                label={t('mobile.files')}
+              >
+                <FolderOpen size={19} aria-hidden="true" />
+              </VerticalRailAction>
+            )}
+            <VerticalRailAction
+              onClick={() => setShowSessionConfig(true)}
+              aria-label={t('sessionConfig.title')}
+              title={t('sessionConfig.title')}
+              label={t('mobile.details')}
+            >
+              <SlidersHorizontal size={18} aria-hidden="true" />
+            </VerticalRailAction>
+          </VerticalRailCapsule>
+        )}
+      </VerticalRail>
+    </div>
   )
 }

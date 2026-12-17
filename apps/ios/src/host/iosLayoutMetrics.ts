@@ -16,10 +16,12 @@ export interface IosLayoutMetrics {
   topTrailingOnlyStatusBar?: boolean
   topTrailingStatusWidth?: number
   topTrailingStatusHeight?: number
+  nativeVerticalRailSupported?: boolean
 }
 
 interface ShuviXSystemLayoutPlugin {
   getLayoutMetrics(): Promise<Partial<IosLayoutMetrics>>
+  setVerticalRail(options: { visible: boolean; groups: unknown[] }): Promise<void>
 }
 
 const ShuviXSystemLayout = registerPlugin<ShuviXSystemLayoutPlugin>('ShuviXSystem')
@@ -51,6 +53,9 @@ export function applyIosLayoutMetrics(raw: Partial<IosLayoutMetrics>): void {
   root.dataset.iosNative = 'true'
   root.dataset.verticalBarEdge = verticalBarEdge
   root.dataset.topTrailingOnlyStatusBar = topTrailingOnlyStatusBar ? 'true' : 'false'
+  if (raw.nativeVerticalRailSupported === true) {
+    root.dataset.nativeVerticalRail = 'true'
+  }
   if (raw.horizontalSizeClass === 'regular' || raw.horizontalSizeClass === 'compact') {
     root.dataset.iosHorizontalSizeClass = raw.horizontalSizeClass
   }
@@ -81,6 +86,15 @@ export function applyIosLayoutMetrics(raw: Partial<IosLayoutMetrics>): void {
  */
 export function installIosLayoutMetricsBridge(): void {
   document.documentElement.dataset.iosNative = 'true'
+  ;(
+    window as unknown as {
+      __shuvixSetNativeVerticalRail?: (spec: { visible: boolean; groups: unknown[] }) => void
+    }
+  ).__shuvixSetNativeVerticalRail = (spec) => {
+    void ShuviXSystemLayout.setVerticalRail(spec).catch(() => {
+      // 旧版原生壳静默忽略
+    })
+  }
 
   window.addEventListener('shuvixLayoutMetrics', (ev: Event) => {
     const custom = ev as CustomEvent<Partial<IosLayoutMetrics> | string>

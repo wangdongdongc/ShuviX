@@ -10,6 +10,8 @@ import { useChatStore } from '../../stores/chatStore'
 export interface RuntimeEnvBadgeProps {
   /** 只读模式（如会话运行中）：仅展示当前环境，不可点击切换 */
   readonly?: boolean
+  /** 矮宽横屏单行胶囊模式：仅显示图标，点击仍可弹出切换菜单 */
+  iconOnly?: boolean
 }
 
 /**
@@ -20,7 +22,8 @@ export interface RuntimeEnvBadgeProps {
  * - 若绑定的环境已失效，胶囊呈警告色提示，点击即可直接切换。
  */
 export function RuntimeEnvBadge({
-  readonly = false
+  readonly = false,
+  iconOnly = false
 }: RuntimeEnvBadgeProps = {}): React.JSX.Element | null {
   const { t } = useTranslation()
   const runtimeEnv = useChatHost().runtimeEnv
@@ -112,27 +115,33 @@ export function RuntimeEnvBadge({
         data-runtime-env-id={boundEnvId}
         data-runtime-env-missing={isMissing ? '' : undefined}
         title={t('runtimeEnv.badgeTooltip', { name: fullName })}
-        className={`min-w-0 inline-flex items-center gap-1.5 rounded-full cursor-default select-none ${
+        className={`min-w-0 inline-flex items-center justify-center rounded-full cursor-default select-none ${
           isMissing ? 'bg-warning/15 text-warning' : 'bg-bg-tertiary/35 text-text-secondary'
-        } ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`}
+        } ${
+          iconOnly
+            ? 'h-8 w-8 flex-shrink-0'
+            : `gap-1.5 ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`
+        }`}
       >
         {isHost ? (
-          <Laptop size={13} className="flex-shrink-0 text-text-tertiary" />
+          <Laptop size={iconOnly ? 14 : 13} className="flex-shrink-0 text-text-tertiary" />
         ) : (
           <Box
-            size={13}
+            size={iconOnly ? 14 : 13}
             className={`flex-shrink-0 ${isMissing ? 'text-warning' : 'text-text-tertiary'}`}
           />
         )}
-        <span
-          className={
-            touch
-              ? 'min-w-0 max-w-[76px] sm:max-w-[120px] truncate'
-              : 'min-w-0 max-w-[120px] truncate'
-          }
-        >
-          {label}
-        </span>
+        {!iconOnly && (
+          <span
+            className={
+              touch
+                ? 'min-w-0 max-w-[76px] sm:max-w-[120px] truncate'
+                : 'min-w-0 max-w-[120px] truncate'
+            }
+          >
+            {label}
+          </span>
+        )}
       </span>
     )
   }
@@ -170,32 +179,44 @@ export function RuntimeEnvBadge({
         data-runtime-env-id={boundEnvId}
         data-runtime-env-missing={isMissing ? '' : undefined}
         title={t('runtimeEnv.badgeTooltip', { name: fullName })}
-        className={`min-w-0 inline-flex items-center gap-1.5 rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+        aria-label={t('runtimeEnv.badgeTooltip', { name: fullName })}
+        className={`min-w-0 inline-flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
           isMissing
             ? 'bg-warning/15 hover:bg-warning/25 text-warning'
             : 'bg-bg-tertiary/40 hover:bg-bg-tertiary/75 active:bg-bg-hover/70 text-text-secondary hover:text-text-primary'
-        } ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`}
+        } ${
+          iconOnly
+            ? 'h-8 w-8 flex-shrink-0'
+            : `gap-1.5 ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`
+        }`}
       >
         {switching ? (
-          <Loader2 size={13} className="flex-shrink-0 animate-spin text-text-tertiary" />
+          <Loader2
+            size={iconOnly ? 14 : 13}
+            className="flex-shrink-0 animate-spin text-text-tertiary"
+          />
         ) : isHost ? (
-          <Laptop size={13} className="flex-shrink-0 text-text-tertiary" />
+          <Laptop size={iconOnly ? 14 : 13} className="flex-shrink-0 text-text-tertiary" />
         ) : (
           <Box
-            size={13}
+            size={iconOnly ? 14 : 13}
             className={`flex-shrink-0 ${isMissing ? 'text-warning' : 'text-text-tertiary'}`}
           />
         )}
-        <span
-          className={
-            touch
-              ? 'min-w-0 max-w-[76px] sm:max-w-[120px] truncate'
-              : 'min-w-0 max-w-[120px] truncate'
-          }
-        >
-          {label}
-        </span>
-        <ChevronDown size={13} className="flex-shrink-0 opacity-70" />
+        {!iconOnly && (
+          <>
+            <span
+              className={
+                touch
+                  ? 'min-w-0 max-w-[76px] sm:max-w-[120px] truncate'
+                  : 'min-w-0 max-w-[120px] truncate'
+              }
+            >
+              {label}
+            </span>
+            <ChevronDown size={13} className="flex-shrink-0 opacity-70" />
+          </>
+        )}
       </button>
 
       {open &&

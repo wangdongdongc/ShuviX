@@ -153,7 +153,7 @@ export function SettingsContainer({
         ) : (
           <>
             {/* 与手机上别的推入页同一副顶栏：返回（写着上一层的名字）在上，这一层的名字是大标题 */}
-            <div className="flex flex-shrink-0 items-center px-2 pt-2">
+            <div data-settings-back-bar="" className="flex flex-shrink-0 items-center px-2 pt-2">
               <button
                 type="button"
                 data-settings-back=""
