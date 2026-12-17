@@ -80,16 +80,21 @@ export function RuntimeEnvBadge({
   if (!runtimeEnv) return null
 
   const activeSession = activeSessionId ? sessions.find((s) => s.id === activeSessionId) : undefined
+  const hasHostEnv = runtimeEnv.environments.some((e) => e.id === HOST_ENVIRONMENT_ID)
+  const fallbackEnvId =
+    runtimeEnv.defaultEnvironmentId ||
+    (hasHostEnv ? HOST_ENVIRONMENT_ID : runtimeEnv.environments[0]?.id || HOST_ENVIRONMENT_ID)
   const boundEnvId = activeSession
-    ? activeSession.settings?.runtimeEnvId || HOST_ENVIRONMENT_ID
-    : welcomeRuntimeEnvId || runtimeEnv.defaultEnvironmentId || HOST_ENVIRONMENT_ID
+    ? activeSession.settings?.runtimeEnvId || (hasHostEnv ? HOST_ENVIRONMENT_ID : fallbackEnvId)
+    : welcomeRuntimeEnvId || fallbackEnvId
 
   const hasCustomEnv = runtimeEnv.environments.some((e) => e.id !== HOST_ENVIRONMENT_ID)
   const isNonHost = boundEnvId !== HOST_ENVIRONMENT_ID
   if (!(hasCustomEnv || isNonHost)) return null
 
   const env = runtimeEnv.environments.find((e) => e.id === boundEnvId)
-  const isHost = boundEnvId === HOST_ENVIRONMENT_ID
+  const isHost =
+    boundEnvId === HOST_ENVIRONMENT_ID && (hasHostEnv || runtimeEnv.environments.length === 0)
   const isMissing = !isHost && !env
   const label = isHost
     ? t('runtimeEnv.hostShortName')
@@ -106,7 +111,7 @@ export function RuntimeEnvBadge({
     !readonly &&
     !activeSession?.settings?.notebookPath &&
     !!runtimeEnv.onSwitchRuntimeEnv &&
-    selectableEnvs.length > 0
+    (selectableEnvs.length > 1 || (isMissing && selectableEnvs.length > 0))
 
   if (!canSwitch) {
     return (

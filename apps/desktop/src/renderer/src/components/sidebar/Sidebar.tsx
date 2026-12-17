@@ -313,7 +313,8 @@ export function Sidebar({
         env.id === HOST_ENVIRONMENT_ID ||
         (runtimeEnvStatuses[env.id]?.readiness ?? 'ready') === 'ready'
     )
-    if (!readyEnvs.some((e) => e.id !== HOST_ENVIRONMENT_ID)) return undefined
+    if (readyEnvs.length < 2 || !readyEnvs.some((e) => e.id !== HOST_ENVIRONMENT_ID))
+      return undefined
     return readyEnvs.map((env) => ({
       id: env.id,
       name: env.id === HOST_ENVIRONMENT_ID ? t('runtimeEnv.hostName') : env.name,

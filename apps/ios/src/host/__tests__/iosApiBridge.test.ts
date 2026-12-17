@@ -1,0 +1,399 @@
+/**
+ * iOS 宿主运行环境契约单测（IOS-01..08）：
+ *
+ *   - IOS-01：初始空状态下 runtimeEnv.list() 仅返回内置 ios-alpine（不含 host），不暴露 create/update/delete/importImage
+ *   - IOS-02：持久化 ios-state.json 残留 host/未知 ID/空串（含 runtime.defaultEnvironmentId 与旧键 general.defaultRuntimeEnv）均归一化为 ios-alpine
+ *   - IOS-03：runtimeEnv.setDefault() 对任意输入均归一化为 ios-alpine，更新持久化并触发 runtimeEnv.onChanged
+ *   - IOS-04：session.create() 传入任意/空/host/未知 runtimeEnvId 时，返回与持久化均归一化为 ios-alpine
+ *   - IOS-05：session.updateRuntimeEnv() 传入 host/未知 ID/ios-alpine 均归一化写回 ios-alpine，触发 session.configChanged
+ *   - IOS-06：预置持久化旧会话（runtimeEnvId 为 host/unknown-env/undefined/''）经 session.list() 与 session.getById() 读出均归一化为 ios-alpine
+ *   - IOS-07：沙盒生命周期状态 idle/booting/running/error 正确映射 phase 与 readiness，并经 runtimeEnv.onStatus 推送
+ *   - IOS-08：runtimeEnv.start()/prepare() 调用 ensureClient()，stop() 调用 stop()，均返回最新状态
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  DEFAULT_RUNTIME_ENV_SETTING_KEY,
+  HOST_ENVIRONMENT_ID,
+  type RuntimeEnvironmentStatus
+} from '@shuvix/chat-protocol/runtimeEnvironment'
+import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
+import type { SandboxStatus } from '../../runtime/iosUnkernelExecDriver'
+
+const IOS_SANDBOX_ENV_ID = 'ios-alpine'
+const STATE_FILE = 'ios-state.json'
+
+const mocks = vi.hoisted(() => {
+  const files = new Map<string, string>()
+  let status: SandboxStatus = { phase: 'idle' }
+  const statusListeners = new Set<(st: SandboxStatus) => void>()
+  const logListeners = new Set<(line: string) => void>()
+
+  const driver = {
+    getStatus: vi.fn<() => SandboxStatus>(() => ({ ...status })),
+    ensureClient: vi.fn<() => Promise<unknown>>(async () => {
+      status = { phase: 'running' }
+      return {}
+    }),
+    stop: vi.fn<() => Promise<void>>(async () => {
+      status = { phase: 'idle' }
+    }),
+    sync: vi.fn<() => Promise<void>>(async () => undefined),
+    onStatusChange: vi.fn((listener: (st: SandboxStatus) => void) => {
+      statusListeners.add(listener)
+      return () => {
+        statusListeners.delete(listener)
+      }
+    }),
+    onLog: vi.fn((listener: (line: string) => void) => {
+      logListeners.add(listener)
+      return () => {
+        logListeners.delete(listener)
+      }
+    })
+  }
+
+  return {
+    files,
+    driver,
+    setStatus(next: SandboxStatus) {
+      status = { ...next }
+    },
+    emitStatus(next: SandboxStatus) {
+      status = { ...next }
+      for (const fn of [...statusListeners]) {
+        fn({ ...next })
+      }
+    },
+    reset() {
+      files.clear()
+      status = { phase: 'idle' }
+      statusListeners.clear()
+      logListeners.clear()
+      driver.getStatus.mockClear()
+      driver.ensureClient.mockClear()
+      driver.stop.mockClear()
+      driver.sync.mockClear()
+      driver.onStatusChange.mockClear()
+      driver.onLog.mockClear()
+    }
+  }
+})
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => false },
+  registerPlugin: () => ({ openExternal: vi.fn(async () => ({ success: true })) })
+}))
+
+vi.mock('@earendil-works/pi-durable/storage/indexeddb', () => ({
+  IndexedDbStorage: {
+    open: vi.fn(async () => ({})),
+    delete: vi.fn(async () => undefined)
+  }
+}))
+
+vi.mock('../../runtime/iosUnkernelExecDriver', () => ({
+  iosUnkernelExecDriver: mocks.driver
+}))
+
+vi.mock('../iosNativeFs', () => ({
+  readHostText: vi.fn(async (relPath: string) => mocks.files.get(relPath) ?? null),
+  writeHostText: vi.fn(async (relPath: string, text: string) => {
+    mocks.files.set(relPath, text)
+  }),
+  removeHostFile: vi.fn(async (relPath: string) => {
+    mocks.files.delete(relPath)
+  })
+}))
+
+vi.mock('../iosStreamFetch', () => ({
+  installIosNativeFetch: vi.fn()
+}))
+
+vi.mock('../iosLayoutMetrics', () => ({
+  notifyIosAppReady: vi.fn()
+}))
+
+import { createIosWindowApi } from '../iosApiBridge'
+
+interface PersistedSnapshot {
+  settings: Record<string, string>
+  sessions: Array<{ id: string; settings?: { runtimeEnvId?: string } }>
+}
+
+async function createApi(): Promise<ShuviXAPI> {
+  return (await createIosWindowApi()) as unknown as ShuviXAPI
+}
+
+function readPersistedState(): PersistedSnapshot {
+  const raw = mocks.files.get(STATE_FILE)
+  expect(raw).toBeTruthy()
+  return JSON.parse(raw!) as PersistedSnapshot
+}
+
+function seedState(partial: Record<string, unknown>): void {
+  mocks.files.set(STATE_FILE, JSON.stringify(partial))
+}
+
+beforeEach(() => {
+  mocks.reset()
+})
+
+describe('createIosWindowApi · runtimeEnv contract', () => {
+  it('IOS-01 初始空状态仅返回内置 ios-alpine，不含 host，且不暴露 create/update/delete/importImage', async () => {
+    mocks.setStatus({ phase: 'idle' })
+    const api = await createApi()
+
+    const list = await api.runtimeEnv.list()
+    expect(list.environments).toHaveLength(1)
+    expect(list.environments[0]).toMatchObject({
+      id: IOS_SANDBOX_ENV_ID,
+      name: 'Alpine Linux (shuvix-execd)',
+      kind: 'unikernel',
+      builtin: true
+    })
+    expect(list.environments.some((env) => env.id === HOST_ENVIRONMENT_ID)).toBe(false)
+    expect(list.defaultEnvironmentId).toBe(IOS_SANDBOX_ENV_ID)
+    expect(list.statuses[IOS_SANDBOX_ENV_ID]).toEqual({
+      envId: IOS_SANDBOX_ENV_ID,
+      phase: 'stopped',
+      readiness: 'ready',
+      mountedProjects: []
+    })
+
+    const rt = api.runtimeEnv as Record<string, unknown>
+    expect(rt.create).toBeUndefined()
+    expect(rt.update).toBeUndefined()
+    expect(rt.delete).toBeUndefined()
+    expect(rt.importImage).toBeUndefined()
+    expect('create' in rt).toBe(false)
+    expect('update' in rt).toBe(false)
+    expect('delete' in rt).toBe(false)
+    expect('importImage' in rt).toBe(false)
+  })
+
+  it.each([
+    [
+      'runtime.defaultEnvironmentId = host',
+      { [DEFAULT_RUNTIME_ENV_SETTING_KEY]: HOST_ENVIRONMENT_ID }
+    ],
+    [
+      'runtime.defaultEnvironmentId = unknown',
+      { [DEFAULT_RUNTIME_ENV_SETTING_KEY]: 'deleted-env' }
+    ],
+    ['runtime.defaultEnvironmentId = empty', { [DEFAULT_RUNTIME_ENV_SETTING_KEY]: '' }],
+    [
+      'legacy general.defaultRuntimeEnv = host',
+      { 'general.defaultRuntimeEnv': HOST_ENVIRONMENT_ID }
+    ],
+    ['legacy general.defaultRuntimeEnv = unknown', { 'general.defaultRuntimeEnv': 'old-vm' }],
+    ['legacy general.defaultRuntimeEnv = empty', { 'general.defaultRuntimeEnv': '' }],
+    [
+      'both keys invalid',
+      {
+        [DEFAULT_RUNTIME_ENV_SETTING_KEY]: HOST_ENVIRONMENT_ID,
+        'general.defaultRuntimeEnv': 'old-vm'
+      }
+    ]
+  ])('IOS-02 持久化默认环境残留无效值（%s）时归一化为 ios-alpine', async (_label, settings) => {
+    seedState({ settings })
+    const api = await createApi()
+
+    const list = await api.runtimeEnv.list()
+    expect(list.defaultEnvironmentId).toBe(IOS_SANDBOX_ENV_ID)
+  })
+
+  it.each([IOS_SANDBOX_ENV_ID, HOST_ENVIRONMENT_ID, 'unknown-env', ''])(
+    'IOS-03 runtimeEnv.setDefault(%j) 归一化为 ios-alpine、更新持久化并触发 onChanged',
+    async (inputId) => {
+      const api = await createApi()
+      const onChanged = vi.fn()
+      const off = api.runtimeEnv.onChanged(onChanged)
+
+      const res = await api.runtimeEnv.setDefault(inputId)
+
+      expect(res).toEqual({ defaultEnvironmentId: IOS_SANDBOX_ENV_ID })
+      expect(onChanged).toHaveBeenCalledTimes(1)
+
+      const persisted = readPersistedState()
+      expect(persisted.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY]).toBe(IOS_SANDBOX_ENV_ID)
+      expect(persisted.settings['general.defaultRuntimeEnv']).toBeUndefined()
+      expect((await api.runtimeEnv.list()).defaultEnvironmentId).toBe(IOS_SANDBOX_ENV_ID)
+
+      off()
+    }
+  )
+
+  it.each([
+    ['omitted', undefined],
+    ['ios-alpine', IOS_SANDBOX_ENV_ID],
+    ['host', HOST_ENVIRONMENT_ID],
+    ['deleted-env', 'deleted-env'],
+    ['empty string', '']
+  ])(
+    'IOS-04 session.create() 传入 %s 时返回与持久化均归一化为 ios-alpine',
+    async (_label, runtimeEnvId) => {
+      const api = await createApi()
+
+      const created = await api.session.create(
+        runtimeEnvId === undefined ? { title: 'Test' } : { title: 'Test', runtimeEnvId }
+      )
+
+      expect(created.settings?.runtimeEnvId).toBe(IOS_SANDBOX_ENV_ID)
+
+      const persisted = readPersistedState()
+      const row = persisted.sessions.find((s) => s.id === created.id)
+      expect(row?.settings?.runtimeEnvId).toBe(IOS_SANDBOX_ENV_ID)
+    }
+  )
+
+  it.each([HOST_ENVIRONMENT_ID, 'unknown-env', IOS_SANDBOX_ENV_ID])(
+    'IOS-05 session.updateRuntimeEnv({ runtimeEnvId: %j }) 归一化写回 ios-alpine 并触发 session.configChanged',
+    async (nextEnvId) => {
+      const api = await createApi()
+      const created = await api.session.create({ title: 'Switch target' })
+
+      const events: AppEvent[] = []
+      const off = api.events.subscribe((ev) => events.push(ev))
+
+      const res = await api.session.updateRuntimeEnv({ id: created.id, runtimeEnvId: nextEnvId })
+      expect(res).toEqual({ success: true })
+
+      expect(events).toContainEqual({ type: 'session.configChanged', sessionId: created.id })
+
+      const fetched = await api.session.getById(created.id)
+      expect(fetched?.settings?.runtimeEnvId).toBe(IOS_SANDBOX_ENV_ID)
+
+      const persisted = readPersistedState()
+      const row = persisted.sessions.find((s) => s.id === created.id)
+      expect(row?.settings?.runtimeEnvId).toBe(IOS_SANDBOX_ENV_ID)
+
+      off()
+    }
+  )
+
+  it('IOS-06 预置持久化旧会话的无效 runtimeEnvId 经 session.list() 与 session.getById() 读出均归一化为 ios-alpine', async () => {
+    const now = Date.now()
+    const mkLegacySession = (id: string, runtimeEnvId: string | undefined) => ({
+      id,
+      title: id,
+      projectId: null,
+      parentId: null,
+      provider: '',
+      model: '',
+      systemPrompt: '',
+      modelMetadata: {},
+      settings:
+        runtimeEnvId === undefined ? { enabledTools: [] } : { enabledTools: [], runtimeEnvId },
+      createdAt: now,
+      updatedAt: now,
+      lastActiveAt: now
+    })
+
+    seedState({
+      sessions: [
+        mkLegacySession('s-host', HOST_ENVIRONMENT_ID),
+        mkLegacySession('s-unknown', 'unknown-env'),
+        mkLegacySession('s-undef', undefined),
+        mkLegacySession('s-empty', '')
+      ]
+    })
+
+    const api = await createApi()
+
+    const list = await api.session.list()
+    expect(list).toHaveLength(4)
+    for (const s of list) {
+      expect(s.settings?.runtimeEnvId).toBe(IOS_SANDBOX_ENV_ID)
+    }
+
+    for (const id of ['s-host', 's-unknown', 's-undef', 's-empty']) {
+      const item = await api.session.getById(id)
+      expect(item?.settings?.runtimeEnvId).toBe(IOS_SANDBOX_ENV_ID)
+    }
+  })
+
+  it('IOS-07 沙盒生命周期状态 idle/booting/running/error 正确映射 phase 与 readiness，并通过 runtimeEnv.onStatus 推送', async () => {
+    const api = await createApi()
+    const received: RuntimeEnvironmentStatus[] = []
+    const off = api.runtimeEnv.onStatus((st) => received.push(st))
+
+    const cases: Array<{ input: SandboxStatus; expected: RuntimeEnvironmentStatus }> = [
+      {
+        input: { phase: 'idle' },
+        expected: {
+          envId: IOS_SANDBOX_ENV_ID,
+          phase: 'stopped',
+          readiness: 'ready',
+          mountedProjects: []
+        }
+      },
+      {
+        input: { phase: 'booting', detail: 'loading wasm' },
+        expected: {
+          envId: IOS_SANDBOX_ENV_ID,
+          phase: 'booting',
+          readiness: 'ready',
+          mountedProjects: []
+        }
+      },
+      {
+        input: { phase: 'running' },
+        expected: {
+          envId: IOS_SANDBOX_ENV_ID,
+          phase: 'running',
+          readiness: 'ready',
+          mountedProjects: []
+        }
+      },
+      {
+        input: { phase: 'error', error: 'Wasm OOM' },
+        expected: {
+          envId: IOS_SANDBOX_ENV_ID,
+          phase: 'error',
+          readiness: 'error',
+          error: 'Wasm OOM',
+          mountedProjects: []
+        }
+      }
+    ]
+
+    for (const { input, expected } of cases) {
+      mocks.emitStatus(input)
+      expect((await api.runtimeEnv.list()).statuses[IOS_SANDBOX_ENV_ID]).toEqual(expected)
+    }
+
+    expect(received).toEqual(cases.map((c) => c.expected))
+    off()
+  })
+
+  it('IOS-08 runtimeEnv.start() / prepare() 调用 ensureClient()，stop() 调用 stop()，均返回最新状态', async () => {
+    const api = await createApi()
+
+    const started = await api.runtimeEnv.start(IOS_SANDBOX_ENV_ID)
+    expect(mocks.driver.ensureClient).toHaveBeenCalledTimes(1)
+    expect(started).toEqual({
+      envId: IOS_SANDBOX_ENV_ID,
+      phase: 'running',
+      readiness: 'ready',
+      mountedProjects: []
+    })
+
+    const prepared = await api.runtimeEnv.prepare(IOS_SANDBOX_ENV_ID)
+    expect(mocks.driver.ensureClient).toHaveBeenCalledTimes(2)
+    expect(prepared).toEqual({
+      envId: IOS_SANDBOX_ENV_ID,
+      phase: 'running',
+      readiness: 'ready',
+      mountedProjects: []
+    })
+
+    const stopped = await api.runtimeEnv.stop(IOS_SANDBOX_ENV_ID)
+    expect(mocks.driver.stop).toHaveBeenCalledTimes(1)
+    expect(stopped).toEqual({
+      envId: IOS_SANDBOX_ENV_ID,
+      phase: 'stopped',
+      readiness: 'ready',
+      mountedProjects: []
+    })
+  })
+})

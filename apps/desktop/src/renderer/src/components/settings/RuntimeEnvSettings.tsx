@@ -133,6 +133,10 @@ export function RuntimeEnvSettings(): React.JSX.Element {
     }
   }
 
+  const canCreate = typeof window.api?.runtimeEnv?.create === 'function'
+  const canUpdate = typeof window.api?.runtimeEnv?.update === 'function'
+  const canImportImage = typeof window.api?.runtimeEnv?.importImage === 'function'
+
   return (
     <div className="h-full overflow-y-auto" data-runtime-env-settings>
       <div className="px-5 py-5 space-y-5">
@@ -156,15 +160,17 @@ export function RuntimeEnvSettings(): React.JSX.Element {
           title={t('runtimeEnv.listSection')}
           description={t('runtimeEnv.defaultHint')}
           headerAction={
-            <button
-              type="button"
-              onClick={() => setShowCreateDialog(true)}
-              data-runtime-env-add
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-accent text-white hover:bg-accent-hover transition-colors"
-            >
-              <Plus size={12} />
-              {t('runtimeEnv.addEnv')}
-            </button>
+            canCreate ? (
+              <button
+                type="button"
+                onClick={() => setShowCreateDialog(true)}
+                data-runtime-env-add
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-accent text-white hover:bg-accent-hover transition-colors"
+              >
+                <Plus size={12} />
+                {t('runtimeEnv.addEnv')}
+              </button>
+            ) : undefined
           }
         >
           <div className="space-y-2">
@@ -175,6 +181,8 @@ export function RuntimeEnvSettings(): React.JSX.Element {
                 status={statuses[env.id]}
                 isDefault={defaultEnvId === env.id}
                 expanded={expandedId === env.id}
+                canEdit={!env.builtin && canUpdate}
+                canImportImage={canImportImage}
                 onToggleExpand={() => setExpandedId(expandedId === env.id ? null : env.id)}
                 onSetDefault={() => void handleSetDefault(env.id)}
                 onPrepare={() => void handlePrepare(env.id)}
@@ -189,7 +197,7 @@ export function RuntimeEnvSettings(): React.JSX.Element {
         </SettingsSection>
       </div>
 
-      {showCreateDialog && (
+      {canCreate && showCreateDialog && (
         <CreateRuntimeEnvDialog
           onCreated={async (created) => {
             setShowCreateDialog(false)
@@ -223,6 +231,8 @@ function EnvironmentCard({
   status,
   isDefault,
   expanded,
+  canEdit,
+  canImportImage,
   onToggleExpand,
   onSetDefault,
   onPrepare,
@@ -236,6 +246,8 @@ function EnvironmentCard({
   status?: RuntimeEnvironmentStatus
   isDefault: boolean
   expanded: boolean
+  canEdit: boolean
+  canImportImage: boolean
   onToggleExpand: () => void
   onSetDefault: () => void
   onPrepare: () => void
@@ -278,13 +290,15 @@ function EnvironmentCard({
       }`}
     >
       <div
-        onClick={isHost ? undefined : onToggleExpand}
-        className={`flex items-center gap-3 px-4 py-3 ${isHost ? '' : 'cursor-pointer'}`}
+        onClick={canEdit ? onToggleExpand : undefined}
+        className={`flex items-center gap-3 px-4 py-3 ${canEdit ? 'cursor-pointer' : ''}`}
       >
-        {/* 展开箭头（仅自定义环境可展开编辑） */}
+        {/* 展开箭头（仅可编辑的自定义环境可展开编辑） */}
         <span className="text-text-tertiary shrink-0 w-4 flex items-center justify-center">
           {isHost ? (
             <Laptop size={14} className="text-text-secondary" />
+          ) : !canEdit ? (
+            <Box size={14} className="text-text-secondary" />
           ) : expanded ? (
             <ChevronDown size={14} />
           ) : (
@@ -364,14 +378,16 @@ function EnvironmentCard({
                   >
                     {t('runtimeEnv.retryPrepare')}
                   </button>
-                  <button
-                    type="button"
-                    data-runtime-env-import={env.id}
-                    onClick={onImportImage}
-                    className="px-2.5 py-1 rounded-lg text-[11px] bg-bg-tertiary/60 text-text-secondary hover:bg-bg-tertiary hover:text-text-primary transition-colors"
-                  >
-                    {t('runtimeEnv.importImage')}
-                  </button>
+                  {canImportImage && (
+                    <button
+                      type="button"
+                      data-runtime-env-import={env.id}
+                      onClick={onImportImage}
+                      className="px-2.5 py-1 rounded-lg text-[11px] bg-bg-tertiary/60 text-text-secondary hover:bg-bg-tertiary hover:text-text-primary transition-colors"
+                    >
+                      {t('runtimeEnv.importImage')}
+                    </button>
+                  )}
                 </>
               ) : readiness === 'unprepared' ? (
                 <button
@@ -417,7 +433,7 @@ function EnvironmentCard({
         </div>
       </div>
 
-      {!isHost && expanded && (
+      {canEdit && expanded && (
         <EnvironmentEditor env={env} status={status} onDelete={onDelete} onUpdated={onUpdated} />
       )}
     </div>

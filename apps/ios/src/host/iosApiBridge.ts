@@ -58,8 +58,8 @@ import { BUILTIN_PROVIDERS } from '@shuvix/chat-protocol/providerCatalog'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
 import {
+  DEFAULT_RUNTIME_ENV_SETTING_KEY,
   DEFAULT_UNIKERNEL_CONFIG,
-  HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentStatus
 } from '@shuvix/chat-protocol/runtimeEnvironment'
@@ -376,7 +376,7 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   'general.uiZoom': '100',
   'general.autoCheckUpdate': 'false',
   'general.defaultThinkingLevel': 'off',
-  'general.defaultRuntimeEnv': IOS_SANDBOX_ENV_ID
+  [DEFAULT_RUNTIME_ENV_SETTING_KEY]: IOS_SANDBOX_ENV_ID
 }
 
 function builtinNoteProjectId(notebookPath: string): string | null {
@@ -582,6 +582,13 @@ class IosAppHost {
           sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
           unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : []
         }
+        // 归一化残留的桌面宿主机/无效默认运行环境设置（兼容早期 'general.defaultRuntimeEnv' 键）
+        const storedDefaultEnv =
+          this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] ??
+          this.data.settings['general.defaultRuntimeEnv']
+        this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] =
+          this.resolveRuntimeEnvId(storedDefaultEnv)
+        delete this.data.settings['general.defaultRuntimeEnv']
         // 迁移旧版以 projectId=null 创建的内置/注册表笔记本会话，归入对应隐藏载体项目，避免混入「聊天」列表
         let migratedHiddenNotes = false
         for (const s of this.data.sessions) {
@@ -934,9 +941,17 @@ class IosAppHost {
     return out
   }
 
+  private resolveRuntimeEnvId(id?: string | null): string {
+    if (id && this.runtimeEnvs().some((env) => env.id === id)) return id
+    return IOS_SANDBOX_ENV_ID
+  }
+
   private toSessionInfo(s: Session): SessionInfo {
+    const runtimeEnvId = this.resolveRuntimeEnvId(s.settings?.runtimeEnvId)
     return {
       ...s,
+      settings:
+        s.settings?.runtimeEnvId === runtimeEnvId ? s.settings : { ...s.settings, runtimeEnvId },
       workingDirectory: SANDBOX_CWD
     }
   }
@@ -986,15 +1001,6 @@ class IosAppHost {
 
   private runtimeEnvs(): RuntimeEnvironment[] {
     return [
-      {
-        id: HOST_ENVIRONMENT_ID,
-        name: 'iOS Native',
-        kind: 'host',
-        builtin: true,
-        capabilities: { mcpViaHost: true },
-        createdAt: 0,
-        updatedAt: 0
-      },
       {
         id: IOS_SANDBOX_ENV_ID,
         name: 'Alpine Linux (shuvix-execd)',
@@ -1623,7 +1629,7 @@ class IosAppHost {
             },
             settings: {
               enabledTools: [],
-              runtimeEnvId: params?.runtimeEnvId ?? IOS_SANDBOX_ENV_ID
+              runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId)
             },
             createdAt: now,
             updatedAt: now,
@@ -1667,7 +1673,7 @@ class IosAppHost {
           if (s) {
             s.settings = {
               ...s.settings,
-              runtimeEnvId: params.runtimeEnvId ?? HOST_ENVIRONMENT_ID
+              runtimeEnvId: this.resolveRuntimeEnvId(params.runtimeEnvId)
             }
             s.updatedAt = Date.now()
             await this.persist()
@@ -1919,22 +1925,19 @@ class IosAppHost {
           const envs = this.runtimeEnvs()
           return {
             environments: envs,
-            defaultEnvironmentId:
-              this.data.settings['general.defaultRuntimeEnv'] || IOS_SANDBOX_ENV_ID,
+            defaultEnvironmentId: this.resolveRuntimeEnvId(
+              this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] ??
+                this.data.settings['general.defaultRuntimeEnv']
+            ),
             statuses: {
-              [HOST_ENVIRONMENT_ID]: {
-                envId: HOST_ENVIRONMENT_ID,
-                phase: 'running',
-                readiness: 'ready',
-                mountedProjects: []
-              },
               [IOS_SANDBOX_ENV_ID]: sandboxStatusToEnvStatus(iosUnkernelExecDriver.getStatus())
             }
           }
         },
         setDefault: async (id) => {
-          const defaultEnvironmentId = id || HOST_ENVIRONMENT_ID
-          this.data.settings['general.defaultRuntimeEnv'] = defaultEnvironmentId
+          const defaultEnvironmentId = this.resolveRuntimeEnvId(id)
+          this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] = defaultEnvironmentId
+          delete this.data.settings['general.defaultRuntimeEnv']
           await this.persist()
           this.emit('runtimeEnv:changed')
           return { defaultEnvironmentId }
@@ -2279,9 +2282,17 @@ export async function createIosWindowApi(): Promise<WebApi> {
   const host = new IosAppHost()
   await host.init()
   const transport = host.createTransport()
-  return buildApi(API_TABLE, transport, {
+  const api = buildApi(API_TABLE, transport, {
     ...createCommonOverrides(transport),
     app: { platform: 'web' as const, capabilities: IOS_HOST_CAPABILITIES },
     sync: host.createSyncChannel()
   })
+  // iOS 仅提供内置 Alpine Linux Wasm 沙盒，不暴露未实现的新建/编辑/删除/导入镜像方法，
+  // 让 RuntimeEnvSettings 等共享 UI 按能力探测准确隐藏对应入口
+  const rt = api.runtimeEnv as Record<string, unknown>
+  delete rt.create
+  delete rt.update
+  delete rt.delete
+  delete rt.importImage
+  return api
 }

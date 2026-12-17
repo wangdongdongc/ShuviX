@@ -66,7 +66,8 @@ export default defineConfig({
       '../../packages/chat-ui/src/**/*.test.ts',
       '../../packages/chat-ui/src/**/*.test.tsx',
       '../../packages/app-shell/src/**/*.test.ts',
-      '../../apps/extension/src/**/*.test.ts'
+      '../../apps/extension/src/**/*.test.ts',
+      '../../apps/ios/src/**/*.test.ts'
     ],
     environment: 'node',
     // vitest 缺省把 .css（连带 `?raw`）换成空串：组件页面的主题（services/widget/widgetTheme.ts）以 `?raw` 读
