@@ -3,11 +3,14 @@
  * 通过 Vite `import.meta.glob(..., { query: '?raw' })` 在构建期内联，无需本地文件系统读取。
  */
 import {
+  BUILTIN_BOT_SEEDS,
   buildBuiltinHooks,
   buildBuiltinPolicies,
   buildBuiltinProfiles,
-  builtinMdFileNames
+  builtinMdFileNames,
+  parseBotDefinitionFile
 } from '@shuvix/agent-runtime'
+import type { KnowledgeEntry } from '@shuvix/chat-protocol/knowledge'
 
 const AGENT_MDS = import.meta.glob<string>(
   '../../../../packages/agent-runtime/src/subagent/builtinAgents/md/*.md',
@@ -23,6 +26,12 @@ const HOOK_MDS = import.meta.glob<string>(
   '../../../../packages/agent-runtime/src/hook/builtinHooks/md/*.md',
   { query: '?raw', import: 'default', eager: true }
 )
+
+const MANUAL_MDS = import.meta.glob<string>('../../../desktop/resources/knowledge/shuvix/*/*.md', {
+  query: '?raw',
+  import: 'default',
+  eager: true
+})
 
 function makeReader(globMap: Record<string, string>): (fileName: string) => string | null {
   const byName = new Map<string, string>()
@@ -109,4 +118,85 @@ export function getIosBuiltinHookSource(
     if (raw !== null) return { text: raw }
   }
   return { error: `Builtin hook not found: ${name}` }
+}
+
+export function listIosBuiltinBots(language: string): BotInfo[] {
+  const out: BotInfo[] = []
+  for (const seed of BUILTIN_BOT_SEEDS) {
+    const parsed = parseBotDefinitionFile(seed.render(language), seed.name)
+    if (!parsed) continue
+    out.push({
+      name: parsed.name,
+      displayName: parsed.displayName || parsed.name,
+      description: parsed.description,
+      basePath: '',
+      fileName: `${seed.name}.md`
+    })
+  }
+  return out
+}
+
+function parseSimpleFrontmatter(raw: string): {
+  title?: string
+  description?: string
+  type?: string
+} {
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+  if (!m) return {}
+  const out: { title?: string; description?: string; type?: string } = {}
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^(title|description|type):\s*(.+)$/)
+    if (!kv) continue
+    const val = kv[2].trim().replace(/^['"]|['"]$/g, '')
+    if (kv[1] === 'title') out.title = val
+    else if (kv[1] === 'description') out.description = val
+    else if (kv[1] === 'type') out.type = val
+  }
+  return out
+}
+
+export function listIosBuiltinKnowledge(language: string): {
+  entries: KnowledgeEntry[]
+  root: string
+  userRoot: string
+  dirs: string[]
+  bundleNames: Record<string, string>
+  bundleDirs: Record<string, string>
+} {
+  const short = (language || 'zh').slice(0, 2).toLowerCase()
+  const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
+  const byFile = new Map<string, string>()
+  for (const [fullPath, content] of Object.entries(MANUAL_MDS)) {
+    const m = fullPath.match(/\/shuvix\/(en|ja|zh)\/([^/]+\.md)$/)
+    if (!m) continue
+    const [, lang, fileName] = m
+    if (lang === preferredLang || (lang === 'en' && !byFile.has(fileName))) {
+      byFile.set(fileName, content)
+    }
+  }
+  const entries: KnowledgeEntry[] = [...byFile.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([fileName, content]) => {
+      const fm = parseSimpleFrontmatter(content)
+      return {
+        path: `builtin/shuvix/${fileName}`,
+        bundle: 'builtin/shuvix',
+        type: fm.type || 'guide',
+        title: fm.title || fileName.replace(/\.md$/, ''),
+        description: fm.description || '',
+        status: 'stable',
+        tags: [],
+        trustTier: 'human-reviewed',
+        verifiedCurrent: true,
+        stale: false
+      }
+    })
+  return {
+    entries,
+    root: '',
+    userRoot: '',
+    dirs: [],
+    bundleNames: { 'builtin/shuvix': 'ShuviX' },
+    bundleDirs: {}
+  }
 }

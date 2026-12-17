@@ -17,11 +17,19 @@ import { IndexedDbStorage } from '@earendil-works/pi-durable/storage/indexeddb'
 import type { AuthEvent, AuthPrompt } from '@earendil-works/pi-ai'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import {
+  buildMultimodalUserInput,
+  createExecRuntimeTools,
   createModelRegistry,
   createSessionHost,
   createViewServer,
   FrameLink,
+  getSessionContextStatus,
+  listCompactedMessages,
+  listCompactedUserIndex,
+  listSessionMessages,
   renderEnvironment,
+  resolvePosixPath,
+  rollbackSessionMessage,
   type AgentConfig,
   type DurableSession,
   type ModelCatalog,
@@ -62,7 +70,7 @@ import type {
   ProviderModelInfo
 } from '@shuvix/chat-protocol/types/provider'
 import type { ThinkingLevel } from '@shuvix/chat-protocol/types/thinking'
-import type { ExecClient, PtyHandle } from '@shuvix/exec-client'
+import type { PtyHandle } from '@shuvix/exec-client'
 import { API_OVERRIDE_CHANNELS, API_TABLE } from '../../../desktop/src/shared/apiTable'
 import {
   buildApi,
@@ -75,7 +83,9 @@ import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
   listIosBuiltinAgents,
+  listIosBuiltinBots,
   listIosBuiltinHooks,
+  listIosBuiltinKnowledge,
   listIosBuiltinPolicies
 } from './iosBuiltinRegistries'
 import { readHostText, writeHostText } from './iosNativeFs'
@@ -93,8 +103,6 @@ const IOS_SANDBOX_ENV_ID = 'ios-alpine'
 const IOS_APP_VERSION = 'ios-native'
 const OAUTH_PROVIDER_SLUGS: ReadonlySet<string> = new Set(['xai', 'kimi-coding', 'openai'])
 const OAUTH_DEVICE_ID_KEY = 'provider.oauthDeviceId'
-const DEFAULT_BASH_TIMEOUT_MS = 120_000
-const MAX_BASH_TIMEOUT_MS = 300_000
 
 /**
  * iOS 进程内环形应用日志缓冲：按 `apps/desktop/src/shared/appLog.ts` 的行格式记录运行时日志，
@@ -214,15 +222,99 @@ type InvokeHandler<F> = F extends (...args: infer A) => Promise<infer R>
   ? (...args: A) => R | Promise<R>
   : never
 
-type TypedIosHandlers = {
-  [NS in keyof ShuviXAPI & keyof typeof API_TABLE]?: {
-    [M in keyof ShuviXAPI[NS] & keyof (typeof API_TABLE)[NS]]?: (typeof API_TABLE)[NS][M] extends {
-      readonly kind: 'invoke'
-    }
-      ? InvokeHandler<ShuviXAPI[NS][M]>
-      : never
+type InvokeMethodsOf<NS extends keyof ShuviXAPI & keyof typeof API_TABLE> = {
+  [M in keyof ShuviXAPI[NS] & keyof (typeof API_TABLE)[NS] as (typeof API_TABLE)[NS][M] extends {
+    readonly kind: 'invoke'
   }
+    ? M
+    : never]: InvokeHandler<ShuviXAPI[NS][M]>
 }
+
+/** 必选核心处理器契约：缺任何一个核心方法都会导致 `npm run typecheck:ios` 编译失败，禁止静默漏实现 */
+interface RequiredCoreIosHandlers {
+  app: Pick<InvokeMethodsOf<'app'>, 'getVersion' | 'openExternal'>
+  settings: Pick<InvokeMethodsOf<'settings'>, 'getAll' | 'get' | 'set' | 'sandboxStatus'>
+  tools: Pick<InvokeMethodsOf<'tools'>, 'presentations' | 'list' | 'definitions'>
+  provider: Pick<
+    InvokeMethodsOf<'provider'>,
+    | 'listAll'
+    | 'listEnabled'
+    | 'getById'
+    | 'updateConfig'
+    | 'toggleEnabled'
+    | 'listModels'
+    | 'listAvailableModels'
+    | 'toggleModelEnabled'
+    | 'syncModels'
+    | 'add'
+    | 'delete'
+    | 'addModel'
+    | 'deleteModel'
+    | 'updateModelCapabilities'
+    | 'oauthStatus'
+    | 'oauthLogin'
+    | 'oauthCancel'
+    | 'oauthLogout'
+    | 'oauthAnswer'
+  >
+  project: Pick<
+    InvokeMethodsOf<'project'>,
+    'list' | 'listArchived' | 'getById' | 'create' | 'update' | 'delete'
+  >
+  session: Pick<
+    InvokeMethodsOf<'session'>,
+    | 'list'
+    | 'getById'
+    | 'create'
+    | 'updateTitle'
+    | 'updateProject'
+    | 'updateEnabledTools'
+    | 'updateRuntimeEnv'
+    | 'delete'
+    | 'unread'
+    | 'markRead'
+    | 'markAllRead'
+    | 'markUnread'
+  >
+  agent: Pick<
+    InvokeMethodsOf<'agent'>,
+    | 'newSessionDefaults'
+    | 'init'
+    | 'prompt'
+    | 'steer'
+    | 'followUp'
+    | 'withdrawQueued'
+    | 'abort'
+    | 'continue'
+    | 'setModel'
+    | 'setThinkingLevel'
+    | 'destroy'
+    | 'compact'
+    | 'contextStatus'
+    | 'systemPromptStatus'
+    | 'previewChange'
+    | 'respondToInput'
+    | 'pendingInputs'
+  >
+  message: Pick<
+    InvokeMethodsOf<'message'>,
+    'list' | 'listCompacted' | 'listCompactedUserIndex' | 'clear' | 'rollback'
+  >
+  runtimeEnv: Pick<
+    InvokeMethodsOf<'runtimeEnv'>,
+    'list' | 'setDefault' | 'start' | 'prepare' | 'stop'
+  >
+  terminal: Pick<InvokeMethodsOf<'terminal'>, 'create' | 'destroy'>
+  files: Pick<InvokeMethodsOf<'files'>, 'scan' | 'scanDir'>
+  subAgent: Pick<InvokeMethodsOf<'subAgent'>, 'list'>
+  policy: Pick<InvokeMethodsOf<'policy'>, 'list' | 'getSource'>
+  hook: Pick<InvokeMethodsOf<'hook'>, 'list' | 'getSource'>
+  appLog: Pick<InvokeMethodsOf<'appLog'>, 'info' | 'tail'>
+}
+
+type TypedIosHandlers = {
+  [NS in keyof ShuviXAPI & keyof typeof API_TABLE]?: Partial<InvokeMethodsOf<NS>>
+} & RequiredCoreIosHandlers
 
 interface TypedOverrideHandlers {
   knowledgeBaseOptions: InvokeHandler<ShuviXAPI['knowledge']['baseOptions']>
@@ -288,17 +380,6 @@ function localDate(): string {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
-}
-
-function resolvePosixPath(base: string, p: string): string {
-  const raw = p.startsWith('/') ? p : `${base.replace(/\/+$/, '')}/${p}`
-  const parts: string[] = []
-  for (const seg of raw.split('/')) {
-    if (!seg || seg === '.') continue
-    if (seg === '..') parts.pop()
-    else parts.push(seg)
-  }
-  return '/' + parts.join('/')
 }
 
 function decodeUtf8(bytes: Uint8Array): string {
@@ -371,523 +452,15 @@ function translateIosKey(lang: string, key: string): string {
   )
 }
 
-function makeSimpleUnifiedDiff(path: string, oldText: string, newText: string): string {
-  const oldLines = oldText.split('\n').map((l) => `-${l}`)
-  const newLines = newText.split('\n').map((l) => `+${l}`)
-  return `--- a/${path}\n+++ b/${path}\n@@ -1,${oldLines.length} +1,${newLines.length} @@\n${oldLines.join('\n')}\n${newLines.join('\n')}`
-}
-
-const MAX_READ_BYTES = 2 * 1024 * 1024
-
-function looksBinary(bytes: Uint8Array): boolean {
-  const sampleLen = Math.min(bytes.byteLength, 8192)
-  for (let i = 0; i < sampleLen; i++) {
-    if (bytes[i] === 0) return true
-  }
-  return false
-}
-
-/** 构造经 `shuvix-execd` 执行的内置工具集合（首次调用才懒启动 Alpine Unkernel） */
+/** 构造经 `shuvix-execd` 执行的内置工具集合（复用 `@shuvix/agent-runtime` 单一真源） */
 function buildIosRuntimeTools(): ToolRegistration[] {
-  const raceAbort = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
-    if (!signal) return await promise
-    if (signal.aborted) throw new Error('Operation aborted')
-    return await new Promise<T>((resolve, reject) => {
-      const onAbort = (): void => reject(new Error('Operation aborted'))
-      signal.addEventListener('abort', onAbort, { once: true })
-      promise.then(
-        (v) => {
-          signal.removeEventListener('abort', onAbort)
-          resolve(v)
-        },
-        (e) => {
-          signal.removeEventListener('abort', onAbort)
-          reject(e)
-        }
-      )
-    })
-  }
-
-  const readFileBounded = async (
-    client: ExecClient,
-    target: string,
-    signal?: AbortSignal
-  ): Promise<{ bytes: Uint8Array; truncated: boolean }> => {
-    const chunks: Uint8Array[] = []
-    let off = 0
-    let truncated = false
-    for (;;) {
-      const r = await raceAbort(client.readBytes(target, off, 256 * 1024), signal)
-      if (r.data.byteLength > 0) {
-        chunks.push(r.data)
-        off += r.data.byteLength
-      }
-      if (r.eof || r.data.byteLength === 0) break
-      if (off >= MAX_READ_BYTES) {
-        truncated = true
-        break
-      }
-    }
-    const total = chunks.reduce((n, c) => n + c.byteLength, 0)
-    const merged = new Uint8Array(total)
-    let pos = 0
-    for (const c of chunks) {
-      merged.set(c, pos)
-      pos += c.byteLength
-    }
-    return { bytes: merged, truncated }
-  }
-
-  const runTool = async (
-    name: string,
-    signal: AbortSignal | undefined,
-    fn: () => Promise<{
-      output: Array<{ type: 'text'; text: string }>
-      details?: JsonValue
-      isError?: boolean
-    }>
-  ): Promise<{
-    output: Array<{ type: 'text'; text: string }>
-    details?: JsonValue
-    isError?: boolean
-  }> => {
-    try {
-      return await fn()
-    } catch (err) {
-      if (signal?.aborted || (err instanceof Error && err.message === 'Operation aborted')) {
-        throw err instanceof Error ? err : new Error('Operation aborted')
-      }
-      const msg = err instanceof Error ? err.message : String(err)
-      iosAppLog.append('error', name, msg)
-      return { output: [{ type: 'text', text: msg }], isError: true }
-    }
-  }
-
-  const runText = async (
-    client: ExecClient,
-    command: string,
-    cwd: string,
-    signal?: AbortSignal,
-    timeoutMs = DEFAULT_BASH_TIMEOUT_MS
-  ): Promise<{ text: string; exitCode: number; aborted?: boolean; timedOut?: boolean }> => {
-    if (signal?.aborted) {
-      return { text: 'Command aborted by user.', exitCode: 130, aborted: true }
-    }
-    const handle = await client.execSpawn({
-      argv: ['/bin/sh', '-c', command],
-      cwd,
-      merge_stderr: true,
-      stream_output: true,
-      max_output_bytes: 512 * 1024,
-      kill_on_disconnect: true
-    })
-
-    let aborted = false
-    let timedOut = false
-    let forceDone: (() => void) | null = null
-    const forcePromise = new Promise<void>((resolve) => {
-      forceDone = resolve
-    })
-    let graceTimer: ReturnType<typeof setTimeout> | null = null
-
-    const triggerKill = (reason: 'abort' | 'timeout'): void => {
-      if (reason === 'abort') aborted = true
-      else timedOut = true
-      iosAppLog.append('warn', 'bash', `${reason} triggered, sending SIGKILL to process group`)
-      void handle.kill('SIGKILL', true).catch(() => undefined)
-      // 兜底：若 Guest 子进程（如守护进程）未关闭 stdout 管道，500ms 后强制结束等待，避免 UI 永久卡死
-      if (!graceTimer) {
-        graceTimer = setTimeout(() => {
-          forceDone?.()
-        }, 500)
-      }
-    }
-
-    const onAbort = (): void => triggerKill('abort')
-    signal?.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => triggerKill('timeout'), timeoutMs)
-
-    const chunks: Uint8Array[] = []
-    const collect = (async (): Promise<number> => {
-      if (handle.output) {
-        for await (const c of handle.output) {
-          chunks.push(c)
-          if (aborted || timedOut) break
-        }
-      }
-      const ev = await handle.waitExit()
-      return ev.exit_code ?? -1
-    })()
-
-    try {
-      const exitCode = await Promise.race([
-        collect,
-        forcePromise.then(() => (timedOut ? 124 : 130))
-      ])
-      const total = chunks.reduce((n, c) => n + c.byteLength, 0)
-      const merged = new Uint8Array(total)
-      let off = 0
-      for (const c of chunks) {
-        merged.set(c, off)
-        off += c.byteLength
-      }
-      let text = decodeUtf8(merged)
-      if (aborted) {
-        text = text ? `${text}\n\n[Command aborted by user]` : '[Command aborted by user]'
-      } else if (timedOut) {
-        const sec = Math.round(timeoutMs / 1000)
-        text = text
-          ? `${text}\n\n[Command timed out after ${sec}s and was terminated]`
-          : `[Command timed out after ${sec}s and was terminated]`
-      }
-      return { text, exitCode, aborted, timedOut }
-    } finally {
-      clearTimeout(timer)
-      if (graceTimer) clearTimeout(graceTimer)
-      signal?.removeEventListener('abort', onAbort)
-    }
-  }
-
-  return [
-    {
-      name: 'bash',
-      description:
-        'Execute a shell command inside the on-device Alpine Linux sandbox (/data/workspace). Note: runs in a lightweight Wasm Linux environment without systemd/cgroups/Docker daemon support.',
-      parameters: {
-        type: 'object',
-        properties: {
-          command: { type: 'string', description: 'Shell command to run via /bin/sh -c' },
-          description: { type: 'string', description: 'Brief human-readable description' },
-          cwd: { type: 'string', description: 'Optional working directory inside sandbox' },
-          timeout: {
-            type: 'number',
-            description: 'Optional timeout in seconds (default 120, max 300)'
-          }
-        },
-        required: ['command', 'description']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as { command: string; cwd?: string; timeout?: number }
-        const signal = context?.abortSignal
-        return await runTool('bash', signal, async () => {
-          const timeoutMs = Math.min(
-            MAX_BASH_TIMEOUT_MS,
-            Math.max(5_000, Math.round((args.timeout ?? DEFAULT_BASH_TIMEOUT_MS / 1000) * 1000))
-          )
-          iosAppLog.append('info', 'bash', `exec: ${args.command.slice(0, 120)}`)
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const cwd = args.cwd ? resolvePosixPath(SANDBOX_CWD, args.cwd) : SANDBOX_CWD
-          const res = await runText(client, args.command, cwd, signal, timeoutMs)
-          iosAppLog.append(
-            res.exitCode === 0 ? 'info' : 'warn',
-            'bash',
-            `done exit=${res.exitCode}${res.aborted ? ' (aborted)' : ''}${res.timedOut ? ' (timeout)' : ''}`
-          )
-          if (res.aborted) {
-            throw new Error('Operation aborted')
-          }
-          const body = res.text || `(exit ${res.exitCode}, no output)`
-          return {
-            output: [{ type: 'text', text: body }],
-            details: {
-              type: 'bash',
-              exitCode: res.exitCode,
-              cwd,
-              truncated: false
-            },
-            ...(res.exitCode !== 0 || res.timedOut ? { isError: true } : {})
-          }
-        })
-      }
-    },
-    {
-      name: 'read',
-      replay: 'safe',
-      description:
-        'Read a text file or list a directory inside the on-device Alpine Linux sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'File or directory path' },
-          offset: { type: 'number', description: '1-based start line' },
-          limit: { type: 'number', description: 'Maximum lines to return' }
-        },
-        required: ['path']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as { path: string; offset?: number; limit?: number }
-        const signal = context?.abortSignal
-        return await runTool('read', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const target = resolvePosixPath(SANDBOX_CWD, args.path)
-          const st = await raceAbort(client.stat(target), signal)
-          if (!st.exists) {
-            return { output: [{ type: 'text', text: `File not found: ${target}` }], isError: true }
-          }
-          if (st.is_dir) {
-            const entries = await raceAbort(client.readdir(target), signal)
-            const listing = entries
-              .map((e) => (e.is_dir ? `${e.name}/` : e.name))
-              .sort()
-              .join('\n')
-            return { output: [{ type: 'text', text: listing || '(empty directory)' }] }
-          }
-          const { bytes, truncated } = await readFileBounded(client, target, signal)
-          if (looksBinary(bytes)) {
-            return {
-              output: [
-                {
-                  type: 'text',
-                  text: `Binary file (${st.size} bytes): ${target} — cannot display as UTF-8 text.`
-                }
-              ],
-              isError: true
-            }
-          }
-          const lines = decodeUtf8(bytes).split('\n')
-          const start = Math.max(1, args.offset ?? 1)
-          const limit = args.limit ?? 500
-          const slice = lines.slice(start - 1, start - 1 + limit)
-          let numbered = slice.map((l, i) => `${start + i}: ${l}`).join('\n')
-          if (truncated || start - 1 + slice.length < lines.length) {
-            numbered += `\n[Showing lines ${start}-${start + slice.length - 1} of ${lines.length}${truncated ? '+ (2 MiB cap reached)' : ''}]`
-          }
-          return { output: [{ type: 'text', text: numbered }] }
-        })
-      }
-    },
-    {
-      name: 'write',
-      description: 'Write or overwrite a text file inside the on-device Alpine Linux sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'File path' },
-          content: { type: 'string', description: 'Full file content' }
-        },
-        required: ['path', 'content']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as { path: string; content: string }
-        const signal = context?.abortSignal
-        return await runTool('write', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const target = resolvePosixPath(SANDBOX_CWD, args.path)
-          const bytes = encodeUtf8(args.content)
-          await raceAbort(
-            client.writeBytes(target, bytes, { createDirs: true, atomic: true }),
-            signal
-          )
-          return {
-            output: [{ type: 'text', text: `Wrote ${bytes.byteLength} bytes to ${target}` }]
-          }
-        })
-      }
-    },
-    {
-      name: 'edit',
-      description: 'Replace exact text inside a file in the on-device Alpine Linux sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'File path' },
-          oldText: { type: 'string', description: 'Exact text to replace (must be unique)' },
-          newText: { type: 'string', description: 'Replacement text' }
-        },
-        required: ['path', 'oldText', 'newText']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as { path: string; oldText: string; newText: string }
-        const signal = context?.abortSignal
-        return await runTool('edit', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const target = resolvePosixPath(SANDBOX_CWD, args.path)
-          const { bytes, truncated } = await readFileBounded(client, target, signal)
-          if (truncated) {
-            return {
-              output: [{ type: 'text', text: `File too large to edit (>2 MiB): ${target}` }],
-              isError: true
-            }
-          }
-          const src = decodeUtf8(bytes)
-          const idx = src.indexOf(args.oldText)
-          if (idx === -1) {
-            return {
-              output: [{ type: 'text', text: `oldText not found in ${target}` }],
-              isError: true
-            }
-          }
-          if (src.indexOf(args.oldText, idx + 1) !== -1) {
-            return {
-              output: [
-                {
-                  type: 'text',
-                  text: `oldText matches multiple locations in ${target}; provide more surrounding context.`
-                }
-              ],
-              isError: true
-            }
-          }
-          const next = src.slice(0, idx) + args.newText + src.slice(idx + args.oldText.length)
-          await raceAbort(
-            client.writeBytes(target, encodeUtf8(next), { createDirs: true, atomic: true }),
-            signal
-          )
-          return {
-            output: [{ type: 'text', text: `Updated ${target}` }],
-            details: { diff: makeSimpleUnifiedDiff(target, args.oldText, args.newText) }
-          }
-        })
-      }
-    },
-    {
-      name: 'ls',
-      replay: 'safe',
-      description: 'List files inside a directory in the on-device Alpine Linux sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'Directory path (defaults to /data/workspace)' }
-        }
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = (rawArgs ?? {}) as { path?: string }
-        const signal = context?.abortSignal
-        return await runTool('ls', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const dir = args.path ? resolvePosixPath(SANDBOX_CWD, args.path) : SANDBOX_CWD
-          const listed = await raceAbort(client.listFiles({ cwd: dir, limit: 500 }), signal)
-          return {
-            output: [
-              { type: 'text', text: listed.files.map((f) => f.path).join('\n') || '(no files)' }
-            ]
-          }
-        })
-      }
-    },
-    {
-      name: 'grep',
-      replay: 'safe',
-      description: 'Search file contents by regex inside the on-device Alpine Linux sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          pattern: { type: 'string', description: 'Regex pattern' },
-          path: { type: 'string', description: 'Directory or file path' },
-          include: { type: 'string', description: 'Optional glob filter (e.g. *.ts)' },
-          glob: { type: 'string', description: 'Alias for include' },
-          ignoreCase: { type: 'boolean', description: 'Case-insensitive search' }
-        },
-        required: ['pattern']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as {
-          pattern: string
-          path?: string
-          include?: string
-          glob?: string
-          ignoreCase?: boolean
-        }
-        const signal = context?.abortSignal
-        return await runTool('grep', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const root = args.path ? resolvePosixPath(SANDBOX_CWD, args.path) : SANDBOX_CWD
-          const include = args.include ?? args.glob
-          const res = await raceAbort(
-            client.grep({
-              cwd: root,
-              pattern: args.pattern,
-              ...(args.ignoreCase ? { ignore_case: true } : {}),
-              ...(include ? { include } : {}),
-              max_matches: 100
-            }),
-            signal
-          )
-          const out = res.matches.map((m) => `${m.file}:${m.line}: ${m.text}`).join('\n')
-          return { output: [{ type: 'text', text: out || 'No matches found' }] }
-        })
-      }
-    },
-    {
-      name: 'glob',
-      replay: 'safe',
-      description: 'Find files matching a glob pattern inside the on-device Alpine Linux sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          pattern: { type: 'string', description: 'Glob pattern' },
-          path: { type: 'string', description: 'Search root' }
-        },
-        required: ['pattern']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as { pattern: string; path?: string }
-        const signal = context?.abortSignal
-        return await runTool('glob', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const root = args.path ? resolvePosixPath(SANDBOX_CWD, args.path) : SANDBOX_CWD
-          const res = await raceAbort(
-            client.listFiles({
-              cwd: root,
-              globs: [args.pattern],
-              sort_by_mtime: true,
-              limit: 200
-            }),
-            signal
-          )
-          return {
-            output: [
-              { type: 'text', text: res.files.map((f) => f.path).join('\n') || 'No matching files' }
-            ]
-          }
-        })
-      }
-    },
-    {
-      name: 'move',
-      description: 'Move or rename a file or directory inside the sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          from: { type: 'string' },
-          to: { type: 'string' }
-        },
-        required: ['from', 'to']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as { from: string; to: string }
-        const signal = context?.abortSignal
-        return await runTool('move', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const from = resolvePosixPath(SANDBOX_CWD, args.from)
-          const to = resolvePosixPath(SANDBOX_CWD, args.to)
-          await raceAbort(client.rename(from, to), signal)
-          return { output: [{ type: 'text', text: `Moved ${from} -> ${to}` }] }
-        })
-      }
-    },
-    {
-      name: 'delete',
-      description: 'Delete a file or empty directory inside the sandbox.',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' }
-        },
-        required: ['path']
-      },
-      execute: async (rawArgs, _api, context) => {
-        const args = rawArgs as { path: string }
-        const signal = context?.abortSignal
-        return await runTool('delete', signal, async () => {
-          const client = await raceAbort(iosUnkernelExecDriver.ensureClient(), signal)
-          const target = resolvePosixPath(SANDBOX_CWD, args.path)
-          await raceAbort(client.remove(target), signal)
-          return { output: [{ type: 'text', text: `Deleted ${target}` }] }
-        })
-      }
-    }
-  ]
+  return createExecRuntimeTools({
+    getClient: () => iosUnkernelExecDriver.ensureClient(),
+    defaultCwd: SANDBOX_CWD,
+    environmentNote:
+      'Note: runs in a lightweight on-device Wasm Alpine Linux sandbox without systemd/cgroups/Docker daemon support.',
+    onLog: (level, scope, msg) => iosAppLog.append(level, scope, msg)
+  })
 }
 
 function sandboxStatusToEnvStatus(st: SandboxStatus): RuntimeEnvironmentStatus {
@@ -2088,19 +1661,7 @@ class IosAppHost {
             })
           }
           const ds = await this.sessionHost.open(params.sessionId)
-          const images = params.images ?? []
-          const content =
-            images.length > 0
-              ? [
-                  ...(text ? [{ type: 'text' as const, text }] : []),
-                  ...images.map((img) => ({
-                    type: 'image' as const,
-                    data: img.data,
-                    mimeType: img.mimeType
-                  }))
-                ]
-              : text
-          const res = await ds.submitUser(content)
+          const res = await ds.submitUser(buildMultimodalUserInput(text, params.images))
           if ('error' in res && res.error) {
             return { success: false, error: res.error, code: res.code }
           }
@@ -2108,37 +1669,13 @@ class IosAppHost {
         },
         steer: async (params) => {
           const ds = await this.sessionHost.open(params.sessionId)
-          const images = params.images ?? []
-          const content =
-            images.length > 0
-              ? [
-                  ...(params.text ? [{ type: 'text' as const, text: params.text }] : []),
-                  ...images.map((img) => ({
-                    type: 'image' as const,
-                    data: img.data,
-                    mimeType: img.mimeType
-                  }))
-                ]
-              : params.text
-          const res = await ds.steer(content)
+          const res = await ds.steer(buildMultimodalUserInput(params.text, params.images))
           if ('error' in res && res.error) return { success: false, error: res.error }
           return { success: true }
         },
         followUp: async (params) => {
           const ds = await this.sessionHost.open(params.sessionId)
-          const images = params.images ?? []
-          const content =
-            images.length > 0
-              ? [
-                  ...(params.text ? [{ type: 'text' as const, text: params.text }] : []),
-                  ...images.map((img) => ({
-                    type: 'image' as const,
-                    data: img.data,
-                    mimeType: img.mimeType
-                  }))
-                ]
-              : params.text
-          const res = await ds.followUp(content)
+          const res = await ds.followUp(buildMultimodalUserInput(params.text, params.images))
           if ('error' in res && res.error) return { success: false, error: res.error }
           return { success: true }
         },
@@ -2213,29 +1750,7 @@ class IosAppHost {
         },
         previewChange: () => ({ locked: false, cache: 'none', reasons: [], promptTokens: 0 }),
         systemPromptStatus: () => ({ frozen: false, stale: [] }),
-        contextStatus: async (sessionId) => {
-          const ds = await this.sessionHost.peek(sessionId)
-          if (ds) {
-            try {
-              return await ds.contextStatus()
-            } catch {
-              // fall back to empty status
-            }
-          }
-          return {
-            usedTokens: 0,
-            measured: false,
-            contextWindow: 0,
-            autoCompactThreshold: null,
-            breakdown: { systemPrompt: 0, tools: 0, messages: 0, toolResults: 0 },
-            cache: null,
-            compactionCount: 0,
-            toolCount: 9,
-            promptFrozen: false,
-            promptSections: [],
-            systemPrompt: { frozen: false, stale: [] }
-          }
-        },
+        contextStatus: (sessionId) => getSessionContextStatus(this.sessionHost, sessionId, 9),
         getInfo: () => null,
         respondToInput: (params) => {
           const ds = this.sessionHost.get(params.sessionId)
@@ -2254,21 +1769,11 @@ class IosAppHost {
       },
 
       message: {
-        list: async (sessionId) => {
-          const ds = await this.sessionHost.peek(sessionId)
-          if (!ds) return []
-          return (await ds.viewSnapshot()).messages
-        },
-        listCompacted: async (params) => {
-          const ds = await this.sessionHost.peek(params.sessionId)
-          if (!ds) return []
-          return await ds.compactedMessages(params.compactionId)
-        },
-        listCompactedUserIndex: async (params) => {
-          const ds = await this.sessionHost.peek(params.sessionId)
-          if (!ds) return []
-          return await ds.compactedUserMessages(params.compactionId)
-        },
+        list: (sessionId) => listSessionMessages(this.sessionHost, sessionId),
+        listCompacted: (params) =>
+          listCompactedMessages(this.sessionHost, params.sessionId, params.compactionId),
+        listCompactedUserIndex: (params) =>
+          listCompactedUserIndex(this.sessionHost, params.sessionId, params.compactionId),
         clear: async (sessionId) => {
           await this.sessionHost
             .get(sessionId)
@@ -2278,15 +1783,8 @@ class IosAppHost {
           await this.sessionHost.delete(sessionId)
           return { success: true }
         },
-        rollback: async (params) => {
-          if (!/^[1-9]\d*$/.test(params.messageId)) {
-            return { success: false }
-          }
-          const ds = await this.sessionHost.peek(params.sessionId)
-          if (!ds) return { success: false }
-          const res = await ds.rollbackTo(Number(params.messageId))
-          return { success: res.ok }
-        }
+        rollback: (params) =>
+          rollbackSessionMessage(this.sessionHost, params.sessionId, params.messageId)
       },
 
       runtimeEnv: {
@@ -2403,18 +1901,16 @@ class IosAppHost {
         statuses: () => []
       },
       bot: {
-        list: () => ({ bots: [], shadowed: [], invalid: [], archived: [] }),
+        list: () => ({
+          bots: listIosBuiltinBots(this.data.settings['general.language'] || 'zh'),
+          shadowed: [],
+          invalid: [],
+          archived: []
+        }),
         listArchived: () => []
       },
       knowledge: {
-        list: () => ({
-          entries: [],
-          root: '',
-          userRoot: '',
-          dirs: [],
-          bundleNames: {},
-          bundleDirs: {}
-        })
+        list: () => listIosBuiltinKnowledge(this.data.settings['general.language'] || 'zh')
       },
       library: {
         timeline: () => ({ entries: [], sessions: {} })

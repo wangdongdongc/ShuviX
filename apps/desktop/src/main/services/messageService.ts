@@ -18,7 +18,11 @@
  * 启动时已被原地重置成新格式、旧格式的 Chrome 标签页会话已被删掉（services/legacySwitchover）。重置留下的
  * `.jsonl` 不再读 —— 行已是新格式，这里按新格式走；删除 / 清空时随 deleteSessionStorage 一起删。
  */
-import { SessionClosedError } from '@shuvix/agent-runtime'
+import {
+  listCompactedMessages,
+  listCompactedUserIndex,
+  listSessionMessages
+} from '@shuvix/agent-runtime'
 import { CURRENT_SESSION_STORAGE_KIND } from '@shuvix/chat-protocol/sessionStorageKind'
 import type { ChatMessage, CompactedUserMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import { chatFrontendRegistry } from '../frontend/core/ChatFrontendRegistry'
@@ -39,15 +43,7 @@ export class MessageService {
    */
   async listBySession(sessionId: string): Promise<ChatMessage[]> {
     if (isLegacySession(sessionId)) return readLegacyTranscript(sessionId)?.messages ?? []
-    for (let attempt = 0; ; attempt++) {
-      const session = await getSessionHost().peek(sessionId)
-      if (session === undefined) return []
-      try {
-        return (await session.viewSnapshot()).messages
-      } catch (error) {
-        if (!(error instanceof SessionClosedError) || attempt > 0) throw error
-      }
-    }
+    return await listSessionMessages(getSessionHost(), sessionId)
   }
 
   /**
@@ -56,15 +52,7 @@ export class MessageService {
    */
   async listCompacted(sessionId: string, compactionId: string): Promise<ChatMessage[]> {
     if (isLegacySession(sessionId)) return []
-    for (let attempt = 0; ; attempt++) {
-      const session = await getSessionHost().peek(sessionId)
-      if (session === undefined) return []
-      try {
-        return await session.compactedMessages(compactionId)
-      } catch (error) {
-        if (!(error instanceof SessionClosedError) || attempt > 0) throw error
-      }
-    }
+    return await listCompactedMessages(getSessionHost(), sessionId, compactionId)
   }
 
   /**
@@ -76,15 +64,7 @@ export class MessageService {
     compactionId: string
   ): Promise<CompactedUserMessage[]> {
     if (isLegacySession(sessionId)) return []
-    for (let attempt = 0; ; attempt++) {
-      const session = await getSessionHost().peek(sessionId)
-      if (session === undefined) return []
-      try {
-        return await session.compactedUserMessages(compactionId)
-      } catch (error) {
-        if (!(error instanceof SessionClosedError) || attempt > 0) throw error
-      }
-    }
+    return await listCompactedUserIndex(getSessionHost(), sessionId, compactionId)
   }
 
   /** 会话最后一条消息 */

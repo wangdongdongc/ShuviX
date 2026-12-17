@@ -762,6 +762,21 @@ export {
 } from './durable/seams'
 // 锁（P1-09）：「这条会话有 agent」—— 创建 / 销毁 / 重开时按锁重建工具
 export {
+  createExecRuntimeTools,
+  resolvePosixPath,
+  type CreateExecRuntimeToolsOptions,
+  type ExecRuntimeClient
+} from './tools/execRuntimeTools'
+export {
+  buildMultimodalUserInput,
+  getSessionContextStatus,
+  listCompactedMessages,
+  listCompactedUserIndex,
+  listSessionMessages,
+  rollbackSessionMessage,
+  type MultimodalImageInput
+} from './host/coreSessionOps'
+export {
   AGENT_EXTENSION_PREFIX,
   AgentCreationError,
   agentExtension,

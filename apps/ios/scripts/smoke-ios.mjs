@@ -356,15 +356,29 @@ async function checkHeadlessUi() {
           if (!Array.isArray(toolDefs) || toolDefs.length < 9) {
             throw new Error('tools.definitions expected >= 9, got ' + toolDefs?.length);
           }
-          const [agents, policies, hooks] = await Promise.all([
+          const [agents, policies, hooks, botsRes, knowledgeRes] = await Promise.all([
             window.api.subAgent.list(),
             window.api.policy.list(),
-            window.api.hook.list()
+            window.api.hook.list(),
+            window.api.bot.list(),
+            window.api.knowledge.list()
           ]);
-          if (!agents.length || !policies.length || !hooks.length) {
+          if (
+            !agents.length ||
+            !policies.length ||
+            !hooks.length ||
+            !botsRes?.bots?.length ||
+            !knowledgeRes?.entries?.length
+          ) {
             throw new Error(
               'Builtin Library registries empty: ' +
-                JSON.stringify({ agents: agents.length, policies: policies.length, hooks: hooks.length })
+                JSON.stringify({
+                  agents: agents.length,
+                  policies: policies.length,
+                  hooks: hooks.length,
+                  bots: botsRes?.bots?.length ?? 0,
+                  knowledge: knowledgeRes?.entries?.length ?? 0
+                })
             );
           }
           const logTail = await window.api.appLog.tail();
