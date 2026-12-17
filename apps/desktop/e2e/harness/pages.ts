@@ -547,7 +547,7 @@ export function chatPane(main: CdpClient): ChatPane {
   // 输入卡工具行 = textarea 容器（div.relative）的下一个兄弟（InputArea 固定结构）。
   // 档案选择器/上下文环/模型选择器的存在性判断**必须**锚定在这里 —— `.lucide-bot`
   // 一图三用（分组头入口 / 会话行图标 / 档案选择器），裸查 document 必然误命中
-  const TOOL_ROW = `(${TEXTAREA}?.parentElement?.nextElementSibling ?? null)`
+  const TOOL_ROW = `(${TEXTAREA}?.closest('.rounded-2xl')?.querySelector('[data-composer-toolbar]') ?? ${TEXTAREA}?.parentElement?.nextElementSibling ?? ${TEXTAREA}?.parentElement?.parentElement?.nextElementSibling ?? null)`
 
   // 条目主文本：助手正文的 .markdown-body 是 .min-w-0 的**直接子节点**，
   // 过程区里的中间文本块也用 .markdown-body，靠这一层父子关系区分
@@ -4625,7 +4625,7 @@ export interface ModelPickerPane {
 
 export function modelPickerPane(main: CdpClient): ModelPickerPane {
   // 选择器簇（`data-composer-pickers`）里的第一格是模型选择器；簇前面可能还有附图的「+」，所以不按位置认
-  const ROOT = `(document.querySelector('textarea:not([data-other-input])')?.parentElement?.nextElementSibling?.querySelector('[data-composer-pickers]')?.firstElementChild ?? null)`
+  const ROOT = `((document.querySelector('[data-composer-toolbar]') ?? document.querySelector('textarea:not([data-other-input])')?.parentElement?.nextElementSibling)?.querySelector('[data-composer-pickers]')?.firstElementChild ?? null)`
   const TRIGGER = `(${ROOT}?.querySelector(':scope > button') ?? null)`
   const PANEL = `document.querySelector('[data-model-panel]')`
   const ITEMS = `[...(${PANEL}?.querySelectorAll('[data-model-item]') ?? [])]`
@@ -15465,8 +15465,12 @@ export function webMobilePane(client: CdpClient): WebMobilePane {
         const ta = document.querySelector('textarea:not([data-other-input])')
         const card = ta?.closest('.rounded-2xl')
         if (!card) return null
-        // 底部工具行 = textarea 容器的下一个兄弟（同 chatPane 的 TOOL_ROW）
-        const toolbar = ta.parentElement?.nextElementSibling ?? null
+        // 底部工具行：优先认语义锚点 data-composer-toolbar，兼容旧 DOM 结构
+        const toolbar =
+          card.querySelector('[data-composer-toolbar]') ??
+          ta.parentElement?.nextElementSibling ??
+          ta.parentElement?.parentElement?.nextElementSibling ??
+          null
         const scope = toolbar ?? card
         const ring = scope.querySelector('[data-context-ring] svg')
         let ringItem = ring

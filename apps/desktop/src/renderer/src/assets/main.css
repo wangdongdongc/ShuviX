@@ -125,13 +125,13 @@ body:has([data-mobile-shell]) [data-context-menu] [role='menuitem'] {
 [data-settings-stacked] [data-settings-row] > :first-child {
   min-width: 5em;
 }
-/* 较窄双栏设置页（如 iPhone Duo 展开态 ~626pt）：行内控件放不下时允许换行，避免标签被挤成竖排单字 */
+/* iOS 较窄双栏设置页（如 iPhone Duo 展开态 ~626pt）：行内控件放不下时允许换行，避免标签被挤成竖排单字；不影响桌面设置窗口 */
 @media (max-width: 760px) {
-  [data-settings-row] {
+  html[data-ios-native='true'] [data-settings-row] {
     flex-wrap: wrap;
     row-gap: 6px;
   }
-  [data-settings-row] > :first-child {
+  html[data-ios-native='true'] [data-settings-row] > :first-child {
     min-width: 5em;
   }
 }

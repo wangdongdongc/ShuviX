@@ -1808,6 +1808,7 @@ export function InputArea({
               {/* 底部工具行（统一布局）：选择器居左；右侧为上下文用量环，最右为发送/停止 */}
               {!compactSingleRow && (
                 <div
+                  data-composer-toolbar=""
                   className={`@container flex items-center text-text-tertiary whitespace-nowrap ${
                     touch ? 'gap-2 px-2.5 pb-2.5 pt-1' : 'gap-1.5 px-2 pb-1.5 pt-0.5'
                   }`}
