@@ -53,7 +53,10 @@ import jaLocale from '@shuvix/chat-protocol/i18n/locales/ja.json'
 import zhLocale from '@shuvix/chat-protocol/i18n/locales/zh.json'
 import type { ChatEvent } from '@shuvix/chat-protocol/events'
 import { IOS_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
+import { KNOWLEDGE_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
 import { BUILTIN_PROVIDERS } from '@shuvix/chat-protocol/providerCatalog'
+import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
+import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
 import {
   DEFAULT_UNIKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
@@ -376,6 +379,27 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   'general.defaultRuntimeEnv': IOS_SANDBOX_ENV_ID
 }
 
+function builtinNoteProjectId(notebookPath: string): string | null {
+  if (!notebookPath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) return null
+  const kind = notebookPath.slice(IOS_BUILTIN_NOTE_PREFIX.length).split('/')[0]
+  switch (kind) {
+    case 'agent':
+      return REGISTRY_NOTE_PROJECT_IDS.agentBuiltin
+    case 'policy':
+      return REGISTRY_NOTE_PROJECT_IDS.policyBuiltin
+    case 'hook':
+      return REGISTRY_NOTE_PROJECT_IDS.hookBuiltin
+    case 'bot':
+      return REGISTRY_NOTE_PROJECT_IDS.bot
+    case 'knowledge':
+      return KNOWLEDGE_BUILTIN_PROJECT_ID
+    case 'skill':
+      return SKILL_BUILTIN_PROJECT_ID
+    default:
+      return null
+  }
+}
+
 function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`
@@ -557,6 +581,20 @@ class IosAppHost {
           projects: Array.isArray(parsed.projects) ? parsed.projects : [],
           sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
           unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : []
+        }
+        // 迁移旧版以 projectId=null 创建的内置/注册表笔记本会话，归入对应隐藏载体项目，避免混入「聊天」列表
+        let migratedHiddenNotes = false
+        for (const s of this.data.sessions) {
+          if (s.projectId) continue
+          const np = (s.settings as { notebookPath?: string } | undefined)?.notebookPath
+          const hiddenPid = typeof np === 'string' ? builtinNoteProjectId(np) : null
+          if (hiddenPid) {
+            s.projectId = hiddenPid
+            migratedHiddenNotes = true
+          }
+        }
+        if (migratedHiddenNotes) {
+          await this.persist()
         }
       } catch {
         this.data.providers = seedBuiltinProviders([])
@@ -903,11 +941,18 @@ class IosAppHost {
     }
   }
 
-  private async openOrReuseBuiltinNote(notebookPath: string, title: string): Promise<SessionInfo> {
+  private async openOrReuseBuiltinNote(
+    notebookPath: string,
+    title: string,
+    projectId: string | null = builtinNoteProjectId(notebookPath)
+  ): Promise<SessionInfo> {
     const existing = this.data.sessions.find(
       (s) => (s.settings as { notebookPath?: string } | undefined)?.notebookPath === notebookPath
     )
     if (existing) {
+      if (!existing.projectId && projectId) {
+        existing.projectId = projectId
+      }
       existing.lastActiveAt = Date.now()
       await this.persist()
       return this.toSessionInfo(existing)
@@ -917,7 +962,7 @@ class IosAppHost {
     const session: Session = {
       id: makeId('note'),
       title: title || notebookPath.split('/').pop() || 'Note',
-      projectId: null,
+      projectId,
       parentId: null,
       provider: def.provider,
       model: def.model,
