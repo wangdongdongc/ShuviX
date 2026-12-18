@@ -2,6 +2,7 @@ import UIKit
 import SwiftUI
 import Foundation
 import Network
+import Security
 import Capacitor
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -823,6 +824,7 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getLayoutMetrics", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setVerticalRail", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAppearance", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getRedactionKey", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "appReady", returnType: CAPPluginReturnPromise)
     ]
 
@@ -836,6 +838,61 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.resolve(["success": ok])
             }
         }
+    }
+
+    /// One device-only 32-byte key for ShuviX's shared Redaction HMAC / AES-GCM implementation.
+    /// The key never leaves Keychain except into the live WKWebView host; ciphertext in IndexedDB
+    /// cannot be restored after reinstalling the app, which is the intended fail-closed behavior.
+    @objc func getRedactionKey(_ call: CAPPluginCall) {
+        let service = "dev.shuvix.ios.redaction"
+        let account = "master-key"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let readStatus = SecItemCopyMatching(query as CFDictionary, &item)
+        if readStatus == errSecSuccess {
+            guard let data = item as? Data, data.count == 32 else {
+                call.reject("The Keychain redaction key has an invalid format")
+                return
+            }
+            call.resolve(["keyBase64": data.base64EncodedString()])
+            return
+        }
+        if readStatus != errSecItemNotFound {
+            call.reject("Cannot read the redaction key from Keychain: \(readStatus)")
+            return
+        }
+
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let randomStatus = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard randomStatus == errSecSuccess else {
+            call.reject("Cannot generate the redaction key: \(randomStatus)")
+            return
+        }
+        let data = Data(bytes)
+        let attributes: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+        guard addStatus == errSecSuccess || addStatus == errSecDuplicateItem else {
+            call.reject("Cannot save the redaction key in Keychain: \(addStatus)")
+            return
+        }
+        if addStatus == errSecDuplicateItem {
+            // Another concurrent host call won the create race: return the persisted key, never overwrite it.
+            getRedactionKey(call)
+            return
+        }
+        call.resolve(["keyBase64": data.base64EncodedString()])
     }
 
     @objc func getLayoutMetrics(_ call: CAPPluginCall) {

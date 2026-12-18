@@ -336,7 +336,12 @@ export function createSecurityContext(
     async enforcePath(mode: AccessMode, resolvedPath: string, opts: EnforceOpts): Promise<void> {
       await enforce(
         mode,
-        { type: 'path', path: resolvedPath, displayPath: opts.displayPath ?? resolvedPath },
+        {
+          type: 'path',
+          path: resolvedPath,
+          displayPath: opts.displayPath ?? resolvedPath,
+          requestedPath: opts.requestedPath
+        },
         { ...opts, onOther: 'throw' }
       )
     },

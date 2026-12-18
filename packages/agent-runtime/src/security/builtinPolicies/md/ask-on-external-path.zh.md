@@ -8,7 +8,7 @@ description: 文件工具在本会话权限表里的路径上自由读写；读�
 shuvix-policy-scope:
   subject.kind: [agent]
   object.type: [path]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: ask
     action: [read]

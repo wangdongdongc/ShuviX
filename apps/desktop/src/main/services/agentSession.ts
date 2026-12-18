@@ -2,6 +2,8 @@ import {
   clearReviewState,
   clearSessionDecisions,
   readInputSources,
+  redactComposerResponse,
+  redactFormResponse,
   SessionClosedError,
   type AdmitOptions,
   type AdmitResult,
@@ -595,39 +597,23 @@ export class AgentSession {
   private async respondFromComposer(
     requestId: string,
     response: Extract<InputResponse, { kind: 'other' | 'choice' }>,
-    secrets: UserSecret[],
+    _secrets: UserSecret[],
     meta?: InputResponseMeta
   ): Promise<void> {
-    const { secrets: _secrets, ...rest } = response
-    const redaction = this.durable.redaction
-    let text = rest.kind === 'other' ? rest.text : (rest.note ?? '')
-    const notDelivered = (reason: string): void => {
+    const result = await redactComposerResponse(response, this.durable.redaction)
+    if ('error' in result) {
       log.error(
-        `session ${this.sessionId}: an answer with hidden values was not delivered: ${reason}`
+        `session ${this.sessionId}: an answer with hidden values was not delivered: ${result.error}`
       )
       chatFrontendRegistry.broadcast({
         type: 'error',
         sessionId: this.sessionId,
-        error: `The answer was not sent: ${reason}`
+        error: `The answer was not sent: ${result.error}`
       })
-    }
-    try {
-      if (redaction !== undefined) {
-        text = (await redaction.maskComposerTexts([text], secrets))[0]
-      } else if (secrets.length > 0) {
-        notDelivered('hiding values from the model is not available in this session')
-        return
-      }
-    } catch (error) {
-      notDelivered(error instanceof Error ? error.message : String(error))
       return
     }
-    const answer: InputResponse =
-      rest.kind === 'other'
-        ? { ...rest, text }
-        : { ...rest, ...(rest.note === undefined ? {} : { note: text }) }
-    if (meta === undefined) this.durable.respondToInput(requestId, answer)
-    else this.durable.respondToInput(requestId, answer, meta)
+    if (meta === undefined) this.durable.respondToInput(requestId, result.response)
+    else this.durable.respondToInput(requestId, result.response, meta)
   }
 
   /**
@@ -641,51 +627,20 @@ export class AgentSession {
     response: Extract<InputResponse, { kind: 'form' }>,
     meta?: InputResponseMeta
   ): Promise<void> {
-    const rawValues = response.values && typeof response.values === 'object' ? response.values : {}
-    const sanitized: Record<string, string> = {}
-    const secretKeys: string[] = []
-    const secretInputs: UserSecret[] = []
-    for (const field of request.fields) {
-      const raw = rawValues[field.key]
-      const value = typeof raw === 'string' ? raw : ''
-      if (field.type === 'secret' && value.length > 0) {
-        secretKeys.push(field.key)
-        secretInputs.push({ value, category: 'SECRET' })
-      } else {
-        sanitized[field.key] = value
-      }
+    const result = await redactFormResponse(request, response, this.durable.redaction)
+    if ('error' in result) {
+      log.error(
+        `session ${this.sessionId}: a form answer with sensitive values was not delivered: ${result.error}`
+      )
+      chatFrontendRegistry.broadcast({
+        type: 'error',
+        sessionId: this.sessionId,
+        error: `The answer was not sent: ${result.error}`
+      })
+      return
     }
-
-    if (secretInputs.length > 0) {
-      const notDelivered = (reason: string): void => {
-        log.error(
-          `session ${this.sessionId}: a form answer with sensitive values was not delivered: ${reason}`
-        )
-        chatFrontendRegistry.broadcast({
-          type: 'error',
-          sessionId: this.sessionId,
-          error: `The answer was not sent: ${reason}`
-        })
-      }
-      const redaction = this.durable.redaction
-      if (redaction === undefined) {
-        notDelivered('hiding sensitive values from the model is not available in this session')
-        return
-      }
-      try {
-        const placeholders = await redaction.registerSecrets(secretInputs)
-        secretKeys.forEach((key, index) => {
-          sanitized[key] = placeholders[index] ?? ''
-        })
-      } catch (error) {
-        notDelivered(error instanceof Error ? error.message : String(error))
-        return
-      }
-    }
-
-    const answer: InputResponse = { ...response, values: sanitized }
-    if (meta === undefined) this.durable.respondToInput(requestId, answer)
-    else this.durable.respondToInput(requestId, answer, meta)
+    if (meta === undefined) this.durable.respondToInput(requestId, result.response)
+    else this.durable.respondToInput(requestId, result.response, meta)
   }
 
   // ─── 生命周期 ──────────────────────────────────

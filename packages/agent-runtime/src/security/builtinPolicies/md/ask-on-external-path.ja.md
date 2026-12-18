@@ -8,7 +8,7 @@ description: ファイルツールはこのセッションの権限表にある�
 shuvix-policy-scope:
   subject.kind: [agent]
   object.type: [path]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: ask
     action: [read]

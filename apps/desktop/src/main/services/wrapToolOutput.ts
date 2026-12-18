@@ -19,10 +19,10 @@ import {
   takeHumanAnswers,
   takeReviewAllowed,
   toolErrorResult,
+  restoreToolArguments,
   wrapDurableOutput,
   type AnyTool,
   type SecurityContext,
-  type RestoreCommandOptions,
   type SessionRedaction,
   type McpToolMeta,
   type SpillMode,
@@ -109,54 +109,6 @@ export type WrappableTool = AnyTool
 const log = createLogger('Redaction')
 
 /**
- * 参数里有一段要交给 shell 的命令的工具：真值填进命令时按占位符所在的引号环境转义（§14.2）。ssh 远端按 POSIX shell 算
- */
-const COMMAND_TOOLS: Readonly<Record<string, RestoreCommandOptions>> = {
-  bash: { field: 'command', dialect: 'posix' },
-  mcp__ssh__exec: { field: 'command', dialect: 'posix' },
-  powershell: { field: 'command', dialect: 'powershell' }
-}
-
-/**
- * 工具参数里的占位符换回真值（docs/auto-redaction-design.md §2.2）。没配脱敏原样交回。
- * 拦下这次调用（交回给模型的错误结果，工具不执行）的两种情况：
- *  - 引用了表里有、但真值解不开的占位符（主密钥不在、换了机器）：执行了就会把占位符写进文件；
- *  - 还原本身抛错（只可能是 bug）：记 error log，同样不执行。
- */
-async function restoreArguments(
-  redaction: SessionRedaction | undefined,
-  args: unknown,
-  sessionId: string,
-  toolName: string
-): Promise<{ args: unknown; restored: string[] } | { blocked: ToolExecutionResult }> {
-  if (!redaction) return { args, restored: [] }
-  try {
-    const command = COMMAND_TOOLS[toolName]
-    // 判引号位置要用 bash 解析器：它在安全模块第一次分析命令时才加载，那在还原之后 —— 先等它就绪（幂等，失败不抛：
-    // 判不出位置就原样替换）
-    if (command?.dialect === 'posix') await shellParser.ensureReady()
-    const outcome = await redaction.restoreJson(args, command)
-    if (outcome.unavailable.length > 0) {
-      return {
-        blocked: toolErrorResult(
-          new Error(
-            `This call was not run: it uses ${outcome.unavailable.join(', ')}, whose real value is not ` +
-              'available on this machine (the key that protects it could not be opened). Read the source ' +
-              'again to get a placeholder that can be used.'
-          )
-        )
-      }
-    }
-    return { args: outcome.value, restored: outcome.restored }
-  } catch (err) {
-    log.error(
-      `session ${sessionId}: restoring placeholders in ${toolName} arguments failed; the call is blocked: ${err instanceof Error ? err.message : String(err)}`
-    )
-    return { blocked: toolErrorResult(err) }
-  }
-}
-
-/**
  * 包装一个 durable 工具：内核（截断 / 落盘走 diagnostics / outputLimits …，见 wrapDurableOutput）
  * 之上叠 L1 全工具门与「已审查」标记。
  *
@@ -208,7 +160,13 @@ export function wrapDurableTool(tool: WrappableTool, opts: WrapDurableToolOption
     const signal = context.abortSignal
 
     // ── 自动脱敏：参数里的占位符换回真值（L1 门之前：门要判真实的参数）──
-    const restoredArgs = await restoreArguments(opts.redaction?.(), rawArgs, sessionId, toolName)
+    const restoredArgs = await restoreToolArguments(rawArgs, {
+      redaction: opts.redaction?.(),
+      sessionId,
+      toolName,
+      prepareCommand: shellParser.ensureReady,
+      onError: (message) => log.error(message)
+    })
     if ('blocked' in restoredArgs) return restoredArgs.blocked
     const { args, restored } = restoredArgs
 

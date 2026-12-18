@@ -259,12 +259,12 @@ describe('buildBuiltinPolicies', () => {
     ])
   })
 
-  it('BP-3 ask-on-external-path：两条 ask × path，desktop 限定 —— #0 读家目录里、权限表可读行之外的；#1 写权限表可写行之外的', () => {
+  it('BP-3 ask-on-external-path：两条 ask × path，desktop / ios 限定 —— #0 读家目录里、权限表可读行之外的；#1 写权限表可写行之外的', () => {
     const policy = byName('ask-on-external-path')
     expect(policy.scope).toEqual({
       'subject.kind': ['agent'],
       'object.type': ['path'],
-      'env.host': ['desktop']
+      'env.host': ['desktop', 'ios']
     })
     // 没有 let：凭据清单不再单列（凭据都在家目录里），权限表由宿主按会话设置与授权算好，经
     // vars.aclRead（可读：写隐含读，可写的行也在里面）与 vars.aclWrite（可写）给出

@@ -908,6 +908,18 @@ export {
   type UserSecret
 } from './durable/sessionRedaction'
 export {
+  redactFormResponse,
+  redactComposerResponse,
+  type RedactedFormResponse,
+  type RedactedComposerResponse
+} from './durable/redactionForm'
+export {
+  restoreToolArguments,
+  REDACTION_COMMAND_TOOLS,
+  type RestoreToolArgumentsOptions,
+  type RestoreToolArgumentsOutcome
+} from './tools/redactionRestore'
+export {
   EgressBlockedError,
   type DiscloseAction,
   type EgressDecision

@@ -136,7 +136,7 @@ export interface SecuritySubject {
 
 /** 环境：在哪里操作（快照仅供规则条件与决策日志） */
 export interface SecurityEnvironment {
-  host: 'desktop' | 'extension'
+  host: 'desktop' | 'extension' | 'ios'
   /** process.platform（'darwin' | 'win32' | 'linux'…）；扩展端省略 */
   platform?: string
   /** 会话工作目录（已解析绝对路径）；无项目会话为 temp workspace */
@@ -418,7 +418,7 @@ export type UserPolicyFile = ParsedPolicyFile & { fileName?: string }
  * 复用的 context 必须立即看到新值，否则反复弹询问）。
  */
 export interface SecurityHostProvider {
-  host: 'desktop' | 'extension'
+  host: 'desktop' | 'extension' | 'ios'
   /** 路径分隔符（Node-free：桌面注入 path.sep，扩展 '/'）—— inDir 的路径段边界匹配绑定 */
   pathSep: string
   /**
@@ -559,6 +559,8 @@ export interface EnforceOpts {
   toolName: string
   /** 报错/展示用路径（相对/展示路径） */
   displayPath?: string
+  /** PEP 已在异步宿主中解析真实路径时保留的原始写法；缺省由门面按输入路径补上 */
+  requestedPath?: string
   /** 询问描述（如 git 操作的 i18n 文案） */
   description?: string
   /** 取消时抛出的错误文案（桌面 'Aborted' / 扩展 'TOOL_ABORTED'） */

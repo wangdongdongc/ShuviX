@@ -794,7 +794,7 @@ export interface SessionChannelApi {
       placeholders: string[]
     }) => Promise<Record<string, RedactionMarkInfo>>
     /**
-     * 输入框的提示（§14.2）：每段文本里按策略会对这个会话的模型藏起来的内容（只用检测规则，不用会话已知值；用户照原样
+     * 输入框的提示（§14.2）：每段文本里按策略会对这个会话的模型藏起来的内容（检测规则与会话已知值一起匹配；用户照原样
      * 发过的不提）。还没有会话时给 provider / model（输入框选着的那个）。不带机密。
      */
     inspect: (params: {

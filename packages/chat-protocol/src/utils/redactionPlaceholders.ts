@@ -56,6 +56,8 @@ export interface RedactionHint {
   category: string
 }
 
+/** 一次 inspect 最多看几段文本（正文 + 几块粘贴芯片） */
+export const MAX_INSPECT_TEXTS = 20
 /** 一次 inspect 最多看多少个字符（超出的部分不提示） */
 export const MAX_INSPECT_CHARS = 20_000
 

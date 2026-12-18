@@ -11,6 +11,7 @@ import type { RuntimeStatus } from '@shuvix/chat-protocol/events'
 import { redactionDecision } from '../../services/redactionPolicySeam'
 import {
   MAX_INSPECT_CHARS,
+  MAX_INSPECT_TEXTS,
   MAX_RESOLVE_PLACEHOLDERS,
   cleanUserSecrets,
   isPlaceholder,
@@ -32,7 +33,7 @@ import type { AgentCompactResult, WithdrawnInput } from '@shuvix/chat-protocol/c
 import { sessionService } from '../../services/sessionService'
 import type { AgentSession, DriveOptions } from '../../services/agentSession'
 import { withDriverAttendance } from '../../services/driverAttendance'
-import { detectSensitive, type InputSource } from '@shuvix/agent-runtime'
+import { inspectRedactionTexts, type InputSource } from '@shuvix/agent-runtime'
 import type { JsonObject } from '@earendil-works/pi-durable'
 import type { DrivingSessionRef } from '@shuvix/chat-protocol/types/inputRequest'
 import {
@@ -677,26 +678,13 @@ export class DefaultChatGateway implements ChatGateway {
     } catch {
       return none()
     }
-    // 整个请求都拒发、或这个模型不脱敏：提示没有意义
-    if (decision.blocked || !decision.applies) return none()
     const table = redaction ? await redaction.table() : undefined
-    const hints: RedactionHint[][] = []
-    for (const text of texts) {
-      const out: RedactionHint[] = []
-      for (const f of detectSensitive(text, table?.known)) {
-        let action: string
-        try {
-          action = decision.disclose({ category: f.category, rule: f.rule, value: f.value })
-        } catch {
-          action = 'redact'
-        }
-        if (action === 'send') continue
-        if (redaction && (await redaction.isAsWritten(f.value))) continue
-        out.push({ start: f.start, end: f.end, category: f.category })
-      }
-      hints.push(out)
-    }
-    return hints
+    return await inspectRedactionTexts({
+      texts,
+      decision,
+      table,
+      ...(redaction ? { isAsWritten: (value) => redaction.isAsWritten(value) } : {})
+    })
   }
 
   // ─── 运行时资源 ──────────────────────────────────
@@ -813,6 +801,3 @@ export class DefaultChatGateway implements ChatGateway {
 
 /** 全局单例 */
 export const chatGateway = new DefaultChatGateway()
-
-/** 一次 inspect 最多看几段文本（正文与几块粘贴芯片） */
-const MAX_INSPECT_TEXTS = 20

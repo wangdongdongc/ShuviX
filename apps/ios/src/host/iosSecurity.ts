@@ -1,0 +1,202 @@
+/**
+ * iOS 安全策略宿主：只提供平台事实与执行点接线，策略装配、CEL、判定、询问和 Redaction
+ * 参数还原全部复用 @shuvix/agent-runtime，不维护 iOS 专用规则或判定实现。
+ */
+import type { ToolExecutionResult, ToolRegistration } from '@earendil-works/pi-durable'
+import {
+  createSecurityContext,
+  resolvePosixPath,
+  restoreToolArguments,
+  toolErrorResult,
+  type EnforceOpts,
+  type EnforceOutcome,
+  type RuntimeLogger,
+  type SecurityContext,
+  type SecurityHostProvider
+} from '@shuvix/agent-runtime'
+import {
+  pathAclView,
+  sessionAclView,
+  widgetAclView,
+  type AclEntry
+} from '@shuvix/chat-protocol/sessionAcl'
+import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
+import { readIosBuiltinPolicyMd } from './iosBuiltinRegistries'
+import { iosShellParser } from './iosShellParser'
+
+export interface IosSecurityDeps {
+  sessionId: string
+  workspaceDir: string
+  language: () => string
+  aclEntries: () => AclEntry[]
+  persistGrant: (mode: 'read' | 'write', path: string) => void
+  requestUserInput: (request: InputRequest) => Promise<InputResponse>
+  isDirectory: (path: string) => Promise<boolean>
+  logger: RuntimeLogger
+}
+
+export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext {
+  const provider: SecurityHostProvider = {
+    host: 'ios',
+    pathSep: '/',
+    getVars: () => {
+      const entries = deps.aclEntries()
+      const paths = pathAclView(entries)
+      const sessions = sessionAclView(entries)
+      const widgets = widgetAclView(entries)
+      return {
+        workspace: deps.workspaceDir,
+        toolResultsBase: '/tmp',
+        skillsDirs: [],
+        botsDir: '',
+        shuvixConfigDirs: [],
+        builtinKnowledgeDir: '',
+        sessionArtifactsDir: '',
+        home: '/root',
+        systemDirs: [],
+        now: new Date().toISOString(),
+        dailyDir: '',
+        trackingDir: '',
+        aclRead: paths.read,
+        aclWrite: paths.write,
+        aclSessionRead: sessions.read,
+        aclSessionWrite: sessions.write,
+        aclWidgetRead: widgets.read,
+        aclWidgetWrite: widgets.write
+      }
+    },
+    getLanguage: deps.language,
+    readBuiltinPolicyMd: readIosBuiltinPolicyMd,
+    isDirectory: deps.isDirectory,
+    persistGrant: deps.persistGrant,
+    requestUserInput: deps.requestUserInput,
+    shellParser: iosShellParser,
+    logger: deps.logger
+  }
+  return createSecurityContext(
+    { kind: 'agent', sessionId: deps.sessionId, agentKind: 'root', profileName: 'work' },
+    { host: 'ios', platform: 'linux', workspaceDir: deps.workspaceDir },
+    provider
+  )
+}
+
+export interface IosToolWrapperDeps {
+  sessionId: string
+  workspaceDir: string
+  redaction: () => Parameters<typeof restoreToolArguments>[1]['redaction']
+  security: () => SecurityContext
+  realPath: (path: string) => Promise<string>
+  onRedactionError: (message: string) => void
+  onPathError: (message: string) => void
+}
+
+const READ_PATH_TOOLS = new Set(['read', 'ls', 'grep', 'glob'])
+const WRITE_PATH_TOOLS = new Set(['write', 'edit', 'delete'])
+
+function feedbackResult(outcome: EnforceOutcome): ToolExecutionResult | undefined {
+  return outcome.status === 'feedback'
+    ? {
+        output: [
+          {
+            type: 'text',
+            text: `Tool was not executed. User responded with feedback instead:\n${outcome.text}`
+          }
+        ]
+      }
+    : undefined
+}
+
+/**
+ * 统一执行顺序：restore → L1 invocation → path/command PEP → 原工具。
+ * 外层 Object.create 保留工具元数据；策略拒绝转成工具错误，用户中止仍原样抛出。
+ */
+export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): ToolRegistration {
+  const toolName = tool.name ?? ''
+  const execute: ToolRegistration['execute'] = async (rawArgs, api, context) => {
+    try {
+      const restoredArgs = await restoreToolArguments(rawArgs, {
+        redaction: deps.redaction(),
+        sessionId: deps.sessionId,
+        toolName,
+        prepareCommand: iosShellParser.ensureReady,
+        onError: deps.onRedactionError
+      })
+      if ('blocked' in restoredArgs) return restoredArgs.blocked
+
+      const args = restoredArgs.args as Record<string, unknown>
+      const security = deps.security()
+      const opts: EnforceOpts = {
+        toolCallId: api.callId,
+        ...(api.taskId === undefined ? {} : { taskId: api.taskId }),
+        ...(api.conversationId === undefined ? {} : { conversationId: api.conversationId }),
+        toolName,
+        ...(typeof args.action === 'string' ? { operation: args.action } : {}),
+        ...(restoredArgs.restored.length > 0 ? { restored: restoredArgs.restored } : {}),
+        abortError: 'Aborted',
+        signal: context.abortSignal,
+        onOther: 'return'
+      }
+      const invocation = await security.enforceInvocation(opts)
+      const invocationFeedback = feedbackResult(invocation)
+      if (invocationFeedback) return invocationFeedback
+
+      const absolute = (path: unknown): string =>
+        resolvePosixPath(deps.workspaceDir, typeof path === 'string' ? path : '')
+      const guardPath = async (mode: 'read' | 'write', path: unknown): Promise<void> => {
+        const requestedPath = absolute(path)
+        let resolvedPath = requestedPath
+        try {
+          // ExecClient 的 realpath 是异步的；在异步 PEP 边界先解析，再交给同步 CEL。
+          resolvedPath = await deps.realPath(requestedPath)
+        } catch (error) {
+          deps.onPathError(
+            `session ${deps.sessionId}: cannot resolve ${requestedPath}; judging the requested path: ${String(error)}`
+          )
+        }
+        await security.enforcePath(mode, resolvedPath, {
+          ...opts,
+          displayPath: typeof path === 'string' ? path : requestedPath,
+          requestedPath,
+          onOther: 'throw'
+        })
+      }
+
+      if (toolName === 'bash') {
+        const commandOutcome = await security.enforceCommand(
+          {
+            command: typeof args.command === 'string' ? args.command : '',
+            channel: 'bash',
+            cwd: args.cwd ? absolute(args.cwd) : deps.workspaceDir,
+            // Unkernel 是独立执行隔离单元，不是 macOS Seatbelt，也不是未圈住的宿主 shell。
+            sandboxed: true,
+            unconfinedReason: 'remote'
+          },
+          opts
+        )
+        const commandFeedback = feedbackResult(commandOutcome)
+        if (commandFeedback) return commandFeedback
+      } else if (READ_PATH_TOOLS.has(toolName)) {
+        await guardPath('read', args.path ?? deps.workspaceDir)
+      } else if (WRITE_PATH_TOOLS.has(toolName)) {
+        await guardPath('write', args.path)
+      } else if (toolName === 'move') {
+        await guardPath('write', args.from)
+        await guardPath('write', args.to)
+      }
+
+      return await tool.execute(args, api, context)
+    } catch (error) {
+      if (context.abortSignal?.aborted) throw error
+      return toolErrorResult(error)
+    }
+  }
+
+  const wrapped = Object.create(tool) as ToolRegistration
+  Object.defineProperty(wrapped, 'execute', {
+    value: execute,
+    writable: true,
+    enumerable: true,
+    configurable: true
+  })
+  return wrapped
+}

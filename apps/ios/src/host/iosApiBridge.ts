@@ -22,11 +22,16 @@ import {
   createModelRegistry,
   createSessionHost,
   createViewServer,
+  egressDecisionOf,
   FrameLink,
   getSessionContextStatus,
+  inspectRedactionTexts,
   listCompactedMessages,
   listCompactedUserIndex,
   listSessionMessages,
+  piProviderIdOf,
+  redactComposerResponse,
+  redactFormResponse,
   renderEnvironment,
   resolvePosixPath,
   rollbackSessionMessage,
@@ -37,6 +42,7 @@ import {
   type ProviderCredentialPort,
   type ProviderModelRow,
   type ProviderRow,
+  type SecurityContext,
   type SessionHost,
   type SyncSession,
   type SyncSessionClosedReason,
@@ -64,7 +70,21 @@ import {
   type RuntimeEnvironmentStatus
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
+import {
+  canChangeAclAccess,
+  canRemoveAclEntry,
+  widerPathAccess,
+  type AclEntry
+} from '@shuvix/chat-protocol/sessionAcl'
 import type { JsonValue, SyncLinkChannel } from '@shuvix/chat-protocol/sync'
+import {
+  cleanUserSecrets,
+  isPlaceholder,
+  MAX_INSPECT_CHARS,
+  MAX_INSPECT_TEXTS,
+  MAX_RESOLVE_PLACEHOLDERS,
+  type RedactionMarkInfo
+} from '@shuvix/chat-protocol/utils/redactionPlaceholders'
 import type {
   ApiProtocol,
   AvailableModel,
@@ -99,6 +119,8 @@ import {
 import { readHostText, writeHostText } from './iosNativeFs'
 import { installIosNativeFetch } from './iosStreamFetch'
 import { notifyIosAppReady } from './iosLayoutMetrics'
+import { createIosRedactionHost } from './iosRedaction'
+import { createIosSecurityContext, wrapIosTool } from './iosSecurity'
 
 interface ShuviXSystemPlugin {
   openExternal(opts: { url: string }): Promise<{ success: boolean }>
@@ -365,6 +387,7 @@ interface PersistedIosData {
   projects: Project[]
   sessions: Session[]
   unreadSessionIds: string[]
+  aclEntries: AclEntry[]
 }
 
 const DEFAULT_SETTINGS: Record<string, string> = {
@@ -522,7 +545,8 @@ class IosAppHost {
     oauthRecords: {},
     projects: [],
     sessions: [],
-    unreadSessionIds: []
+    unreadSessionIds: [],
+    aclEntries: []
   }
 
   private registry!: ModelRegistry
@@ -545,6 +569,125 @@ class IosAppHost {
   private persistInFlight: Promise<void> | null = null
   private persistDirty = false
   private runningSessions = new Set<string>()
+
+  private aclFor(sessionId: string): AclEntry[] {
+    const session = this.data.sessions.find((row) => row.id === sessionId)
+    if (!session) return []
+    const now = session.createdAt
+    const derived: AclEntry[] = [
+      {
+        id: `ios-workdir-${sessionId}`,
+        sessionId,
+        kind: 'path',
+        target: SANDBOX_CWD,
+        access: 'write',
+        source: 'workdir',
+        sourceKey: '',
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: `ios-tmp-${sessionId}`,
+        sessionId,
+        kind: 'path',
+        target: '/tmp',
+        access: 'write',
+        source: 'system',
+        sourceKey: 'tmp',
+        createdAt: now,
+        updatedAt: now
+      }
+    ]
+    return [
+      ...derived,
+      ...this.data.aclEntries
+        .filter((row) => row.sessionId === sessionId)
+        .map((row) => ({ ...row }))
+    ]
+  }
+
+  private grantAclPath(sessionId: string, path: string, access: 'read' | 'write'): AclEntry | null {
+    if (!this.data.sessions.some((row) => row.id === sessionId) || !path.startsWith('/')) {
+      return null
+    }
+    const now = Date.now()
+    const existing = this.data.aclEntries.find(
+      (row) =>
+        row.sessionId === sessionId &&
+        row.kind === 'path' &&
+        row.source === 'user' &&
+        row.target === path
+    )
+    if (existing) {
+      existing.access = widerPathAccess(existing.access, access)
+      existing.updatedAt = now
+    } else {
+      this.data.aclEntries.push({
+        id: makeId('acl'),
+        sessionId,
+        kind: 'path',
+        target: path,
+        access,
+        source: 'user',
+        sourceKey: '',
+        createdAt: now,
+        updatedAt: now
+      })
+    }
+    const entry = existing ?? this.data.aclEntries[this.data.aclEntries.length - 1]
+    this.emitAppEvent({ type: 'session.configChanged', sessionId })
+    return { ...entry }
+  }
+
+  private async realPath(path: string): Promise<string> {
+    const client = await iosUnkernelExecDriver.ensureClient()
+    return await client.realpath(path, true)
+  }
+
+  private securityFor(sessionId: string): SecurityContext {
+    return createIosSecurityContext({
+      sessionId,
+      workspaceDir: SANDBOX_CWD,
+      language: () => this.data.settings['general.language'] || 'zh',
+      aclEntries: () => this.aclFor(sessionId),
+      persistGrant: (mode, path) => {
+        this.grantAclPath(sessionId, path, mode)
+        void this.persist()
+      },
+      requestUserInput: (request) => {
+        const session = this.sessionHost.get(sessionId)
+        return session
+          ? session.requestUserInput(request)
+          : Promise.reject(new Error(`Session ${sessionId} is not active`))
+      },
+      isDirectory: async (path) => {
+        try {
+          const client = await iosUnkernelExecDriver.ensureClient()
+          const stat = await client.stat(path)
+          return stat.is_dir === true
+        } catch {
+          return false
+        }
+      },
+      logger: {
+        info: (message) => iosAppLog.append('info', 'security', message),
+        warn: (message) => iosAppLog.append('warn', 'security', message),
+        error: (message) => iosAppLog.append('error', 'security', message)
+      }
+    })
+  }
+
+  private policyProviderName(piProviderId: string): string {
+    for (const row of this.data.providers) {
+      const id = piProviderIdOf({
+        id: row.id,
+        name: row.name,
+        isBuiltin: row.isBuiltin === 1
+      })
+      if (id === piProviderId) return row.isBuiltin ? (id ?? row.name) : row.name
+    }
+    return piProviderId
+  }
 
   async init(): Promise<void> {
     installIosNativeFetch()
@@ -580,7 +723,8 @@ class IosAppHost {
               : {},
           projects: Array.isArray(parsed.projects) ? parsed.projects : [],
           sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-          unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : []
+          unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : [],
+          aclEntries: Array.isArray(parsed.aclEntries) ? parsed.aclEntries : []
         }
         // 归一化残留的桌面宿主机/无效默认运行环境设置（兼容早期 'general.defaultRuntimeEnv' 键）
         const storedDefaultEnv =
@@ -629,10 +773,24 @@ class IosAppHost {
       void this.persist()
     }
 
+    const redaction = await createIosRedactionHost((message) =>
+      iosAppLog.append('error', 'redaction', message)
+    )
     const runtimeTools = buildIosRuntimeTools()
     const toolHost: ToolHost = {
-      buildBuiltinTools: () => runtimeTools,
-      resolveAgentTools: async () => ({ sandboxed: false }),
+      buildBuiltinTools: ({ sessionId }) =>
+        runtimeTools.map((tool) =>
+          wrapIosTool(tool, {
+            sessionId,
+            workspaceDir: SANDBOX_CWD,
+            redaction: () => this.sessionHost.get(sessionId)?.redaction,
+            security: () => this.securityFor(sessionId),
+            realPath: (path) => this.realPath(path),
+            onRedactionError: (message) => iosAppLog.append('error', 'redaction', message),
+            onPathError: (message) => iosAppLog.append('warn', 'security', message)
+          })
+        ),
+      resolveAgentTools: async () => ({ sandboxed: true }),
       rebuildAgentTools: () => ({})
     }
 
@@ -647,6 +805,13 @@ class IosAppHost {
       models: this.registry.models,
       modelCatalog,
       toolHost,
+      redaction,
+      redactionPolicy: (request) =>
+        egressDecisionOf(
+          this.securityFor(request.sessionId),
+          this.policyProviderName(request.provider),
+          request.model
+        ),
       resolveAgentConfig: (sessionId): AgentConfig => {
         const session = this.data.sessions.find((s) => s.id === sessionId)
         const def = this.resolveDefaultModel()
@@ -1686,6 +1851,7 @@ class IosAppHost {
           await this.sessionHost.delete(id)
           this.data.sessions = this.data.sessions.filter((row) => row.id !== id)
           this.data.unreadSessionIds = this.data.unreadSessionIds.filter((x) => x !== id)
+          this.data.aclEntries = this.data.aclEntries.filter((row) => row.sessionId !== id)
           await this.persist()
           return { success: true }
         },
@@ -1715,7 +1881,53 @@ class IosAppHost {
           }
           return { success: true }
         },
-        listAcl: () => []
+        listAcl: (sessionId) => this.aclFor(sessionId),
+        grantAcl: async (params) => {
+          if (
+            (params.access !== 'read' && params.access !== 'write') ||
+            !params.target.startsWith('/')
+          ) {
+            return { success: false, entry: null }
+          }
+          let target = params.target
+          try {
+            target = await this.realPath(target)
+          } catch (error) {
+            iosAppLog.append(
+              'warn',
+              'security',
+              `Cannot resolve ACL target ${target}; storing the requested path: ${String(error)}`
+            )
+          }
+          const entry = this.grantAclPath(params.id, target, params.access)
+          if (entry) await this.persist()
+          return { success: entry !== null, entry }
+        },
+        setAclAccess: async (params) => {
+          if (params.access !== 'read' && params.access !== 'write') return { success: false }
+          const entry = this.data.aclEntries.find(
+            (row) => row.sessionId === params.id && row.id === params.entryId
+          )
+          if (!entry || entry.source !== 'user' || !canChangeAclAccess(entry)) {
+            return { success: false }
+          }
+          entry.access = params.access
+          entry.updatedAt = Date.now()
+          await this.persist()
+          this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+          return { success: true }
+        },
+        removeAclEntry: async (params) => {
+          const index = this.data.aclEntries.findIndex(
+            (row) => row.sessionId === params.id && row.id === params.entryId
+          )
+          const entry = index >= 0 ? this.data.aclEntries[index] : undefined
+          if (!entry || !canRemoveAclEntry(entry)) return { success: false }
+          this.data.aclEntries.splice(index, 1)
+          await this.persist()
+          this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+          return { success: true }
+        }
       },
 
       agent: {
@@ -1751,20 +1963,34 @@ class IosAppHost {
         },
         prompt: async (params) => {
           const text = params.text ?? ''
-          const s = this.data.sessions.find((row) => row.id === params.sessionId)
-          if (s && (!s.title || s.title === 'New Chat' || s.title === '新对话') && text.trim()) {
-            s.title = text.trim().slice(0, 32)
-            s.updatedAt = Date.now()
-            s.lastActiveAt = Date.now()
-            await this.persist()
-            this.emit('agent:event', {
-              type: 'session_title_updated',
-              sessionId: params.sessionId,
-              title: s.title
-            })
-          }
           const ds = await this.sessionHost.open(params.sessionId)
-          const res = await ds.submitUser(buildMultimodalUserInput(text, params.images))
+          const secrets = cleanUserSecrets(params.secrets)
+          const admittedText =
+            secrets !== undefined && secrets.length > 0 && ds.redaction
+              ? (await ds.redaction.maskComposerTexts([text], secrets))[0]
+              : text
+          const res = await ds.submitUser(buildMultimodalUserInput(text, params.images), {
+            ...(secrets === undefined ? {} : { composer: { secrets } }),
+            onAdmitted: () => {
+              const s = this.data.sessions.find((row) => row.id === params.sessionId)
+              if (
+                !s ||
+                (s.title && s.title !== 'New Chat' && s.title !== '新对话') ||
+                !admittedText.trim()
+              ) {
+                return
+              }
+              s.title = admittedText.trim().slice(0, 32)
+              s.updatedAt = Date.now()
+              s.lastActiveAt = Date.now()
+              void this.persist()
+              this.emit('agent:event', {
+                type: 'session_title_updated',
+                sessionId: params.sessionId,
+                title: s.title
+              })
+            }
+          })
           if ('error' in res && res.error) {
             return { success: false, error: res.error, code: res.code }
           }
@@ -1772,13 +1998,19 @@ class IosAppHost {
         },
         steer: async (params) => {
           const ds = await this.sessionHost.open(params.sessionId)
-          const res = await ds.steer(buildMultimodalUserInput(params.text, params.images))
+          const secrets = cleanUserSecrets(params.secrets)
+          const res = await ds.steer(buildMultimodalUserInput(params.text, params.images), {
+            ...(secrets === undefined ? {} : { composer: { secrets } })
+          })
           if ('error' in res && res.error) return { success: false, error: res.error }
           return { success: true }
         },
         followUp: async (params) => {
           const ds = await this.sessionHost.open(params.sessionId)
-          const res = await ds.followUp(buildMultimodalUserInput(params.text, params.images))
+          const secrets = cleanUserSecrets(params.secrets)
+          const res = await ds.followUp(buildMultimodalUserInput(params.text, params.images), {
+            ...(secrets === undefined ? {} : { composer: { secrets } })
+          })
           if ('error' in res && res.error) return { success: false, error: res.error }
           return { success: true }
         },
@@ -1855,18 +2087,68 @@ class IosAppHost {
         systemPromptStatus: () => ({ frozen: false, stale: [] }),
         contextStatus: (sessionId) => getSessionContextStatus(this.sessionHost, sessionId, 9),
         getInfo: () => null,
-        respondToInput: (params) => {
+        respondToInput: async (params) => {
           const ds = this.sessionHost.get(params.sessionId)
-          if (ds && params.requestId) {
-            ds.respondToInput(params.requestId, params.response as never)
-            return { success: true }
+          if (!ds || !params.requestId) return { success: false }
+          const response = params.response
+          if (response.kind === 'form') {
+            const request = ds.pendingInputs().find((pending) => pending.id === params.requestId)
+            if (!request || request.kind !== 'form') return { success: false }
+            const result = await redactFormResponse(request, response, ds.redaction)
+            if ('error' in result) {
+              this.emit('agent:event', {
+                type: 'error',
+                sessionId: params.sessionId,
+                error: `The answer was not sent: ${result.error}`
+              })
+              return { success: false }
+            }
+            return { success: ds.respondToInput(params.requestId, result.response) }
           }
-          return { success: false }
+          if (
+            (response.kind === 'other' || response.kind === 'choice') &&
+            response.secrets !== undefined
+          ) {
+            if (!ds.pendingInputs().some((pending) => pending.id === params.requestId)) {
+              return { success: false }
+            }
+            const result = await redactComposerResponse(response, ds.redaction)
+            if ('error' in result) {
+              this.emit('agent:event', {
+                type: 'error',
+                sessionId: params.sessionId,
+                error: `The answer was not sent: ${result.error}`
+              })
+              return { success: false }
+            }
+            return { success: ds.respondToInput(params.requestId, result.response) }
+          }
+          return { success: ds.respondToInput(params.requestId, response) }
         },
-        askCounts: () => ({}),
-        unattended: () => [],
-        attend: () => ({ success: true }),
-        pendingInputs: () => ({}),
+        askCounts: () => {
+          const out: Record<string, number> = {}
+          for (const sessionId of this.sessionHost.openSessionIds()) {
+            const count = this.sessionHost.get(sessionId)?.pendingInputCount ?? 0
+            if (count > 0) out[sessionId] = count
+          }
+          return out
+        },
+        unattended: () =>
+          this.sessionHost
+            .openSessionIds()
+            .filter((sessionId) => this.sessionHost.get(sessionId)?.unattended === true),
+        attend: (sessionId) => {
+          this.sessionHost.get(sessionId)?.attend()
+          return { success: true }
+        },
+        pendingInputs: () => {
+          const out: Record<string, ReturnType<DurableSession['pendingInputs']>> = {}
+          for (const sessionId of this.sessionHost.openSessionIds()) {
+            const pending = this.sessionHost.get(sessionId)?.pendingInputs() ?? []
+            if (pending.length > 0) out[sessionId] = pending
+          }
+          return out
+        },
         monitorList: async () => {
           type MonitorRow = Awaited<ReturnType<ShuviXAPI['agent']['monitorList']>>[number]
           const rows: MonitorRow[] = []
@@ -2102,6 +2384,75 @@ class IosAppHost {
       },
       command: {
         list: () => []
+      },
+      redaction: {
+        resolve: async (params) => {
+          const wanted = (Array.isArray(params.placeholders) ? params.placeholders : [])
+            .filter(
+              (placeholder): placeholder is string =>
+                typeof placeholder === 'string' && isPlaceholder(placeholder)
+            )
+            .slice(0, MAX_RESOLVE_PLACEHOLDERS)
+          const result: Record<string, RedactionMarkInfo> = {}
+          if (wanted.length === 0) return result
+          const session =
+            this.sessionHost.get(params.sessionId) ??
+            (await this.sessionHost.peek(params.sessionId))
+          const redaction = session?.redaction
+          if (!redaction) return result
+          const table = await redaction.table()
+          for (const placeholder of wanted) {
+            const item = table.get(placeholder)
+            if (!item) continue
+            result[placeholder] =
+              item.value === undefined
+                ? { category: item.category }
+                : { category: item.category, value: item.value }
+          }
+          return result
+        },
+        inspect: async (params) => {
+          const texts = (Array.isArray(params?.texts) ? params.texts : [])
+            .slice(0, MAX_INSPECT_TEXTS)
+            .map((text) => (typeof text === 'string' ? text.slice(0, MAX_INSPECT_CHARS) : ''))
+          if (texts.every((text) => text.length < 3)) return texts.map(() => [])
+          const sessionId =
+            typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : undefined
+          const session = sessionId
+            ? (this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId)))
+            : undefined
+          const row = sessionId
+            ? this.data.sessions.find((candidate) => candidate.id === sessionId)
+            : undefined
+          const provider =
+            session?.lock?.model.provider ??
+            row?.provider ??
+            (typeof params.provider === 'string' ? params.provider : undefined)
+          const model =
+            session?.lock?.model.modelId ??
+            row?.model ??
+            (typeof params.model === 'string' ? params.model : undefined)
+          if (!provider || !model) return texts.map(() => [])
+
+          let decision: ReturnType<typeof egressDecisionOf>
+          try {
+            decision = egressDecisionOf(
+              this.securityFor(sessionId ?? ''),
+              this.policyProviderName(provider),
+              model
+            )
+          } catch {
+            return texts.map(() => [])
+          }
+          const redaction = session?.redaction
+          const table = redaction ? await redaction.table() : undefined
+          return await inspectRedactionTexts({
+            texts,
+            decision,
+            table,
+            ...(redaction ? { isAsWritten: (value) => redaction.isAsWritten(value) } : {})
+          })
+        }
       },
       mcp: {
         list: () => []

@@ -7,7 +7,7 @@ shuvix-displayName: モデルに送る機密情報をプレースホルダーに
 description: 新しいツールの結果と、トリガーやフックが送るメッセージの中のシークレットと個人情報は、プレースホルダーとして保存され、モデルに送られます。ツールとそれが書くファイルは本物の値のままです。新しく生まれる内容にだけ適用され、会話にすでにある内容には触れません。
 shuvix-policy-scope:
   subject.kind: [agent]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: allow
     action: [send]

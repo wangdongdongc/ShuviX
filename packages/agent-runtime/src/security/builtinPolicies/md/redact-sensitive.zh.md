@@ -7,7 +7,7 @@ shuvix-displayName: 发给模型的敏感内容换成占位符
 description: 新的工具结果、触发器和 hook 发的消息里的密钥和个人信息，以占位符存下并发给模型；工具和它写的文件里是真值。只对新产生的内容生效，不碰对话已有的内容。
 shuvix-policy-scope:
   subject.kind: [agent]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: allow
     action: [send]

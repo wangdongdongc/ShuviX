@@ -7,7 +7,7 @@ shuvix-displayName: Keep Secrets Out of Model Requests
 description: Secrets and personal data in new tool results and in messages a trigger or hook sends are stored and sent as placeholders; tools and the files they write keep the real values. It applies only to new content and never touches what a conversation already holds.
 shuvix-policy-scope:
   subject.kind: [agent]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: allow
     action: [send]

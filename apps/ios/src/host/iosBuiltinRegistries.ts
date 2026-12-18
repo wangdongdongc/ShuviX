@@ -53,6 +53,11 @@ const readAgentMd = makeReader(AGENT_MDS)
 const readPolicyMd = makeReader(POLICY_MDS)
 const readHookMd = makeReader(HOOK_MDS)
 
+/** 安全引擎与策略注册表共用同一份构建期内联 md，避免“展示的”和“执行的”漂移。 */
+export function readIosBuiltinPolicyMd(fileName: string): string | null {
+  return readPolicyMd(fileName)
+}
+
 export function listIosBuiltinAgents(language: string): SubAgentInfo[] {
   const profiles = buildBuiltinProfiles({
     language,

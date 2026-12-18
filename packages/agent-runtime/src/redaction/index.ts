@@ -10,6 +10,14 @@ export {
   type SensitiveCategory
 } from './categories'
 export { detectSensitive, type Finding } from './detect'
+export { createRedactionCrypto, type RedactionCryptoOptions } from './crypto'
+export {
+  judgeModelRequest,
+  judgeDisclosure,
+  egressDecisionOf,
+  type RedactionVerdict
+} from './egressDecision'
+export { inspectRedactionTexts, type InspectRedactionTextsOptions } from './inspection'
 export { KnownValues, MIN_KNOWN, MIN_WHOLE_WORD, type KnownSpan, type KnownValue } from './known'
 export {
   commandQuoteContexts,

@@ -8,7 +8,7 @@ description: The file tools work freely on the paths in this session's permissio
 shuvix-policy-scope:
   subject.kind: [agent]
   object.type: [path]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: ask
     action: [read]
