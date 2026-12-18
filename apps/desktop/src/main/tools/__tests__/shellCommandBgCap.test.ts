@@ -47,7 +47,7 @@ const CTX = { sessionId: SID } as ToolContext
 const BATCH = MAX_RUNNING_PER_SESSION + 2
 
 const RECEIPT = /^Background task started, pid (\d+)/
-const STOP_LINE = /^ {2}shuvix task stop (\d+) {3}# job \d+$/
+const STOP_LINE = /^ {2}shuvix task stop (\S+) {3}# job \d+$/
 
 afterEach(() => {
   killAllBgTasks()
@@ -96,8 +96,14 @@ describe.skipIf(process.platform === 'win32')('bash 后台任务并发上限（�
       const stopLines = lines.slice(2)
       expect(stopLines).toHaveLength(MAX_RUNNING_PER_SESSION)
       for (const line of stopLines) expect(line).toMatch(STOP_LINE)
-      const listedPids = new Set(stopLines.map((line) => Number(STOP_LINE.exec(line)![1])))
-      expect(listedPids).toEqual(receiptPids)
+      const targets = stopLines.map((line) => STOP_LINE.exec(line)![1])
+      expect(targets).not.toContain('-1')
+      const listedPids = new Set(
+        targets.filter((target) => /^\d+$/.test(target)).map((target) => Number(target))
+      )
+      for (const pid of listedPids) expect(receiptPids.has(pid)).toBe(true)
+      const listedTaskIds = targets.filter((target) => !/^\d+$/.test(target))
+      for (const taskId of listedTaskIds) expect(taskId).toMatch(/^bgcap-.*-\d+$/)
     }
   }, 20_000)
 })

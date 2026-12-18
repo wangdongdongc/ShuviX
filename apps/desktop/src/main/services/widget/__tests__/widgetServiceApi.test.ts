@@ -30,19 +30,31 @@
  *       收到、数据照样删；退订之后不再收到；组件目录删不掉 → 谁都不通知
  */
 import { createHash } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpManifest } from '../api/sandboxRuntime'
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>()
+  return {
+    ...actual,
+    rmSync: vi.fn((path: string, options?: { recursive?: boolean; force?: boolean }) => {
+      if (h.rmAfterManifest) {
+        const manifest = h.rmAfterManifest
+        h.rmAfterManifest = ''
+        actual.rmSync(manifest, { force: true })
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      }
+      if (h.rmError) {
+        h.rmError = false
+        throw new Error('EACCES')
+      }
+      return actual.rmSync(path, options)
+    })
+  }
+})
 
 const h = vi.hoisted(() => {
   class WidgetRuntimeError extends Error {
@@ -65,6 +77,8 @@ const h = vi.hoisted(() => {
   return {
     root: '',
     dataRoot: '',
+    rmError: false,
+    rmAfterManifest: '',
     ui: { success: true } as { success: boolean; errors?: string[] },
     /** 调用次序（跨 mock）：看「先编译、后界面、再生效、最后提交」 */
     order: [] as string[],
@@ -209,6 +223,7 @@ beforeEach(() => {
   h.dataRoot = join(tmp, 'widgets-data')
   mkdirSync(h.root)
   h.ui = { success: true }
+  h.rmAfterManifest = ''
   h.order = []
   server.hasWidget.mockReset().mockReturnValue(false)
   server.registerAndBuild.mockClear()
@@ -233,6 +248,8 @@ beforeEach(() => {
 
 afterEach(() => {
   publish.mockRestore()
+  h.rmError = false
+  h.rmAfterManifest = ''
   rmSync(join(h.root, '..'), { recursive: true, force: true })
 })
 
@@ -516,13 +533,10 @@ describe('S-6 db-init / db-query / delete 按存储归属分流', () => {
       seed()
       writeFileSync(join(dataOf(), 'data.sqlite'), 'db')
       // widgets 根只读：组件目录本身删不掉（里面的文件能删，目录项删不掉）
-      chmodSync(h.root, 0o555)
-      try {
-        await widgetService.delete(ID)
-      } finally {
-        chmodSync(h.root, 0o755)
-      }
+      h.rmError = true
+      await widgetService.delete(ID)
       expect(existsSync(dirOf())).toBe(true)
+      expect(existsSync(widgetRegistry.manifestPathOf(ID))).toBe(true)
       expect(existsSync(join(dataOf(), 'data.sqlite'))).toBe(true)
       expect(runtime.forget).not.toHaveBeenCalled()
       expect(db.dropWidgetSchema).not.toHaveBeenCalled()
@@ -696,16 +710,65 @@ describe('SC onServerChanged', () => {
     async () => {
       seed()
       const listener = listen()
-      chmodSync(h.root, 0o555)
-      try {
-        await widgetService.delete(ID)
-      } finally {
-        chmodSync(h.root, 0o755)
-      }
+      h.rmError = true
+      await widgetService.delete(ID)
       expect(widgetRegistry.findById(ID)).toBeDefined()
       expect(listener).not.toHaveBeenCalled()
     }
   )
+
+  it('SC-7 rm 已删 manifest 后抛 EACCES：目录与入口残留也要清账、通知并删旧数据', async () => {
+    seed()
+    writeFileSync(join(dataOf(), 'data.sqlite'), 'db')
+    widgetRegistry.update(ID, { archivedAt: 7 })
+    const configFile = join(h.root, '.config.json')
+    const registryState = (): Record<string, unknown> =>
+      (JSON.parse(readFileSync(configFile, 'utf-8')) as { state: Record<string, unknown> }).state
+    expect(registryState()[ID]).toBeDefined()
+
+    const order: string[] = []
+    let stateAtChanged: unknown
+    let stateAtDeleted: unknown
+    let dataAtDeleted = false
+    const changed = listen(() => {
+      order.push(`changed:${widgetRegistry.findById(ID) === undefined}`)
+      stateAtChanged = registryState()[ID]
+    })
+    const deleted = vi.fn(() => {
+      order.push('deleted')
+      stateAtDeleted = registryState()[ID]
+      dataAtDeleted = existsSync(join(dataOf(), 'data.sqlite'))
+    })
+    const offDeleted = widgetService.onDeleted(deleted)
+    runtime.forget.mockImplementationOnce(async () => {
+      order.push('forget')
+    })
+    const rmCallsBefore = vi.mocked(rmSync).mock.calls.length
+    h.rmAfterManifest = widgetRegistry.manifestPathOf(ID)
+    try {
+      await widgetService.delete(ID)
+    } finally {
+      offDeleted()
+    }
+
+    expect(vi.mocked(rmSync).mock.calls[rmCallsBefore]).toEqual([
+      dirOf(),
+      { recursive: true, force: true }
+    ])
+    expect(existsSync(dirOf())).toBe(true)
+    expect(existsSync(join(dirOf(), 'index.tsx'))).toBe(true)
+    expect(existsSync(widgetRegistry.manifestPathOf(ID))).toBe(false)
+    expect(stateAtChanged).toBeUndefined()
+    expect(stateAtDeleted).toBeUndefined()
+    expect(dataAtDeleted).toBe(true)
+    expect(registryState()[ID]).toBeUndefined()
+    expect(existsSync(dataOf())).toBe(false)
+    expect(runtime.forget.mock.calls).toEqual([[ID]])
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(deleted).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['changed:true', 'deleted', 'forget'])
+    expect(changedPublishes(publish)).toBe(1)
+  })
 
   it('SC-7 一个监听者抛错：warn 一条，后面的照样收到；退订之后收不到', () => {
     seed()
@@ -807,13 +870,9 @@ describe('WT4-PV-18 onDeleted', () => {
       seed()
       const listener = vi.fn()
       const off = widgetService.onDeleted(listener)
-      chmodSync(h.root, 0o555)
-      try {
-        await widgetService.delete(ID)
-      } finally {
-        chmodSync(h.root, 0o755)
-        off()
-      }
+      h.rmError = true
+      await widgetService.delete(ID)
+      off()
       expect(existsSync(dirOf())).toBe(true)
       expect(widgetRegistry.findById(ID)).toBeDefined()
       expect(listener).not.toHaveBeenCalled()
@@ -985,12 +1044,8 @@ describe('WC-S20..S28 老组件换成 SQLite', () => {
     'WC-S26 换过的组件、目录删不掉 → 不 drop、不删数据目录，记号留着',
     async () => {
       seedSwitched()
-      chmodSync(h.root, 0o555)
-      try {
-        await widgetService.delete(ID)
-      } finally {
-        chmodSync(h.root, 0o755)
-      }
+      h.rmError = true
+      await widgetService.delete(ID)
       expect(existsSync(dirOf())).toBe(true)
       expect(existsSync(markerFile())).toBe(true)
       expect(existsSync(join(dataOf(), 'data.sqlite'))).toBe(true)

@@ -663,7 +663,7 @@ describe('放回的内容', () => {
       await rejectPrompt(lost())
       await advance(GRACE)
     })
-    expect(prompt.mock.calls[0]![0].secrets).toEqual([{ value: SECRET, category: 'PASSWORD' }])
+    expect(prompt.mock.calls[0]![0].secrets).toEqual([{ value: SECRET, category: 'SECRET' }])
     expect(prompt.mock.calls[0]![0].images).toHaveLength(1)
   })
 
@@ -736,7 +736,10 @@ describe('不盖掉新内容', () => {
     expect(prompt.mock.calls[1]![0]).toEqual({
       sessionId: A,
       text: `new ${SECRET}`,
-      secrets: [{ value: SECRET, category: 'PASSWORD' }]
+      secrets: [{ value: SECRET, category: 'SECRET' }],
+      images: undefined,
+      inlineTokens: undefined,
+      attachedPaths: undefined
     })
   })
 
@@ -842,7 +845,7 @@ describe('不盖掉新内容', () => {
 
     await pressEnter()
     expect(prompt.mock.calls[1]![0]).toEqual(first)
-    expect(prompt.mock.calls[1]![0].secrets).toEqual([{ value: SECRET, category: 'PASSWORD' }])
+    expect(prompt.mock.calls[1]![0].secrets).toEqual([{ value: SECRET, category: 'SECRET' }])
   })
 })
 

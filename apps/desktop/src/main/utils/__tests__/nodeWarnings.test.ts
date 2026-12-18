@@ -104,6 +104,8 @@ describe('D10-12 真进程', () => {
         ? `const m = await import(${JSON.stringify(modulePath)}); m.installSqliteWarningFilter();`
         : '',
       "await import('node:sqlite');",
+      // Node 25 已不把 node:sqlite 标为实验特性；显式发同类警告，只验证过滤器本身。
+      "process.emitWarning('SQLite is an experimental feature', 'ExperimentalWarning');",
       "process.emitWarning('The Fetch API is an experimental feature', 'ExperimentalWarning');"
     ].join('\n')
     const result = spawnSync(

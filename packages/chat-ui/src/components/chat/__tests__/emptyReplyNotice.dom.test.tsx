@@ -55,7 +55,7 @@ function render(msg: UserTextMessage): void {
 const row = (kind: string): HTMLElement | null =>
   container.querySelector(`[data-system-notice="${kind}"]`)
 const anyNoticeRow = (): HTMLElement | null => container.querySelector('[data-system-notice]')
-const userBubble = (): HTMLElement | null => container.querySelector('.bg-accent\\/10')
+const userBubble = (): HTMLElement | null => container.querySelector('[data-user-bubble]')
 
 beforeAll(async () => {
   await i18n.use(initReactI18next).init({

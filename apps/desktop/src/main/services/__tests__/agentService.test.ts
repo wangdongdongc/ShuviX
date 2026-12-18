@@ -610,6 +610,43 @@ describe('agentService.listInvalid / deleteByFile —— 解析不过的档案',
     expect(agentService.listAll().filter((a) => a.name === 'twin')).toHaveLength(1)
   })
 
+  it('AS-28b 同名覆盖排序按 source 分组再比完整 basePath，不受用户路径字典序更小影响', () => {
+    const originalBuiltinDir = state.builtinDir
+    const controlledBuiltinDir = join(state.dir, 'zz-builtin')
+    const builtinPath = join(controlledBuiltinDir, 'explore.md')
+    const activePath = join(state.dir, 'explore.md')
+    const aPath = join(state.dir, 'a.md')
+    const mPath = join(state.dir, 'm.md')
+    try {
+      mkdirSync(controlledBuiltinDir, { recursive: true })
+      for (const fileName of readdirSync(originalBuiltinDir)) {
+        if (!fileName.endsWith('.md')) continue
+        writeFileSync(
+          join(controlledBuiltinDir, fileName),
+          readFileSync(join(originalBuiltinDir, fileName), 'utf-8'),
+          'utf-8'
+        )
+      }
+      state.builtinDir = controlledBuiltinDir
+      writeAgentFile('explore.md', agentMd('explore'))
+      writeAgentFile('a.md', agentMd('explore'))
+      writeAgentFile('m.md', agentMd('explore'))
+      for (const path of [activePath, aPath, mPath]) {
+        expect(path.localeCompare(builtinPath)).toBeLessThan(0)
+      }
+
+      const rows = agentService.listForSettings().filter((row) => row.name === 'explore')
+      expect(rows.map((row) => [row.source, row.basePath, !!row.overridden])).toEqual([
+        ['user', activePath, false],
+        ['builtin', builtinPath, true],
+        ['user', aPath, true],
+        ['user', mPath, true]
+      ])
+    } finally {
+      state.builtinDir = originalBuiltinDir
+    }
+  })
+
   it('AS-29 deleteByFile：越界 / 子路径 / 点文件 / 非 .md / 无后缀 / 不存在一律 not found 且一个文件都不动；目录里的坏文件与好文件都按文件名删得掉', () => {
     // 这条通道会**删**它指到的文件，而文件名来自渲染进程。能放真文件的都放上：
     // 拒绝得是白名单拒的，而不是恰好不存在

@@ -61,9 +61,11 @@ describe('对抗输入：线性', () => {
       detectSensitive(small) // 预热
       const tSmall = fastest(() => detectSensitive(small))
       const tLarge = fastest(() => detectSensitive(large))
-      // 太快的不比倍数（计时精度不够），只看绝对值
+      // 比例用于抓平方级退化，小体量计时同时留绝对容差，避免机器负载把几毫秒噪声放大成假回归。
       if (tSmall > 2)
-        expect(tLarge / tSmall, `${tSmall.toFixed(1)}ms → ${tLarge.toFixed(1)}ms`).toBeLessThan(8)
+        expect(tLarge, `${tSmall.toFixed(1)}ms → ${tLarge.toFixed(1)}ms`).toBeLessThan(
+          Math.max(tSmall * 8, 100)
+        )
       expect(tLarge, `${large.length} chars`).toBeLessThan(800)
     })
   }

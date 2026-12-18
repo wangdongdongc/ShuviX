@@ -867,6 +867,43 @@ describe('hookService — 同名覆盖与同名的几份', () => {
     expect(hookService.listInvalid().map((file) => file.fileName)).toEqual(['auto-title copy.md'])
   })
 
+  it('HS-10b 同名覆盖排序按 source 分组再比完整 basePath，不受用户路径字典序更小影响', () => {
+    const originalBuiltinDir = state.builtinDir
+    const controlledBuiltinDir = join(state.dir, 'zz-builtin')
+    const builtinPath = join(controlledBuiltinDir, 'auto-title.md')
+    const activePath = join(state.dir, 'auto-title.md')
+    const aPath = join(state.dir, 'a.md')
+    const mPath = join(state.dir, 'm.md')
+    try {
+      mkdirSync(controlledBuiltinDir, { recursive: true })
+      for (const fileName of readdirSync(originalBuiltinDir)) {
+        if (!fileName.endsWith('.md')) continue
+        writeFileSync(
+          join(controlledBuiltinDir, fileName),
+          readFileSync(join(originalBuiltinDir, fileName), 'utf-8'),
+          'utf-8'
+        )
+      }
+      state.builtinDir = controlledBuiltinDir
+      put('auto-title.md', userHook('auto-title', { displayName: 'CANON' }))
+      put('a.md', userHook('auto-title', { displayName: 'A' }))
+      put('m.md', userHook('auto-title', { displayName: 'M' }))
+      for (const path of [activePath, aPath, mPath]) {
+        expect(path.localeCompare(builtinPath)).toBeLessThan(0)
+      }
+
+      const rows = hookService.listForSettings().filter((row) => row.name === 'auto-title')
+      expect(rows.map((row) => [row.source, row.basePath, !!row.overridden])).toEqual([
+        ['user', activePath, false],
+        ['builtin', builtinPath, true],
+        ['user', aPath, true],
+        ['user', mPath, true]
+      ])
+    } finally {
+      state.builtinDir = originalBuiltinDir
+    }
+  })
+
   it('HS-11 按文件名删掉输的那份，赢的那份原封不动', () => {
     const canon = put('auto-title.md', userHook('auto-title', { displayName: 'CANON' }))
     put('at.md', userHook('auto-title', { displayName: 'SHORT' }))

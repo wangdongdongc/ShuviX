@@ -428,7 +428,7 @@ describe('SessionConfigPanel · section（只画一段）', () => {
     expect(headings()).toEqual([i18n.t('sessionConfig.extensionsGroup')])
     expect(one('[data-session-acl]')).toBeNull()
     expect(api.listAcl).not.toHaveBeenCalled()
-    expect(panel.container.querySelector('.space-y-5')).toBeNull()
+    expect(panel.container.querySelector(':scope > .space-y-5')).toBeNull()
   })
 
   it('CP-4 knowledge：只有知识库那一行；不取权限表', async () => {

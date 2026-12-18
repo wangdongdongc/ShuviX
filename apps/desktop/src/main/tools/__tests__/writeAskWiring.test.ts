@@ -698,11 +698,13 @@ describe.skipIf(process.platform === 'win32')(
       'PERM-R14 macOS 的 /var 在中间：tmpdir 下照写法（/var/folders/…）读写都不触发这一条 —— 写照常问一次（注着写法），读区内文件、列工作区目录都不问',
       async () => {
         const realDir = realpathSync.native(TEST_DIR)
-        // 前提：写法与真实位置之间确实隔着 /var 这条系统级链接
-        expect(realDir).not.toBe(TEST_DIR)
+        // 显式构造中间段链接，不再依赖宿主 TMPDIR 恰好包含 /var。
+        const linkedDir = join(OUTSIDE, 'r14-mid')
+        symlinkSync(TEST_DIR, linkedDir, 'dir')
 
-        const p = join(TEST_DIR, 'r14.txt')
+        const p = join(linkedDir, 'r14.txt')
         await executeTool(makeWriteTool(ctx), 'pr14a', { path: p, content: 'r14\n' })
+        expect(realpathSync.native(p)).toBe(join(realDir, 'r14.txt'))
         expect(state.requests).toHaveLength(1)
         const req = askOf(state.requests[0])
         expect(req.command).toBe(`Write(${join(realDir, 'r14.txt')})`)

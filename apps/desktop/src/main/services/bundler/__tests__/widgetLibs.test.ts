@@ -807,9 +807,10 @@ describe('PKG / TY 版本钉、postinstall、git、类型包', () => {
     expect(postinstall.startsWith('node apps/desktop/scripts/vendor-widget-libs.mjs')).toBe(true)
     const vendorPart = postinstall.slice(0, postinstall.indexOf('&&'))
     expect(vendorPart).not.toContain('CI')
-    const rebuildAt = postinstall.indexOf('electron-rebuild')
-    expect(rebuildAt).toBeGreaterThan(-1)
-    expect(postinstall.slice(0, rebuildAt)).toContain('process.env.CI||')
+    expect(postinstall).toContain('node apps/desktop/build/beforeBuild.cjs')
+    const beforeBuild = readFileSync(join(REPO_DIR, 'apps/desktop/build/beforeBuild.cjs'), 'utf8')
+    expect(beforeBuild).toContain('!process.env.CI')
+    expect(beforeBuild).toContain('electron-rebuild')
 
     const desktop = JSON.parse(readFileSync(join(DESKTOP_DIR, 'package.json'), 'utf8')) as {
       scripts: Record<string, string>

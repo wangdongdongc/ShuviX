@@ -13,6 +13,12 @@ const KEY = 'shuvix.sidebarView'
 
 type StoreModule = typeof import('../sidebarViewStore')
 
+// 每次 resetModules 都会重载依赖图；只引实际使用的模块，避免 app-shell barrel 连带整个 UI 图超时。
+vi.mock(
+  '@shuvix/app-shell',
+  async () => await import('../../../../../../../packages/app-shell/src/sidebar/SidebarViewSwitch')
+)
+
 async function load(): Promise<StoreModule['useSidebarViewStore']> {
   vi.resetModules()
   return (await import('../sidebarViewStore')).useSidebarViewStore

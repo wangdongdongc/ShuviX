@@ -749,6 +749,8 @@ function maybeStopFstatTimer(): void {
 
 /** 停止该任务的命令（逐字给模型，它不需要知道 pgid 是怎么来的） */
 export function stopCommandFor(info: BgTaskInfo): string {
+  // spawn 尚未回填 pid 时也必须是可执行的停止命令：task id 与 pid 走同一条宿主停止路径。
+  if (info.pid <= 0) return `shuvix task stop ${info.toolCallId}`
   return process.platform === 'win32'
     ? `taskkill /T /F /PID ${info.pid}`
     : `shuvix task stop ${info.pid}`

@@ -588,17 +588,14 @@ describe('TC-27 上下文用量环无点击压缩入口（验收护栏）', () =
     expect(ring).not.toBeNull()
     expect(ring!.querySelectorAll('button')).toHaveLength(0)
 
-    const tooltip = ring!.querySelector<HTMLElement>('[data-context-tooltip]')
-    expect(tooltip).not.toBeNull()
-    expect(tooltip!.className).toContain('hidden')
+    expect(document.body.querySelector('[data-context-popover]')).toBeNull()
 
     await click(ring!)
-    expect(tooltip!.className).toContain('block')
-    expect(tooltip!.className).not.toContain('hidden')
+    expect(document.body.querySelector('[data-context-popover]')).not.toBeNull()
     expect(compact).not.toHaveBeenCalled()
 
     await click(ring!)
-    expect(tooltip!.className).toContain('hidden')
+    expect(document.body.querySelector('[data-context-popover]')).toBeNull()
     expect(compact).not.toHaveBeenCalled()
   })
 })

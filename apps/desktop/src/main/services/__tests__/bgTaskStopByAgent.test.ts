@@ -34,6 +34,7 @@ import {
   setBgTaskNotifier,
   stopBgTask,
   stopBgTaskByAgent,
+  stopCommandFor,
   stopTaskByAgentId
 } from '../bgTaskService'
 
@@ -90,6 +91,26 @@ afterEach(() => {
   // 清空枢纽（对还在跑的会以 force=true 回调各自的 stop spy —— 断言都已做完）
   killAllBgTasks()
   vi.useRealTimers()
+})
+
+describe('stopCommandFor：无 pid 时退回任务 id', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform)
+  })
+
+  it('pid=-1 全平台用 toolCallId；正数 pid 非 Windows 用 shuvix、Windows 用 taskkill', () => {
+    const info = (pid: number): Parameters<typeof stopCommandFor>[0] =>
+      ({ pid, toolCallId: 'tc-pending' }) as Parameters<typeof stopCommandFor>[0]
+
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+    expect(stopCommandFor(info(-1))).toBe('shuvix task stop tc-pending')
+    expect(stopCommandFor(info(4242))).toBe('shuvix task stop 4242')
+
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    expect(stopCommandFor(info(-1))).toBe('shuvix task stop tc-pending')
+    expect(stopCommandFor(info(4242))).toBe('taskkill /T /F /PID 4242')
+  })
 })
 
 describe('FU-1 stopBgTaskByAgent 的查找矩阵', () => {

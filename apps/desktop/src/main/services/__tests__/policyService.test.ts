@@ -11,7 +11,15 @@
  * mock 面照 askPolicy.test.ts 的惯例：electron 只需 shell、paths 指向临时目录、logger 静音。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import i18next from 'i18next'
@@ -338,6 +346,44 @@ describe('policyService —— 同名的几份：设置页列表与评估是同�
 
     // getUserPolicies 附带的 fileName 只给同名裁决用，不过 IPC（列表项的文件身份是 basePath）
     expect(rows.filter((row) => Object.prototype.hasOwnProperty.call(row, 'fileName'))).toEqual([])
+  })
+
+  it('PU-SH1b 同名覆盖排序按 source 分组再比完整 basePath，不受用户路径字典序更小影响', () => {
+    const originalBuiltinDir = state.builtinDir
+    const controlledBuiltinDir = join(state.dir, 'zz-builtin')
+    const name = 'ask-on-external-path'
+    const builtinPath = join(controlledBuiltinDir, `${name}.md`)
+    const activePath = join(state.dir, `${name}.md`)
+    const aPath = join(state.dir, 'a.md')
+    const mPath = join(state.dir, 'm.md')
+    try {
+      mkdirSync(controlledBuiltinDir, { recursive: true })
+      for (const fileName of readdirSync(originalBuiltinDir)) {
+        if (!fileName.endsWith('.md')) continue
+        writeFileSync(
+          join(controlledBuiltinDir, fileName),
+          readFileSync(join(originalBuiltinDir, fileName), 'utf-8'),
+          'utf-8'
+        )
+      }
+      state.builtinDir = controlledBuiltinDir
+      writeFileSync(activePath, policyMd(name), 'utf-8')
+      writeFileSync(aPath, policyMd(name), 'utf-8')
+      writeFileSync(mPath, policyMd(name), 'utf-8')
+      for (const path of [activePath, aPath, mPath]) {
+        expect(path.localeCompare(builtinPath)).toBeLessThan(0)
+      }
+
+      const rows = policyService.listForSettings().filter((row) => row.name === name)
+      expect(rows.map((row) => [row.source, row.basePath, !!row.overridden])).toEqual([
+        ['user', activePath, false],
+        ['builtin', builtinPath, true],
+        ['user', aPath, true],
+        ['user', mPath, true]
+      ])
+    } finally {
+      state.builtinDir = originalBuiltinDir
+    }
   })
 
   it('PU-SH2 按名读 / 删只碰生效的那份（另一份接班）；按文件名删输的那份不动胜者；删到只剩内置，内置恢复生效', () => {

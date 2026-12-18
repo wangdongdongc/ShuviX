@@ -48,6 +48,10 @@ export default defineConfig({
   // fs 守卫挡掉（node 环境不走这条路径，所以只有 jsdom 会炸）
   server: { fs: { allow: [resolvePath(__dirname, '../..')] } },
   test: {
+    // Node 22+ 自带的 Web Storage 会抢占 happy-dom 的全局对象且没有完整 Storage 方法。
+    // 在 worker 启动时禁用内置实现，让 happy-dom 提供测试所用的 localStorage。
+    pool: 'forks',
+    execArgv: ['--no-experimental-webstorage'],
     // 测试 main 进程、CLI 及 Node.js 共享代码；外加共享包 chat-protocol / agent-runtime / chat-ui
     // 的单测，以及 Chrome 扩展里的纯逻辑单测（扩展不自配 vitest —— 桥的两端对照要能一条命令
     // 一起跑，分成两套 runner 只会让其中一端悄悄烂掉）

@@ -46,6 +46,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
+import { DEFAULT_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
 
 type Props = Record<string, unknown>
 interface ChatState {
@@ -351,6 +352,11 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
+  Object.defineProperty(window, 'api', {
+    configurable: true,
+    writable: true,
+    value: { app: { capabilities: DEFAULT_HOST_CAPABILITIES } }
+  })
   window.history.replaceState(null, '')
   rec.sidebar.length = 0
   rec.inbox.length = 0
@@ -1679,7 +1685,10 @@ describe('MobileShell: tracking in the inbox', () => {
 
   beforeEach(() => {
     openNote.mockClear()
-    ;(window as unknown as { api: unknown }).api = { tracking: { openNote } }
+    ;(window as unknown as { api: unknown }).api = {
+      app: { capabilities: DEFAULT_HOST_CAPABILITIES },
+      tracking: { openNote }
+    }
   })
   afterEach(() => {
     delete (window as unknown as { api?: unknown }).api

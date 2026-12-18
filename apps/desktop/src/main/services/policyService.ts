@@ -134,6 +134,7 @@ function compareRows(a: PolicyListItem, b: PolicyListItem): number {
   return (
     a.name.localeCompare(b.name) ||
     Number(!!a.overridden) - Number(!!b.overridden) ||
+    Number(a.source === 'user') - Number(b.source === 'user') ||
     a.basePath.localeCompare(b.basePath)
   )
 }

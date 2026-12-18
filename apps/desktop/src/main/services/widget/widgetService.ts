@@ -425,18 +425,17 @@ class WidgetService {
     this.validateId(id)
     widgetServer.unregisterWidget(id)
     const dir = this.getWidgetDir(id)
-    let dirGone = true
     if (existsSync(dir)) {
       try {
         rmSync(dir, { recursive: true, force: true })
       } catch (err) {
-        dirGone = false
         log.error(`Failed to remove widget dir ${dir}:`, err)
       }
     }
-    // 目录还在 = widget 还在（目录即身份）。此时清账目只会让它以"未归档"的面貌复活，
-    // 所以宁可留着条目，让状态和事实保持一致。
-    if (dirGone) {
+    // rmSync 不是原子的：失败时可能已经删掉清单却留下目录。组件身份以清单为准，
+    // 避免留下「目录在、注册行消失、数据残留」的半删除状态。
+    const manifestGone = !existsSync(widgetRegistry.manifestPathOf(id))
+    if (manifestGone) {
       widgetRegistry.deleteById(id)
       notifyServerChanged(id)
       // 告诉关心的人（会话权限表删掉授权用它的行 —— 否则复用同一个 id 的新组件会继承旧授权；见 main/index.ts）
