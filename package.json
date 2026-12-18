@@ -28,7 +28,7 @@
     "build:ext": "npm run build -w @shuvix/extension",
     "typecheck:ext": "npm run typecheck -w @shuvix/extension",
     "dev:ios": "npm run dev -w @shuvix/ios",
-    "build:ios": "npm run build -w @shuvix/ios",
+    "build:ios": "npm run sync -w @shuvix/ios",
     "typecheck:ios": "npm run typecheck -w @shuvix/ios",
     "test:ios": "npm run smoke -w @shuvix/ios",
     "sync:ios": "npm run sync -w @shuvix/ios",

@@ -353,8 +353,14 @@ async function checkHeadlessUi() {
             throw new Error('bash tool presentation mismatch: ' + JSON.stringify(presentations?.bash));
           }
           const toolDefs = await window.api.tools.definitions();
-          if (!Array.isArray(toolDefs) || toolDefs.length < 9) {
-            throw new Error('tools.definitions expected >= 9, got ' + toolDefs?.length);
+          if (!Array.isArray(toolDefs) || toolDefs.length < 11) {
+            throw new Error('tools.definitions expected >= 11, got ' + toolDefs?.length);
+          }
+          for (const required of ['ask', 'update_plan']) {
+            const count = toolDefs.filter((tool) => tool.name === required).length;
+            if (count !== 1) {
+              throw new Error('tools.definitions expected one ' + required + ', got ' + count);
+            }
           }
           const [agents, policies, hooks, botsRes, knowledgeRes, skills, monitorRows] =
             await Promise.all([

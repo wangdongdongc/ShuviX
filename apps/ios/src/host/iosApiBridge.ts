@@ -17,10 +17,13 @@ import { IndexedDbStorage } from '@earendil-works/pi-durable/storage/indexeddb'
 import type { AuthEvent, AuthPrompt } from '@earendil-works/pi-ai'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import {
+  AgentCreationError,
   buildMultimodalUserInput,
+  createAskTool,
   createExecRuntimeTools,
   createModelRegistry,
   createSessionHost,
+  createTaskListTool,
   createViewServer,
   egressDecisionOf,
   FrameLink,
@@ -32,9 +35,11 @@ import {
   piProviderIdOf,
   redactComposerResponse,
   redactFormResponse,
+  readTaskList,
   renderEnvironment,
   resolvePosixPath,
   rollbackSessionMessage,
+  SessionClosedError,
   type AgentConfig,
   type DurableSession,
   type ModelCatalog,
@@ -70,6 +75,7 @@ import {
   type RuntimeEnvironmentStatus
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
+import { TASK_LIST_TOOL_NAME } from '@shuvix/chat-protocol/taskList'
 import {
   canChangeAclAccess,
   canRemoveAclEntry,
@@ -93,6 +99,7 @@ import type {
   ProviderModelInfo
 } from '@shuvix/chat-protocol/types/provider'
 import type { ThinkingLevel } from '@shuvix/chat-protocol/types/thinking'
+import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import type { PtyHandle } from '@shuvix/exec-client'
 import { API_OVERRIDE_CHANNELS, API_TABLE } from '../../../desktop/src/shared/apiTable'
 import {
@@ -644,6 +651,38 @@ class IosAppHost {
     return await client.realpath(path, true)
   }
 
+  private requestUserInput(sessionId: string, request: InputRequest): Promise<InputResponse> {
+    const session = this.sessionHost.get(sessionId)
+    return session
+      ? session.requestUserInput(request)
+      : Promise.reject(new Error(`Session ${sessionId} is not active`))
+  }
+
+  /** 按会话装配的共享交互工具；传空 id 只用于工具目录元数据，不会执行。 */
+  private interactionTools(sessionId: string): ToolRegistration[] {
+    const lang = this.data.settings['general.language'] || 'zh'
+    return [
+      createAskTool({
+        requestUserInput: (request) => this.requestUserInput(sessionId, request),
+        label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS.ask.labelKey)
+      }),
+      createTaskListTool({
+        label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS[TASK_LIST_TOOL_NAME].labelKey),
+        readTaskList: async (beforeToolCallId) => {
+          const session = this.sessionHost.get(sessionId)
+          return session ? readTaskList(session, beforeToolCallId) : undefined
+        },
+        onReadError: (error) =>
+          iosAppLog.append('warn', 'update_plan', `readTaskList failed: ${String(error)}`)
+      })
+    ]
+  }
+
+  /** 工具目录与实际装配共用同一份名单，后续交互工具只在这里增加。 */
+  private catalogTools(sessionId = ''): ToolRegistration[] {
+    return [...buildIosRuntimeTools(), ...this.interactionTools(sessionId)]
+  }
+
   private securityFor(sessionId: string): SecurityContext {
     return createIosSecurityContext({
       sessionId,
@@ -654,12 +693,7 @@ class IosAppHost {
         this.grantAclPath(sessionId, path, mode)
         void this.persist()
       },
-      requestUserInput: (request) => {
-        const session = this.sessionHost.get(sessionId)
-        return session
-          ? session.requestUserInput(request)
-          : Promise.reject(new Error(`Session ${sessionId} is not active`))
-      },
+      requestUserInput: (request) => this.requestUserInput(sessionId, request),
       isDirectory: async (path) => {
         try {
           const client = await iosUnkernelExecDriver.ensureClient()
@@ -779,7 +813,7 @@ class IosAppHost {
     const runtimeTools = buildIosRuntimeTools()
     const toolHost: ToolHost = {
       buildBuiltinTools: ({ sessionId }) =>
-        runtimeTools.map((tool) =>
+        [...runtimeTools, ...this.interactionTools(sessionId)].map((tool) =>
           wrapIosTool(tool, {
             sessionId,
             workspaceDir: SANDBOX_CWD,
@@ -826,7 +860,7 @@ class IosAppHost {
             name: 'work',
             displayName: 'ShuviX',
             description: 'On-device ShuviX assistant',
-            tools: runtimeTools.map((t) => t.name),
+            tools: this.catalogTools().map((tool) => tool.name),
             promptBlocks: ['environment'],
             systemPrompt:
               'You are ShuviX running natively on iOS. Answer concisely and helpfully. When asked to inspect/edit workspace files or run shell commands, use your built-in tools (which run inside the on-device Alpine Linux shuvix-execd sandbox).'
@@ -1336,24 +1370,31 @@ class IosAppHost {
         },
         list: () => {
           const lang = this.data.settings['general.language'] || 'zh'
-          return buildIosRuntimeTools().map((tool) => {
+          return this.catalogTools().map((tool) => {
             const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
             return {
               name: tool.name,
               label: def ? translateIosKey(lang, def.labelKey) : tool.name,
               group: 'general' as const,
-              hint: tool.description
+              hint:
+                tool.name === 'ask'
+                  ? translateIosKey(lang, 'tool.askHint')
+                  : tool.name === TASK_LIST_TOOL_NAME
+                    ? translateIosKey(lang, 'tool.taskListHint')
+                    : tool.description
             }
           })
         },
         definitions: () => {
           const lang = this.data.settings['general.language'] || 'zh'
-          return buildIosRuntimeTools().map((tool) => {
+          return this.catalogTools().map((tool) => {
             const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
             return {
               name: tool.name,
               label: def ? translateIosKey(lang, def.labelKey) : tool.name,
               group: 'general' as const,
+              ...(def?.presentation?.icon ? { icon: def.presentation.icon } : {}),
+              ...(def?.presentation?.iconColor ? { iconColor: def.presentation.iconColor } : {}),
               description: tool.description,
               parameters: tool.parameters as Record<string, unknown>
             }
@@ -2085,8 +2126,32 @@ class IosAppHost {
         },
         previewChange: () => ({ locked: false, cache: 'none', reasons: [], promptTokens: 0 }),
         systemPromptStatus: () => ({ frozen: false, stale: [] }),
-        contextStatus: (sessionId) => getSessionContextStatus(this.sessionHost, sessionId, 9),
-        getInfo: () => null,
+        contextStatus: (sessionId) =>
+          getSessionContextStatus(this.sessionHost, sessionId, this.catalogTools().length),
+        getInfo: async (sessionId, options) => {
+          const session = options?.ensure
+            ? await this.sessionHost.open(sessionId)
+            : (this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId)))
+          if (!session) return null
+          if (options?.ensure) {
+            try {
+              await session.createAgent()
+            } catch (error) {
+              if (error instanceof AgentCreationError && error.code !== 'extra_tools') {
+                iosAppLog.append(
+                  'warn',
+                  'agent',
+                  `getInfo ensure: agent not created session=${sessionId}: ${error.message}`
+                )
+                return null
+              }
+              if (error instanceof SessionClosedError) return null
+              throw error
+            }
+          }
+          if (!session.lock) return null
+          return (await session.agentInfo(session.lock.conversationId)) ?? null
+        },
         respondToInput: async (params) => {
           const ds = this.sessionHost.get(params.sessionId)
           if (!ds || !params.requestId) return { success: false }
