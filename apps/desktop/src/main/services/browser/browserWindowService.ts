@@ -71,15 +71,17 @@ function saveState(): void {
   if (!win || win.isDestroyed()) return
   try {
     const b = win.getBounds()
-    settingsDao.upsert(
-      STATE_KEY,
-      JSON.stringify({
-        x: b.x,
-        y: b.y,
-        width: Math.max(MIN_WIDTH, b.width),
-        height: Math.max(MIN_HEIGHT, b.height)
-      })
-    )
+    void Promise.resolve(
+      settingsDao.upsert(
+        STATE_KEY,
+        JSON.stringify({
+          x: b.x,
+          y: b.y,
+          width: Math.max(MIN_WIDTH, b.width),
+          height: Math.max(MIN_HEIGHT, b.height)
+        })
+      )
+    ).catch((err) => log.warn(`保存浏览器窗口状态失败: ${err}`))
   } catch (err) {
     log.warn(`保存浏览器窗口状态失败: ${err}`)
   }

@@ -1,4 +1,4 @@
-import { settingsDao } from '../dao/settingsDao'
+import { desktopSettings } from '../dao/settingsDao'
 import { appEventBus } from '../utils/appEventBus'
 
 // ---------- 设置元数据注册表 ----------
@@ -123,17 +123,29 @@ export function getSettingKeyDescriptions(): string {
 export class SettingsService {
   /** 获取所有设置 */
   getAll(): Record<string, string> {
-    return settingsDao.findAll()
+    return desktopSettings.getAll()
   }
 
   /** 获取单个设置 */
   get(key: string): string | undefined {
-    return settingsDao.findByKey(key)
+    return desktopSettings.get(key)
   }
 
-  /** 保存设置 —— 在数据层写入后发布 settings.changed（无论调用方是 IPC 还是后端服务） */
-  set(key: string, value: string): void {
-    settingsDao.upsert(key, value)
+  /** 保存设置 —— 落库后发布 settings.changed（无论调用方是 IPC 还是后端服务） */
+  async set(key: string, value: string): Promise<void> {
+    await desktopSettings.set(key, value)
+    appEventBus.publish({ type: 'settings.changed', keys: [key] })
+  }
+
+  /** 在同一队列内读取、合并并保存，防止并发完成记录相互覆盖 */
+  async update(key: string, merge: (current: string | undefined) => string): Promise<void> {
+    await desktopSettings.update(key, merge)
+    appEventBus.publish({ type: 'settings.changed', keys: [key] })
+  }
+
+  /** 删除设置 —— 落库后发布变更；不存在也视为成功 */
+  async remove(key: string): Promise<void> {
+    await desktopSettings.remove(key)
     appEventBus.publish({ type: 'settings.changed', keys: [key] })
   }
 }

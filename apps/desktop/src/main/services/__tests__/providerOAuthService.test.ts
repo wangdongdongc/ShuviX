@@ -39,8 +39,13 @@ import {
 } from '@shuvix/agent-runtime'
 
 const hoisted = vi.hoisted(() => ({
-  /** 设置表（内存）：key → value */
+  /** 乐观设置快照（内存）：key → value */
   settings: new Map<string, string>(),
+  /** 最后确认落库的设置快照 */
+  confirmedSettings: new Map<string, string>(),
+  /** 当前 durable 写闸门；beforeEach 恢复成立即成功 */
+  persist: undefined as unknown as (key: string, value: string) => Promise<void>,
+  warnings: [] as string[],
   /** 设置表的每一次写入（断言「只写一次」「一笔不写」） */
   upserts: [] as Array<[string, string]>,
   /** 缺省依赖拿到的 models / port（`new ProviderOAuthService()` 用，见 DID-*） */
@@ -55,10 +60,26 @@ vi.mock('../../dao/providerDao', () => ({ providerDao: {} }))
 // dao/database.ts 一 import 就建库 —— 设置表换成内存 Map（形状同 SettingsDao 的两个方法）
 vi.mock('../../dao/settingsDao', () => ({
   settingsDao: {
-    findByKey: (key: string) => hoisted.settings.get(key),
+    findByKey: (key: string) => hoisted.confirmedSettings.get(key),
+    findOptimistic: (key: string) => hoisted.settings.get(key),
     upsert: (key: string, value: string) => {
       hoisted.upserts.push([key, value])
+      const hadConfirmed = hoisted.confirmedSettings.has(key)
+      const confirmed = hoisted.confirmedSettings.get(key)
+      // 与 SettingsStore 一样先同步乐观更新；失败只恢复最后 confirmed，不保留未落库值。
       hoisted.settings.set(key, value)
+      return Promise.resolve()
+        .then(() => hoisted.persist(key, value))
+        .then(
+          () => {
+            hoisted.confirmedSettings.set(key, value)
+          },
+          (error) => {
+            if (hadConfirmed) hoisted.settings.set(key, confirmed!)
+            else hoisted.settings.delete(key)
+            throw error
+          }
+        )
     }
   }
 }))
@@ -72,7 +93,12 @@ vi.mock('../models', () => ({
   }
 }))
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {}, debug: () => {} })
+  createLogger: () => ({
+    info: () => {},
+    warn: (message: string) => hoisted.warnings.push(message),
+    error: () => {},
+    debug: () => {}
+  })
 }))
 
 import {
@@ -234,6 +260,20 @@ const closedOf = (events: ProviderOAuthEvent[]): string[] =>
 /** 微任务排空（提问的开 / 关都是同步通知，Promise 的结局要等一拍） */
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve(value: T): void
+  reject(error: unknown): void
+} {
+  let resolvePromise!: (value: T) => void
+  let rejectPromise!: (error: unknown) => void
+  const promise = new Promise<T>((resolve, reject) => {
+    resolvePromise = resolve
+    rejectPromise = reject
+  })
+  return { promise, resolve: resolvePromise, reject: rejectPromise }
+}
+
 beforeEach(() => {
   port = fakePort([
     row({ id: XAI_UUID, name: 'xai', apiKey: 'sk-xai' }),
@@ -250,6 +290,9 @@ beforeEach(() => {
   published = 0
   service = build()
   hoisted.settings.clear()
+  hoisted.confirmedSettings.clear()
+  hoisted.persist = async () => undefined
+  hoisted.warnings.length = 0
   hoisted.upserts.length = 0
   hoisted.models = models
   hoisted.port = port
@@ -842,6 +885,12 @@ describe('installation device id', () => {
     )
   }
 
+  /** 每个用例从全新模块开始，避免合法的模块级失败缓存跨用例泄漏。 */
+  async function freshServiceClass(): Promise<typeof ProviderOAuthService> {
+    vi.resetModules()
+    return (await import('../providerOAuthService')).ProviderOAuthService
+  }
+
   it('DID-1 an injected deviceId dep is what the flow gets', async () => {
     const svc = build({ deviceId: () => 'injected-id' })
     const asked: string[] = []
@@ -855,7 +904,8 @@ describe('installation device id', () => {
   })
 
   it('DID-2 default deps: the first ask generates a UUID and stores it once under provider.oauthDeviceId', async () => {
-    const svc = new ProviderOAuthService()
+    const FreshService = await freshServiceClass()
+    const svc = new FreshService()
     const asked: string[] = []
     askingLogin(asked)
 
@@ -867,7 +917,8 @@ describe('installation device id', () => {
   })
 
   it('DID-3 default deps: the same id on later asks, later logins and a fresh service instance', async () => {
-    const svc = new ProviderOAuthService()
+    const FreshService = await freshServiceClass()
+    const svc = new FreshService()
     const asked: string[] = []
     askingLogin(asked)
 
@@ -875,7 +926,7 @@ describe('installation device id', () => {
     const getDeviceId = optionsOf(0)?.getDeviceId
     asked.push(getDeviceId?.() ?? '', getDeviceId?.() ?? '')
     await svc.login('openai', () => {})
-    await new ProviderOAuthService().login('openai', () => {})
+    await new FreshService().login('openai', () => {})
 
     expect(asked).toHaveLength(5)
     expect(new Set(asked).size).toBe(1)
@@ -884,11 +935,12 @@ describe('installation device id', () => {
   })
 
   it('DID-4 default deps: a stored value is returned verbatim and nothing is written', async () => {
+    const FreshService = await freshServiceClass()
     hoisted.settings.set(DEVICE_ID_KEY, 'stored-value-kept-as-is')
     const asked: string[] = []
     askingLogin(asked)
 
-    await new ProviderOAuthService().login('openai', () => {})
+    await new FreshService().login('openai', () => {})
 
     expect(asked).toEqual(['stored-value-kept-as-is'])
     expect(hoisted.upserts).toEqual([])
@@ -903,6 +955,81 @@ describe('installation device id', () => {
     expect(models.login).toHaveBeenCalledTimes(2)
     expect(hoisted.upserts).toEqual([])
     expect(hoisted.settings.has(DEVICE_ID_KEY)).toBe(false)
+  })
+
+  it('DID-6 durable write pending: every synchronous ask reuses the first UUID and upserts once', async () => {
+    const FreshService = await freshServiceClass()
+    const svc = new FreshService()
+    const asked: string[] = []
+    askingLogin(asked)
+    const durable = deferred<void>()
+    hoisted.persist = () => durable.promise
+
+    await svc.login('openai', () => {})
+    const getDeviceId = optionsOf()?.getDeviceId
+    if (!getDeviceId) throw new Error('OpenAI login did not receive getDeviceId')
+    const generated = asked[0]
+    const repeated = [getDeviceId(), getDeviceId(), getDeviceId()]
+
+    expect(generated).toMatch(UUID_RE)
+    expect(repeated).toEqual([generated, generated, generated])
+    expect(hoisted.upserts).toEqual([[DEVICE_ID_KEY, generated]])
+    expect(hoisted.settings.get(DEVICE_ID_KEY)).toBe(generated)
+    expect(hoisted.confirmedSettings.has(DEVICE_ID_KEY)).toBe(false)
+
+    durable.resolve()
+    await flush()
+    expect(hoisted.confirmedSettings.get(DEVICE_ID_KEY)).toBe(generated)
+  })
+
+  it('DID-7 durable failure only logs and does not interrupt or replace the id in the current flow', async () => {
+    const FreshService = await freshServiceClass()
+    const svc = new FreshService()
+    const asked: string[] = []
+    askingLogin(asked)
+    const failure = new Error('durable device id write failed')
+    hoisted.persist = async () => {
+      throw failure
+    }
+
+    expect(await svc.login('openai', () => {})).toEqual({ success: true })
+    const generated = asked[0]
+    expect(optionsOf()?.getDeviceId?.()).toBe(generated)
+    await flush()
+
+    expect(hoisted.upserts).toEqual([[DEVICE_ID_KEY, generated]])
+    expect(
+      hoisted.warnings.some(
+        (line) => line.includes('保存 OAuth device id 失败') && line.includes(failure.message)
+      )
+    ).toBe(true)
+  })
+
+  it('DID-8 after a failed durable write, later asks reuse the id and retry persistence', async () => {
+    const FreshService = await freshServiceClass()
+    const svc = new FreshService()
+    const asked: string[] = []
+    askingLogin(asked)
+    let attempts = 0
+    hoisted.persist = async () => {
+      attempts += 1
+      if (attempts === 1) throw new Error('first durable device id write failed')
+    }
+
+    await svc.login('openai', () => {})
+    const generated = asked[0]
+    await flush()
+    expect(hoisted.confirmedSettings.has(DEVICE_ID_KEY)).toBe(false)
+    const getDeviceId = optionsOf()?.getDeviceId
+    if (!getDeviceId) throw new Error('OpenAI login did not receive getDeviceId')
+
+    expect(getDeviceId()).toBe(generated)
+    await flush()
+    expect(hoisted.upserts).toEqual([
+      [DEVICE_ID_KEY, generated],
+      [DEVICE_ID_KEY, generated]
+    ])
+    expect(hoisted.confirmedSettings.get(DEVICE_ID_KEY)).toBe(generated)
   })
 })
 

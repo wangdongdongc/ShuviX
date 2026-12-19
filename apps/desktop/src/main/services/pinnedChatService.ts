@@ -47,11 +47,11 @@ function readPanelLayout(sessionId: string): PanelLayout {
 }
 
 function writePanelLayout(sessionId: string, layout: PanelLayout): void {
-  try {
-    settingsDao.upsert(panelLayoutKey(sessionId), JSON.stringify(layout))
-  } catch (err) {
-    log.warn(`保存悬浮窗 panelLayout 失败: ${err}`)
-  }
+  void Promise.resolve(settingsDao.upsert(panelLayoutKey(sessionId), JSON.stringify(layout))).catch(
+    (err) => {
+      log.warn(`保存悬浮窗 panelLayout 失败: ${err}`)
+    }
+  )
 }
 
 interface SavedBounds {
@@ -102,10 +102,12 @@ function saveBounds(win: BrowserWindow): void {
     // 重开时 readPanelLayout 会按 sessionId 决定是否要把面板宽度加回去,避免双重计入
     const offset = getBrowserOffset(win.webContents.id)
     const baseWidth = Math.max(320, b.width - offset)
-    settingsDao.upsert(
-      BOUNDS_KEY,
-      JSON.stringify({ x: b.x, y: b.y, width: baseWidth, height: b.height })
-    )
+    void Promise.resolve(
+      settingsDao.upsert(
+        BOUNDS_KEY,
+        JSON.stringify({ x: b.x, y: b.y, width: baseWidth, height: b.height })
+      )
+    ).catch((err) => log.warn(`保存悬浮窗 bounds 失败: ${err}`))
   } catch (err) {
     log.warn(`保存悬浮窗 bounds 失败: ${err}`)
   }

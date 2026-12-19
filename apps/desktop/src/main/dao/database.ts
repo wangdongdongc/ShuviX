@@ -3,6 +3,8 @@ import { join } from 'path'
 import { mark, measure } from '../perf'
 import { getDataDir } from '../utils/paths'
 import { runMigrations } from './migrations'
+import { BetterSqliteExecutor } from './sharedSqlite'
+import { migrateAppDatabase } from '@shuvix/app-storage'
 import { BUILTIN_PROVIDERS } from '@shuvix/chat-protocol/providerCatalog'
 
 /**
@@ -11,6 +13,7 @@ import { BUILTIN_PROVIDERS } from '@shuvix/chat-protocol/providerCatalog'
  */
 class DatabaseManager {
   private db: Database.Database
+  private readonly sharedSchema: Promise<number>
 
   constructor() {
     mark('database: constructor start')
@@ -22,6 +25,10 @@ class DatabaseManager {
 
     measure('database: migrations', () => runMigrations(this.db))
     measure('database: seed', () => this.seedProviders())
+    // Legacy v1–v44 has completed synchronously. Shared v45+ migrations use the same async
+    // contract as iOS; new shared consumers wait on desktopSchemaReady before writing.
+    this.sharedSchema = migrateAppDatabase(new BetterSqliteExecutor(this.db))
+    this.sharedSchema.catch(() => undefined)
     mark('database: ready')
   }
 
@@ -53,6 +60,11 @@ class DatabaseManager {
   /** 获取数据库连接实例 */
   getDb(): Database.Database {
     return this.db
+  }
+
+  /** Shared v45+ schema is ready (legacy v1–v44 is already complete when this is called). */
+  sharedSchemaReady(): Promise<number> {
+    return this.sharedSchema
   }
 
   /** 关闭数据库连接 */

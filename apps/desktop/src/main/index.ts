@@ -20,7 +20,7 @@ import { registerAppEventBridge } from './services/appEvents'
 import { litellmService } from './services/litellmService'
 import { providerService } from './services/providerService'
 import { initI18n, t } from './i18n'
-import { settingsDao } from './dao/settingsDao'
+import { desktopSettingsReady, settingsDao } from './dao/settingsDao'
 import { createWindowFrameMemory } from './utils/windowFrameMemory'
 import { browserHistoryDao } from './dao/browserHistoryDao'
 import {
@@ -198,6 +198,14 @@ import {
 } from './utils/headlessInstance'
 import { NETWORK_ADMISSION_POLICY, NETWORK_PORT_KEY, parseNetworkPort } from '../shared/network'
 const log = createLogger('App')
+
+/** Fire-and-forget UI/window persistence, with failures reported instead of unhandled rejections. */
+function persistSetting(key: string, value: string): void {
+  void Promise.resolve(settingsDao.upsert(key, value)).catch((error) => {
+    log.warn(`保存设置 ${key} 失败: ${error instanceof Error ? error.message : String(error)}`)
+  })
+}
+
 mark('main: imports evaluated')
 
 let mainWindow: BrowserWindow | null = null
@@ -398,7 +406,7 @@ function openSettingsWindow(tab?: string): void {
   // 关闭前保存窗口位置和尺寸
   settingsWindow.on('close', () => {
     if (settingsWindow && !settingsWindow.isDestroyed()) {
-      settingsDao.upsert('window.settingsBounds', JSON.stringify(settingsWindow.getBounds()))
+      persistSetting('window.settingsBounds', JSON.stringify(settingsWindow.getBounds()))
     }
   })
 
@@ -577,7 +585,7 @@ function getSavedPanelLayout(): PanelLayout {
  */
 const fileWindowFrames = createWindowFrameMemory({
   read: (key) => settingsDao.findByKey(key) ?? undefined,
-  write: (key, value) => settingsDao.upsert(key, value),
+  write: (key, value) => persistSetting(key, value),
   workAreas: () => {
     const primary = screen.getPrimaryDisplay()
     return [
@@ -818,7 +826,7 @@ function attachMainWindowListeners(win: BrowserWindow): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       const bounds = mainWindow.getBounds()
       // 仅保存位置和高度（宽度由 panelLayout 计算）
-      settingsDao.upsert(
+      persistSetting(
         'window.mainBounds',
         JSON.stringify({ x: bounds.x, y: bounds.y, height: bounds.height })
       )
@@ -834,7 +842,7 @@ function attachMainWindowListeners(win: BrowserWindow): void {
       if (layout.sidebarOpen) chatWidth -= layout.sidebarWidth + HANDLE_WIDTH
       if (browserActuallyOpen) chatWidth -= layout.browserWidth + HANDLE_WIDTH
       chatWidth = Math.max(400, Math.round(chatWidth))
-      settingsDao.upsert(
+      persistSetting(
         'window.panelLayout',
         JSON.stringify({ ...layout, chatWidth, browserOpen: browserActuallyOpen })
       )
@@ -1021,6 +1029,8 @@ step('installLlmNetwork', () => installLlmNetwork())
 app.whenReady().then(async () => {
   mark('app.whenReady')
   logLaunchTiming()
+  // Shared v45+ changes must commit before any setting is read or any DAO write is admitted.
+  await measureAsync('desktopSettingsReady', () => desktopSettingsReady)
   // 必须与 electron-builder.yml 的 appId 一致，否则 Windows 任务栏中
   // 运行中的窗口无法与固定（pinned）的快捷方式归为一组，会显示成两个图标
   electronApp.setAppUserModelId('com.shuvix.app')
@@ -1180,7 +1190,7 @@ app.whenReady().then(async () => {
       registry: taskRegistry,
       settings: {
         get: (key) => settingsDao.findByKey(key),
-        set: (key, value) => settingsDao.upsert(key, value)
+        set: (key, value) => persistSetting(key, value)
       },
       toolResultsDir: getToolResultsDir
     })

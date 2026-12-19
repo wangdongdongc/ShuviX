@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite'
 const chatProtocol = resolve(__dirname, '../../packages/chat-protocol/src')
 const chatUi = resolve(__dirname, '../../packages/chat-ui/src/index.ts')
 const agentRuntime = resolve(__dirname, '../../packages/agent-runtime/src/index.ts')
+const appStorage = resolve(__dirname, '../../packages/app-storage/src/index.ts')
 const execClient = resolve(__dirname, '../../packages/exec-client/src/index.ts')
 // 视图同步的契约（浏览器安全：只引 chord 与 typebox）—— 渲染端的 chat-ui syncClient 只取这一个子路径，
 // 不经包入口（入口会把 pi-* 整个拖进来）。主进程那边必须排在裸包别名之前（Vite 按前缀匹配）
@@ -27,6 +28,7 @@ export default defineConfig({
         '@shuvix/chat-protocol': chatProtocol,
         '@shuvix/agent-runtime/sync/viewContracts': viewContracts,
         '@shuvix/agent-runtime': agentRuntime,
+        '@shuvix/app-storage': appStorage,
         '@shuvix/exec-client': execClient,
         // 组件页面的主题令牌（services/widget/widgetTheme.ts）：只放行这一个文件的原文，不让主进程引到 app-shell 的界面代码
         '@shuvix/app-shell/themes.css?raw': resolve(appShell, 'themes.css') + '?raw'

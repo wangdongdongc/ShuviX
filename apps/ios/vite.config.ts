@@ -8,6 +8,7 @@ const chatProtocol = resolve(__dirname, '../../packages/chat-protocol/src')
 const chatUi = resolve(__dirname, '../../packages/chat-ui/src/index.ts')
 const appShell = resolve(__dirname, '../../packages/app-shell/src')
 const agentRuntime = resolve(__dirname, '../../packages/agent-runtime/src/index.ts')
+const appStorage = resolve(__dirname, '../../packages/app-storage/src/index.ts')
 const viewContracts = resolve(__dirname, '../../packages/agent-runtime/src/sync/viewContracts.ts')
 const execClient = resolve(__dirname, '../../packages/exec-client/src/index.ts')
 const atomicEditorSrc = resolve(__dirname, '../../packages/atomic-editor/src')
@@ -20,6 +21,7 @@ export default defineConfig({
       '@shuvix/chat-protocol': chatProtocol,
       '@shuvix/agent-runtime/sync/viewContracts': viewContracts,
       '@shuvix/agent-runtime': agentRuntime,
+      '@shuvix/app-storage': appStorage,
       '@shuvix/chat-ui': chatUi,
       '@shuvix/app-shell': appShell,
       '@shuvix/exec-client': execClient,

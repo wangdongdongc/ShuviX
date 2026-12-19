@@ -2,7 +2,7 @@
  * iOS 宿主运行环境契约单测（IOS-01..08）：
  *
  *   - IOS-01：初始空状态下 runtimeEnv.list() 仅返回内置 ios-alpine（不含 host），不暴露 create/update/delete/importImage
- *   - IOS-02：持久化 ios-state.json 残留 host/未知 ID/空串（含 runtime.defaultEnvironmentId 与旧键 general.defaultRuntimeEnv）均归一化为 ios-alpine
+ *   - IOS-02：持久化 ios-settings.json 残留 host/未知 ID/空串（含 runtime.defaultEnvironmentId 与旧键 general.defaultRuntimeEnv）均归一化为 ios-alpine
  *   - IOS-03：runtimeEnv.setDefault() 对任意输入均归一化为 ios-alpine，更新持久化并触发 runtimeEnv.onChanged
  *   - IOS-04：session.create() 传入任意/空/host/未知 runtimeEnvId 时，返回与持久化均归一化为 ios-alpine
  *   - IOS-05：session.updateRuntimeEnv() 传入 host/未知 ID/ios-alpine 均归一化写回 ios-alpine，触发 session.configChanged
@@ -21,6 +21,7 @@ import type { SandboxStatus } from '../../runtime/iosUnkernelExecDriver'
 
 const IOS_SANDBOX_ENV_ID = 'ios-alpine'
 const STATE_FILE = 'ios-state.json'
+const SETTINGS_FILE = 'ios-settings.json'
 
 const mocks = vi.hoisted(() => {
   const files = new Map<string, string>()
@@ -55,6 +56,7 @@ const mocks = vi.hoisted(() => {
   return {
     files,
     driver,
+    resetSqlite: vi.fn(),
     setStatus(next: SandboxStatus) {
       status = { ...next }
     },
@@ -66,6 +68,7 @@ const mocks = vi.hoisted(() => {
     },
     reset() {
       files.clear()
+      this.resetSqlite.mockReset()
       status = { phase: 'idle' }
       statusListeners.clear()
       logListeners.clear()
@@ -112,11 +115,15 @@ vi.mock('../iosStreamFetch', () => ({
 vi.mock('../iosLayoutMetrics', () => ({
   notifyIosAppReady: vi.fn()
 }))
+vi.mock('../iosSqlite', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../iosSqlite')>()),
+  resetIosSqliteConnections: mocks.resetSqlite
+}))
 
 import { createIosWindowApi } from '../iosApiBridge'
+import { readHostText, writeHostText } from '../iosNativeFs'
 
 interface PersistedSnapshot {
-  settings: Record<string, string>
   sessions: Array<{ id: string; settings?: { runtimeEnvId?: string } }>
 }
 
@@ -132,6 +139,16 @@ function readPersistedState(): PersistedSnapshot {
 
 function seedState(partial: Record<string, unknown>): void {
   mocks.files.set(STATE_FILE, JSON.stringify(partial))
+}
+
+function seedSettings(settings: Record<string, string>): void {
+  mocks.files.set(SETTINGS_FILE, JSON.stringify(settings))
+}
+
+function readPersistedSettings(): Record<string, string> {
+  const raw = mocks.files.get(SETTINGS_FILE)
+  expect(raw).toBeTruthy()
+  return JSON.parse(raw!) as Record<string, string>
 }
 
 beforeEach(() => {
@@ -195,7 +212,7 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
       }
     ]
   ])('IOS-02 持久化默认环境残留无效值（%s）时归一化为 ios-alpine', async (_label, settings) => {
-    seedState({ settings })
+    seedSettings(settings)
     const api = await createApi()
 
     const list = await api.runtimeEnv.list()
@@ -214,9 +231,9 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
       expect(res).toEqual({ defaultEnvironmentId: IOS_SANDBOX_ENV_ID })
       expect(onChanged).toHaveBeenCalledTimes(1)
 
-      const persisted = readPersistedState()
-      expect(persisted.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY]).toBe(IOS_SANDBOX_ENV_ID)
-      expect(persisted.settings['general.defaultRuntimeEnv']).toBeUndefined()
+      const persisted = readPersistedSettings()
+      expect(persisted[DEFAULT_RUNTIME_ENV_SETTING_KEY]).toBe(IOS_SANDBOX_ENV_ID)
+      expect(persisted['general.defaultRuntimeEnv']).toBeUndefined()
       expect((await api.runtimeEnv.list()).defaultEnvironmentId).toBe(IOS_SANDBOX_ENV_ID)
 
       off()
@@ -273,7 +290,10 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
 
   it('IOS-06 预置持久化旧会话的无效 runtimeEnvId 经 session.list() 与 session.getById() 读出均归一化为 ios-alpine', async () => {
     const now = Date.now()
-    const mkLegacySession = (id: string, runtimeEnvId: string | undefined) => ({
+    const mkLegacySession = (
+      id: string,
+      runtimeEnvId: string | undefined
+    ): Record<string, unknown> => ({
       id,
       title: id,
       projectId: null,
@@ -395,5 +415,26 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
       readiness: 'ready',
       mountedProjects: []
     })
+  })
+
+  it('IOS-09 / P0-17 非设置中央元数据仍经 ios-state.json，不进入 session SQLite', async () => {
+    const read = vi.mocked(readHostText)
+    const write = vi.mocked(writeHostText)
+    read.mockClear()
+    write.mockClear()
+    const api = await createApi()
+
+    expect(read).toHaveBeenCalledWith(STATE_FILE)
+    write.mockClear()
+    await api.session.create({ title: 'fs-channel' })
+
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledWith(STATE_FILE, expect.stringContaining('fs-channel'))
+    expect(mocks.files.get(STATE_FILE)).toContain('fs-channel')
+  })
+
+  it('IOS-10 普通 createIosWindowApi 不重置全页 SQLite 连接（reset 只属于 main 启动闸门）', async () => {
+    await createApi()
+    expect(mocks.resetSqlite).not.toHaveBeenCalled()
   })
 })

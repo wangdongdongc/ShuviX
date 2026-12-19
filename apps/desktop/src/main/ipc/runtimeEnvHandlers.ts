@@ -48,7 +48,7 @@ export function registerRuntimeEnvHandlers(): void {
     }
   })
 
-  defineHandler('runtimeEnv:setDefault', (_ctx, id: string) => {
+  defineHandler('runtimeEnv:setDefault', async (_ctx, id: string) => {
     const target = runtimeEnvStore.get(id)
     if (!target) {
       throw new Error(`Runtime environment not found: ${id}`)
@@ -59,25 +59,25 @@ export function registerRuntimeEnvHandlers(): void {
         throw new Error(`Runtime environment "${target.name}" is not ready yet`)
       }
     }
-    settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, target.id)
+    await settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, target.id)
     broadcastToClients('runtimeEnv:changed')
     return { defaultEnvironmentId: target.id }
   })
 
-  defineHandler('runtimeEnv:create', (_ctx, params: RuntimeEnvironmentCreateParams) => {
+  defineHandler('runtimeEnv:create', async (_ctx, params: RuntimeEnvironmentCreateParams) => {
     const created = runtimeEnvStore.create(params)
     broadcastToClients('runtimeEnv:changed')
     // 创建后在后台自动开始准备（下载镜像、首次提取隔离 Node 运行时、初始化 data.img）
     const driver = runtimeDriverRegistry.get(created.kind)
     if (driver?.prepare) {
-      void driver.prepare(created).then((st) => {
+      void driver.prepare(created).then(async (st) => {
         if (st.readiness === 'ready' && params.setAsDefault) {
-          settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, created.id)
+          await settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, created.id)
         }
         broadcastToClients('runtimeEnv:changed')
       })
     } else if (params.setAsDefault) {
-      settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, created.id)
+      await settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, created.id)
       broadcastToClients('runtimeEnv:changed')
     }
     return created
@@ -116,7 +116,7 @@ export function registerRuntimeEnvHandlers(): void {
     }
     runtimeEnvStore.delete(id)
     if (settingsService.get(DEFAULT_RUNTIME_ENV_SETTING_KEY) === id) {
-      settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, HOST_ENVIRONMENT_ID)
+      await settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, HOST_ENVIRONMENT_ID)
     }
     broadcastToClients('runtimeEnv:changed')
     return { success: true }

@@ -86,11 +86,21 @@ export interface ProviderOAuthDeps {
 }
 
 /** 设置表里的安装 ID；没有就生成一个存下（只在本机，配置分享不导出设置表） */
+let volatileDeviceId: string | undefined
+
 function persistentDeviceId(): string {
-  const stored = settingsDao.findByKey(DEVICE_ID_KEY)
-  if (stored) return stored
-  const id = randomUUID()
-  settingsDao.upsert(DEVICE_ID_KEY, id)
+  const stored = settingsDao.findOptimistic(DEVICE_ID_KEY)
+  if (stored) {
+    volatileDeviceId = stored
+    return stored
+  }
+  // A failed durable write must not mint a second id in this process. Reuse the first one and
+  // let a later OAuth flow retry persistence; a genuinely new process may mint a new id then.
+  const id = volatileDeviceId ?? randomUUID()
+  volatileDeviceId = id
+  void Promise.resolve(settingsDao.upsert(DEVICE_ID_KEY, id)).catch((error) => {
+    log.warn(`保存 OAuth device id 失败: ${errorText(error)}`)
+  })
   return id
 }
 

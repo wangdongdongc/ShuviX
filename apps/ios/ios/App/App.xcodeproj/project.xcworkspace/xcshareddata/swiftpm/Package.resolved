@@ -1,5 +1,5 @@
 {
-  "originHash" : "ae7b69893ac86a35af2dd50653af79f652451962d46b1f021b522e5a8c4c58e4",
+  "originHash" : "ca13526bccad751674312300a4dc39784acf9b9f89a006a11fb2ed0edea1a21d",
   "pins" : [
     {
       "identity" : "capacitor-swift-pm",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "155288ea5042798b040034c87da041cdf09fc2ee",
         "version" : "8.7.1"
+      }
+    },
+    {
+      "identity" : "csqlite",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/stephencelis/CSQLite",
+      "state" : {
+        "revision" : "3fecd9f88f50c3a9baf3456e7d4af1b16e71dc23",
+        "version" : "3.53.4"
       }
     }
   ],

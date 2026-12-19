@@ -16,6 +16,7 @@
         "../../packages/agent-runtime/src/sync/viewContracts.ts"
       ],
       "@shuvix/agent-runtime": ["../../packages/agent-runtime/src/index.ts"],
+      "@shuvix/app-storage": ["../../packages/app-storage/src/index.ts"],
       "@shuvix/chat-ui": ["../../packages/chat-ui/src/index.ts"],
       "@shuvix/app-shell": ["../../packages/app-shell/src/index.ts"],
       "@shuvix/app-shell/*": ["../../packages/app-shell/src/*"],
@@ -28,6 +29,7 @@
     "src",
     "../desktop/src/renderer/src/env.d.ts",
     "../desktop/src/preload/*.d.ts",
-    "../../packages/app-shell/src/**/*.d.ts"
+    "../../packages/app-shell/src/**/*.d.ts",
+    "../../packages/app-storage/src/**/*"
   ]
 }

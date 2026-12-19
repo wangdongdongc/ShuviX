@@ -1,0 +1,464 @@
+[
+  {
+    "type": "index",
+    "name": "idx_browser_history_visits_urlId",
+    "tableName": "browser_history_visits",
+    "sql": "CREATE INDEX idx_browser_history_visits_urlId ON browser_history_visits(urlId)"
+  },
+  {
+    "type": "index",
+    "name": "idx_browser_history_visits_visitedAt",
+    "tableName": "browser_history_visits",
+    "sql": "CREATE INDEX idx_browser_history_visits_visitedAt ON browser_history_visits(visitedAt)"
+  },
+  {
+    "type": "index",
+    "name": "idx_classifier_logs_createdAt",
+    "tableName": "classifier_logs",
+    "sql": "CREATE INDEX idx_classifier_logs_createdAt ON classifier_logs(createdAt DESC)"
+  },
+  {
+    "type": "index",
+    "name": "idx_classifier_logs_scene",
+    "tableName": "classifier_logs",
+    "sql": "CREATE INDEX idx_classifier_logs_scene ON classifier_logs(scene, createdAt DESC)"
+  },
+  {
+    "type": "index",
+    "name": "idx_db_credentials_name",
+    "tableName": "db_credentials",
+    "sql": "CREATE INDEX idx_db_credentials_name ON db_credentials(name)"
+  },
+  {
+    "type": "index",
+    "name": "idx_http_logs_createdAt",
+    "tableName": "http_logs",
+    "sql": "CREATE INDEX idx_http_logs_createdAt ON http_logs(createdAt DESC)"
+  },
+  {
+    "type": "index",
+    "name": "idx_library_items_deleted",
+    "tableName": "library_items",
+    "sql": "CREATE INDEX idx_library_items_deleted ON library_items (deletedAt)"
+  },
+  {
+    "type": "index",
+    "name": "idx_library_links_target",
+    "tableName": "library_links",
+    "sql": "CREATE INDEX idx_library_links_target ON library_links (targetType, targetId)"
+  },
+  {
+    "type": "index",
+    "name": "idx_library_versions_sha",
+    "tableName": "library_versions",
+    "sql": "CREATE INDEX idx_library_versions_sha ON library_versions (sha256)"
+  },
+  {
+    "type": "index",
+    "name": "idx_mcp_server_logs_created",
+    "tableName": "mcp_server_logs",
+    "sql": "CREATE INDEX idx_mcp_server_logs_created ON mcp_server_logs(createdAt)"
+  },
+  {
+    "type": "index",
+    "name": "idx_provider_models_provider",
+    "tableName": "provider_models",
+    "sql": "CREATE INDEX idx_provider_models_provider ON provider_models(providerId)"
+  },
+  {
+    "type": "index",
+    "name": "idx_session_acl_entry",
+    "tableName": "session_acl",
+    "sql": "CREATE UNIQUE INDEX idx_session_acl_entry ON session_acl(sessionId, kind, source, sourceKey, target)"
+  },
+  {
+    "type": "index",
+    "name": "idx_session_day_prompts_day",
+    "tableName": "session_day_prompts",
+    "sql": "CREATE INDEX idx_session_day_prompts_day ON session_day_prompts(day)"
+  },
+  {
+    "type": "index",
+    "name": "idx_session_day_prompts_session_day",
+    "tableName": "session_day_prompts",
+    "sql": "CREATE INDEX idx_session_day_prompts_session_day ON session_day_prompts(sessionId, day)"
+  },
+  {
+    "type": "index",
+    "name": "idx_sessions_parentId",
+    "tableName": "sessions",
+    "sql": "CREATE INDEX idx_sessions_parentId ON sessions(parentId)"
+  },
+  {
+    "type": "index",
+    "name": "idx_trigger_logs_createdAt",
+    "tableName": "trigger_logs",
+    "sql": "CREATE INDEX idx_trigger_logs_createdAt ON trigger_logs(createdAt DESC)"
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_browser_history_urls_1",
+    "tableName": "browser_history_urls",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_classifier_logs_1",
+    "tableName": "classifier_logs",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_db_credentials_1",
+    "tableName": "db_credentials",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_db_credentials_2",
+    "tableName": "db_credentials",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_http_logs_1",
+    "tableName": "http_logs",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_categories_1",
+    "tableName": "library_categories",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_fields_1",
+    "tableName": "library_fields",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_item_categories_1",
+    "tableName": "library_item_categories",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_item_fields_1",
+    "tableName": "library_item_fields",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_item_tags_1",
+    "tableName": "library_item_tags",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_items_1",
+    "tableName": "library_items",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_links_1",
+    "tableName": "library_links",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_tag_groups_1",
+    "tableName": "library_tag_groups",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_tags_1",
+    "tableName": "library_tags",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_tags_2",
+    "tableName": "library_tags",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_library_versions_1",
+    "tableName": "library_versions",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_mcp_server_logs_1",
+    "tableName": "mcp_server_logs",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_mcp_servers_1",
+    "tableName": "mcp_servers",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_mcp_servers_2",
+    "tableName": "mcp_servers",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_md_attrs_1",
+    "tableName": "md_attrs",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_projects_1",
+    "tableName": "projects",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_provider_models_1",
+    "tableName": "provider_models",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_providers_1",
+    "tableName": "providers",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_providers_2",
+    "tableName": "providers",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_session_acl_1",
+    "tableName": "session_acl",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_session_day_prompts_1",
+    "tableName": "session_day_prompts",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_session_unread_1",
+    "tableName": "session_unread",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_sessions_1",
+    "tableName": "sessions",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_settings_1",
+    "tableName": "settings",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_telegram_bots_1",
+    "tableName": "telegram_bots",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_trigger_logs_1",
+    "tableName": "trigger_logs",
+    "sql": null
+  },
+  {
+    "type": "index",
+    "name": "sqlite_autoindex_web_search_keys_1",
+    "tableName": "web_search_keys",
+    "sql": null
+  },
+  {
+    "type": "table",
+    "name": "browser_history_urls",
+    "tableName": "browser_history_urls",
+    "sql": "CREATE TABLE browser_history_urls ( id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', favicon TEXT NOT NULL DEFAULT '', visitCount INTEGER NOT NULL DEFAULT 0, typedCount INTEGER NOT NULL DEFAULT 0, lastVisitAt INTEGER NOT NULL DEFAULT 0 )"
+  },
+  {
+    "type": "table",
+    "name": "browser_history_visits",
+    "tableName": "browser_history_visits",
+    "sql": "CREATE TABLE browser_history_visits ( id INTEGER PRIMARY KEY AUTOINCREMENT, urlId INTEGER NOT NULL, visitedAt INTEGER NOT NULL, transition TEXT NOT NULL DEFAULT 'link', sessionId TEXT )"
+  },
+  {
+    "type": "table",
+    "name": "classifier_logs",
+    "tableName": "classifier_logs",
+    "sql": "CREATE TABLE classifier_logs ( id TEXT PRIMARY KEY, createdAt INTEGER NOT NULL, scene TEXT NOT NULL, sessionId TEXT NOT NULL DEFAULT '', toolCallId TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', request TEXT NOT NULL DEFAULT '', response TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', ms INTEGER NOT NULL DEFAULT 0, inputTokens INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0 )"
+  },
+  {
+    "type": "table",
+    "name": "db_credentials",
+    "tableName": "db_credentials",
+    "sql": "CREATE TABLE db_credentials ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, dbType TEXT NOT NULL, host TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 0, username TEXT NOT NULL DEFAULT '', password TEXT NOT NULL DEFAULT '', database TEXT NOT NULL DEFAULT '', authType TEXT NOT NULL DEFAULT 'password', token TEXT NOT NULL DEFAULT '', connStr TEXT NOT NULL DEFAULT '', readonly INTEGER NOT NULL DEFAULT 1, metadata TEXT NOT NULL DEFAULT '{}', createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL )"
+  },
+  {
+    "type": "table",
+    "name": "http_logs",
+    "tableName": "http_logs",
+    "sql": "CREATE TABLE http_logs ( id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, payload TEXT NOT NULL, response TEXT NOT NULL DEFAULT '', inputTokens INTEGER DEFAULT 0, outputTokens INTEGER DEFAULT 0, totalTokens INTEGER DEFAULT 0, createdAt INTEGER NOT NULL )"
+  },
+  {
+    "type": "table",
+    "name": "library_categories",
+    "tableName": "library_categories",
+    "sql": "CREATE TABLE library_categories ( id TEXT PRIMARY KEY, parentId TEXT, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL )"
+  },
+  {
+    "type": "table",
+    "name": "library_fields",
+    "tableName": "library_fields",
+    "sql": "CREATE TABLE library_fields ( id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, options TEXT, sort INTEGER NOT NULL DEFAULT 0 )"
+  },
+  {
+    "type": "table",
+    "name": "library_item_categories",
+    "tableName": "library_item_categories",
+    "sql": "CREATE TABLE library_item_categories ( itemId TEXT NOT NULL, categoryId TEXT NOT NULL, PRIMARY KEY (itemId, categoryId) )"
+  },
+  {
+    "type": "table",
+    "name": "library_item_fields",
+    "tableName": "library_item_fields",
+    "sql": "CREATE TABLE library_item_fields ( itemId TEXT NOT NULL, fieldId TEXT NOT NULL, value TEXT, PRIMARY KEY (itemId, fieldId) )"
+  },
+  {
+    "type": "table",
+    "name": "library_item_tags",
+    "tableName": "library_item_tags",
+    "sql": "CREATE TABLE library_item_tags ( itemId TEXT NOT NULL, tagId TEXT NOT NULL, PRIMARY KEY (itemId, tagId) )"
+  },
+  {
+    "type": "table",
+    "name": "library_items",
+    "tableName": "library_items",
+    "sql": "CREATE TABLE library_items ( id TEXT PRIMARY KEY, name TEXT NOT NULL, storage TEXT NOT NULL DEFAULT 'managed', externalPath TEXT, currentVersion INTEGER NOT NULL DEFAULT 1, kind TEXT NOT NULL DEFAULT 'other', source TEXT NOT NULL DEFAULT 'import', description TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, deletedAt INTEGER )"
+  },
+  {
+    "type": "table",
+    "name": "library_links",
+    "tableName": "library_links",
+    "sql": "CREATE TABLE library_links ( itemId TEXT NOT NULL, targetType TEXT NOT NULL, targetId TEXT NOT NULL, relation TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'derived', context TEXT, createdAt INTEGER NOT NULL, PRIMARY KEY (itemId, targetType, targetId, relation) )"
+  },
+  {
+    "type": "table",
+    "name": "library_tag_groups",
+    "tableName": "library_tag_groups",
+    "sql": "CREATE TABLE library_tag_groups ( id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT, exclusive INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0 )"
+  },
+  {
+    "type": "table",
+    "name": "library_tags",
+    "tableName": "library_tags",
+    "sql": "CREATE TABLE library_tags ( id TEXT PRIMARY KEY, groupId TEXT, name TEXT NOT NULL, color TEXT, sort INTEGER NOT NULL DEFAULT 0, UNIQUE (groupId, name) )"
+  },
+  {
+    "type": "table",
+    "name": "library_versions",
+    "tableName": "library_versions",
+    "sql": "CREATE TABLE library_versions ( itemId TEXT NOT NULL, version INTEGER NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT NOT NULL, fileName TEXT NOT NULL, width INTEGER, height INTEGER, durationMs INTEGER, createdAt INTEGER NOT NULL, PRIMARY KEY (itemId, version) )"
+  },
+  {
+    "type": "table",
+    "name": "mcp_server_logs",
+    "tableName": "mcp_server_logs",
+    "sql": "CREATE TABLE mcp_server_logs ( id TEXT PRIMARY KEY, sessionId TEXT NOT NULL DEFAULT '', clientName TEXT NOT NULL DEFAULT '', clientVersion TEXT NOT NULL DEFAULT '', toolName TEXT NOT NULL DEFAULT '', arguments TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', isError INTEGER NOT NULL DEFAULT 0, durationMs INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL )"
+  },
+  {
+    "type": "table",
+    "name": "mcp_servers",
+    "tableName": "mcp_servers",
+    "sql": "CREATE TABLE mcp_servers ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, type TEXT NOT NULL DEFAULT 'stdio', command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]', env TEXT NOT NULL DEFAULT '{}', url TEXT NOT NULL DEFAULT '', headers TEXT NOT NULL DEFAULT '{}', isEnabled INTEGER NOT NULL DEFAULT 1, cachedTools TEXT NOT NULL DEFAULT '[]', createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL , metadata TEXT NOT NULL DEFAULT '{}', isBuiltin INTEGER NOT NULL DEFAULT 0)"
+  },
+  {
+    "type": "table",
+    "name": "md_attrs",
+    "tableName": "md_attrs",
+    "sql": "CREATE TABLE md_attrs ( objectId TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', ns TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY (objectId, scope, ns, key) )"
+  },
+  {
+    "type": "table",
+    "name": "projects",
+    "tableName": "projects",
+    "sql": "CREATE TABLE projects ( id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL, systemPrompt TEXT NOT NULL DEFAULT '', dockerEnabled INTEGER NOT NULL DEFAULT 0, dockerImage TEXT NOT NULL DEFAULT '', settings TEXT NOT NULL DEFAULT '{}', archivedAt INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL )"
+  },
+  {
+    "type": "table",
+    "name": "provider_models",
+    "tableName": "provider_models",
+    "sql": "CREATE TABLE provider_models ( id TEXT PRIMARY KEY, providerId TEXT NOT NULL, modelId TEXT NOT NULL, isEnabled INTEGER DEFAULT 0, sortOrder INTEGER DEFAULT 0, capabilities TEXT DEFAULT '{}', FOREIGN KEY (providerId) REFERENCES providers(id) ON DELETE CASCADE )"
+  },
+  {
+    "type": "table",
+    "name": "providers",
+    "tableName": "providers",
+    "sql": "CREATE TABLE providers ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, displayName TEXT NOT NULL DEFAULT '', apiKey TEXT DEFAULT '', baseUrl TEXT DEFAULT '', apiProtocol TEXT NOT NULL DEFAULT 'openai-completions', isBuiltin INTEGER NOT NULL DEFAULT 1, isEnabled INTEGER DEFAULT 1, sortOrder INTEGER DEFAULT 0, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL , metadata TEXT NOT NULL DEFAULT '{}', oauth TEXT NOT NULL DEFAULT '')"
+  },
+  {
+    "type": "table",
+    "name": "session_acl",
+    "tableName": "session_acl",
+    "sql": "CREATE TABLE session_acl ( id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, access TEXT NOT NULL, source TEXT NOT NULL, sourceKey TEXT NOT NULL DEFAULT '', attrs TEXT NOT NULL DEFAULT '{}', createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL )"
+  },
+  {
+    "type": "table",
+    "name": "session_day_prompts",
+    "tableName": "session_day_prompts",
+    "sql": "CREATE TABLE session_day_prompts ( sessionId TEXT NOT NULL, entryId TEXT NOT NULL, day TEXT NOT NULL, timestamp INTEGER NOT NULL, origin TEXT, PRIMARY KEY (sessionId, entryId), FOREIGN KEY (sessionId) REFERENCES sessions(id) ON DELETE CASCADE )"
+  },
+  {
+    "type": "table",
+    "name": "session_unread",
+    "tableName": "session_unread",
+    "sql": "CREATE TABLE session_unread ( sessionId TEXT PRIMARY KEY, since INTEGER NOT NULL, anchorAt INTEGER, failed INTEGER NOT NULL DEFAULT 0, manual INTEGER NOT NULL DEFAULT 0 , readAt INTEGER)"
+  },
+  {
+    "type": "table",
+    "name": "sessions",
+    "tableName": "sessions",
+    "sql": "CREATE TABLE sessions ( id TEXT PRIMARY KEY, title TEXT NOT NULL, projectId TEXT DEFAULT NULL, settings TEXT NOT NULL DEFAULT '{}', createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL , parentId TEXT DEFAULT NULL, lastActiveAt INTEGER NOT NULL DEFAULT 0, storageKind TEXT NOT NULL DEFAULT 'harness-v3-jsonl')"
+  },
+  {
+    "type": "table",
+    "name": "settings",
+    "tableName": "settings",
+    "sql": "CREATE TABLE settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL )"
+  },
+  {
+    "type": "table",
+    "name": "telegram_bots",
+    "tableName": "telegram_bots",
+    "sql": "CREATE TABLE telegram_bots ( id TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT NOT NULL, username TEXT NOT NULL DEFAULT '', allowedUsers TEXT NOT NULL DEFAULT '[]', isEnabled INTEGER NOT NULL DEFAULT 1, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL , metadata TEXT NOT NULL DEFAULT '{}')"
+  },
+  {
+    "type": "table",
+    "name": "trigger_logs",
+    "tableName": "trigger_logs",
+    "sql": "CREATE TABLE trigger_logs ( id TEXT PRIMARY KEY, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, sourceId TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, bot TEXT NOT NULL, botDisplayName TEXT NOT NULL DEFAULT '', botFile TEXT NOT NULL DEFAULT '', bindingIndex INTEGER NOT NULL DEFAULT 0, \"when\" TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL, sessionId TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', event TEXT NOT NULL DEFAULT '{}' )"
+  },
+  {
+    "type": "table",
+    "name": "web_search_keys",
+    "tableName": "web_search_keys",
+    "sql": "CREATE TABLE web_search_keys ( provider TEXT PRIMARY KEY, apiKey TEXT NOT NULL, updatedAt INTEGER NOT NULL )"
+  }
+]

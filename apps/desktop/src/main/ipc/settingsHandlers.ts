@@ -1,6 +1,7 @@
 import { BrowserWindow, nativeTheme } from 'electron'
 import { defineHandler } from './registry'
 import { settingsService, KNOWN_SETTINGS } from '../services/settingsService'
+import { desktopSettings } from '../dao/settingsDao'
 import { changeLanguage } from '../i18n'
 import { refreshBuiltinKnowledge } from '../services/knowledge'
 import { syncKnowledgeBuiltinProject } from '../services/knowledgeNotes'
@@ -29,12 +30,12 @@ export function applyNativeThemeSource(mode: string | null | undefined): void {
 export function registerSettingsHandlers(): void {
   /** 获取所有设置 */
   defineHandler('settings:getAll', () => {
-    return settingsService.getAll()
+    return desktopSettings.getAll()
   })
 
-  /** 获取单个设置 */
+  /** 获取单个设置（公开读取默认只给已提交值；乐观值仅限明确的内部流程） */
   defineHandler('settings:get', (_ctx, key: string) => {
-    return settingsService.get(key)
+    return desktopSettings.get(key)
   })
 
   /** 获取已知设置 key 的元数据（labelKey + desc） */
@@ -48,8 +49,8 @@ export function registerSettingsHandlers(): void {
   })
 
   /** 保存设置，并广播通知所有窗口刷新 */
-  defineHandler('settings:set', (_ctx, params: SettingsSetParams) => {
-    settingsService.set(params.key, params.value)
+  defineHandler('settings:set', async (_ctx, params: SettingsSetParams) => {
+    await settingsService.set(params.key, params.value)
     // 语言变更时同步更新主进程 i18n
     if (params.key === 'general.language') {
       changeLanguage(params.value)

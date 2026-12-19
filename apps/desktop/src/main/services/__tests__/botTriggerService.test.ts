@@ -92,7 +92,9 @@ vi.mock('../sessionService', () => ({
 vi.mock('../settingsService', () => ({
   settingsService: {
     get: (key: string) => mocks.settings.get(key),
-    set: (key: string, value: string) => void mocks.settings.set(key, value)
+    set: (key: string, value: string) => void mocks.settings.set(key, value),
+    update: (key: string, merge: (current: string | undefined) => string) =>
+      void mocks.settings.set(key, merge(mocks.settings.get(key)))
   }
 }))
 vi.mock('../dailyNotes', () => ({ ensureDailyDir: mocks.ensureDaily }))

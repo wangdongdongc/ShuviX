@@ -53,8 +53,7 @@ export function bindingKey(entry: BotEntry, index: number, trigger: string): str
   return `${entry.file.objectId ?? entry.file.name}#${index}#${trigger}`
 }
 
-function readLastFired(): Record<string, string> {
-  const raw = settingsService.get(LAST_FIRED_KEY)
+function parseLastFired(raw: string | undefined): Record<string, string> {
   if (!raw) return {}
   try {
     const parsed: unknown = JSON.parse(raw)
@@ -191,7 +190,7 @@ export class BotTriggerService {
     // 开出来的运行会话（日志那一条没写成时，失败的补记照样带上它）
     let runSessionId = ''
     try {
-      const previous = readLastFired()[key]
+      const previous = parseLastFired(settingsService.get(LAST_FIRED_KEY))[key]
       const lastFiredAt =
         previous && !Number.isNaN(Date.parse(previous)) ? localIso(new Date(previous)) : undefined
       const firedAt =
@@ -272,8 +271,10 @@ export class BotTriggerService {
         triggerLogService.finish(logId, 'stopped')
       } else {
         triggerLogService.finish(logId, 'completed')
-        // 跑成了才往前推（现读一次：别的绑定可能刚写过这张表）
-        settingsService.set(LAST_FIRED_KEY, JSON.stringify({ ...readLastFired(), [key]: firedAt }))
+        // 跑成了才往前推：读取旧值、合并和写回在同一个队列操作里，避免并发完成相互覆盖
+        await settingsService.update(LAST_FIRED_KEY, (current) =>
+          JSON.stringify({ ...parseLastFired(current), [key]: firedAt })
+        )
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

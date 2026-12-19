@@ -4,6 +4,8 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   resolve: {
     alias: {
+      // iOS 入口 DOM 单测与 apps/ios/vite.config.ts 一样指向桌面渲染层。
+      '@renderer': resolvePath(__dirname, 'src/renderer/src'),
       // 共享包按**路径**解析，与 electron.vite.config.ts 的 main 配置一致。
       // 不这么做时 Node 会沿 node_modules 往上找到工作区符号链接 —— 在 git worktree 里
       // 那条链接指向主检出，于是测试跑的是另一个检出的包源码（本地改动全看不见）。
@@ -36,6 +38,7 @@ export default defineConfig({
         '../../packages/agent-runtime/src/sync/viewContracts.ts'
       ),
       '@shuvix/agent-runtime': resolvePath(__dirname, '../../packages/agent-runtime/src/index.ts'),
+      '@shuvix/app-storage': resolvePath(__dirname, '../../packages/app-storage/src/index.ts'),
       '@shuvix/exec-client': resolvePath(__dirname, '../../packages/exec-client/src/index.ts'),
       // 渲染层的 DOM 单测会引到 app-shell（设置页的 SettingsPrimitives 等）
       '@shuvix/app-shell': resolvePath(__dirname, '../../packages/app-shell/src'),
@@ -66,6 +69,7 @@ export default defineConfig({
       'src/renderer/**/*.test.ts',
       '../../packages/chat-protocol/src/**/*.test.ts',
       '../../packages/agent-runtime/src/**/*.test.ts',
+      '../../packages/app-storage/src/**/*.test.ts',
       '../../packages/exec-client/src/**/*.test.ts',
       '../../packages/chat-ui/src/**/*.test.ts',
       '../../packages/chat-ui/src/**/*.test.tsx',

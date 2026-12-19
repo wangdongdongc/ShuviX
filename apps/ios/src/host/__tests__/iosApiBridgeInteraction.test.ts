@@ -333,12 +333,15 @@ import { createIosWindowApi } from '../iosApiBridge'
 function seedFauxState(): void {
   const now = Date.now()
   mocks.files.set(
+    'ios-settings.json',
+    JSON.stringify({
+      'general.defaultProvider': 'faux',
+      'general.defaultModel': 'faux-1'
+    })
+  )
+  mocks.files.set(
     STATE_FILE,
     JSON.stringify({
-      settings: {
-        'general.defaultProvider': 'faux',
-        'general.defaultModel': 'faux-1'
-      },
       providers: [
         {
           id: 'faux',

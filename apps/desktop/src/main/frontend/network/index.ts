@@ -118,9 +118,9 @@ export interface NetworkServiceDeps {
   /** 读设置（缺省：settingsDao） */
   readonly readSetting?: (key: string) => string | undefined
   /** 写设置（缺省：settingsService.set —— 会发 settings.changed） */
-  readonly writeSetting?: (key: string, value: string) => void
+  readonly writeSetting?: (key: string, value: string) => void | Promise<void>
   /** 删设置（迁移走的旧键；缺省：settingsDao.remove） */
-  readonly removeSetting?: (key: string) => void
+  readonly removeSetting?: (key: string) => void | Promise<void>
   /** 渲染端构建产物目录（缺省：主进程产物旁边的 `../renderer`） */
   readonly rendererDir?: () => string
   /** 固定的监听地址（缺省 0.0.0.0；单测给 127.0.0.1） */
@@ -235,12 +235,12 @@ export class NetworkService {
     return (this.deps.readSetting ?? ((k) => settingsDao.findByKey(k)))(key)
   }
 
-  private write(key: string, value: string): void {
-    ;(this.deps.writeSetting ?? ((k, v) => settingsService.set(k, v)))(key, value)
+  private async write(key: string, value: string): Promise<void> {
+    await (this.deps.writeSetting ?? ((k, v) => settingsService.set(k, v)))(key, value)
   }
 
-  private remove(key: string): void {
-    ;(this.deps.removeSetting ?? ((k) => settingsDao.remove(k)))(key)
+  private async remove(key: string): Promise<void> {
+    await (this.deps.removeSetting ?? ((k) => settingsDao.remove(k)))(key)
   }
 
   private changed(): void {
@@ -291,7 +291,7 @@ export class NetworkService {
    * 跟着设置与策略走；旧的局域网共享设置迁移成策略；然后按设置对一次账（设置是开着的就开始监听）。
    * `routes`：phase D 的文件路由与 widget 转发、安全策略那一侧（不给 → 那些路径 404 / 不判策略）
    */
-  init(routes?: NetworkRouteDeps): Promise<void> {
+  async init(routes?: NetworkRouteDeps): Promise<void> {
     if (routes !== undefined) this.routes = routes
     if (!this.initialized) {
       this.initialized = true
@@ -307,13 +307,13 @@ export class NetworkService {
         if (event.keys && !event.keys.some((key) => key.startsWith('network.'))) return
         void this.reconcile()
       })
-      this.migrateLegacySharing()
+      await this.migrateLegacySharing()
     }
     return this.reconcile()
   }
 
   /** 旧的局域网共享设置（桌面）或弃用的 --lan / --bind（无头）→ network-admission 用户策略 */
-  private migrateLegacySharing(): void {
+  private async migrateLegacySharing(): Promise<void> {
     const security = this.routes.security
     // 没接上策略那一侧（单测）→ 什么也不动：旧键留着，等真的能写策略时再迁
     if (!security) return
@@ -332,7 +332,7 @@ export class NetworkService {
     })
     if (this.headless === undefined) {
       for (const key of [LEGACY_NETWORK_LAN_KEY, LEGACY_NETWORK_LAN_INTERFACE_KEY]) {
-        if (this.read(key) !== undefined) this.remove(key)
+        if (this.read(key) !== undefined) await this.remove(key)
       }
     }
   }
@@ -472,7 +472,7 @@ export class NetworkService {
       }
       return this.status()
     }
-    this.write(NETWORK_ENABLED_KEY, enabled ? 'true' : 'false')
+    await this.write(NETWORK_ENABLED_KEY, enabled ? 'true' : 'false')
     await this.reconcile()
     return this.status()
   }
@@ -491,7 +491,7 @@ export class NetworkService {
           'connection). Restart ShuviX with --port <n>, or change the port in the service file.'
       )
     }
-    this.write(NETWORK_PORT_KEY, String(port))
+    await this.write(NETWORK_PORT_KEY, String(port))
     await this.reconcile()
     return this.status()
   }

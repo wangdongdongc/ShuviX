@@ -61,7 +61,9 @@ function readSaved(widgetId: string): Partial<WindowState> {
 
 function writeSaved(widgetId: string, patch: Partial<WindowState>): void {
   try {
-    settingsDao.upsert(stateKey(widgetId), JSON.stringify({ ...readSaved(widgetId), ...patch }))
+    void Promise.resolve(
+      settingsDao.upsert(stateKey(widgetId), JSON.stringify({ ...readSaved(widgetId), ...patch }))
+    ).catch((err) => log.warn(`保存 widget 窗口状态失败: ${err}`))
   } catch (err) {
     log.warn(`保存 widget 窗口状态失败: ${err}`)
   }

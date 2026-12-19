@@ -151,6 +151,7 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
         bridge?.registerPluginInstance(ShuviXNetPlugin())
         bridge?.registerPluginInstance(ShuviXFsPlugin())
+        bridge?.registerPluginInstance(ShuviXSqlitePlugin())
         bridge?.registerPluginInstance(ShuviXSystemPlugin())
     }
 

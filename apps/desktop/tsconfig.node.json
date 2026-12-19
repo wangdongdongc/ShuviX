@@ -11,6 +11,7 @@
     "src/cli/**/*",
     "../../packages/chat-protocol/src/**/*",
     "../../packages/agent-runtime/src/**/*",
+    "../../packages/app-storage/src/**/*",
     "../../packages/exec-client/src/**/*"
   ],
   // svgSanitize 那组是**渲染端**代码（DOMParser / Element / Document.body），而本配置的
@@ -44,6 +45,7 @@
         "../../packages/agent-runtime/src/sync/viewContracts.ts"
       ],
       "@shuvix/agent-runtime": ["../../packages/agent-runtime/src/index.ts"],
+      "@shuvix/app-storage": ["../../packages/app-storage/src/index.ts"],
       "@shuvix/exec-client/*": ["../../packages/exec-client/src/*"],
       "@shuvix/exec-client": ["../../packages/exec-client/src/index.ts"]
     }

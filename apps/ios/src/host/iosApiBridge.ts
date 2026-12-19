@@ -7,15 +7,15 @@
  *
  * - 编排层：`@shuvix/agent-runtime`（`SessionHost` + `createModelRegistry` + `createViewServer`）
  *   直接运行在 iOS WKWebView Nitro 引擎中；
- * - 会话持久化：`@earendil-works/pi-durable/storage/indexeddb`（IndexedDB）；
- * - 元数据持久化：Swift `ShuviXFsPlugin`（App Sandbox `Documents/shuvix/ios-state.json`）；
+ * - 会话持久化：原生 iOS 使用 `SqliteStorage`（每会话 SQLite）；Vite 预览回退 IndexedDB；
+ * - 元数据持久化：设置经共享 `SettingsDao` 入 `shuvix.db`；其余仍由 Swift `ShuviXFsPlugin` 写 `ios-state.json`；
  * - 网络请求：Swift `ShuviXStreamHttpPlugin`（原生 `URLSession` SSE，无 CORS 限制）；
  * - 工具与终端执行：按需懒启动零 Node.js Alpine Unkernel + 1.88 MiB 静态 `shuvix-execd`（SEP v1）。
  */
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { IndexedDbStorage } from '@earendil-works/pi-durable/storage/indexeddb'
 import type { AuthEvent, AuthPrompt } from '@earendil-works/pi-ai'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
+import type { SettingsStore } from '@shuvix/app-storage'
 import {
   AgentCreationError,
   buildMultimodalUserInput,
@@ -124,6 +124,8 @@ import {
   readIosBuiltinNote
 } from './iosBuiltinRegistries'
 import { readHostText, writeHostText } from './iosNativeFs'
+import { createIosSettingsStore } from './iosSettings'
+import { createIosSessionStorage } from './iosSessionStorage'
 import { installIosNativeFetch } from './iosStreamFetch'
 import { notifyIosAppReady } from './iosLayoutMetrics'
 import { createIosRedactionHost } from './iosRedaction'
@@ -387,7 +389,6 @@ function compileInvokeHandlers(
 }
 
 interface PersistedIosData {
-  settings: Record<string, string>
   providers: ProviderInfo[]
   models: ProviderModelInfo[]
   oauthRecords: Record<string, string>
@@ -546,7 +547,6 @@ function sandboxStatusToEnvStatus(st: SandboxStatus): RuntimeEnvironmentStatus {
 
 class IosAppHost {
   private data: PersistedIosData = {
-    settings: { ...DEFAULT_SETTINGS },
     providers: seedBuiltinProviders([]),
     models: [],
     oauthRecords: {},
@@ -556,6 +556,7 @@ class IosAppHost {
     aclEntries: []
   }
 
+  private settings!: SettingsStore
   private registry!: ModelRegistry
   private sessionHost!: SessionHost
   private viewServer!: ViewServer
@@ -569,6 +570,7 @@ class IosAppHost {
   private readonly syncLinks = new Map<string, FrameLink>()
   private readonly ptys = new Map<string, PtyHandle>()
   private readonly oauthLogins = new Map<string, AbortController>()
+  private oauthDeviceIdCache: string | undefined
   private readonly oauthPrompts = new Map<
     string,
     { id: string; resolve: (value: string) => void; close: (reason: Error) => void }
@@ -660,7 +662,7 @@ class IosAppHost {
 
   /** 按会话装配的共享交互工具；传空 id 只用于工具目录元数据，不会执行。 */
   private interactionTools(sessionId: string): ToolRegistration[] {
-    const lang = this.data.settings['general.language'] || 'zh'
+    const lang = this.settings.get('general.language') || 'zh'
     return [
       createAskTool({
         requestUserInput: (request) => this.requestUserInput(sessionId, request),
@@ -687,7 +689,7 @@ class IosAppHost {
     return createIosSecurityContext({
       sessionId,
       workspaceDir: SANDBOX_CWD,
-      language: () => this.data.settings['general.language'] || 'zh',
+      language: () => this.settings.get('general.language') || 'zh',
       aclEntries: () => this.aclFor(sessionId),
       persistGrant: (mode, path) => {
         this.grantAclPath(sessionId, path, mode)
@@ -725,30 +727,14 @@ class IosAppHost {
 
   async init(): Promise<void> {
     installIosNativeFetch()
-    if (typeof window !== 'undefined') {
-      window.addEventListener('shuvixBackground', () => {
-        iosAppLog.append('info', 'lifecycle', 'app entered background, flushing state & syncing VM')
-        void this.persist()
-        void iosUnkernelExecDriver.sync()
-      })
-      window.addEventListener('shuvixMemoryWarning', () => {
-        iosAppLog.append('warn', 'lifecycle', 'received iOS memory warning')
-        if (
-          this.runningSessions.size === 0 &&
-          iosUnkernelExecDriver.getStatus().phase === 'running'
-        ) {
-          iosAppLog.append('warn', 'lifecycle', 'stopping idle Unkernel VM to free memory')
-          void iosUnkernelExecDriver.stop()
-        }
-      })
-    }
+
+    this.settings = await createIosSettingsStore(DEFAULT_SETTINGS)
 
     const raw = await readHostText(STATE_FILE)
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as Partial<PersistedIosData>
         this.data = {
-          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
           providers: seedBuiltinProviders(Array.isArray(parsed.providers) ? parsed.providers : []),
           models: Array.isArray(parsed.models) ? parsed.models : [],
           oauthRecords:
@@ -760,13 +746,6 @@ class IosAppHost {
           unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : [],
           aclEntries: Array.isArray(parsed.aclEntries) ? parsed.aclEntries : []
         }
-        // 归一化残留的桌面宿主机/无效默认运行环境设置（兼容早期 'general.defaultRuntimeEnv' 键）
-        const storedDefaultEnv =
-          this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] ??
-          this.data.settings['general.defaultRuntimeEnv']
-        this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] =
-          this.resolveRuntimeEnvId(storedDefaultEnv)
-        delete this.data.settings['general.defaultRuntimeEnv']
         // 迁移旧版以 projectId=null 创建的内置/注册表笔记本会话，归入对应隐藏载体项目，避免混入「聊天」列表
         let migratedHiddenNotes = false
         for (const s of this.data.sessions) {
@@ -784,6 +763,19 @@ class IosAppHost {
       } catch {
         this.data.providers = seedBuiltinProviders([])
       }
+    }
+
+    // 运行环境设置由共享 SettingsStore 提供；旧 ios-state.settings 不读取也不迁移。
+    const storedDefaultEnv =
+      this.settings.get(DEFAULT_RUNTIME_ENV_SETTING_KEY) ??
+      this.settings.get('general.defaultRuntimeEnv')
+    const resolvedDefaultEnv = this.resolveRuntimeEnvId(storedDefaultEnv)
+    if (
+      this.settings.get(DEFAULT_RUNTIME_ENV_SETTING_KEY) !== resolvedDefaultEnv ||
+      this.settings.get('general.defaultRuntimeEnv') !== undefined
+    ) {
+      await this.settings.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, resolvedDefaultEnv)
+      await this.settings.remove('general.defaultRuntimeEnv')
     }
 
     for (const s of this.data.sessions) {
@@ -833,7 +825,7 @@ class IosAppHost {
       port: credPort
     }
 
-    const storageDbName = (sid: string): string => `shuvix-ios-session-${sid}`
+    const sessionStorage = createIosSessionStorage(this.knownStorages)
 
     this.sessionHost = createSessionHost({
       models: this.registry.models,
@@ -853,7 +845,7 @@ class IosAppHost {
         const modelId = session?.model || def.model
         const thinkingLevel =
           (session?.modelMetadata?.thinkingLevel as ThinkingLevel | undefined) ??
-          ((this.data.settings['general.defaultThinkingLevel'] as ThinkingLevel | undefined) ||
+          ((this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
             'off')
         return {
           profile: {
@@ -873,27 +865,21 @@ class IosAppHost {
       },
       promptBlocks: () => ({
         environment: renderEnvironment(
-          this.data.settings['general.language'] === 'en' ? 'en' : 'zh',
+          this.settings.get('general.language') === 'en' ? 'en' : 'zh',
           {
             workingDirectory: SANDBOX_CWD,
             shell: '/bin/sh',
             os: 'Alpine Linux (iOS on-device Wasm sandbox, zero-Node)',
             platform: 'linux',
             date: localDate(),
-            language: this.data.settings['general.language'] === 'en' ? 'English' : '中文',
+            language: this.settings.get('general.language') === 'en' ? 'English' : '中文',
             appVersion: IOS_APP_VERSION
           }
         )
       }),
-      openStorage: async (sid) => {
-        this.knownStorages.add(sid)
-        return await IndexedDbStorage.open(storageDbName(sid))
-      },
-      storageExists: (sid) => this.knownStorages.has(sid),
-      deleteStorage: async (sid) => {
-        this.knownStorages.delete(sid)
-        await IndexedDbStorage.delete(storageDbName(sid))
-      },
+      openStorage: sessionStorage.openStorage,
+      storageExists: sessionStorage.storageExists,
+      deleteStorage: sessionStorage.deleteStorage,
       isPinned: (sid) => this.viewServer?.hasSubscribers(sid) ?? false,
       eventSink: {
         broadcast: (event: ChatEvent) => {
@@ -964,6 +950,26 @@ class IosAppHost {
     iosUnkernelExecDriver.onStatusChange((st) => {
       this.emit('runtimeEnv:status', sandboxStatusToEnvStatus(st))
     })
+
+    // Install lifecycle persistence only after the whole host is usable. A failed startup must not
+    // flush a default/partial snapshot over the user's remaining ios-state.json on backgrounding.
+    if (typeof window !== 'undefined') {
+      window.addEventListener('shuvixBackground', () => {
+        iosAppLog.append('info', 'lifecycle', 'app entered background, flushing state & syncing VM')
+        void this.persist()
+        void iosUnkernelExecDriver.sync()
+      })
+      window.addEventListener('shuvixMemoryWarning', () => {
+        iosAppLog.append('warn', 'lifecycle', 'received iOS memory warning')
+        if (
+          this.runningSessions.size === 0 &&
+          iosUnkernelExecDriver.getStatus().phase === 'running'
+        ) {
+          iosAppLog.append('warn', 'lifecycle', 'stopping idle Unkernel VM to free memory')
+          void iosUnkernelExecDriver.stop()
+        }
+      })
+    }
   }
 
   private persist(): Promise<void> {
@@ -1050,11 +1056,18 @@ class IosAppHost {
   }
 
   private oauthDeviceId(): string {
-    const existing = this.data.settings[OAUTH_DEVICE_ID_KEY]
-    if (existing) return existing
-    const next = makeId('ios-dev')
-    this.data.settings[OAUTH_DEVICE_ID_KEY] = next
-    void this.persist()
+    const existing = this.settings.getOptimistic(OAUTH_DEVICE_ID_KEY)
+    if (existing) {
+      this.oauthDeviceIdCache = existing
+      return existing
+    }
+    // Reuse a failed write's id within this host and retry on a later flow instead of minting
+    // another one. The SettingsStore may still roll back its ordinary optimistic snapshot.
+    const next = this.oauthDeviceIdCache ?? makeId('ios-dev')
+    this.oauthDeviceIdCache = next
+    void this.settings.set(OAUTH_DEVICE_ID_KEY, next).catch((error) => {
+      iosAppLog.append('error', 'settings', `failed to persist OAuth device id: ${String(error)}`)
+    })
     return next
   }
 
@@ -1101,8 +1114,8 @@ class IosAppHost {
   }
 
   private resolveDefaultModel(): { provider: string; model: string } {
-    const defP = this.data.settings['general.defaultProvider'] || ''
-    const defM = this.data.settings['general.defaultModel'] || ''
+    const defP = this.settings.get('general.defaultProvider') || ''
+    const defM = this.settings.get('general.defaultModel') || ''
     if (defP && defM) return { provider: defP, model: defM }
     const avail = this.listAvailableModels()
     if (avail.length > 0) {
@@ -1182,7 +1195,7 @@ class IosAppHost {
       model: def.model,
       systemPrompt: '',
       modelMetadata: {
-        thinkingLevel: this.data.settings['general.defaultThinkingLevel'] || 'off'
+        thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
       },
       settings: {
         enabledTools: [],
@@ -1345,12 +1358,11 @@ class IosAppHost {
       },
 
       settings: {
-        getAll: () => ({ ...this.data.settings }),
-        get: (key) => this.data.settings[key] ?? null,
+        getAll: () => this.settings.getAll(),
+        get: (key) => this.settings.get(key),
         set: async (params) => {
           if (params.key) {
-            this.data.settings[params.key] = params.value
-            await this.persist()
+            await this.settings.set(params.key, params.value)
             this.emitAppEvent({ type: 'settings.changed', keys: [params.key] })
           }
           return { success: true }
@@ -1365,11 +1377,11 @@ class IosAppHost {
 
       tools: {
         presentations: () => {
-          const lang = this.data.settings['general.language'] || 'zh'
+          const lang = this.settings.get('general.language') || 'zh'
           return resolveBuiltinToolPresentations((key) => translateIosKey(lang, key))
         },
         list: () => {
-          const lang = this.data.settings['general.language'] || 'zh'
+          const lang = this.settings.get('general.language') || 'zh'
           return this.catalogTools().map((tool) => {
             const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
             return {
@@ -1386,7 +1398,7 @@ class IosAppHost {
           })
         },
         definitions: () => {
-          const lang = this.data.settings['general.language'] || 'zh'
+          const lang = this.settings.get('general.language') || 'zh'
           return this.catalogTools().map((tool) => {
             const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
             return {
@@ -1831,7 +1843,7 @@ class IosAppHost {
             model: def.model,
             systemPrompt: '',
             modelMetadata: {
-              thinkingLevel: this.data.settings['general.defaultThinkingLevel'] || 'off'
+              thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
             },
             settings: {
               enabledTools: [],
@@ -1980,7 +1992,7 @@ class IosAppHost {
             model: def.model,
             capabilities: caps,
             modelMetadata: {
-              thinkingLevel: this.data.settings['general.defaultThinkingLevel'] || 'off'
+              thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
             },
             enabledTools: []
           }
@@ -2273,8 +2285,8 @@ class IosAppHost {
           return {
             environments: envs,
             defaultEnvironmentId: this.resolveRuntimeEnvId(
-              this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] ??
-                this.data.settings['general.defaultRuntimeEnv']
+              this.settings.get(DEFAULT_RUNTIME_ENV_SETTING_KEY) ??
+                this.settings.get('general.defaultRuntimeEnv')
             ),
             statuses: {
               [IOS_SANDBOX_ENV_ID]: sandboxStatusToEnvStatus(iosUnkernelExecDriver.getStatus())
@@ -2283,9 +2295,8 @@ class IosAppHost {
         },
         setDefault: async (id) => {
           const defaultEnvironmentId = this.resolveRuntimeEnvId(id)
-          this.data.settings[DEFAULT_RUNTIME_ENV_SETTING_KEY] = defaultEnvironmentId
-          delete this.data.settings['general.defaultRuntimeEnv']
-          await this.persist()
+          await this.settings.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, defaultEnvironmentId)
+          await this.settings.remove('general.defaultRuntimeEnv')
           this.emit('runtimeEnv:changed')
           return { defaultEnvironmentId }
         },
@@ -2372,7 +2383,7 @@ class IosAppHost {
         watch: () => undefined,
         unwatch: () => undefined,
         read: async (params) => {
-          const lang = this.data.settings['general.language'] || 'zh'
+          const lang = this.settings.get('general.language') || 'zh'
           if (params.path.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
             const content = readIosBuiltinNote(params.path, lang)
             if (content === null) {
@@ -2420,7 +2431,7 @@ class IosAppHost {
       },
       bot: {
         list: () => ({
-          bots: listIosBuiltinBots(this.data.settings['general.language'] || 'zh'),
+          bots: listIosBuiltinBots(this.settings.get('general.language') || 'zh'),
           shadowed: [],
           invalid: [],
           archived: []
@@ -2433,7 +2444,7 @@ class IosAppHost {
         listArchived: () => []
       },
       knowledge: {
-        list: () => listIosBuiltinKnowledge(this.data.settings['general.language'] || 'zh'),
+        list: () => listIosBuiltinKnowledge(this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${params.path}`,
@@ -2523,7 +2534,7 @@ class IosAppHost {
         list: () => []
       },
       subAgent: {
-        list: () => listIosBuiltinAgents(this.data.settings['general.language'] || 'zh'),
+        list: () => listIosBuiltinAgents(this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.fileName.replace(/\.md$/, '')}`,
@@ -2537,9 +2548,9 @@ class IosAppHost {
         listInvalid: () => []
       },
       policy: {
-        list: () => listIosBuiltinPolicies(this.data.settings['general.language'] || 'zh'),
+        list: () => listIosBuiltinPolicies(this.settings.get('general.language') || 'zh'),
         getSource: (params) =>
-          getIosBuiltinPolicySource(params.name, this.data.settings['general.language'] || 'zh'),
+          getIosBuiltinPolicySource(params.name, this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.fileName.replace(/\.md$/, '')}`,
@@ -2553,9 +2564,9 @@ class IosAppHost {
         listInvalid: () => []
       },
       hook: {
-        list: () => listIosBuiltinHooks(this.data.settings['general.language'] || 'zh'),
+        list: () => listIosBuiltinHooks(this.settings.get('general.language') || 'zh'),
         getSource: (params) =>
-          getIosBuiltinHookSource(params.name, this.data.settings['general.language'] || 'zh'),
+          getIosBuiltinHookSource(params.name, this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.fileName.replace(/\.md$/, '')}`,
@@ -2572,9 +2583,8 @@ class IosAppHost {
         list: () => []
       },
       skill: {
-        list: () => listIosBuiltinSkills(this.data.settings['general.language'] || 'zh'),
-        listGrouped: () =>
-          listIosBuiltinSkillGroups(this.data.settings['general.language'] || 'zh'),
+        list: () => listIosBuiltinSkills(this.settings.get('general.language') || 'zh'),
+        listGrouped: () => listIosBuiltinSkillGroups(this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}skill/${params.name}`,
@@ -2588,7 +2598,7 @@ class IosAppHost {
       },
       mentions: {
         listKnowledgeEntries: () =>
-          listIosKnowledgeMentions(this.data.settings['general.language'] || 'zh'),
+          listIosKnowledgeMentions(this.settings.get('general.language') || 'zh'),
         listSessions: () => []
       },
       artifact: {

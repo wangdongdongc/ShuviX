@@ -40,7 +40,7 @@ vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 vi.mock('../../i18n', () => ({ t: (key: string) => key }))
 vi.mock('../../dao/database', () => ({
   BaseDao: class {},
-  databaseManager: { getDb: () => ({}) }
+  databaseManager: { getDb: () => ({ prepare: () => ({ all: () => [] }) }) }
 }))
 
 import '../allTools'
