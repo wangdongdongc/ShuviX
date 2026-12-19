@@ -226,6 +226,22 @@ export class SessionRecords {
     sessionDao.touchActive(id)
   }
 
+  /** Patch settings on several sessions; persistent rows commit atomically before memory rows. */
+  updateSettingsMany(ids: readonly string[], patch: SessionSettings): void {
+    const persistent = ids.filter((id) => !this.ephemeral.has(id))
+    if (persistent.length > 0) sessionDao.updateSettingsForIds(persistent, patch)
+    const entries = Object.entries(patch).filter(([, value]) => value !== undefined)
+    if (entries.length === 0) return
+    for (const id of ids) {
+      const row = this.ephemeral.get(id)
+      if (!row) continue
+      const settings = parseSettings(row.settings) as Record<string, unknown>
+      for (const [key, value] of entries) settings[key] = JSON.parse(JSON.stringify(value))
+      row.settings = JSON.stringify(settings)
+      row.updatedAt = Date.now()
+    }
+  }
+
   /** 更新会话所属项目 */
   updateProjectId(id: string, projectId: string | null): void {
     const row = this.ephemeral.get(id)

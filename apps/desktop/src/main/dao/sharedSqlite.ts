@@ -132,3 +132,49 @@ export class BetterSqliteExecutor extends BetterSqliteExecutorBase implements Sq
     })
   }
 }
+
+/** A business-facing database that never exposes an ungated schema/migration connection. */
+export class GatedSqliteDatabase implements SqliteDatabase {
+  constructor(
+    private readonly inner: SqliteDatabase,
+    private readonly assertReady: () => void
+  ) {}
+
+  private admit<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      this.assertReady()
+      return operation()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
+  exec(sql: string): Promise<void> {
+    return this.admit(() => this.inner.exec(sql))
+  }
+
+  run(sql: string, ...params: SqliteValue[]): Promise<void> {
+    return this.admit(() => this.inner.run(sql, ...params))
+  }
+
+  runCounted(sql: string, ...params: SqliteValue[]): Promise<number> {
+    return this.admit(() => this.inner.runCounted(sql, ...params))
+  }
+
+  get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> {
+    return this.admit(() => this.inner.get<T>(sql, ...params))
+  }
+
+  all<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T[]> {
+    return this.admit(() => this.inner.all<T>(sql, ...params))
+  }
+
+  transaction<T>(callback: (transaction: SqliteExecutor) => Promise<T>): Promise<T> {
+    return this.admit(() => this.inner.transaction(callback))
+  }
+
+  /** Cleanup is always allowed, including after a failed bootstrap. */
+  close(): Promise<void> {
+    return this.inner.close()
+  }
+}

@@ -21,6 +21,7 @@ import { litellmService } from './services/litellmService'
 import { providerService } from './services/providerService'
 import { initI18n, t } from './i18n'
 import { desktopSettingsReady, settingsDao } from './dao/settingsDao'
+import { desktopProjectsReady, installProjectSessionDeletion } from './services/projectService'
 import { createWindowFrameMemory } from './utils/windowFrameMemory'
 import { browserHistoryDao } from './dao/browserHistoryDao'
 import {
@@ -1030,7 +1031,11 @@ app.whenReady().then(async () => {
   mark('app.whenReady')
   logLaunchTiming()
   // Shared v45+ changes must commit before any setting is read or any DAO write is admitted.
+  step('installProjectSessionDeletion', () =>
+    installProjectSessionDeletion((sessionId, scope) => sessionService.delete(sessionId, scope))
+  )
   await measureAsync('desktopSettingsReady', () => desktopSettingsReady)
+  await measureAsync('desktopProjectsReady', () => desktopProjectsReady())
   // 必须与 electron-builder.yml 的 appId 一致，否则 Windows 任务栏中
   // 运行中的窗口无法与固定（pinned）的快捷方式归为一组，会显示成两个图标
   electronApp.setAppUserModelId('com.shuvix.app')

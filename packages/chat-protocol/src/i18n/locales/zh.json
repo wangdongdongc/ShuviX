@@ -754,6 +754,7 @@
     "tabGeneral": "通用",
     "tabArchived": "已归档",
     "archivedSubTabProjects": "项目",
+    "projectRestoreFailed": "恢复项目失败",
     "archivedSubTabWidgets": "小组件",
     "archivedSubTabBots": "Bots",
     "archivedBotsEmpty": "没有归档的 bot",

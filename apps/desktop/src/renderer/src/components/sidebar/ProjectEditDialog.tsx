@@ -110,9 +110,18 @@ export function ProjectEditDialog({
 
   const handleArchive = async (): Promise<void> => {
     setSaving(true)
+    setSaveError(false)
     try {
-      await window.api.project.update({ id: projectId, archived: true })
+      const result = await window.api.project.update({ id: projectId, archived: true })
+      if (result?.success === false) {
+        setActiveTab('basic')
+        setSaveError(true)
+        return
+      }
       onClose()
+    } catch {
+      setActiveTab('basic')
+      setSaveError(true)
     } finally {
       setSaving(false)
     }
@@ -122,7 +131,7 @@ export function ProjectEditDialog({
     setSaving(true)
     setSaveError(false)
     try {
-      await window.api.project.update({
+      const result = await window.api.project.update({
         id: projectId,
         name: name.trim() || undefined,
         path: path || undefined,
@@ -137,6 +146,11 @@ export function ProjectEditDialog({
             : undefined
         }
       })
+      if (result?.success === false) {
+        setActiveTab('basic')
+        setSaveError(true)
+        return
+      }
       onClose()
     } catch {
       setActiveTab('basic')

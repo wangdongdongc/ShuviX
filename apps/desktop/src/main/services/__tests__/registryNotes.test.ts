@@ -58,8 +58,46 @@ vi.mock('../../utils/paths', () => ({
   getDefaultDailyDir: () => tmp.dirOf('daily'),
   getDefaultTrackingDir: () => tmp.dirOf('tracking')
 }))
-vi.mock('../../dao/projectDao', () => ({
-  projectDao: { findById: vi.fn(), insert: vi.fn(), update: vi.fn() }
+const projects = vi.hoisted(() => new Map<string, unknown>())
+vi.mock('../projectService', () => ({
+  projectService: {
+    ensureProject: vi.fn(
+      async (params: { id: string; name?: string; path?: string }): Promise<unknown> => {
+        const existing = projects.get(params.id) as
+          | { id: string; name: string; path: string; updatedAt: number }
+          | undefined
+        if (existing) {
+          const next = {
+            ...existing,
+            ...(params.name !== undefined && params.name !== existing.name
+              ? { name: params.name }
+              : {}),
+            ...(params.path !== undefined && params.path !== existing.path
+              ? { path: params.path }
+              : {})
+          }
+          if (next.name !== existing.name || next.path !== existing.path) {
+            next.updatedAt = existing.updatedAt + 1
+          }
+          projects.set(params.id, next)
+          return next
+        }
+        const now = Date.now()
+        const created = {
+          id: params.id,
+          name: params.name ?? '',
+          path: params.path ?? '',
+          systemPrompt: '',
+          settings: {},
+          archivedAt: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+        projects.set(params.id, created)
+        return created
+      }
+    )
+  }
 }))
 vi.mock('../../dao/sessionDao', () => ({
   // findById：registryNoteFileOf 经 sessionRecords.findById 落到这里（非内存会话）
@@ -74,10 +112,10 @@ vi.mock('../botService', () => ({
   botService: { noteWriting: vi.fn(), noteWritten: vi.fn() }
 }))
 
-import { projectDao } from '../../dao/projectDao'
 import { sessionDao } from '../../dao/sessionDao'
 import { appEventBus } from '../../utils/appEventBus'
 import { sessionService } from '../sessionService'
+import { projectService } from '../projectService'
 import { botService } from '../botService'
 import {
   ensureRegistryNoteProject,
@@ -143,7 +181,7 @@ beforeEach(() => {
     tmpdir(),
     `shuvix-registry-notes-${process.pid}-${Math.random().toString(36).slice(2)}`
   )
-  vi.mocked(projectDao.findById).mockReturnValue(undefined)
+  projects.clear()
   vi.mocked(sessionDao.findByProjectAndNotebookPath).mockReturnValue(undefined)
   vi.mocked(sessionDao.findById).mockReturnValue(undefined)
 })
@@ -154,15 +192,19 @@ afterEach(() => {
 
 describe('ensureRegistryNoteProject', () => {
   it.each(KINDS)(
-    'RN-1 首次（%s）：findById 无 → insert 一行隐藏项目（固定 id / 名 / path = 该注册表目录 / 空提示词 / 空配置 / 未归档 / 两个时间戳相同），返回的就是插进去的那个对象；不 update、不广播、不建目录',
-    (kind) => {
+    'RN-1 首次（%s）：ensureProject 建一行隐藏项目（固定 id / 名 / path = 该注册表目录），不广播、不建目录',
+    async (kind) => {
       const before = Date.now()
-      const project = ensureRegistryNoteProject(kind)
+      const project = await ensureRegistryNoteProject(kind)
       const after = Date.now()
 
-      expect(projectDao.insert).toHaveBeenCalledTimes(1)
-      const inserted = vi.mocked(projectDao.insert).mock.calls[0][0]
-      expect(inserted).toEqual({
+      expect(projectService.ensureProject).toHaveBeenCalledTimes(1)
+      expect(projectService.ensureProject).toHaveBeenCalledWith({
+        id: REGISTRY_NOTE_PROJECT_IDS[kind],
+        name: NAMES[kind],
+        path: dirOf(kind)
+      })
+      expect(project).toEqual({
         id: REGISTRY_NOTE_PROJECT_IDS[kind],
         name: NAMES[kind],
         path: dirOf(kind),
@@ -170,13 +212,11 @@ describe('ensureRegistryNoteProject', () => {
         settings: {},
         archivedAt: 0,
         createdAt: expect.any(Number),
-        updatedAt: inserted.createdAt
+        updatedAt: expect.any(Number)
       })
-      expect(inserted.createdAt).toBeGreaterThanOrEqual(before)
-      expect(inserted.createdAt).toBeLessThanOrEqual(after)
-      expect(project).toBe(inserted)
-
-      expect(projectDao.update).not.toHaveBeenCalled()
+      expect(project.createdAt).toBeGreaterThanOrEqual(before)
+      expect(project.createdAt).toBeLessThanOrEqual(after)
+      expect(project.updatedAt).toBe(project.createdAt)
       // 项目列表里看不见它：发 project.changed 只会让所有窗口白重拉一遍列表
       expect(publish).not.toHaveBeenCalled()
       // 目录归新建文件时懒建 —— 首次打开设置页不该往 ~/.shuvix 里撒四个空目录
@@ -184,78 +224,77 @@ describe('ensureRegistryNoteProject', () => {
     }
   )
 
-  it('RN-2 已有且一致的行原样返回（同一个对象）；不 insert、不 update', () => {
+  it('RN-2 已有且一致的行原样返回；不重复插入', async () => {
     const row = registryRow('bot')
-    vi.mocked(projectDao.findById).mockReturnValue(row)
+    projects.set(row.id, row)
 
-    expect(ensureRegistryNoteProject('bot')).toBe(row)
-    expect(projectDao.insert).not.toHaveBeenCalled()
-    expect(projectDao.update).not.toHaveBeenCalled()
+    const out = await ensureRegistryNoteProject('bot')
+    expect(out).toEqual(row)
+    expect(projects.size).toBe(1)
   })
 
-  it('RN-3 自愈：path 漂移只补 path、name 漂移只补 name、都漂移一次 update 带两键；返回值合并补丁、其余字段保留；不 insert', () => {
+  it('RN-3 自愈：path 漂移只补 path、name 漂移只补 name、都漂移一次补两键；其余字段保留；不重插', async () => {
     const id = REGISTRY_NOTE_PROJECT_IDS.policy
     const root = dirOf('policy')
 
-    // (a) home 目录迁移：只有 path 不一致
     const moved = registryRow('policy', { path: '/old/home/.shuvix/policies' })
-    vi.mocked(projectDao.findById).mockReturnValue(moved)
-    let out = ensureRegistryNoteProject('policy')
-    expect(projectDao.update).toHaveBeenCalledTimes(1)
-    expect(projectDao.update).toHaveBeenLastCalledWith(id, { path: root })
-    expect(out).toEqual({ ...moved, path: root })
+    projects.set(id, { ...moved })
+    let out = await ensureRegistryNoteProject('policy')
+    expect(out).toMatchObject({ id, path: root, name: 'Policies' })
+    expect(projects.size).toBe(1)
 
-    // (b) 只有 name 不一致
     const renamed = registryRow('policy', { name: 'Security Policies' })
-    vi.mocked(projectDao.findById).mockReturnValue(renamed)
-    out = ensureRegistryNoteProject('policy')
-    expect(projectDao.update).toHaveBeenCalledTimes(2)
-    expect(projectDao.update).toHaveBeenLastCalledWith(id, { name: 'Policies' })
-    expect(out).toEqual({ ...renamed, name: 'Policies' })
+    projects.set(id, { ...renamed })
+    out = await ensureRegistryNoteProject('policy')
+    expect(out).toMatchObject({ id, name: 'Policies' })
+    expect(projects.size).toBe(1)
 
-    // (c) 两者都漂移：一次 update 带两个键
     const both = registryRow('policy', {
       name: 'Security Policies',
-      path: '/old/home/.shuvix/policies'
+      path: '/old/home/.shuvix/policies',
+      settings: { enabledTools: ['mcp:keep'] }
     })
-    vi.mocked(projectDao.findById).mockReturnValue(both)
-    out = ensureRegistryNoteProject('policy')
-    expect(projectDao.update).toHaveBeenCalledTimes(3)
-    expect(projectDao.update).toHaveBeenLastCalledWith(id, { path: root, name: 'Policies' })
-    expect(out).toEqual({ ...both, path: root, name: 'Policies' })
-
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    projects.set(id, { ...both })
+    out = await ensureRegistryNoteProject('policy')
+    expect(out).toMatchObject({
+      id,
+      path: root,
+      name: 'Policies',
+      settings: { enabledTools: ['mcp:keep'] }
+    })
+    expect(projects.size).toBe(1)
   })
 
-  it('RN-4 kind 不串：agent 只查 agent 的项目 id，插入行的 path 是 agents 目录', () => {
-    // 查错 id 的后果是两个注册表共用一行项目，path 自愈让它在两个目录之间来回改写
-    const project = ensureRegistryNoteProject('agent')
+  it('RN-4 kind 不串：agent 只 ensure agent 的项目 id，插入行的 path 是 agents 目录', async () => {
+    const project = await ensureRegistryNoteProject('agent')
 
-    expect(vi.mocked(projectDao.findById).mock.calls).toEqual([[REGISTRY_NOTE_PROJECT_IDS.agent]])
-    expect(vi.mocked(projectDao.insert).mock.calls[0][0].path).toBe(dirOf('agent'))
+    expect(projectService.ensureProject).toHaveBeenCalledWith({
+      id: REGISTRY_NOTE_PROJECT_IDS.agent,
+      name: 'Agents',
+      path: dirOf('agent')
+    })
     expect(project.path).toBe(dirOf('agent'))
   })
 
-  it('RN-4b 内置档案是**另一个**载体：agentBuiltin 只查 `__agents_builtin__`，插入行的 path 是随包目录', () => {
-    // 两种档案共用一行项目的后果最实在：承载项目的 path 决定 notebookPath 相对哪个根解析，
-    // 用户档案与随包档案挂在一起，path 自愈就会在两个根之间来回改写存量会话的落点
-    const project = ensureRegistryNoteProject('agentBuiltin')
+  it('RN-4b 内置档案是**另一个**载体：agentBuiltin 只 ensure `__agents_builtin__`，插入行的 path 是随包目录', async () => {
+    const project = await ensureRegistryNoteProject('agentBuiltin')
 
-    expect(vi.mocked(projectDao.findById).mock.calls).toEqual([
-      [REGISTRY_NOTE_PROJECT_IDS.agentBuiltin]
-    ])
+    expect(projectService.ensureProject).toHaveBeenCalledWith({
+      id: REGISTRY_NOTE_PROJECT_IDS.agentBuiltin,
+      name: 'Builtin Agents',
+      path: dirOf('agentBuiltin')
+    })
     expect(REGISTRY_NOTE_PROJECT_IDS.agentBuiltin).not.toBe(REGISTRY_NOTE_PROJECT_IDS.agent)
-    expect(vi.mocked(projectDao.insert).mock.calls[0][0].path).toBe(dirOf('agentBuiltin'))
     expect(project.path).toBe(dirOf('agentBuiltin'))
     expect(project.path).not.toBe(dirOf('agent'))
   })
 })
 
 describe('openRegistryNote', () => {
-  it('RN-5 无既有会话：先确保项目行、再 create（projectId / 文件名原样 / 去掉 .md 为标题）；回会话 + 工作目录 = bots 目录', () => {
+  it('RN-5 无既有会话：先 ensureProject、再 create（projectId / 文件名原样 / 去掉 .md 为标题）；回会话 + 工作目录 = bots 目录', async () => {
     putFile(join(dirOf('bot'), 'scout.md'))
 
-    const session = openRegistryNote('bot', 'scout.md')
+    const session = await openRegistryNote('bot', 'scout.md')
 
     expect(sessionService.create).toHaveBeenCalledTimes(1)
     expect(sessionService.create).toHaveBeenCalledWith({
@@ -264,8 +303,8 @@ describe('openRegistryNote', () => {
       title: 'scout'
     })
     // 会话挂在一行还不存在的项目上，会让它的工作目录解析不出来
-    expect(projectDao.insert).toHaveBeenCalledTimes(1)
-    expect(firstCall(vi.mocked(projectDao.insert))).toBeLessThan(
+    expect(projectService.ensureProject).toHaveBeenCalledTimes(1)
+    expect(firstCall(vi.mocked(projectService.ensureProject))).toBeLessThan(
       firstCall(vi.mocked(sessionService.create))
     )
     // 工作目录回带给设置页：它据此认出「这条笔记的文件变了」
@@ -278,19 +317,19 @@ describe('openRegistryNote', () => {
     })
   })
 
-  it('RN-6 标题：给了则裁首尾空白；全空白回落文件名去后缀；大写后缀 LOUD.MD 照收，notebookPath 逐字不改', () => {
+  it('RN-6 标题：给了则裁首尾空白；全空白回落文件名去后缀；大写后缀 LOUD.MD 照收，notebookPath 逐字不改', async () => {
     const projectId = REGISTRY_NOTE_PROJECT_IDS.bot
     putFile(join(dirOf('bot'), 'scout.md'))
     putFile(join(dirOf('bot'), 'LOUD.MD'))
 
-    openRegistryNote('bot', 'scout.md', ' Scout ')
+    await openRegistryNote('bot', 'scout.md', ' Scout ')
     expect(sessionService.create).toHaveBeenLastCalledWith({
       projectId,
       notebookPath: 'scout.md',
       title: 'Scout'
     })
 
-    openRegistryNote('bot', 'scout.md', '   ')
+    await openRegistryNote('bot', 'scout.md', '   ')
     expect(sessionService.create).toHaveBeenLastCalledWith({
       projectId,
       notebookPath: 'scout.md',
@@ -298,7 +337,7 @@ describe('openRegistryNote', () => {
     })
 
     // 扫描对后缀大小写不敏感（列得出来的就该打得开）；notebookPath 是查重键，不做任何归一
-    openRegistryNote('bot', 'LOUD.MD')
+    await openRegistryNote('bot', 'LOUD.MD')
     expect(sessionService.create).toHaveBeenLastCalledWith({
       projectId,
       notebookPath: 'LOUD.MD',
@@ -306,7 +345,7 @@ describe('openRegistryNote', () => {
     })
   })
 
-  it('RN-7 复用：同文件已有会话 → 按 (项目 id, 文件名) 精确查到并原样回（+ 工作目录）；不 create，换个标题也不改什么', () => {
+  it('RN-7 复用：同文件已有会话 → 按 (项目 id, 文件名) 精确查到并原样回（+ 工作目录）；不 create，换个标题也不改什么', async () => {
     // 身份是文件名而不是 frontmatter name：改名、写坏、修好，打开的始终是同一条会话
     putFile(join(dirOf('bot'), 'scout.md'))
     const existing = {
@@ -323,8 +362,8 @@ describe('openRegistryNote', () => {
     )
 
     const expected = { ...existing, workingDirectory: dirOf('bot') }
-    expect(openRegistryNote('bot', 'scout.md')).toEqual(expected)
-    expect(openRegistryNote('bot', 'scout.md', 'A Different Title')).toEqual(expected)
+    expect(await openRegistryNote('bot', 'scout.md')).toEqual(expected)
+    expect(await openRegistryNote('bot', 'scout.md', 'A Different Title')).toEqual(expected)
 
     expect(sessionService.create).not.toHaveBeenCalled()
     expect(vi.mocked(sessionDao.findByProjectAndNotebookPath).mock.calls).toEqual([
@@ -334,8 +373,8 @@ describe('openRegistryNote', () => {
   })
 
   it.each(KINDS)(
-    'RN-8 文件名白名单（%s）：越界 / 子路径 / 绝对路径 / 点文件 / 非 .md / 无后缀 / 空 / 尾随分隔符 / 不存在 / 只在别的注册表目录里有 —— 一律抛错，且没碰项目行、没查会话、没建会话',
-    (kind) => {
+    'RN-8 文件名白名单（%s）：越界 / 子路径 / 绝对路径 / 点文件 / 非 .md / 无后缀 / 空 / 尾随分隔符 / 不存在 / 只在别的注册表目录里有 —— 一律抛错，且没 ensure 项目、没查会话、没建会话',
+    async (kind) => {
       const dir = dirOf(kind)
       // 能放真文件的都放上：拒绝得是白名单拒的，而不是恰好不存在
       putFile(join(tmp.state.base, 'outside.md'))
@@ -362,29 +401,27 @@ describe('openRegistryNote', () => {
         'scout.md'
       ]
       for (const fileName of bad) {
-        expect(() => openRegistryNote(kind, fileName), JSON.stringify(fileName)).toThrow(
+        await expect(openRegistryNote(kind, fileName), JSON.stringify(fileName)).rejects.toThrow(
           new RegExp(`Invalid ${kind} file`)
         )
       }
       // 守门在最前面：被拒的文件名连一行隐藏项目都不该留下
-      expect(projectDao.findById).not.toHaveBeenCalled()
-      expect(projectDao.insert).not.toHaveBeenCalled()
+      expect(projectService.ensureProject).not.toHaveBeenCalled()
       expect(sessionDao.findByProjectAndNotebookPath).not.toHaveBeenCalled()
       expect(sessionService.create).not.toHaveBeenCalled()
 
       // 正控制组：同一个目录里真实存在的 .md 打得开 —— 上面的拒绝不是因为目录取错了
       putFile(join(dir, 'ok.md'))
-      expect(openRegistryNote(kind, 'ok.md').workingDirectory).toBe(dir)
+      expect((await openRegistryNote(kind, 'ok.md')).workingDirectory).toBe(dir)
     }
   )
 
-  it('RN-9 目录不是文件：注册表目录里一个叫 looks-like.md 的目录 → 抛错（笔记本读不了它）', () => {
+  it('RN-9 目录不是文件：注册表目录里一个叫 looks-like.md 的目录 → 抛错（笔记本读不了它）', async () => {
     // 只查「存在」会放行它：建出一条打开就报错、却永远复用的笔记本会话
     mkdirSync(join(dirOf('bot'), 'looks-like.md'), { recursive: true })
 
-    expect(() => openRegistryNote('bot', 'looks-like.md')).toThrow(/Invalid bot file/)
-    expect(projectDao.findById).not.toHaveBeenCalled()
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    await expect(openRegistryNote('bot', 'looks-like.md')).rejects.toThrow(/Invalid bot file/)
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
     expect(sessionDao.findByProjectAndNotebookPath).not.toHaveBeenCalled()
     expect(sessionService.create).not.toHaveBeenCalled()
   })

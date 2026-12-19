@@ -44,6 +44,12 @@ const mocks = vi.hoisted(() => ({
   warn: vi.fn()
 }))
 
+vi.mock('../projectService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../projectService')>()
+  const { withOpenProjectAdmission } = await import('./support/projectServiceMock')
+  return withOpenProjectAdmission(actual)
+})
+
 vi.mock('../../dao/sessionDao', () => ({
   sessionDao: {
     pick: mocks.daoPick,

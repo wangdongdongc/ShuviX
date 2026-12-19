@@ -26,7 +26,7 @@ import { writeFileAtomic } from '../utils/atomicWrite'
 import { getDefaultDailyDir } from '../utils/paths'
 import { t } from '../i18n'
 import { createLogger } from '../logger'
-import { projectDao } from '../dao/projectDao'
+import { projectService } from './projectService'
 import { sessionRecords } from './sessionRecords'
 import { sessionService } from './sessionService'
 import type { Project, SessionInfo } from '../types'
@@ -62,27 +62,13 @@ function assertWritableDay(day: string): void {
 }
 
 /** 确保日报目录的隐藏项目存在并返回（目录在第一次写入时才建）。不发 project.changed —— 列表不可见 */
-export function ensureDailyProject(): Project {
+export async function ensureDailyProject(): Promise<Project> {
   const root = getDefaultDailyDir()
-  const existing = projectDao.findById(DAILY_PROJECT_ID)
-  if (existing) {
-    if (existing.path === root) return existing
-    projectDao.update(DAILY_PROJECT_ID, { path: root })
-    return { ...existing, path: root }
-  }
-  const now = Date.now()
-  const project: Project = {
+  return await projectService.ensureProject({
     id: DAILY_PROJECT_ID,
     name: 'Daily',
-    path: root,
-    systemPrompt: '',
-    settings: {},
-    archivedAt: 0,
-    createdAt: now,
-    updatedAt: now
-  }
-  projectDao.insert(project)
-  return project
+    path: root
+  })
 }
 
 /** 可见月里写了日报的日子（YYYY-MM-DD[]）；`month` 为 1–12。目录还没有就是一天也没有 */
@@ -142,10 +128,10 @@ function ensureReportFile(day: string): { path: string; created: boolean } {
 }
 
 /** 打开 / 复用那一天日报的笔记本会话；文件不在就先按模板建（第一次打开才建） */
-export function openReport(day: string): SessionInfo {
+export async function openReport(day: string): Promise<SessionInfo> {
   assertWritableDay(day)
   const { created } = ensureReportFile(day)
-  const project = ensureDailyProject()
+  const project = await ensureDailyProject()
   const fileName = dailyFileName(day)
   const session =
     sessionRecords.findByProjectAndNotebookPath(project.id, fileName) ??

@@ -56,8 +56,8 @@ vi.mock('../../utils/paths', () => ({
     agents: tmp.sharedDir('agents')
   })
 }))
-vi.mock('../../dao/projectDao', () => ({
-  projectDao: { findById: vi.fn(), insert: vi.fn(), update: vi.fn(), deleteById: vi.fn() }
+vi.mock('../projectService', () => ({
+  projectService: { getById: vi.fn(), ensureProject: vi.fn(), delete: vi.fn() }
 }))
 vi.mock('../../dao/sessionDao', () => ({
   sessionDao: { findByProjectAndNotebookPath: vi.fn(), findByProjectId: vi.fn() }
@@ -69,10 +69,10 @@ vi.mock('../skillService', () => ({
   skillService: { findByName: vi.fn(), listExternalDirs: vi.fn(), listSharedDirs: vi.fn(() => []) }
 }))
 
-import { projectDao } from '../../dao/projectDao'
 import { sessionDao } from '../../dao/sessionDao'
 import { sessionService } from '../sessionService'
 import { skillService } from '../skillService'
+import { projectService } from '../projectService'
 import { dropExternalSkillCarrier, openSkillNote, syncSkillBuiltinProject } from '../skillNotes'
 
 /** 内存表（单线程 + 同步 SQLite 的等价物）—— dao 替身背后就是它 */
@@ -152,10 +152,6 @@ const putCarrier = (id: string, over: Partial<Project> = {}): Project => {
   return project
 }
 
-/** 某个替身第一次被调用的全局序号（比先后用） */
-const firstCall = (fn: { mock: { invocationCallOrder: number[] } }): number =>
-  fn.mock.invocationCallOrder[0]
-
 /** 一个目录树的递归快照（「没顺手建目录 / 没写任何文件」的判据） */
 const treeOf = (dir: string): string[] => {
   const out: string[] = []
@@ -187,15 +183,37 @@ beforeEach(() => {
   )
   mkdirSync(tmp.state.base, { recursive: true })
 
-  vi.mocked(projectDao.findById).mockImplementation((id: string) => db.projects.get(id))
-  vi.mocked(projectDao.insert).mockImplementation((p: Project) => {
-    db.projects.set(p.id, p)
-  })
-  vi.mocked(projectDao.update).mockImplementation((id: string, patch: Partial<Project>) => {
-    const row = db.projects.get(id)
-    if (row) db.projects.set(id, { ...row, ...patch })
-  })
-  vi.mocked(projectDao.deleteById).mockImplementation((id: string) => {
+  vi.mocked(projectService.getById).mockImplementation((id: string) => db.projects.get(id))
+  vi.mocked(projectService.ensureProject).mockImplementation(
+    async (params: { id: string; name?: string; path?: string }): Promise<Project> => {
+      const existing = db.projects.get(params.id)
+      if (existing) {
+        const patch: Partial<Project> = {}
+        if (params.name !== undefined && params.name !== existing.name) patch.name = params.name
+        if (params.path !== undefined && params.path !== existing.path) patch.path = params.path
+        if (Object.keys(patch).length === 0) return existing
+        const next = { ...existing, ...patch, updatedAt: existing.updatedAt + 1 }
+        db.projects.set(params.id, next)
+        return next
+      }
+      const now = Date.now()
+      const created: Project = {
+        id: params.id,
+        name: params.name ?? '',
+        path: params.path ?? '',
+        systemPrompt: '',
+        settings: {},
+        archivedAt: 0,
+        createdAt: now,
+        updatedAt: now
+      }
+      db.projects.set(params.id, created)
+      return created
+    }
+  )
+  vi.mocked(projectService.delete).mockImplementation(async (id: string) => {
+    const members = db.sessions.filter((s) => s.projectId === id)
+    for (const member of members) await sessionService.delete(member.id)
     db.projects.delete(id)
   })
   vi.mocked(sessionDao.findByProjectAndNotebookPath).mockImplementation(
@@ -233,7 +251,7 @@ afterEach(() => {
 })
 
 describe('openSkillNote —— 三种来源、三种承载项目', () => {
-  it('SKN-1 默认 / 内置 / 外部各进各的承载项目：固定 id 对固定根，三个根两两不等', () => {
+  it('SKN-1 默认 / 内置 / 外部各进各的承载项目：固定 id 对固定根，三个根两两不等', async () => {
     // 承载项目的 path 决定 notebookPath 相对哪个根解析 —— 三种来源共用一行，就是把存量
     // 会话的落点在几个根之间来回改写
     putSkill(tmp.defaultDir(), 'mine', { source: 'default' })
@@ -257,7 +275,7 @@ describe('openSkillNote —— 三种来源、三种承载项目', () => {
       }
     ]
     for (const c of cases) {
-      const session = openSkillNote(c.name)
+      const session = await openSkillNote(c.name)
       expect(session.projectId, c.name).toBe(c.id)
       expect(session.workingDirectory, c.name).toBe(c.root)
       expect(db.projects.get(c.id)).toMatchObject({ id: c.id, name: c.carrier, path: c.root })
@@ -272,12 +290,12 @@ describe('openSkillNote —— 三种来源、三种承载项目', () => {
     expect(new Set(cases.map((c) => c.id)).size).toBe(3)
   })
 
-  it('SKN-2 幂等：第二次打开复用同一条会话，create 仍只调一次；返回值带工作目录 = 承载项目的 path', () => {
+  it('SKN-2 幂等：第二次打开复用同一条会话，create 仍只调一次；返回值带工作目录 = 承载项目的 path', async () => {
     // 一份文件至多一条笔记本会话 —— 每点一次开一条，自动保存就有好几条会话在往同一个文件写
     putSkill(tmp.defaultDir(), 'mine', { source: 'default' })
 
-    const first = openSkillNote('mine')
-    const second = openSkillNote('mine', ' Custom Title ')
+    const first = await openSkillNote('mine')
+    const second = await openSkillNote('mine', ' Custom Title ')
 
     expect(sessionService.create).toHaveBeenCalledTimes(1)
     expect(sessionService.create).toHaveBeenCalledWith({
@@ -289,72 +307,72 @@ describe('openSkillNote —— 三种来源、三种承载项目', () => {
     expect(second.id).toBe(first.id)
     expect(second.workingDirectory).toBe(tmp.defaultDir())
     // 承载项目只插一行
-    expect(projectDao.insert).toHaveBeenCalledTimes(1)
+    expect(db.projects.size).toBe(1)
     expect(vi.mocked(sessionDao.findByProjectAndNotebookPath).mock.calls).toEqual([
       [SKILL_DEFAULT_PROJECT_ID, 'mine/SKILL.md'],
       [SKILL_DEFAULT_PROJECT_ID, 'mine/SKILL.md']
     ])
   })
 
-  it('SKN-3 插项目行不动磁盘：打开前后目录树逐条相同，也不给不存在的内置语言目录建一个', () => {
+  it('SKN-3 建载体项目不动磁盘：打开前后目录树逐条相同，也不给不存在的内置语言目录建一个', async () => {
     // 承载项目是数据库里的一行，与磁盘无关。ensureCarrier 里但凡补一句 mkdirSync，
     // 切一次语言就会在应用包旁边撒出一个空目录（而内置那份根本不该由我们创建）
     putSkill(tmp.defaultDir(), 'mine', { source: 'default' })
     const before = treeOf(tmp.state.base)
 
-    openSkillNote('mine')
-    expect(projectDao.insert).toHaveBeenCalledTimes(1)
+    await openSkillNote('mine')
+    expect(db.projects.size).toBe(1)
     expect(treeOf(tmp.state.base)).toEqual(before)
 
     // 内置载体改指到一个盘上没有的语言目录：只改库里那一行，不把目录建出来
     putCarrier(SKILL_BUILTIN_PROJECT_ID, { name: 'Builtin Skills', path: tmp.builtinDir() })
     tmp.state.builtinLang = 'zh'
-    syncSkillBuiltinProject()
+    await syncSkillBuiltinProject()
     expect(db.projects.get(SKILL_BUILTIN_PROJECT_ID)?.path).toBe(tmp.builtinDir())
     expect(treeOf(tmp.state.base)).toEqual(before)
   })
 
-  it('SKN-4 历史行漂移自愈：path / name 不符才 update；一致时一次都不写', () => {
+  it('SKN-4 历史行漂移自愈：path / name 不符才修；一致时一次都不写', async () => {
     // home 迁移过、或内置目录随语言换了一版时，库里那一行还指着旧路径 —— 不纠正，
     // 打开的就是另一个根下的同名相对路径
     putSkill(tmp.defaultDir(), 'mine', { source: 'default' })
     putCarrier(SKILL_DEFAULT_PROJECT_ID, { name: 'Skills', path: '/old/home/.shuvix/skills' })
 
-    openSkillNote('mine')
-    expect(projectDao.update).toHaveBeenCalledTimes(1)
-    expect(projectDao.update).toHaveBeenLastCalledWith(SKILL_DEFAULT_PROJECT_ID, {
-      path: tmp.defaultDir()
-    })
+    await openSkillNote('mine')
+    expect(db.projects.get(SKILL_DEFAULT_PROJECT_ID)?.path).toBe(tmp.defaultDir())
+    const pathFixedUpdatedAt = db.projects.get(SKILL_DEFAULT_PROJECT_ID)!.updatedAt
+    expect(pathFixedUpdatedAt).toBeGreaterThan(200)
 
-    // 名字也漂了：一次 update 带两个键
+    // 名字也漂了：两个字段一起修
     db.projects.set(SKILL_DEFAULT_PROJECT_ID, {
       ...db.projects.get(SKILL_DEFAULT_PROJECT_ID)!,
       name: 'Old Name',
-      path: '/old/home/.shuvix/skills'
+      path: '/old/home/.shuvix/skills',
+      updatedAt: 200
     })
-    openSkillNote('mine')
-    expect(projectDao.update).toHaveBeenCalledTimes(2)
-    expect(projectDao.update).toHaveBeenLastCalledWith(SKILL_DEFAULT_PROJECT_ID, {
+    await openSkillNote('mine')
+    expect(db.projects.get(SKILL_DEFAULT_PROJECT_ID)).toMatchObject({
       path: tmp.defaultDir(),
       name: 'Skills'
     })
+    const bothFixedUpdatedAt = db.projects.get(SKILL_DEFAULT_PROJECT_ID)!.updatedAt
+    expect(bothFixedUpdatedAt).toBeGreaterThan(200)
 
-    // 已经一致：这一次一个字都不写
-    openSkillNote('mine')
-    expect(projectDao.update).toHaveBeenCalledTimes(2)
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    // 已经一致：timestamps 不动
+    await openSkillNote('mine')
+    expect(db.projects.get(SKILL_DEFAULT_PROJECT_ID)!.updatedAt).toBe(bothFixedUpdatedAt)
+    expect(db.projects.size).toBe(1)
   })
 
-  it('SKN-5 注册表里没有这个名字：直接抛，dao 零调用', () => {
+  it('SKN-5 注册表里没有这个名字：直接抛，不 ensure 项目、不查会话', async () => {
     // `name` 来自渲染进程，按不可信入参处理：清单是上一轮扫描的，技能目录可能刚被删掉
-    expect(() => openSkillNote('nope')).toThrow(/Skill "nope" not found/)
-    expect(projectDao.findById).not.toHaveBeenCalled()
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    await expect(openSkillNote('nope')).rejects.toThrow(/Skill "nope" not found/)
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
     expect(sessionDao.findByProjectAndNotebookPath).not.toHaveBeenCalled()
     expect(sessionService.create).not.toHaveBeenCalled()
   })
 
-  it('SKN-6 名字在、SKILL.md 不在盘上（含「一个叫 SKILL.md 的目录」）：抛且不留承载项目', () => {
+  it('SKN-6 名字在、SKILL.md 不在盘上（含「一个叫 SKILL.md 的目录」）：抛且不留承载项目', async () => {
     // 只查「注册表里有」会放行：建出一条打开就报错、却永远复用的笔记本会话
     const gone = join(tmp.defaultDir(), 'gone')
     mkdirSync(gone, { recursive: true })
@@ -378,18 +396,18 @@ describe('openSkillNote —— 三种来源、三种承载项目', () => {
       source: 'default'
     })
 
-    expect(() => openSkillNote('gone')).toThrow(/Skill file not found: gone\/SKILL\.md/)
-    expect(() => openSkillNote('decoy')).toThrow(/Skill file not found: decoy\/SKILL\.md/)
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    await expect(openSkillNote('gone')).rejects.toThrow(/Skill file not found: gone\/SKILL\.md/)
+    await expect(openSkillNote('decoy')).rejects.toThrow(/Skill file not found: decoy\/SKILL\.md/)
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
     expect(sessionService.create).not.toHaveBeenCalled()
   })
 
-  it('SKN-7 目录名与 frontmatter name 不同：按 basePath 的最后一段拼路径，照样打得开', () => {
+  it('SKN-7 目录名与 frontmatter name 不同：按 basePath 的最后一段拼路径，照样打得开', async () => {
     // 技能的 name 来自 SKILL.md 的 frontmatter（解析不出才回落目录名），所以 `my-dir` 里
     // 写 `name: other` 时两者不等。按名字拼路径会拼出一个不存在的文件 —— 点开毫无反应
     putSkill(tmp.defaultDir(), 'my-dir', { name: 'other', source: 'default' })
 
-    const session = openSkillNote('other')
+    const session = await openSkillNote('other')
     expect(session.projectId).toBe(SKILL_DEFAULT_PROJECT_ID)
     expect(sessionService.create).toHaveBeenCalledWith({
       projectId: SKILL_DEFAULT_PROJECT_ID,
@@ -398,7 +416,7 @@ describe('openSkillNote —— 三种来源、三种承载项目', () => {
     })
   })
 
-  it('SKN-8 项目级技能没有承载项目：抛 has no notebook carrier，不插项目行', () => {
+  it('SKN-8 项目级技能没有承载项目：抛 has no notebook carrier，不 ensure 项目', async () => {
     // 项目级技能随当前会话的项目变，而侧栏那一组是全局的 —— 它根本不在清单里，
     // 这条守的是「有人绕过 UI 直接按名字调」的那条路
     const dir = join(tmp.state.base, 'proj', '.claude', 'skills', 'local')
@@ -413,30 +431,30 @@ describe('openSkillNote —— 三种来源、三种承载项目', () => {
       source: 'project'
     })
 
-    expect(() => openSkillNote('local')).toThrow(/Skill "local" has no notebook carrier/)
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    await expect(openSkillNote('local')).rejects.toThrow(/Skill "local" has no notebook carrier/)
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
     expect(sessionService.create).not.toHaveBeenCalled()
   })
 
-  it('SKN-8b 外部技能的目录已从配置里移除：同样答「没有承载项目」，不插项目行', () => {
+  it('SKN-8b 外部技能的目录已从配置里移除：同样答「没有承载项目」，不 ensure 项目', async () => {
     // carrierOf 按 dirName 回配置里找那一行 —— 找不到就没有根，拼不出 notebookPath 该相对谁
     const ext = addExternalDir('ext')
     putSkill(ext.path, 'tool', { name: 'ext:tool', source: 'external', dirName: 'ext' })
     registry.dirs = []
 
-    expect(() => openSkillNote('ext:tool')).toThrow(/has no notebook carrier/)
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    await expect(openSkillNote('ext:tool')).rejects.toThrow(/has no notebook carrier/)
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
   })
 })
 
 describe('openSkillNote —— 共用目录（~/.claude/skills / ~/.agents/skills）', () => {
-  it('SKN-14 共用技能进 `__skills:<组键>__` 载体（可编辑），根 = 那个共用目录；claude 与 agents 各一个载体', () => {
+  it('SKN-14 共用技能进 `__skills:<组键>__` 载体（可编辑），根 = 那个共用目录；claude 与 agents 各一个载体', async () => {
     const agents = addSharedDir('agents')
     const claude = addSharedDir('claude')
     putSkill(agents.path, 'pdf', { name: 'agents:pdf', source: 'shared', dirName: 'agents' })
     putSkill(claude.path, 'review', { name: 'claude:review', source: 'shared', dirName: 'claude' })
 
-    const pdf = openSkillNote('agents:pdf')
+    const pdf = await openSkillNote('agents:pdf')
     // id 逐字钉死：存量会话按它找承载项目，拼法一变就是一批找不到家的笔记
     expect(pdf.projectId).toBe('__skills:agents__')
     expect(pdf.workingDirectory).toBe(agents.path)
@@ -452,7 +470,7 @@ describe('openSkillNote —— 共用目录（~/.claude/skills / ~/.agents/skill
     // 共用目录是用户自己的文件 —— 笔记可编辑
     expect(isReadOnlySkillProjectId(pdf.projectId)).toBe(false)
 
-    const review = openSkillNote('claude:review')
+    const review = await openSkillNote('claude:review')
     expect(review.projectId).toBe('__skills:claude__')
     expect(review.workingDirectory).toBe(claude.path)
     expect(review.projectId).not.toBe(pdf.projectId)
@@ -465,33 +483,31 @@ describe('openSkillNote —— 共用目录（~/.claude/skills / ~/.agents/skill
       '__skills:claude__|review/SKILL.md'
     ])
     // 不会去外部目录那张表里找
-    expect(projectDao.insert).toHaveBeenCalledTimes(2)
+    expect(db.projects.size).toBe(2)
   })
 
-  it('SKN-15 共用技能的目录不在 listSharedDirs 里（被同名 / 同路径的外部目录占着）：抛 has no notebook carrier，不插项目行', () => {
+  it('SKN-15 共用技能的目录不在 listSharedDirs 里（被同名 / 同路径的外部目录占着）：抛 has no notebook carrier，不 ensure 项目', async () => {
     // 扫描与打开之间那一刻，用户加回了一个早先的外部目录 —— 共用那一组让出去了，没有根可依
     const dir = tmp.sharedDir('agents')
     putSkill(dir, 'pdf', { name: 'agents:pdf', source: 'shared', dirName: 'agents' })
     addSharedDir('claude')
 
-    expect(() => openSkillNote('agents:pdf')).toThrow(/has no notebook carrier/)
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    await expect(openSkillNote('agents:pdf')).rejects.toThrow(/has no notebook carrier/)
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
     expect(sessionService.create).not.toHaveBeenCalled()
   })
 
-  it('SKN-16 已有的 `__skills:claude__` 载体行指着别处：一次 update 改指回共用目录，不另插一行', () => {
+  it('SKN-16 已有的 `__skills:claude__` 载体行指着别处：改指回共用目录，不另插一行', async () => {
     // home 迁移过、或那一行是早先同名外部目录留下的：不纠正，打开的就是另一个根下的同名相对路径
     const claude = addSharedDir('claude')
     putSkill(claude.path, 'review', { name: 'claude:review', source: 'shared', dirName: 'claude' })
     putCarrier('__skills:claude__', { name: 'Skills: claude', path: '/old/home/.claude/skills' })
 
-    const session = openSkillNote('claude:review')
+    const session = await openSkillNote('claude:review')
     expect(session.projectId).toBe('__skills:claude__')
     expect(session.workingDirectory).toBe(claude.path)
-    expect(vi.mocked(projectDao.update).mock.calls).toEqual([
-      ['__skills:claude__', { path: claude.path }]
-    ])
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    expect(db.projects.get('__skills:claude__')).toMatchObject({ path: claude.path })
+    expect(db.projects.size).toBe(1)
   })
 })
 
@@ -506,10 +522,8 @@ describe('dropExternalSkillCarrier —— 移除外部目录的级联', () => {
       // 断集合而不是次数：删几条由夹具决定，删对了哪几条才是契约
       const deleted = vi.mocked(sessionService.delete).mock.calls.map(([sid]) => sid)
       expect(new Set(deleted)).toEqual(new Set(notes.map((n) => n.id)))
-      expect(projectDao.deleteById).toHaveBeenCalledTimes(1)
-      expect(projectDao.deleteById).toHaveBeenCalledWith(id)
-      const lastDelete = Math.max(...vi.mocked(sessionService.delete).mock.invocationCallOrder)
-      expect(firstCall(vi.mocked(projectDao.deleteById))).toBeGreaterThan(lastDelete)
+      expect(projectService.delete).toHaveBeenCalledTimes(1)
+      expect(projectService.delete).toHaveBeenCalledWith(id)
       expect(db.projects.has(id)).toBe(false)
     })
   })
@@ -527,7 +541,7 @@ describe('dropExternalSkillCarrier —— 移除外部目录的级联', () => {
     return dropExternalSkillCarrier('ext').then(() => {
       expect(vi.mocked(sessionService.delete).mock.calls).toEqual([[mine.id]])
       expect(db.sessions.map((s) => s.id)).toEqual(kept.map((n) => n.id))
-      expect(vi.mocked(projectDao.deleteById).mock.calls).toEqual([[ext]])
+      expect(vi.mocked(projectService.delete).mock.calls).toEqual([[ext]])
       expect(db.projects.has(other)).toBe(true)
       expect(db.projects.has(SKILL_DEFAULT_PROJECT_ID)).toBe(true)
     })
@@ -538,35 +552,35 @@ describe('dropExternalSkillCarrier —— 移除外部目录的级联', () => {
     await expect(dropExternalSkillCarrier('never-opened')).resolves.toBeUndefined()
     expect(sessionDao.findByProjectId).not.toHaveBeenCalled()
     expect(sessionService.delete).not.toHaveBeenCalled()
-    expect(projectDao.deleteById).not.toHaveBeenCalled()
+    expect(projectService.delete).not.toHaveBeenCalled()
   })
 })
 
 describe('syncSkillBuiltinProject —— 内置目录随界面语言换一版', () => {
-  it('SKN-12 没有承载行时什么都不做：insert / update 零调用', () => {
+  it('SKN-12 没有承载行时什么都不做：不 ensure 项目', async () => {
     // 内置载体按需插入（点开一份内置技能才有）。切语言时凭空插一行，项目表里就会多出
     // 一行没人打开过的隐藏项目
-    syncSkillBuiltinProject()
-    expect(projectDao.insert).not.toHaveBeenCalled()
-    expect(projectDao.update).not.toHaveBeenCalled()
+    await syncSkillBuiltinProject()
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
   })
 
-  it('SKN-13 有承载行则改指到当前语言目录，name 不变', () => {
+  it('SKN-13 有承载行则改指到当前语言目录，name 不变', async () => {
     // 技能目录名各语言相同，所以已经开着的笔记 notebookPath 不变，读到的就是新语言那份文件
     // （与内置知识库同策，与按文件后缀分语言的 agent 档案刻意不同）
     putCarrier(SKILL_BUILTIN_PROJECT_ID, { name: 'Builtin Skills', path: tmp.builtinDir() })
     const enDir = tmp.builtinDir()
 
     tmp.state.builtinLang = 'zh'
-    syncSkillBuiltinProject()
+    await syncSkillBuiltinProject()
 
-    expect(projectDao.update).toHaveBeenCalledTimes(1)
-    expect(projectDao.update).toHaveBeenCalledWith(SKILL_BUILTIN_PROJECT_ID, {
+    expect(projectService.ensureProject).toHaveBeenCalledWith({
+      id: SKILL_BUILTIN_PROJECT_ID,
+      name: 'Builtin Skills',
       path: tmp.builtinDir()
     })
     const row = db.projects.get(SKILL_BUILTIN_PROJECT_ID)!
     expect(row.path).not.toBe(enDir)
     expect(row.name).toBe('Builtin Skills')
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    expect(db.projects.size).toBe(1)
   })
 })

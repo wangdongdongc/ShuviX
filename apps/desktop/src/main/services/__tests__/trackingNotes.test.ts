@@ -71,8 +71,42 @@ vi.mock('electron', () => ({ shell: { openPath: vi.fn(async () => '') } }))
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: () => {}, warn, error: () => {}, debug: () => {} })
 }))
-vi.mock('../../dao/projectDao', () => ({
-  projectDao: { findById: vi.fn(), insert: vi.fn(), update: vi.fn() }
+const projects = vi.hoisted(() => new Map<string, Project>())
+vi.mock('../projectService', () => ({
+  projectService: {
+    ensureProject: vi.fn(async (params: { id: string; name?: string; path?: string }) => {
+      const existing = projects.get(params.id)
+      if (existing) {
+        const next = {
+          ...existing,
+          ...(params.name !== undefined && params.name !== existing.name
+            ? { name: params.name }
+            : {}),
+          ...(params.path !== undefined && params.path !== existing.path
+            ? { path: params.path }
+            : {})
+        }
+        if (next.name !== existing.name || next.path !== existing.path) {
+          next.updatedAt = existing.updatedAt + 1
+        }
+        projects.set(params.id, next)
+        return next
+      }
+      const now = Date.now()
+      const created: Project = {
+        id: params.id,
+        name: params.name ?? '',
+        path: params.path ?? '',
+        systemPrompt: '',
+        settings: {},
+        archivedAt: 0,
+        createdAt: now,
+        updatedAt: now
+      }
+      projects.set(params.id, created)
+      return created
+    })
+  }
 }))
 vi.mock('../../dao/sessionDao', () => ({
   sessionDao: { findByProjectAndNotebookPath: vi.fn(), findById: vi.fn() }
@@ -91,10 +125,10 @@ vi.mock('@shuvix/agent-runtime', async (importOriginal) => {
 
 import { shell } from 'electron'
 import { initOp } from '@shuvix/agent-runtime'
-import { projectDao } from '../../dao/projectDao'
 import { sessionDao } from '../../dao/sessionDao'
 import { appEventBus } from '../../utils/appEventBus'
 import { sessionService } from '../sessionService'
+import { projectService } from '../projectService'
 import {
   commitTrackingChanges,
   deleteTrackingItem,
@@ -169,7 +203,7 @@ const trackingChangedCount = (): number =>
 beforeEach(() => {
   vi.clearAllMocks()
   tmp.base = join(tmpdir(), `shuvix-tracking-${process.pid}-${Math.random().toString(36).slice(2)}`)
-  vi.mocked(projectDao.findById).mockReturnValue(undefined)
+  projects.clear()
   vi.mocked(sessionDao.findByProjectAndNotebookPath).mockReturnValue(undefined)
   vi.mocked(sessionDao.findById).mockReturnValue(undefined)
 })
@@ -236,30 +270,34 @@ describe('侧栏清单', () => {
 })
 
 describe('打开一份跟踪项', () => {
-  it('TN-4 不是跟踪项文件名 → "Not a tracking file"；文件不在 / 是目录 → "Tracking file not found"；都不碰数据库', () => {
+  it('TN-4 不是跟踪项文件名 → "Not a tracking file"；文件不在 / 是目录 → "Tracking file not found"；都不碰数据库', async () => {
     put('a.txt', 'x')
     put('.h.md', '# h')
     mkdirSync(join(tmp.base, 'bots'), { recursive: true })
     writeFileSync(join(tmp.base, 'bots', 'daily.md'), '# daily')
     for (const name of ['../bots/daily.md', 'a.txt', '.h.md', 'sub/a.md', 'sub\\a.md', '']) {
-      expect(() => openTrackingNote(name), name).toThrow(/Not a tracking file/)
+      await expect(openTrackingNote(name), name).rejects.toThrow(/Not a tracking file/)
     }
     mkdirSync(join(trackingDir(), 'x.md'))
     for (const name of ['missing.md', 'x.md']) {
-      expect(() => openTrackingNote(name), name).toThrow(/Tracking file not found/)
+      await expect(openTrackingNote(name), name).rejects.toThrow(/Tracking file not found/)
     }
-    expect(projectDao.findById).not.toHaveBeenCalled()
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
     expect(sessionDao.findByProjectAndNotebookPath).not.toHaveBeenCalled()
     expect(sessionService.create).not.toHaveBeenCalled()
   })
 
-  it('TN-5 第一次打开：插隐藏项目行（path = 跟踪项目录）、建笔记本会话（文件名 / 标题），回工作目录；不发 project.changed', () => {
+  it('TN-5 第一次打开：ensure 隐藏项目（path = 跟踪项目录）、建笔记本会话（文件名 / 标题），回工作目录；不发 project.changed', async () => {
     put('a.md', '# Alpha bug\n')
     put('b.md', 'x\n')
 
-    const session = openTrackingNote('a.md', '  Alpha bug  ')
-    expect(vi.mocked(projectDao.insert).mock.calls[0][0]).toMatchObject({
+    const session = await openTrackingNote('a.md', '  Alpha bug  ')
+    expect(projectService.ensureProject).toHaveBeenCalledWith({
+      id: TRACKING_PROJECT_ID,
+      name: 'Tracking',
+      path: trackingDir()
+    })
+    expect(projects.get(TRACKING_PROJECT_ID)).toMatchObject({
       id: TRACKING_PROJECT_ID,
       name: 'Tracking',
       path: trackingDir()
@@ -272,8 +310,8 @@ describe('打开一份跟踪项', () => {
     expect(session).toMatchObject({ id: 's-track', workingDirectory: trackingDir() })
 
     // 没给标题 / 全空白 → 去掉 .md 的文件名
-    openTrackingNote('b.md')
-    openTrackingNote('b.md', '   ')
+    await openTrackingNote('b.md')
+    await openTrackingNote('b.md', '   ')
     expect(
       vi
         .mocked(sessionService.create)
@@ -283,12 +321,12 @@ describe('打开一份跟踪项', () => {
     expect(publish).not.toHaveBeenCalled()
   })
 
-  it('TN-6 再次打开：按 (项目 id, 文件名) 复用那条会话；标题入参被忽略、不 create', () => {
+  it('TN-6 再次打开：按 (项目 id, 文件名) 复用那条会话；标题入参被忽略、不 create', async () => {
     put('a.md', '# Alpha bug\n')
-    vi.mocked(projectDao.findById).mockReturnValue(trackingRow())
+    projects.set(TRACKING_PROJECT_ID, trackingRow())
     vi.mocked(sessionDao.findByProjectAndNotebookPath).mockReturnValue(sessionRow())
 
-    const session = openTrackingNote('a.md', '另一个标题')
+    const session = await openTrackingNote('a.md', '另一个标题')
     expect(session).toMatchObject({
       id: 'existing',
       title: 'Alpha bug',
@@ -299,26 +337,24 @@ describe('打开一份跟踪项', () => {
       'a.md'
     )
     expect(sessionService.create).not.toHaveBeenCalled()
-    expect(projectDao.insert).not.toHaveBeenCalled()
-    expect(projectDao.update).not.toHaveBeenCalled()
+    expect(projects.get(TRACKING_PROJECT_ID)?.updatedAt).toBe(1)
+    expect(projects.size).toBe(1)
   })
 
-  it('TN-7 隐藏项目行的 path 漂移（home 迁移）：补 path，不重插', () => {
-    vi.mocked(projectDao.findById).mockReturnValue(
-      trackingRow({ path: '/old/home/.shuvix/tracking' })
-    )
-    expect(ensureTrackingProject().path).toBe(trackingDir())
-    expect(projectDao.update).toHaveBeenCalledWith(TRACKING_PROJECT_ID, { path: trackingDir() })
-    expect(projectDao.insert).not.toHaveBeenCalled()
+  it('TN-7 隐藏项目行的 path 漂移（home 迁移）：补 path，不重插', async () => {
+    projects.set(TRACKING_PROJECT_ID, trackingRow({ path: '/old/home/.shuvix/tracking' }))
+    expect((await ensureTrackingProject()).path).toBe(trackingDir())
+    expect(projects.get(TRACKING_PROJECT_ID)).toMatchObject({ path: trackingDir() })
+    expect(projects.size).toBe(1)
   })
 
-  it('TN-14 [钉现状] 目录里指向目录外的符号链接 x.md 能通过 openTrackingNote（statSync 跟随链接）', () => {
+  it('TN-14 [钉现状] 目录里指向目录外的符号链接 x.md 能通过 openTrackingNote（statSync 跟随链接）', async () => {
     mkdirSync(join(tmp.base, 'outside'), { recursive: true })
     writeFileSync(join(tmp.base, 'outside', 'secret.md'), '# outside\n')
     mkdirSync(trackingDir(), { recursive: true })
     symlinkSync(join(tmp.base, 'outside', 'secret.md'), join(trackingDir(), 'x.md'))
 
-    expect(openTrackingNote('x.md')).toMatchObject({ id: 's-track' })
+    expect(await openTrackingNote('x.md')).toMatchObject({ id: 's-track' })
     expect(sessionService.create).toHaveBeenCalledWith({
       projectId: TRACKING_PROJECT_ID,
       notebookPath: 'x.md',
@@ -502,8 +538,8 @@ describe('删掉一项（deleteTrackingItem）', () => {
     const file = put('a.md', '# Alpha\n')
     await expect(deleteTrackingItem('a.md')).resolves.toEqual({ deleted: true, sessionId: null })
     expect(sessionService.delete).not.toHaveBeenCalled()
-    expect(projectDao.insert).not.toHaveBeenCalled()
-    expect(projectDao.update).not.toHaveBeenCalled()
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
+    expect(projects.size).toBe(0)
     expect(existsSync(file)).toBe(false)
   })
 

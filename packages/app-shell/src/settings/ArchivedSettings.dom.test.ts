@@ -91,6 +91,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mocks.archivedProjects = []
+  mocks.update.mockReset()
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -151,5 +152,56 @@ describe('宿主给的子分类（AS-2）', () => {
     await click(tabButton('Widgets'))
     expect(container.textContent).not.toContain(en.settings.projectsNoArchived)
     expect(container.textContent).toContain('widget rows here')
+  })
+})
+
+describe('项目恢复失败态（UI-03）', () => {
+  const restoreButton = (): HTMLButtonElement => {
+    const button = container.querySelector<HTMLButtonElement>(
+      `button[title="${en.sidebar.restoreProject}"]`
+    )
+    if (!button) throw new Error('no restore button')
+    return button
+  }
+
+  it.each(['fulfilled-false', 'reject'] as const)(
+    '恢复失败（%s）：不误报成功、保留行并显示恢复失败提示',
+    async (mode) => {
+      mocks.archivedProjects = [{ id: 'p1', name: 'Old Project' }]
+      if (mode === 'fulfilled-false') mocks.update.mockResolvedValueOnce({ success: false })
+      else mocks.update.mockRejectedValueOnce(new Error('offline'))
+      await render()
+
+      await click(restoreButton())
+
+      expect(mocks.update).toHaveBeenCalledWith({ id: 'p1', archived: false })
+      expect(container.textContent).toContain('Old Project')
+      expect(container.textContent).not.toContain(en.settings.projectsNoArchived)
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        en.settings.projectRestoreFailed
+      )
+    }
+  )
+
+  it('恢复重试成功：清除错误提示并按刷新后的数据消失', async () => {
+    mocks.archivedProjects = [{ id: 'p1', name: 'Old Project' }]
+    mocks.update.mockResolvedValueOnce({ success: false }).mockResolvedValueOnce({ success: true })
+    await render()
+
+    await click(restoreButton())
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      en.settings.projectRestoreFailed
+    )
+
+    await click(restoreButton())
+    expect(mocks.update).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(container.textContent).toContain('Old Project')
+
+    // project.changed 刷新后的列表：已恢复项目不再在归档列表里
+    mocks.archivedProjects = []
+    await render()
+    expect(container.textContent).not.toContain('Old Project')
+    expect(container.textContent).toContain(en.settings.projectsNoArchived)
   })
 })

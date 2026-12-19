@@ -48,6 +48,12 @@ const mocks = vi.hoisted(() => ({
   listChanged: vi.fn<() => void>()
 }))
 
+vi.mock('../projectService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../projectService')>()
+  const { withOpenProjectAdmission } = await import('./support/projectServiceMock')
+  return withOpenProjectAdmission(actual)
+})
+
 vi.mock('../../dao/database', () => {
   class BaseDao {
     protected get db(): { prepare: (sql: string) => unknown } {

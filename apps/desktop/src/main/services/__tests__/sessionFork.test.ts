@@ -81,7 +81,16 @@ const mocks = vi.hoisted(() => ({
   projectPick: vi.fn((_id: string, _cols: string[]): unknown => undefined),
   /** 文件库：复制 / 删除会话关联（SF-LIB） */
   copyLibraryLinks: vi.fn<(fromId: string, toId: string) => void>(),
-  removeLibraryLinks: vi.fn<(sessionId: string) => void>()
+  removeLibraryLinks: vi.fn<(sessionId: string) => void>(),
+  admitMembership: vi.fn<
+    (
+      targets: ReadonlyArray<string | null | undefined>,
+      options?: {
+        sources?: ReadonlyArray<string | null | undefined>
+        trustedVirtualCarriers?: ReadonlyArray<string | null | undefined>
+      }
+    ) => () => void
+  >()
 }))
 
 vi.mock('../../dao/database', () => {
@@ -163,6 +172,18 @@ vi.mock('../fileLibrary', async (importOriginal) => ({
   copySessionLibraryLinks: mocks.copyLibraryLinks,
   removeSessionLibraryLinks: mocks.removeLibraryLinks
 }))
+vi.mock('../projectService', () => ({
+  projectService: {
+    admitMembership: (
+      targets: ReadonlyArray<string | null | undefined>,
+      options?: {
+        sources?: ReadonlyArray<string | null | undefined>
+        trustedVirtualCarriers?: ReadonlyArray<string | null | undefined>
+      }
+    ) => mocks.admitMembership(targets, options),
+    removeEnabledTools: vi.fn(async () => undefined)
+  }
+}))
 vi.mock('../sessionHost', async () =>
   (await import('./support/fakeSessionHost')).sessionHostModuleMock()
 )
@@ -221,6 +242,7 @@ vi.mock('../../logger', () => ({
 }))
 
 import { SessionClosedError } from '@shuvix/agent-runtime'
+import { ProjectMembershipBlockedError } from '@shuvix/app-storage'
 import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import { emptySessionView, type SessionView } from '@shuvix/chat-protocol/types/sessionView'
 import { migrations } from '../../dao/migrations'
@@ -266,6 +288,7 @@ beforeEach(() => {
   mocks.reset.mockResolvedValue({ lockKept: false })
   mocks.deleteStorage.mockResolvedValue(undefined)
   mocks.listChanged.mockReset()
+  mocks.admitMembership.mockReset().mockImplementation(() => () => {})
   changeLanguage('en')
 })
 
@@ -1524,4 +1547,38 @@ describe('SF-LIB file library links', () => {
       expect(mocks.removeLibraryLinks).not.toHaveBeenCalledWith(SRC)
     }
   )
+})
+
+describe('ADM-FORK-01 project admission block', () => {
+  it('ADM-FORK-01 源会话所属项目正在删除：forkSession 返回 failed，不落 fork 行、不留半成品存储、不广播', async () => {
+    seedRow()
+    openSource()
+    mocks.admitMembership.mockImplementation((ids) => {
+      if (ids.some((id) => id === PROJECT)) throw new ProjectMembershipBlockedError(PROJECT)
+      return () => {}
+    })
+
+    expect(await forkSession({ sessionId: SRC })).toEqual({ success: false, reason: 'failed' })
+    expect(rowIds()).toEqual([SRC])
+    expect(mocks.deleteStorage).toHaveBeenCalledTimes(1)
+    expect(mocks.listChanged).not.toHaveBeenCalled()
+    expect(mocks.artifactCalls).toEqual([])
+  })
+
+  it('ADM-FORK-02 源会话指向已删除/不存在的项目（legacy 孤儿）：返回 failed，不落行/存储/广播/artifact', async () => {
+    seedRow({ projectId: 'gone-project' })
+    openSource()
+    mocks.admitMembership.mockImplementation((ids) => {
+      if (ids.some((id) => id === 'gone-project')) {
+        throw new ProjectMembershipBlockedError('gone-project')
+      }
+      return () => {}
+    })
+
+    expect(await forkSession({ sessionId: SRC })).toEqual({ success: false, reason: 'failed' })
+    expect(rowIds()).toEqual([SRC])
+    expect(mocks.deleteStorage).toHaveBeenCalledTimes(1)
+    expect(mocks.listChanged).not.toHaveBeenCalled()
+    expect(mocks.artifactCalls).toEqual([])
+  })
 })

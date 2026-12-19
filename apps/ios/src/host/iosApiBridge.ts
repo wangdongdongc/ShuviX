@@ -123,7 +123,14 @@ import {
   listIosKnowledgeMentions,
   readIosBuiltinNote
 } from './iosBuiltinRegistries'
+import { workProjectOf } from '@shuvix/chat-protocol/botSession'
+import {
+  ProjectMembershipBlockedError,
+  ProjectService as SharedProjectService,
+  type ProjectHostPorts
+} from '@shuvix/app-storage'
 import { readHostText, writeHostText } from './iosNativeFs'
+import { createIosProjectService, iosProjectKnownFields } from './iosProjects'
 import { createIosSettingsStore } from './iosSettings'
 import { createIosSessionStorage } from './iosSessionStorage'
 import { installIosNativeFetch } from './iosStreamFetch'
@@ -392,7 +399,6 @@ interface PersistedIosData {
   providers: ProviderInfo[]
   models: ProviderModelInfo[]
   oauthRecords: Record<string, string>
-  projects: Project[]
   sessions: Session[]
   unreadSessionIds: string[]
   aclEntries: AclEntry[]
@@ -517,10 +523,11 @@ function translateIosKey(lang: string, key: string): string {
 }
 
 /** 构造经 `shuvix-execd` 执行的内置工具集合（复用 `@shuvix/agent-runtime` 单一真源） */
-function buildIosRuntimeTools(): ToolRegistration[] {
+function buildIosRuntimeTools(defaultCwd: string, getDefaultCwd: () => string): ToolRegistration[] {
   return createExecRuntimeTools({
     getClient: () => iosUnkernelExecDriver.ensureClient(),
-    defaultCwd: SANDBOX_CWD,
+    defaultCwd,
+    getDefaultCwd,
     environmentNote:
       'Note: runs in a lightweight on-device Wasm Alpine Linux sandbox without systemd/cgroups/Docker daemon support.',
     onLog: (level, scope, msg) => iosAppLog.append(level, scope, msg)
@@ -545,18 +552,25 @@ function sandboxStatusToEnvStatus(st: SandboxStatus): RuntimeEnvironmentStatus {
   }
 }
 
+interface StateChange<T> {
+  result: T
+  changed: boolean
+  rollback?: () => void
+  commit?: () => void
+}
+
 class IosAppHost {
   private data: PersistedIosData = {
     providers: seedBuiltinProviders([]),
     models: [],
     oauthRecords: {},
-    projects: [],
     sessions: [],
     unreadSessionIds: [],
     aclEntries: []
   }
 
   private settings!: SettingsStore
+  private projectService!: SharedProjectService
   private registry!: ModelRegistry
   private sessionHost!: SessionHost
   private viewServer!: ViewServer
@@ -577,18 +591,37 @@ class IosAppHost {
   >()
   private persistInFlight: Promise<void> | null = null
   private persistDirty = false
+  private persistError: unknown
+  private writeQueue: Promise<void> = Promise.resolve()
+  private membershipWriteTail: Promise<void> = Promise.resolve()
   private runningSessions = new Set<string>()
+  private readonly pendingBotWorkingDirectories = new Map<string, string | undefined>()
 
-  private aclFor(sessionId: string): AclEntry[] {
+  /** Session workspace: project root for members, otherwise the session's path snapshot. */
+  private workspaceDirForSession(sessionId: string): string {
+    const session = this.data.sessions.find((row) => row.id === sessionId)
+    if (!session) return SANDBOX_CWD
+    if (session.projectId) {
+      const project = this.projectService.getById(session.projectId)
+      if (project?.path) return project.path
+    }
+    if (this.pendingBotWorkingDirectories.has(sessionId)) {
+      return this.pendingBotWorkingDirectories.get(sessionId) || SANDBOX_CWD
+    }
+    return session.settings?.workingDirectory || SANDBOX_CWD
+  }
+
+  private aclFor(sessionId: string, workspaceOverride?: string): AclEntry[] {
     const session = this.data.sessions.find((row) => row.id === sessionId)
     if (!session) return []
     const now = session.createdAt
+    const workspaceDir = workspaceOverride ?? this.workspaceDirForSession(sessionId)
     const derived: AclEntry[] = [
       {
         id: `ios-workdir-${sessionId}`,
         sessionId,
         kind: 'path',
-        target: SANDBOX_CWD,
+        target: workspaceDir,
         access: 'write',
         source: 'workdir',
         sourceKey: '',
@@ -682,15 +715,20 @@ class IosAppHost {
 
   /** 工具目录与实际装配共用同一份名单，后续交互工具只在这里增加。 */
   private catalogTools(sessionId = ''): ToolRegistration[] {
-    return [...buildIosRuntimeTools(), ...this.interactionTools(sessionId)]
+    const workspaceDir = this.workspaceDirForSession(sessionId)
+    return [
+      ...buildIosRuntimeTools(workspaceDir, () => this.workspaceDirForSession(sessionId)),
+      ...this.interactionTools(sessionId)
+    ]
   }
 
-  private securityFor(sessionId: string): SecurityContext {
+  private securityFor(sessionId: string, workspaceOverride?: string): SecurityContext {
+    const workspaceDir = workspaceOverride ?? this.workspaceDirForSession(sessionId)
     return createIosSecurityContext({
       sessionId,
-      workspaceDir: SANDBOX_CWD,
+      workspaceDir,
       language: () => this.settings.get('general.language') || 'zh',
-      aclEntries: () => this.aclFor(sessionId),
+      aclEntries: () => this.aclFor(sessionId, workspaceDir),
       persistGrant: (mode, path) => {
         this.grantAclPath(sessionId, path, mode)
         void this.persist()
@@ -725,10 +763,153 @@ class IosAppHost {
     return piProviderId
   }
 
+  private async deleteSession(id: string, scope?: { projectId: string }): Promise<void> {
+    // Match desktop lifecycle semantics: deleting a root also destroys every descendant's
+    // runtime, transcript storage, view state and metadata. With a project scope only current
+    // members of that project may be removed/cascaded.
+    if (scope) {
+      const root = this.data.sessions.find((session) => session.id === id)
+      if (!root || root.projectId !== scope.projectId) return
+    }
+    const children = new Map<string, string[]>()
+    for (const session of this.data.sessions) {
+      if (!session.parentId) continue
+      if (scope && session.projectId !== scope.projectId) continue
+      const siblings = children.get(session.parentId) ?? []
+      siblings.push(session.id)
+      children.set(session.parentId, siblings)
+    }
+    const ordered: string[] = []
+    const visiting = new Set<string>()
+    const visited = new Set<string>()
+    const visit = (sessionId: string): void => {
+      if (visited.has(sessionId) || visiting.has(sessionId)) return
+      visiting.add(sessionId)
+      for (const child of children.get(sessionId) ?? []) visit(child)
+      visiting.delete(sessionId)
+      visited.add(sessionId)
+      ordered.push(sessionId)
+    }
+    visit(id)
+    for (const sessionId of ordered) {
+      await this.viewServer.deleteSession(sessionId)
+      await this.sessionHost.delete(sessionId)
+    }
+    await this.runStateTransaction(() => {
+      const deleted = new Set(ordered)
+      const removedSessions = this.data.sessions
+        .map((row, index) => ({ row, index }))
+        .filter(({ row }) => deleted.has(row.id))
+      const removedUnread = this.data.unreadSessionIds
+        .map((id, index) => ({ id, index }))
+        .filter(({ id }) => deleted.has(id))
+      const removedAcl = this.data.aclEntries.filter((row) => deleted.has(row.sessionId))
+      this.data.sessions = this.data.sessions.filter((row) => !deleted.has(row.id))
+      this.data.unreadSessionIds = this.data.unreadSessionIds.filter((x) => !deleted.has(x))
+      this.data.aclEntries = this.data.aclEntries.filter((row) => !deleted.has(row.sessionId))
+      return {
+        result: undefined,
+        changed: true,
+        rollback: () => {
+          // Metadata stayed on disk; restore only the rows this transaction removed.
+          const sessions = [...this.data.sessions]
+          for (const { row, index } of [...removedSessions].sort((a, b) => a.index - b.index)) {
+            if (sessions.some((existing) => existing.id === row.id)) continue
+            sessions.splice(Math.min(index, sessions.length), 0, row)
+          }
+          this.data.sessions = sessions
+          const unread = [...this.data.unreadSessionIds]
+          for (const { id, index } of [...removedUnread].sort((a, b) => a.index - b.index)) {
+            if (unread.includes(id)) continue
+            unread.splice(Math.min(index, unread.length), 0, id)
+          }
+          this.data.unreadSessionIds = unread
+          const acl = [...this.data.aclEntries]
+          for (const row of removedAcl) {
+            if (!acl.some((existing) => existing.id === row.id)) acl.push(row)
+          }
+          this.data.aclEntries = acl
+        }
+      }
+    })
+  }
+
+  private projectPorts(): ProjectHostPorts {
+    return {
+      id: () => makeId('proj'),
+      now: Date.now,
+      normalizePath: (path) => path.trim() || SANDBOX_CWD,
+      defaultNameFromPath: (path) => path.split('/').filter(Boolean).pop() || path,
+      validateDefaultAgent: (value) => {
+        if (value !== 'work') throw new Error(`Unsupported iOS project agent: ${value}`)
+      },
+      validateFields: (params) => {
+        const seeded = 'settings' in params ? params.settings : undefined
+        const knowledgeBases = params.knowledgeBases ?? seeded?.knowledgeBases
+        if (knowledgeBases && knowledgeBases.length > 0) {
+          throw new Error('Project knowledge bases are not supported by the iOS runtime yet')
+        }
+        const tool = params.tool ?? seeded?.tool
+        if (tool && Object.keys(tool).length > 0) {
+          throw new Error('Advanced project tool settings are not supported by the iOS runtime yet')
+        }
+      },
+      normalizeEnabledTools: (tools) => {
+        if (tools.length > 0) {
+          throw new Error('Project extensions are not supported by the iOS runtime yet')
+        }
+        return []
+      },
+      knownFields: iosProjectKnownFields,
+      sessions: {
+        listMembers: async (projectId) =>
+          this.data.sessions
+            .filter((session) => session.projectId === projectId)
+            .map((session) => ({ id: session.id, parentId: session.parentId })),
+        deleteSession: (sessionId, scope) => this.deleteSession(sessionId, scope)
+      },
+      updateBotWorkingDirectory: (projectId, path) =>
+        this.runStateTransaction(() => {
+          const updated: Array<{ session: Session; previous: string | undefined }> = []
+          for (const session of this.data.sessions) {
+            if (
+              workProjectOf(session.settings) === projectId &&
+              session.settings.workingDirectory !== path
+            ) {
+              updated.push({ session, previous: session.settings.workingDirectory })
+              this.pendingBotWorkingDirectories.set(session.id, session.settings.workingDirectory)
+              session.settings = { ...session.settings, workingDirectory: path }
+            }
+          }
+          const changed = updated.length > 0
+          return {
+            result: changed,
+            changed,
+            rollback: () => {
+              for (const { session, previous } of updated) {
+                this.pendingBotWorkingDirectories.delete(session.id)
+                if (session.settings.workingDirectory !== path) continue
+                const next = { ...session.settings }
+                if (previous === undefined) delete next.workingDirectory
+                else next.workingDirectory = previous
+                session.settings = next
+              }
+            },
+            commit: () => {
+              for (const { session } of updated)
+                this.pendingBotWorkingDirectories.delete(session.id)
+            }
+          }
+        }),
+      publish: () => this.emitAppEvent({ type: 'project.changed' })
+    }
+  }
+
   async init(): Promise<void> {
     installIosNativeFetch()
 
     this.settings = await createIosSettingsStore(DEFAULT_SETTINGS)
+    this.projectService = await createIosProjectService(this.projectPorts())
 
     const raw = await readHostText(STATE_FILE)
     if (raw) {
@@ -741,7 +922,6 @@ class IosAppHost {
             parsed.oauthRecords && typeof parsed.oauthRecords === 'object'
               ? { ...parsed.oauthRecords }
               : {},
-          projects: Array.isArray(parsed.projects) ? parsed.projects : [],
           sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
           unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : [],
           aclEntries: Array.isArray(parsed.aclEntries) ? parsed.aclEntries : []
@@ -802,20 +982,20 @@ class IosAppHost {
     const redaction = await createIosRedactionHost((message) =>
       iosAppLog.append('error', 'redaction', message)
     )
-    const runtimeTools = buildIosRuntimeTools()
     const toolHost: ToolHost = {
-      buildBuiltinTools: ({ sessionId }) =>
-        [...runtimeTools, ...this.interactionTools(sessionId)].map((tool) =>
+      buildBuiltinTools: ({ sessionId }) => {
+        return this.catalogTools(sessionId).map((tool) =>
           wrapIosTool(tool, {
             sessionId,
-            workspaceDir: SANDBOX_CWD,
+            workspaceDir: () => this.workspaceDirForSession(sessionId),
             redaction: () => this.sessionHost.get(sessionId)?.redaction,
-            security: () => this.securityFor(sessionId),
+            security: (workspaceDir) => this.securityFor(sessionId, workspaceDir),
             realPath: (path) => this.realPath(path),
             onRedactionError: (message) => iosAppLog.append('error', 'redaction', message),
             onPathError: (message) => iosAppLog.append('warn', 'security', message)
           })
-        ),
+        )
+      },
       resolveAgentTools: async () => ({ sandboxed: true }),
       rebuildAgentTools: () => ({})
     }
@@ -840,6 +1020,10 @@ class IosAppHost {
         ),
       resolveAgentConfig: (sessionId): AgentConfig => {
         const session = this.data.sessions.find((s) => s.id === sessionId)
+        const project = session?.projectId
+          ? this.projectService.getById(session.projectId)
+          : undefined
+        const workspaceDir = this.workspaceDirForSession(sessionId)
         const def = this.resolveDefaultModel()
         const provider = session?.provider || def.provider
         const modelId = session?.model || def.model
@@ -849,25 +1033,29 @@ class IosAppHost {
             'off')
         return {
           profile: {
-            name: 'work',
+            name: project?.settings.defaultAgent ?? 'work',
             displayName: 'ShuviX',
             description: 'On-device ShuviX assistant',
             tools: this.catalogTools().map((tool) => tool.name),
             promptBlocks: ['environment'],
-            systemPrompt:
-              'You are ShuviX running natively on iOS. Answer concisely and helpfully. When asked to inspect/edit workspace files or run shell commands, use your built-in tools (which run inside the on-device Alpine Linux shuvix-execd sandbox).'
+            systemPrompt: [
+              'You are ShuviX running natively on iOS. Answer concisely and helpfully. When asked to inspect/edit workspace files or run shell commands, use your built-in tools (which run inside the on-device Alpine Linux shuvix-execd sandbox).',
+              project?.systemPrompt
+            ]
+              .filter((part) => part && part.trim().length > 0)
+              .join('\n\n')
           },
           ...(provider && modelId ? { model: { provider, modelId } } : {}),
           thinkingLevel,
-          cwd: SANDBOX_CWD,
-          toolOverlay: session?.settings?.enabledTools ?? []
+          cwd: workspaceDir,
+          toolOverlay: session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
         }
       },
-      promptBlocks: () => ({
+      promptBlocks: (ctx) => ({
         environment: renderEnvironment(
           this.settings.get('general.language') === 'en' ? 'en' : 'zh',
           {
-            workingDirectory: SANDBOX_CWD,
+            workingDirectory: this.workspaceDirForSession(ctx.rootSessionId ?? ctx.sessionId),
             shell: '/bin/sh',
             os: 'Alpine Linux (iOS on-device Wasm sandbox, zero-Node)',
             platform: 'linux',
@@ -972,25 +1160,94 @@ class IosAppHost {
     }
   }
 
+  private enqueueMembershipWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.membershipWriteTail.then(operation)
+    this.membershipWriteTail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  private writeStateNow(): Promise<void> {
+    const run = this.writeQueue.then(async () => {
+      const snapshot = JSON.stringify(this.data, null, 2)
+      try {
+        await writeHostText(STATE_FILE, snapshot)
+        this.persistError = undefined
+      } catch (err) {
+        this.persistError = err
+        const msg = err instanceof Error ? err.message : String(err)
+        iosAppLog.append('error', 'persist', `failed to write ${STATE_FILE}: ${msg}`)
+      }
+    })
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
   private persist(): Promise<void> {
     this.persistDirty = true
     if (this.persistInFlight) return this.persistInFlight
     const flushLoop = async (): Promise<void> => {
       while (this.persistDirty) {
         this.persistDirty = false
-        try {
-          const snapshot = JSON.stringify(this.data, null, 2)
-          await writeHostText(STATE_FILE, snapshot)
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          iosAppLog.append('error', 'persist', `failed to write ${STATE_FILE}: ${msg}`)
-        }
+        await this.writeStateNow()
       }
     }
-    this.persistInFlight = flushLoop().finally(() => {
-      this.persistInFlight = null
+    let flush: Promise<void>
+    flush = flushLoop().finally(() => {
+      if (this.persistInFlight === flush) this.persistInFlight = null
+      // A caller may have marked the state dirty after the loop condition was evaluated.
+      if (this.persistDirty) void this.persist()
     })
-    return this.persistInFlight
+    this.persistInFlight = flush
+    return flush
+  }
+
+  /**
+   * Apply a state change, capture its snapshot and write it in one serialized metadata slot.
+   * A failed slot rolls back only its own change before the next queued write captures state,
+   * so unrelated successful writes never persist another transaction's unconfirmed change.
+   */
+  private runStateTransaction<T>(apply: () => StateChange<T>): Promise<T> {
+    const run = this.writeQueue.then(async () => {
+      const change = apply()
+      if (!change.changed) {
+        change.commit?.()
+        return change.result
+      }
+      const snapshot = JSON.stringify(this.data, null, 2)
+      try {
+        await writeHostText(STATE_FILE, snapshot)
+        this.persistError = undefined
+        change.commit?.()
+        return change.result
+      } catch (err) {
+        this.persistError = err
+        const msg = err instanceof Error ? err.message : String(err)
+        iosAppLog.append('error', 'persist', `failed to write ${STATE_FILE}: ${msg}`)
+        try {
+          change.rollback?.()
+        } catch (rollbackError) {
+          iosAppLog.append(
+            'error',
+            'persist',
+            `rollback after failed write errored: ${
+              rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+            }`
+          )
+        }
+        throw err
+      }
+    })
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
   }
 
   private emit(channel: string, ...payload: unknown[]): void {
@@ -1160,15 +1417,25 @@ class IosAppHost {
 
   private toSessionInfo(s: Session): SessionInfo {
     const runtimeEnvId = this.resolveRuntimeEnvId(s.settings?.runtimeEnvId)
+    let settings =
+      s.settings?.runtimeEnvId === runtimeEnvId ? s.settings : { ...s.settings, runtimeEnvId }
+    if (this.pendingBotWorkingDirectories.has(s.id)) {
+      settings = { ...settings }
+      const previous = this.pendingBotWorkingDirectories.get(s.id)
+      if (previous === undefined) delete settings.workingDirectory
+      else settings.workingDirectory = previous
+    }
     return {
       ...s,
-      settings:
-        s.settings?.runtimeEnvId === runtimeEnvId ? s.settings : { ...s.settings, runtimeEnvId },
-      workingDirectory: SANDBOX_CWD
+      settings,
+      // Project members always resolve their working directory live from the project root, so a
+      // project path change is reflected immediately (matching desktop workingDirectoryOf). Bot
+      // workProject references and temp sessions keep their own snapshot.
+      workingDirectory: this.workspaceDirForSession(s.id)
     }
   }
 
-  private async openOrReuseBuiltinNote(
+  private openOrReuseBuiltinNote(
     notebookPath: string,
     title: string,
     projectId: string | null = builtinNoteProjectId(notebookPath)
@@ -1176,17 +1443,71 @@ class IosAppHost {
     const existing = this.data.sessions.find(
       (s) => (s.settings as { notebookPath?: string } | undefined)?.notebookPath === notebookPath
     )
-    if (existing) {
-      if (!existing.projectId && projectId) {
-        existing.projectId = projectId
-      }
+    if (existing && (existing.projectId || projectId === null)) {
       existing.lastActiveAt = Date.now()
-      await this.persist()
-      return this.toSessionInfo(existing)
+      return this.persist().then(() => this.toSessionInfo(existing))
     }
+    if (!existing && projectId === null) {
+      const session = this.buildBuiltinNoteSession(notebookPath, title, null)
+      this.data.sessions.unshift(session)
+      return this.persist().then(() => this.toSessionInfo(session))
+    }
+    return this.enqueueMembershipWrite(async () => {
+      const releaseMembership = this.projectService.admitMembership([projectId], {
+        trustedVirtualCarriers: projectId ? [projectId] : []
+      })
+      try {
+        const session = await this.runStateTransaction(() => {
+          const current = this.data.sessions.find(
+            (s) =>
+              (s.settings as { notebookPath?: string } | undefined)?.notebookPath === notebookPath
+          )
+          if (current) {
+            const previousProjectId = current.projectId
+            const previousLastActiveAt = current.lastActiveAt
+            const nextLastActiveAt = Date.now()
+            const assigning = !current.projectId && projectId !== null
+            if (assigning) current.projectId = projectId
+            current.lastActiveAt = nextLastActiveAt
+            return {
+              result: current,
+              changed: true,
+              rollback: () => {
+                if (assigning && current.projectId === projectId) {
+                  current.projectId = previousProjectId
+                }
+                if (current.lastActiveAt === nextLastActiveAt) {
+                  current.lastActiveAt = previousLastActiveAt
+                }
+              }
+            }
+          }
+          const created = this.buildBuiltinNoteSession(notebookPath, title, projectId)
+          this.data.sessions.unshift(created)
+          return {
+            result: created,
+            changed: true,
+            rollback: () => {
+              const index = this.data.sessions.findIndex((row) => row.id === created.id)
+              if (index >= 0) this.data.sessions.splice(index, 1)
+            }
+          }
+        })
+        return this.toSessionInfo(session)
+      } finally {
+        releaseMembership()
+      }
+    })
+  }
+
+  private buildBuiltinNoteSession(
+    notebookPath: string,
+    title: string,
+    projectId: string | null
+  ): Session {
     const now = Date.now()
     const def = this.resolveDefaultModel()
-    const session: Session = {
+    return {
       id: makeId('note'),
       title: title || notebookPath.split('/').pop() || 'Note',
       projectId,
@@ -1206,9 +1527,6 @@ class IosAppHost {
       updatedAt: now,
       lastActiveAt: now
     }
-    this.data.sessions.unshift(session)
-    await this.persist()
-    return this.toSessionInfo(session)
   }
 
   private runtimeEnvs(): RuntimeEnvironment[] {
@@ -1783,41 +2101,16 @@ class IosAppHost {
       },
 
       project: {
-        list: () => this.data.projects.filter((p) => !p.archivedAt),
-        listArchived: () => this.data.projects.filter((p) => Boolean(p.archivedAt)),
-        getById: (id) => this.data.projects.find((p) => p.id === id) ?? null,
-        create: async (params) => {
-          const now = Date.now()
-          const project: Project = {
-            id: makeId('proj'),
-            name: (params.name ?? '').trim() || 'Workspace',
-            path: params.path || SANDBOX_CWD,
-            systemPrompt: params.systemPrompt ?? '',
-            settings: {},
-            archivedAt: 0,
-            createdAt: now,
-            updatedAt: now
-          }
-          this.data.projects.unshift(project)
-          await this.persist()
-          return project
-        },
+        list: () => this.projectService.list(),
+        listArchived: () => this.projectService.listArchived(),
+        getById: (id) => this.projectService.getById(id) ?? null,
+        create: (params) => this.projectService.create(params),
         update: async (params) => {
-          const target = this.data.projects.find((p) => p.id === params.id)
-          if (!target) return { success: false }
-          if (typeof params.name === 'string') target.name = params.name
-          if (typeof params.path === 'string') target.path = params.path
-          if (typeof params.systemPrompt === 'string') target.systemPrompt = params.systemPrompt
-          target.updatedAt = Date.now()
-          await this.persist()
-          return { success: true }
+          const result = await this.projectService.update(params.id, params)
+          return { success: result.success }
         },
-        delete: async (params) => {
-          this.data.projects = this.data.projects.filter((p) => p.id !== params.id)
-          await this.persist()
-          return { success: true }
-        },
-        getKnownFields: () => ({}),
+        delete: (params) => this.projectService.delete(params.id).then(() => ({ success: true })),
+        getKnownFields: () => this.projectService.knownFields(),
         agentOptions: () => [{ name: 'work', label: 'ShuviX' }]
       },
 
@@ -1831,31 +2124,75 @@ class IosAppHost {
           const s = this.data.sessions.find((row) => row.id === id)
           return s ? this.toSessionInfo(s) : null
         },
-        create: async (params) => {
-          const now = Date.now()
-          const def = this.resolveDefaultModel()
-          const session: Session = {
-            id: makeId('sess'),
-            title: params?.title?.trim() || 'New Chat',
-            projectId: params?.projectId ?? null,
-            parentId: params?.parentId ?? null,
-            provider: def.provider,
-            model: def.model,
-            systemPrompt: '',
-            modelMetadata: {
-              thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
-            },
-            settings: {
-              enabledTools: [],
-              runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId)
-            },
-            createdAt: now,
-            updatedAt: now,
-            lastActiveAt: now
+        create: (params) => {
+          const projectId = params?.projectId ?? null
+          if (projectId === null) {
+            const now = Date.now()
+            const def = this.resolveDefaultModel()
+            const session: Session = {
+              id: makeId('sess'),
+              title: params?.title?.trim() || 'New Chat',
+              projectId: null,
+              parentId: params?.parentId ?? null,
+              provider: def.provider,
+              model: def.model,
+              systemPrompt: '',
+              modelMetadata: {
+                thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
+              },
+              settings: {
+                enabledTools: [],
+                runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId)
+              },
+              createdAt: now,
+              updatedAt: now,
+              lastActiveAt: now
+            }
+            this.data.sessions.unshift(session)
+            return this.persist().then(() => this.toSessionInfo(session))
           }
-          this.data.sessions.unshift(session)
-          await this.persist()
-          return this.toSessionInfo(session)
+          return this.enqueueMembershipWrite(async () => {
+            const releaseMembership = this.projectService.admitMembership([projectId])
+            try {
+              const session = await this.runStateTransaction(() => {
+                const now = Date.now()
+                const def = this.resolveDefaultModel()
+                const project = this.projectService.getById(projectId)
+                const created: Session = {
+                  id: makeId('sess'),
+                  title: params?.title?.trim() || 'New Chat',
+                  projectId,
+                  parentId: params?.parentId ?? null,
+                  provider: def.provider,
+                  model: def.model,
+                  systemPrompt: '',
+                  modelMetadata: {
+                    thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
+                  },
+                  settings: {
+                    enabledTools: project?.settings.enabledTools ?? [],
+                    runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId),
+                    ...(project?.path ? { workingDirectory: project.path } : {})
+                  },
+                  createdAt: now,
+                  updatedAt: now,
+                  lastActiveAt: now
+                }
+                this.data.sessions.unshift(created)
+                return {
+                  result: created,
+                  changed: true,
+                  rollback: () => {
+                    const index = this.data.sessions.findIndex((row) => row.id === created.id)
+                    if (index >= 0) this.data.sessions.splice(index, 1)
+                  }
+                }
+              })
+              return this.toSessionInfo(session)
+            } finally {
+              releaseMembership()
+            }
+          })
         },
         updateTitle: async (params) => {
           const s = this.data.sessions.find((row) => row.id === params.id)
@@ -1866,16 +2203,50 @@ class IosAppHost {
           }
           return { success: true }
         },
-        updateProject: async (params) => {
-          const s = this.data.sessions.find((row) => row.id === params.id)
-          if (s) {
-            s.projectId = params.projectId ?? null
-            s.updatedAt = Date.now()
-            await this.persist()
-            this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
-          }
-          return { success: true }
-        },
+        updateProject: (params) =>
+          this.enqueueMembershipWrite(async () => {
+            const initial = this.data.sessions.find((row) => row.id === params.id)
+            if (!initial) return { success: true }
+            let releaseMembership: () => void
+            try {
+              releaseMembership = this.projectService.admitMembership([params.projectId ?? null], {
+                sources: [initial.projectId]
+              })
+            } catch (error) {
+              if (error instanceof ProjectMembershipBlockedError) return { success: false }
+              throw error
+            }
+            try {
+              let applied: boolean
+              try {
+                applied = await this.runStateTransaction(() => {
+                  const s = this.data.sessions.find((row) => row.id === params.id)
+                  if (!s) return { result: false, changed: false }
+                  const previousProjectId = s.projectId
+                  const previousUpdatedAt = s.updatedAt
+                  const nextProjectId = params.projectId ?? null
+                  const nextUpdatedAt = Date.now()
+                  s.projectId = nextProjectId
+                  s.updatedAt = nextUpdatedAt
+                  return {
+                    result: true,
+                    changed: true,
+                    rollback: () => {
+                      if (s.projectId === nextProjectId) s.projectId = previousProjectId
+                      if (s.updatedAt === nextUpdatedAt) s.updatedAt = previousUpdatedAt
+                    }
+                  }
+                })
+              } catch {
+                return { success: false }
+              }
+              if (!applied) return { success: false }
+              this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+              return { success: true }
+            } finally {
+              releaseMembership()
+            }
+          }),
         updateEnabledTools: async (params) => {
           const s = this.data.sessions.find((row) => row.id === params.id)
           if (s) {
@@ -1900,12 +2271,7 @@ class IosAppHost {
           return { success: true }
         },
         delete: async (id) => {
-          await this.viewServer.deleteSession(id)
-          await this.sessionHost.delete(id)
-          this.data.sessions = this.data.sessions.filter((row) => row.id !== id)
-          this.data.unreadSessionIds = this.data.unreadSessionIds.filter((x) => x !== id)
-          this.data.aclEntries = this.data.aclEntries.filter((row) => row.sessionId !== id)
-          await this.persist()
+          await this.deleteSession(id)
           return { success: true }
         },
         unread: () => {
@@ -2010,7 +2376,7 @@ class IosAppHost {
             model,
             capabilities: this.capabilitiesOf(provider, model),
             modelMetadata: s?.modelMetadata ?? { thinkingLevel: 'off' },
-            workingDirectory: SANDBOX_CWD,
+            workingDirectory: this.workspaceDirForSession(params.sessionId),
             enabledTools: s?.settings?.enabledTools ?? []
           }
         },

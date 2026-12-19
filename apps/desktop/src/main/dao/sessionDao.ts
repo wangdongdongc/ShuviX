@@ -159,6 +159,21 @@ export class SessionDao extends BaseDao {
       .run(...values, Date.now(), id)
   }
 
+  /** Atomically patch settings for several sessions in one short SQLite transaction. */
+  updateSettingsForIds(ids: readonly string[], patch: SessionSettings): void {
+    if (ids.length === 0) return
+    const { setClauses, values } = buildJsonPatch(patch as Record<string, unknown>)
+    if (!setClauses) return
+    const statement = this.db.prepare(
+      `UPDATE sessions SET settings = json_set(COALESCE(settings, '{}'), ${setClauses}), updatedAt = ? WHERE id = ?`
+    )
+    const apply = this.db.transaction((targets: readonly string[]) => {
+      const now = Date.now()
+      for (const id of targets) statement.run(...values, now, id)
+    })
+    apply(ids)
+  }
+
   /** 查找项目内绑定了指定 md 文件的笔记本会话（知识库等载体项目：一文件至多一会话） */
   findByProjectAndNotebookPath(projectId: string, notebookPath: string): Session | undefined {
     const row = this.stmt(

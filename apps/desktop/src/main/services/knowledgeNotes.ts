@@ -21,7 +21,7 @@ import {
 } from '@shuvix/chat-protocol/knowledge'
 import { normalizeBundlePath, titleFromPath } from '@shuvix/agent-runtime'
 import { createLogger } from '../logger'
-import { projectDao } from '../dao/projectDao'
+import { projectService } from './projectService'
 import { sessionRecords } from './sessionRecords'
 import { sessionService } from './sessionService'
 import {
@@ -45,41 +45,22 @@ const KNOWLEDGE_USER_PROJECT_NAME = '用户知识库'
 const KNOWLEDGE_BUILTIN_PROJECT_NAME = 'ShuviX 系统说明'
 
 /** 确保一个隐藏承载项目存在并返回（目录不在这里建）；历史行的 path / name 漂移自愈 */
-function ensureCarrier(id: string, name: string, root: string): Project {
-  const existing = projectDao.findById(id)
-  if (existing) {
-    const patch: Partial<Pick<Project, 'name' | 'path'>> = {}
-    if (existing.path !== root) patch.path = root
-    if (existing.name !== name) patch.name = name
-    if (Object.keys(patch).length > 0) {
-      projectDao.update(id, patch)
-      return { ...existing, ...patch }
-    }
-    return existing
-  }
-  const now = Date.now()
-  const project: Project = {
+async function ensureCarrier(id: string, name: string, root: string): Promise<Project> {
+  return await projectService.ensureProject({
     id,
     name,
-    path: root,
-    systemPrompt: '',
-    settings: {},
-    archivedAt: 0,
-    createdAt: now,
-    updatedAt: now
-  }
-  projectDao.insert(project)
-  return project
+    path: root
+  })
 }
 
 /** 项目库的承载项目（不发 project.changed —— 该项目对列表不可见） */
-export function ensureKnowledgeProject(): Project {
-  return ensureCarrier(KNOWLEDGE_PROJECT_ID, KNOWLEDGE_PROJECT_NAME, getShuvixKnowledgeRoot())
+export async function ensureKnowledgeProject(): Promise<Project> {
+  return await ensureCarrier(KNOWLEDGE_PROJECT_ID, KNOWLEDGE_PROJECT_NAME, getShuvixKnowledgeRoot())
 }
 
 /** 用户库的承载项目 */
-export function ensureKnowledgeUserProject(): Project {
-  return ensureCarrier(
+export async function ensureKnowledgeUserProject(): Promise<Project> {
+  return await ensureCarrier(
     KNOWLEDGE_USER_PROJECT_ID,
     KNOWLEDGE_USER_PROJECT_NAME,
     getUserKnowledgeRoot()
@@ -87,8 +68,8 @@ export function ensureKnowledgeUserProject(): Project {
 }
 
 /** 内置库的承载项目：path 是该库当前语言那一版的目录（一个内置库一个承载项目；本期只有 `builtin/shuvix`） */
-function ensureKnowledgeBuiltinProject(bundle: string): Project {
-  return ensureCarrier(
+async function ensureKnowledgeBuiltinProject(bundle: string): Promise<Project> {
+  return await ensureCarrier(
     KNOWLEDGE_BUILTIN_PROJECT_ID,
     KNOWLEDGE_BUILTIN_PROJECT_NAME,
     bundleDir(bundle)
@@ -104,8 +85,8 @@ function ensureKnowledgeBuiltinProject(bundle: string): Project {
  * 而不是报错）—— 那一步得连承载项目 id 一起带上库名。所以这里遇到不止一个就什么都不做并记一笔，
  * 而不是让「最后一个赢」悄悄发生。
  */
-export function syncKnowledgeBuiltinProject(): void {
-  if (!projectDao.findById(KNOWLEDGE_BUILTIN_PROJECT_ID)) return
+export async function syncKnowledgeBuiltinProject(): Promise<void> {
+  if (!projectService.getById(KNOWLEDGE_BUILTIN_PROJECT_ID)) return
   const bundles = listBuiltinBundles()
   // 一个都没有：没什么可指的（资源没发到位 / 这个库只发了别的语言），承载项目留在原处，不必说什么
   if (bundles.length === 0) return
@@ -115,7 +96,7 @@ export function syncKnowledgeBuiltinProject(): void {
     )
     return
   }
-  ensureKnowledgeBuiltinProject(bundles[0])
+  await ensureKnowledgeBuiltinProject(bundles[0])
 }
 
 /**
@@ -134,10 +115,10 @@ export async function openKnowledgeNote(relPath: string, title?: string): Promis
   const user = isUserBundle(located.bundle)
   const builtin = isBuiltinBundle(located.bundle)
   const project = builtin
-    ? ensureKnowledgeBuiltinProject(located.bundle)
+    ? await ensureKnowledgeBuiltinProject(located.bundle)
     : user
-      ? ensureKnowledgeUserProject()
-      : ensureKnowledgeProject()
+      ? await ensureKnowledgeUserProject()
+      : await ensureKnowledgeProject()
   const notebookPath = builtin
     ? located.rel
     : user

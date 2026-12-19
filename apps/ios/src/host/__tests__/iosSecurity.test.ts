@@ -96,11 +96,17 @@ interface Rig {
     >
   >
   onPathError: ReturnType<typeof vi.fn<(message: string) => void>>
+  /** 每次传给 `deps.security(workspaceDir)` 的工作目录（安全上下文与 ACL 输入） */
+  securityWorkspaces: string[]
   execute(toolName: string, args: unknown): Promise<ToolExecutionResult>
 }
 
-async function makeRig(): Promise<Rig> {
+async function makeRig(
+  options: { workspace?: () => string; defaultCwd?: string } = {}
+): Promise<Rig> {
   const id = `ios-security-${nextSession++}`
+  const workspace = options.workspace ?? (() => WORKSPACE)
+  const defaultCwd = options.defaultCwd ?? WORKSPACE
   const testHost = await makeHost({
     ephemeral: [id],
     redaction: createRedactionCrypto({ key: KEY })
@@ -136,6 +142,11 @@ async function makeRig(): Promise<Rig> {
     enforcePath,
     enforceCommand
   } as unknown as SecurityContext
+  const securityWorkspaces: string[] = []
+  const securityFor = (workspaceDir: string): SecurityContext => {
+    securityWorkspaces.push(workspaceDir)
+    return security
+  }
   const realPath = vi.fn(async (path: string): Promise<string> => {
     events.push(`realpath:${path}`)
     return path.replace('/links/', '/resolved/')
@@ -147,14 +158,15 @@ async function makeRig(): Promise<Rig> {
       events.push('original')
       return client
     },
-    defaultCwd: WORKSPACE
+    defaultCwd,
+    getDefaultCwd: workspace
   })
   const wrapped = raw.map((tool) =>
     wrapIosTool(tool, {
       sessionId: id,
-      workspaceDir: WORKSPACE,
+      workspaceDir: workspace,
       redaction: () => redaction,
-      security: () => security,
+      security: securityFor,
       realPath,
       onRedactionError: vi.fn(),
       onPathError
@@ -173,9 +185,18 @@ async function makeRig(): Promise<Rig> {
     enforcePath,
     enforceCommand,
     onPathError,
+    securityWorkspaces,
     execute: async (toolName, args) =>
       (await wrappedTools.get(toolName)!.execute(args, API, CONTEXT)) as ToolExecutionResult
   }
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
 }
 
 const cases: Array<{
@@ -271,7 +292,7 @@ describe('wrapIosTool · 九工具执行矩阵', () => {
     expect(rig.enforceInvocation.mock.calls[0][0].restored).toEqual(['SECRET'])
     expect(rig.enforcePath.mock.calls[0][2].restored).toEqual(['SECRET'])
     expect(execute.mock.calls[0][0]).toEqual({
-      path: 'secret.txt',
+      path: '/data/workspace/secret.txt',
       content: `prefix ${value}`
     })
     const written = (rig.client.writeBytes as ReturnType<typeof vi.fn>).mock.calls[0][1]
@@ -515,5 +536,186 @@ describe('共享安全引擎 · host 与 iOS 事实', () => {
       effect: 'ask',
       winning: 'ask-on-command#0'
     })
+  })
+})
+
+describe('wrapIosTool · 单次调用工作目录快照（PATH-SNAP-01）', () => {
+  it('PATH-SNAP-01 realPath/exact 门挂起期间切换工作目录：本次调用安全上下文/门/原工具/execSpawn/details.cwd 全用旧目录；下一次独立调用用新目录', async () => {
+    let workspace = '/old/root'
+    const rig = await makeRig({ workspace: () => workspace, defaultCwd: '/old/root' })
+    const stat = rig.client.stat as ReturnType<typeof vi.fn>
+    const readBytes = rig.client.readBytes as ReturnType<typeof vi.fn>
+    const writeBytes = rig.client.writeBytes as ReturnType<typeof vi.fn>
+    const execSpawn = rig.client.execSpawn as ReturnType<typeof vi.fn>
+
+    // read：realPath 处挂起，期间切到 /new/root
+    const originalRealPath = rig.realPath.getMockImplementation()!
+    const readReached = deferred()
+    const readGate = deferred()
+    rig.realPath.mockImplementation(async (path: string) => {
+      if (path === '/old/root/notes.md') {
+        readReached.resolve()
+        await readGate.promise
+      }
+      return path.replace('/links/', '/resolved/')
+    })
+    const reading = rig.execute('read', { path: 'notes.md' })
+    await readReached.promise
+    workspace = '/new/root'
+    readGate.resolve()
+    const readResult = await reading
+    expect(readResult.isError).not.toBe(true)
+    expect(rig.securityWorkspaces).toEqual(['/old/root'])
+    expect(rig.realPath).toHaveBeenCalledWith('/old/root/notes.md')
+    expect(rig.enforcePath).toHaveBeenCalledWith(
+      'read',
+      '/old/root/notes.md',
+      expect.objectContaining({ requestedPath: '/old/root/notes.md' })
+    )
+    expect(stat.mock.calls.at(-1)?.[0]).toBe('/old/root/notes.md')
+    expect(readBytes.mock.calls.at(-1)?.[0]).toBe('/old/root/notes.md')
+
+    // write：enforcePath 处挂起，期间切到 /new/root
+    workspace = '/old/root'
+    rig.realPath.mockImplementation(originalRealPath)
+    rig.securityWorkspaces.length = 0
+    rig.enforcePath.mockClear()
+    const writeReached = deferred()
+    const writeGate = deferred()
+    rig.enforcePath.mockImplementationOnce(
+      async (mode: 'read' | 'write', path: string, _opts: EnforceOpts): Promise<void> => {
+        expect(mode).toBe('write')
+        expect(path).toBe('/old/root/out.txt')
+        writeReached.resolve()
+        await writeGate.promise
+      }
+    )
+    const writing = rig.execute('write', { path: 'out.txt', content: 'value' })
+    await writeReached.promise
+    workspace = '/new/root'
+    writeGate.resolve()
+    const writeResult = await writing
+    expect(writeResult.isError).not.toBe(true)
+    expect(rig.securityWorkspaces).toEqual(['/old/root'])
+    expect(rig.realPath).toHaveBeenCalledWith('/old/root/out.txt')
+    expect(rig.enforcePath).toHaveBeenCalledWith(
+      'write',
+      '/old/root/out.txt',
+      expect.objectContaining({ requestedPath: '/old/root/out.txt' })
+    )
+    expect(writeBytes.mock.calls.at(-1)?.[0]).toBe('/old/root/out.txt')
+
+    // bash 默认 cwd：enforceCommand 处挂起，期间切到 /new/root
+    workspace = '/old/root'
+    rig.securityWorkspaces.length = 0
+    rig.enforceCommand.mockClear()
+    rig.enforcePath.mockImplementation(
+      async (mode: 'read' | 'write', path: string, _opts: EnforceOpts): Promise<void> => {
+        rig.events.push(`path:${mode}:${path}`)
+      }
+    )
+    const bashReached = deferred()
+    const bashGate = deferred()
+    rig.enforceCommand.mockImplementationOnce(
+      async (
+        _object: { command: string; cwd?: string; sandboxed?: boolean },
+        _opts: EnforceOpts
+      ): Promise<EnforceOutcome> => {
+        bashReached.resolve()
+        await bashGate.promise
+        return { status: 'allowed' }
+      }
+    )
+    const bashing = rig.execute('bash', { command: 'pwd', description: 'pwd' })
+    await bashReached.promise
+    workspace = '/new/root'
+    bashGate.resolve()
+    const bashResult = await bashing
+    expect(bashResult.isError).not.toBe(true)
+    expect(rig.securityWorkspaces).toEqual(['/old/root'])
+    expect(rig.enforceCommand.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: '/old/root' })
+    expect(execSpawn.mock.calls.at(-1)?.[0]?.cwd).toBe('/old/root')
+    expect((bashResult.details as { cwd?: string } | undefined)?.cwd).toBe('/old/root')
+
+    // bash 相对 cwd：同样固定旧目录
+    workspace = '/old/root'
+    rig.securityWorkspaces.length = 0
+    const relReached = deferred()
+    const relGate = deferred()
+    rig.enforceCommand.mockImplementationOnce(
+      async (
+        _object: { command: string; cwd?: string; sandboxed?: boolean },
+        _opts: EnforceOpts
+      ): Promise<EnforceOutcome> => {
+        relReached.resolve()
+        await relGate.promise
+        return { status: 'allowed' }
+      }
+    )
+    const relBashing = rig.execute('bash', {
+      command: 'pwd',
+      description: 'rel',
+      cwd: 'sub'
+    })
+    await relReached.promise
+    workspace = '/new/root'
+    relGate.resolve()
+    const relResult = await relBashing
+    expect(relResult.isError).not.toBe(true)
+    expect(rig.securityWorkspaces).toEqual(['/old/root'])
+    expect(rig.enforceCommand.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: '/old/root/sub' })
+    expect(execSpawn.mock.calls.at(-1)?.[0]?.cwd).toBe('/old/root/sub')
+    expect((relResult.details as { cwd?: string } | undefined)?.cwd).toBe('/old/root/sub')
+
+    // 第二次独立调用（workspace 已切到 /new/root）：授权与执行全用新目录
+    rig.realPath.mockClear()
+    rig.enforcePath.mockClear()
+    rig.enforceCommand.mockClear()
+    rig.securityWorkspaces.length = 0
+    stat.mockClear()
+    readBytes.mockClear()
+    writeBytes.mockClear()
+    execSpawn.mockClear()
+
+    await rig.execute('read', { path: 'after.md' })
+    expect(rig.securityWorkspaces).toEqual(['/new/root'])
+    expect(rig.realPath).toHaveBeenCalledWith('/new/root/after.md')
+    expect(rig.enforcePath).toHaveBeenCalledWith(
+      'read',
+      '/new/root/after.md',
+      expect.objectContaining({ requestedPath: '/new/root/after.md' })
+    )
+    expect(stat.mock.calls.at(-1)?.[0]).toBe('/new/root/after.md')
+
+    await rig.execute('write', { path: 'after.txt', content: 'x' })
+    expect(rig.securityWorkspaces).toEqual(['/new/root', '/new/root'])
+    expect(writeBytes.mock.calls.at(-1)?.[0]).toBe('/new/root/after.txt')
+
+    const newBash = await rig.execute('bash', { command: 'pwd', description: 'new' })
+    expect(rig.enforceCommand.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: '/new/root' })
+    expect(execSpawn.mock.calls.at(-1)?.[0]?.cwd).toBe('/new/root')
+    expect((newBash.details as { cwd?: string } | undefined)?.cwd).toBe('/new/root')
+
+    const newRel = await rig.execute('bash', {
+      command: 'pwd',
+      description: 'new rel',
+      cwd: 'sub'
+    })
+    expect(rig.enforceCommand.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: '/new/root/sub' })
+    expect(execSpawn.mock.calls.at(-1)?.[0]?.cwd).toBe('/new/root/sub')
+    expect((newRel.details as { cwd?: string } | undefined)?.cwd).toBe('/new/root/sub')
+
+    // 无新旧混合：所有安全上下文与工具目标都只落在新目录
+    expect(rig.securityWorkspaces.every((dir) => dir === '/new/root')).toBe(true)
+    const allPaths = [
+      ...rig.realPath.mock.calls.map(([path]) => path),
+      ...rig.enforcePath.mock.calls.map(([, path]) => path),
+      ...rig.enforceCommand.mock.calls.map(([obj]) => obj.cwd),
+      ...stat.mock.calls.map(([path]) => path),
+      ...writeBytes.mock.calls.map(([path]) => path),
+      ...execSpawn.mock.calls.map(([opts]) => opts.cwd)
+    ]
+    expect(allPaths.every((path) => !String(path).startsWith('/old/root'))).toBe(true)
+    expect(allPaths.every((path) => String(path).startsWith('/new/root'))).toBe(true)
   })
 })

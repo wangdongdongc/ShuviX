@@ -9,6 +9,7 @@ export interface ProjectCreateParams {
   path: string
   systemPrompt?: string
   enabledTools?: string[]
+  knowledgeBases?: string[]
   tool?: ToolSettings
   archived?: boolean
 }

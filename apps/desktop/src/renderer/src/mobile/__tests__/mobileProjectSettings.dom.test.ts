@@ -25,6 +25,10 @@ import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import zh from '@shuvix/chat-protocol/i18n/locales/zh.json'
 import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
+import {
+  DEFAULT_HOST_CAPABILITIES,
+  IOS_HOST_CAPABILITIES
+} from '@shuvix/chat-protocol/hostCapabilities'
 
 type Props = Record<string, unknown>
 interface ToolRow {
@@ -209,7 +213,7 @@ beforeEach(() => {
   rec.sections.length = 0
   rec.sectionMounts = 0
   getById.mockReset().mockResolvedValue(project())
-  update.mockReset().mockResolvedValue(undefined)
+  update.mockReset().mockResolvedValue({ success: true })
   agentOptions.mockReset().mockResolvedValue([])
   toolsList.mockReset().mockResolvedValue(TOOLS)
   baseOptions.mockReset().mockResolvedValue(KB)
@@ -217,6 +221,7 @@ beforeEach(() => {
   onBack.mockReset()
   onClosed.mockReset()
   ;(window as unknown as { api: unknown }).api = {
+    app: { capabilities: DEFAULT_HOST_CAPABILITIES },
     project: { getById, update, agentOptions },
     tools: { list: toolsList },
     knowledge: { baseOptions }
@@ -509,9 +514,9 @@ describe('MobileProjectSettings: the index', () => {
   })
 
   it('MP-11 confirming archives the project, then closes the page once the save settled', async () => {
-    let settle!: () => void
+    let settle!: (value: { success: boolean }) => void
     update.mockReturnValue(
-      new Promise<void>((resolve) => {
+      new Promise<{ success: boolean }>((resolve) => {
         settle = resolve
       })
     )
@@ -523,13 +528,13 @@ describe('MobileProjectSettings: the index', () => {
     expect(update).toHaveBeenCalledWith({ id: 'p1', archived: true })
     await flush()
     expect(onClosed).not.toHaveBeenCalled()
-    settle()
+    settle({ success: true })
     await flush()
     expect(onClosed).toHaveBeenCalledTimes(1)
   })
 
-  it('MP-12 an archive that could not be saved leaves the page open', async () => {
-    update.mockRejectedValue(new Error('offline'))
+  it('MP-12 an archive that could not be saved leaves the page open and can retry to close once', async () => {
+    update.mockRejectedValueOnce(new Error('offline'))
     await open()
     click(q('[data-mobile-project-archive]')!)
     expect(() => click(q('[data-stub-confirm-ok]')!)).not.toThrow()
@@ -538,6 +543,32 @@ describe('MobileProjectSettings: the index', () => {
     expect(onClosed).not.toHaveBeenCalled()
     expect(kind()).toBe('project-index')
     expect(q('[data-mobile-project-archive]')).not.toBeNull()
+
+    update.mockResolvedValueOnce({ success: true })
+    click(q('[data-mobile-project-archive]')!)
+    click(q('[data-stub-confirm-ok]')!)
+    await flush()
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(onClosed).toHaveBeenCalledTimes(1)
+  })
+
+  it('MP-12 an archive fulfilled {success:false} is not treated as saved: page stays open, retry closes once', async () => {
+    update.mockResolvedValueOnce({ success: false })
+    await open()
+    click(q('[data-mobile-project-archive]')!)
+    click(q('[data-stub-confirm-ok]')!)
+    await flush()
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(kind()).toBe('project-index')
+    expect(q('[data-mobile-project-archive]')).not.toBeNull()
+
+    update.mockResolvedValueOnce({ success: true })
+    click(q('[data-mobile-project-archive]')!)
+    click(q('[data-stub-confirm-ok]')!)
+    await flush()
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(onClosed).toHaveBeenCalledTimes(1)
   })
 
   it('MP-12 a name that could not be saved does not throw', async () => {
@@ -547,6 +578,25 @@ describe('MobileProjectSettings: the index', () => {
     expect(() => blur(nameInput())).not.toThrow()
     await flush()
     expect(update).toHaveBeenCalledTimes(1)
+  })
+
+  it('MP-24 iOS capabilities hide the whole defaults section and never request candidate lists; unsupported sub pages fall back to index', async () => {
+    ;(window as unknown as { api: { app: unknown } }).api.app = {
+      capabilities: IOS_HOST_CAPABILITIES
+    }
+    await open()
+    expect(navRow('extensions')).toBeNull()
+    expect(navRow('knowledge')).toBeNull()
+    expect(container.textContent).not.toContain(M.projectDefaults)
+    expect(toolsList).not.toHaveBeenCalled()
+    expect(baseOptions).not.toHaveBeenCalled()
+
+    render({ page: 'extensions' })
+    expect(kind()).toBe('project-index')
+    expect(q('[data-mobile-project-section]')).toBeNull()
+    render({ page: 'knowledge' })
+    expect(kind()).toBe('project-index')
+    expect(q('[data-mobile-project-section]')).toBeNull()
   })
 
   it('MP-13 there is no place for environment variables', async () => {
@@ -800,6 +850,7 @@ describe('MobileProjectSettings: default agent in Chinese (DA-02)', () => {
     getById.mockImplementation(async () => project({ settings }))
     update.mockImplementation(async ({ defaultAgent }) => {
       settings = defaultAgent === null ? {} : { defaultAgent }
+      return { success: true }
     })
 
     await open()
@@ -827,6 +878,33 @@ describe('MobileProjectSettings: default agent in Chinese (DA-02)', () => {
     ])
     expect(toolsList).toHaveBeenLastCalledWith(undefined, { profile: 'work' })
     expect(select().selectedOptions[0].textContent).toBe(zh.projectForm.defaultAgentWork)
+  })
+
+  it('a default agent save returning {success:false} shows an error, keeps the old value and profile; retry succeeds', async () => {
+    let settings: Record<string, unknown> = {}
+    let allow = false
+    getById.mockImplementation(async () => project({ settings }))
+    update.mockImplementation(async ({ defaultAgent }) => {
+      if (defaultAgent === 'project-a') {
+        if (!allow) return { success: false }
+        settings = { defaultAgent }
+      } else if (defaultAgent === null) {
+        settings = {}
+      }
+      return { success: true }
+    })
+
+    await open()
+    await choose('project-a')
+    expect(update).toHaveBeenLastCalledWith({ id: 'p1', defaultAgent: 'project-a' })
+    expect(select().value).toBe('')
+    expect(toolsList).toHaveBeenLastCalledWith(undefined, { profile: 'work' })
+    expect(text('[role="alert"]')).toBe(zh.projectForm.defaultAgentSaveError)
+
+    allow = true
+    await choose('project-a')
+    expect(select().value).toBe('project-a')
+    expect(toolsList).toHaveBeenLastCalledWith(undefined, { profile: 'project-a' })
   })
 
   it('warns about the missing profile but does not write it back when renaming the project', async () => {

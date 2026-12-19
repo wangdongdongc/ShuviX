@@ -2,21 +2,30 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import type { SettingsValues } from '@shuvix/app-storage'
+import { SettingsDao as SharedSettingsDao, type SettingsValues } from '@shuvix/app-storage'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DesktopSettingsStore } from '../desktopSettingsStore'
+import { BetterSqliteExecutor } from '../sharedSqlite'
 
 type FindAllHook = (read: () => Promise<SettingsValues>) => Promise<SettingsValues>
 
 const holder = vi.hoisted(() => ({
   db: null as unknown,
+  settings: null as DesktopSettingsStore | null,
   sharedSchemaReady: vi.fn(),
+  markBusinessReady: vi.fn(),
+  markBusinessFailed: vi.fn(),
   findAllHook: undefined as FindAllHook | undefined
 }))
 
 vi.mock('../database', () => ({
   databaseManager: {
-    getDb: () => holder.db,
-    sharedSchemaReady: () => holder.sharedSchemaReady()
+    get settings() {
+      return holder.settings
+    },
+    sharedSchemaReady: () => holder.sharedSchemaReady(),
+    markBusinessReady: () => holder.markBusinessReady(),
+    markBusinessFailed: (error: unknown) => holder.markBusinessFailed(error)
   }
 }))
 
@@ -58,6 +67,11 @@ let file: string
 const db = (): Database.Database => holder.db as Database.Database
 
 async function load(): Promise<SettingsDaoModule> {
+  holder.settings = new DesktopSettingsStore(
+    new SharedSettingsDao(new BetterSqliteExecutor(db())),
+    {},
+    () => holder.sharedSchemaReady()
+  )
   vi.resetModules()
   return await import('../settingsDao')
 }
@@ -118,6 +132,8 @@ beforeEach(() => {
   holder.db = new Database(file)
   holder.sharedSchemaReady.mockReset()
   holder.sharedSchemaReady.mockResolvedValue(44)
+  holder.markBusinessReady.mockReset()
+  holder.markBusinessFailed.mockReset()
   holder.findAllHook = undefined
   db().exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
 })
@@ -143,7 +159,10 @@ describe('desktop settingsDao · 真实 better-sqlite3', () => {
     const loaded = await load()
     await loaded.desktopSettingsReady
     const { settingsDao, desktopSettings } = loaded
+    const { databaseManager } = await import('../database')
 
+    expect(desktopSettings).toBe(databaseManager.settings)
+    expect(holder.markBusinessReady).toHaveBeenCalledTimes(1)
     expect(settingsDao.findByKey('historical')).toBe('old')
     expect(settingsDao.findAll()).toEqual({ historical: 'old', keep: 'same' })
     expect(desktopSettings.get('historical')).toBe('old')

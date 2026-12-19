@@ -82,9 +82,9 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
 
 export interface IosToolWrapperDeps {
   sessionId: string
-  workspaceDir: string
+  workspaceDir: string | (() => string)
   redaction: () => Parameters<typeof restoreToolArguments>[1]['redaction']
-  security: () => SecurityContext
+  security: (workspaceDir: string) => SecurityContext
   realPath: (path: string) => Promise<string>
   onRedactionError: (message: string) => void
   onPathError: (message: string) => void
@@ -113,6 +113,10 @@ function feedbackResult(outcome: EnforceOutcome): ToolExecutionResult | undefine
 export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): ToolRegistration {
   const toolName = tool.name ?? ''
   const execute: ToolRegistration['execute'] = async (rawArgs, api, context) => {
+    // Pin the workspace once per tool call so authorization checks and the actual execution
+    // resolve every relative target against the same directory even if the project path changes.
+    const workspaceDir =
+      typeof deps.workspaceDir === 'function' ? deps.workspaceDir() : deps.workspaceDir
     try {
       const restoredArgs = await restoreToolArguments(rawArgs, {
         redaction: deps.redaction(),
@@ -124,7 +128,7 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
       if ('blocked' in restoredArgs) return restoredArgs.blocked
 
       const args = restoredArgs.args as Record<string, unknown>
-      const security = deps.security()
+      const security = deps.security(workspaceDir)
       const opts: EnforceOpts = {
         toolCallId: api.callId,
         ...(api.taskId === undefined ? {} : { taskId: api.taskId }),
@@ -141,7 +145,7 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
       if (invocationFeedback) return invocationFeedback
 
       const absolute = (path: unknown): string =>
-        resolvePosixPath(deps.workspaceDir, typeof path === 'string' ? path : '')
+        resolvePosixPath(workspaceDir, typeof path === 'string' ? path : '')
       const guardPath = async (mode: 'read' | 'write', path: unknown): Promise<void> => {
         const requestedPath = absolute(path)
         let resolvedPath = requestedPath
@@ -166,7 +170,7 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
           {
             command: typeof args.command === 'string' ? args.command : '',
             channel: 'bash',
-            cwd: args.cwd ? absolute(args.cwd) : deps.workspaceDir,
+            cwd: args.cwd ? absolute(args.cwd) : workspaceDir,
             // Unkernel 是独立执行隔离单元，不是 macOS Seatbelt，也不是未圈住的宿主 shell。
             sandboxed: true,
             unconfinedReason: 'remote'
@@ -176,7 +180,7 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
         const commandFeedback = feedbackResult(commandOutcome)
         if (commandFeedback) return commandFeedback
       } else if (READ_PATH_TOOLS.has(toolName)) {
-        await guardPath('read', args.path ?? deps.workspaceDir)
+        await guardPath('read', args.path ?? workspaceDir)
       } else if (WRITE_PATH_TOOLS.has(toolName)) {
         await guardPath('write', args.path)
       } else if (toolName === 'move') {
@@ -184,7 +188,17 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
         await guardPath('write', args.to)
       }
 
-      return await tool.execute(args, api, context)
+      const executionArgs: Record<string, unknown> = { ...args }
+      if (toolName === 'bash') {
+        executionArgs.cwd = args.cwd ? absolute(args.cwd) : workspaceDir
+      } else if (READ_PATH_TOOLS.has(toolName) || WRITE_PATH_TOOLS.has(toolName)) {
+        executionArgs.path = absolute(args.path ?? workspaceDir)
+      } else if (toolName === 'move') {
+        executionArgs.from = absolute(args.from)
+        executionArgs.to = absolute(args.to)
+      }
+
+      return await tool.execute(executionArgs, api, context)
     } catch (error) {
       if (context.abortSignal?.aborted) throw error
       return toolErrorResult(error)

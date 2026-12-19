@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BetterSqliteExecutor } from '../sharedSqlite'
+import { BetterSqliteExecutor, GatedSqliteDatabase } from '../sharedSqlite'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -341,5 +341,40 @@ describe('BetterSqliteExecutor · tx 生命周期与 close 排水', () => {
     await expect(b.close()).resolves.toBeUndefined()
     await expect(a.close()).resolves.toBeUndefined()
     expect(close).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GatedSqliteDatabase · close 不受业务门禁限制', () => {
+  it.each(['pending', 'failure'] as const)(
+    'GS-1 %s 状态 close 直接放行且不调用 assertReady',
+    async (state) => {
+      const db = openAdapter()
+      const failure = new Error(`${state} gate must not run during cleanup`)
+      const assertReady = vi.fn(() => {
+        throw failure
+      })
+      const gated = new GatedSqliteDatabase(db, assertReady)
+
+      await expect(gated.close()).resolves.toBeUndefined()
+
+      expect(assertReady).not.toHaveBeenCalled()
+      expect(raw!.open).toBe(false)
+    }
+  )
+
+  it('GS-2 底层 close 原样传播错误，门禁不吞错也不改写成 not ready', async () => {
+    const db = openAdapter()
+    const failure = new Error('raw close failed')
+    const close = vi.spyOn(db, 'close').mockRejectedValueOnce(failure)
+    const assertReady = vi.fn(() => {
+      throw new Error('business is pending')
+    })
+    const gated = new GatedSqliteDatabase(db, assertReady)
+
+    await expect(gated.close()).rejects.toBe(failure)
+
+    expect(assertReady).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
+    close.mockRestore()
   })
 })

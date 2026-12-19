@@ -78,16 +78,23 @@ import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resetFakeHost } from './support/fakeSessionHost'
+import { fakeHost, gate, resetFakeHost } from './support/fakeSessionHost'
 
 const holder = vi.hoisted(() => ({
   db: null as unknown,
   userData: '',
   projectRoot: '',
-  /** 假的项目表（projectDao 桩读写它）：每个用例重置成只有 p1 */
-  projects: {} as Record<string, { path: string; settings: Record<string, unknown> }>,
+  /** 假的项目表（共享 ProjectDao 的内存替身读写它）：每个用例重置成只有 p1 */
+  projects: {} as Record<
+    string,
+    { path: string; settings: Record<string, unknown>; [key: string]: unknown }
+  >,
   /** 非空时，sessionService 删这个目录底下的东西会抛错（FW-13） */
-  rmThrowsUnder: ''
+  rmThrowsUnder: '',
+  /** 最终提交边界（ProjectDao.deleteById）的测试钩子（ADM-DESK-02） */
+  deleteHook: undefined as undefined | ((id: string) => Promise<void>),
+  /** 下一次 findAll 失败（模拟 refresh/init 失败使 ProjectService 不 ready） */
+  findAllFailOnce: false
 }))
 
 const mocks = vi.hoisted(() => ({
@@ -122,7 +129,91 @@ vi.mock('../../dao/database', () => {
       return (holder.db as { prepare: (sql: string) => unknown }).prepare(sql)
     }
   }
-  return { BaseDao, databaseManager: { getDb: () => holder.db } }
+  return {
+    BaseDao,
+    databaseManager: {
+      getDb: () => holder.db,
+      getSharedBusinessExecutor: () => ({})
+    }
+  }
+})
+vi.mock('@shuvix/app-storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@shuvix/app-storage')>()
+  class FakeProjectDao {
+    private rows(): Array<{
+      id: string
+      name: string
+      path: string
+      systemPrompt: string
+      settings: Record<string, unknown>
+      archivedAt: number
+      createdAt: number
+      updatedAt: number
+    }> {
+      return Object.entries(holder.projects)
+        .map(([id, row]) => ({
+          id,
+          name: id,
+          path: row.path,
+          systemPrompt: '',
+          settings: row.settings,
+          archivedAt: Number(row.archivedAt ?? 0),
+          createdAt: Number(row.createdAt ?? 1),
+          updatedAt: Number(row.updatedAt ?? 1)
+        }))
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+    }
+    async findAll(): Promise<ReturnType<FakeProjectDao['rows']>> {
+      if (holder.findAllFailOnce) {
+        holder.findAllFailOnce = false
+        throw new Error('project snapshot refresh failed')
+      }
+      return this.rows()
+    }
+    async findById(id: string): Promise<ReturnType<FakeProjectDao['rows']>[number] | undefined> {
+      return this.rows().find((row) => row.id === id)
+    }
+    async findByPath(
+      path: string
+    ): Promise<ReturnType<FakeProjectDao['rows']>[number] | undefined> {
+      return this.rows().find((row) => row.path === path)
+    }
+    async insert(project: {
+      id: string
+      path: string
+      settings: Record<string, unknown>
+      archivedAt: number
+      createdAt: number
+      updatedAt: number
+    }): Promise<void> {
+      if (holder.projects[project.id]) throw new Error(`Duplicate project: ${project.id}`)
+      holder.projects[project.id] = {
+        path: project.path,
+        settings: project.settings,
+        archivedAt: project.archivedAt,
+        createdAt: project.createdAt,
+        updatedAt: project.updatedAt
+      }
+    }
+    async update(
+      id: string,
+      fields: Partial<{ path: string; settings: Record<string, unknown>; archivedAt: number }>,
+      updatedAt: number
+    ): Promise<void> {
+      const row = holder.projects[id]
+      if (!row) return
+      Object.assign(row, fields, { updatedAt })
+    }
+    async deleteById(id: string): Promise<void> {
+      await holder.deleteHook?.(id)
+      const row = (holder.db as DatabaseSync)
+        .prepare('SELECT 1 AS present FROM sessions WHERE projectId = ? LIMIT 1')
+        .get(id) as { present: number } | undefined
+      if (row) throw new actual.ProjectHasMembersError(id)
+      delete holder.projects[id]
+    }
+  }
+  return { ...actual, ProjectDao: FakeProjectDao }
 })
 vi.mock('../../dao/providerDao', () => ({
   providerDao: {
@@ -131,10 +222,29 @@ vi.mock('../../dao/providerDao', () => ({
     findEnabledModels: () => []
   }
 }))
-vi.mock('../../dao/settingsDao', () => ({ settingsDao: { findByKey: () => undefined } }))
+vi.mock('../../dao/settingsDao', () => ({
+  settingsDao: { findByKey: () => undefined },
+  desktopSettingsReady: Promise.resolve(44)
+}))
 vi.mock('../../dao/projectDao', () => ({
+  installProjectDaoFacade: vi.fn(),
   projectDao: {
     pick: (id: string) => (holder.projects[id] ? { ...holder.projects[id] } : undefined),
+    findAll: () =>
+      Object.entries(holder.projects).map(([id, row]) => ({
+        id,
+        name: id,
+        systemPrompt: '',
+        archivedAt: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        ...row
+      })),
+    findById: (id: string) => (holder.projects[id] ? { id, ...holder.projects[id] } : undefined),
+    findByPath: (path: string) => {
+      const hit = Object.entries(holder.projects).find(([, row]) => row.path === path)
+      return hit ? { id: hit[0], ...hit[1] } : undefined
+    },
     // projectService.update / delete 落到这两个（BW-2）
     update: (id: string, patch: { path?: string }) => {
       if (holder.projects[id] && patch.path !== undefined) holder.projects[id].path = patch.path
@@ -190,10 +300,14 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {}, debug: () => {} })
 }))
 
+import { ProjectMembershipBlockedError } from '@shuvix/app-storage'
+import { KNOWLEDGE_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
+import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import { migrations } from '../../dao/migrations'
 import type { Session, SessionSettings } from '../../dao/types'
 import { getTempWorkspace, getTempWorkspaceBase } from '../../utils/paths'
 import { sessionRecords } from '../sessionRecords'
+import { appEventBus } from '../../utils/appEventBus'
 import { sessionAcl } from '../acl'
 import { clearMemoryAclForTests } from '../acl/store'
 import { cleanupSession as cleanupSandboxSession } from '../sandbox'
@@ -205,14 +319,38 @@ let projectService: (typeof import('../projectService'))['projectService']
 
 beforeAll(async () => {
   ;({ sessionService } = await import('../sessionService'))
-  ;({ projectService } = await import('../projectService'))
+  const projectModule = await import('../projectService')
+  projectService = projectModule.projectService
+  projectModule.installProjectSessionDeletion((sessionId, scope) =>
+    sessionService.delete(sessionId, scope)
+  )
+  await projectModule.desktopProjectsReady()
 })
 
 let root: string
 const ORIGINAL_HOME = process.env.HOME
 
-beforeEach(() => {
+beforeEach(async () => {
   const db = new DatabaseSync(':memory:')
+  // node:sqlite 没有 better-sqlite3 的 db.transaction 包装；给测试库补上同样的同步事务语义，
+  // 让真实 sessionDao.updateSettingsForIds 的单事务路径照常执行。
+  if (typeof (db as unknown as { transaction?: unknown }).transaction !== 'function') {
+    Object.defineProperty(db, 'transaction', {
+      configurable: true,
+      value: <T extends unknown[]>(fn: (...args: T) => void) => {
+        return (...args: T): void => {
+          db.exec('BEGIN')
+          try {
+            fn(...args)
+            db.exec('COMMIT')
+          } catch (error) {
+            db.exec('ROLLBACK')
+            throw error
+          }
+        }
+      }
+    })
+  }
   for (const m of migrations) m.up(db as unknown as Db)
   holder.db = db
   root = mkdtempSync(join(tmpdir(), 'shuvix-fork-ws-'))
@@ -223,6 +361,8 @@ beforeEach(() => {
   writeFileSync(join(holder.projectRoot, 'README.md'), '# project\n')
   holder.projects = { p1: { path: holder.projectRoot, settings: {} } }
   holder.rmThrowsUnder = ''
+  holder.deleteHook = undefined
+  holder.findAllFailOnce = false
   process.env.HOME = join(root, 'home')
   sessionRecords.clearEphemeralForTests()
   // 权限表的对账记忆是进程级的：每个用例一个新库，同一个会话 id 得重新对一次
@@ -230,10 +370,13 @@ beforeEach(() => {
   clearMemoryAclForTests()
   resetFakeHost()
   mocks.listChanged.mockReset()
+  await projectService.init()
 })
 
 afterEach(() => {
   holder.rmThrowsUnder = ''
+  holder.deleteHook = undefined
+  holder.findAllFailOnce = false
   process.env.HOME = ORIGINAL_HOME
   vi.restoreAllMocks()
   rmSync(root, { recursive: true, force: true })
@@ -754,12 +897,13 @@ function createBot(id: string, workProject?: string): string {
   return sessionService.create({ title: id, bot: 'scout', workProject }, { id }).id
 }
 
-/** 再加一个项目（p1 之外），根目录里放一份 README 当哨兵 */
-function addProject(id: string): string {
+/** 再加一个项目（p1 之外），根目录里放一份 README 当哨兵，并刷新 projectService 快照 */
+async function addProject(id: string): Promise<string> {
   const dir = join(root, `project-${id}`)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'README.md'), `# ${id}\n`)
   holder.projects[id] = { path: dir, settings: {} }
+  await projectService.init()
   return dir
 }
 
@@ -781,8 +925,8 @@ describe('BW-1..4 a bot session references its work project instead of belonging
     expect(existsSync(tempOf(B))).toBe(false)
   })
 
-  it('BW-1 workProject beats projectId; the old entry that only passes projectId is converted to a reference too', () => {
-    const p2 = addProject('p2')
+  it('BW-1 workProject beats projectId; the old entry that only passes projectId is converted to a reference too', async () => {
+    const p2 = await addProject('p2')
     const both = sessionService.create(
       { title: 'both', bot: 'scout', workProject: 'p2', projectId: 'p1' },
       { id: 'BOTH' }
@@ -822,9 +966,9 @@ describe('BW-1..4 a bot session references its work project instead of belonging
     expect(sessionService.getById(N)!.workingDirectory).toBe(holder.projectRoot)
   })
 
-  it('BW-2 the project row deleted → the session survives and falls back to its path snapshot', () => {
+  it('BW-2 the project row deleted → the session survives and falls back to its path snapshot', async () => {
     const B = createBot('B', 'p1')
-    projectService.delete('p1')
+    await projectService.delete('p1')
     expect(holder.projects.p1).toBeUndefined()
 
     const stored = sessionRecords.findById(B)!
@@ -835,24 +979,24 @@ describe('BW-1..4 a bot session references its work project instead of belonging
     expect(row.target).toBe(holder.projectRoot)
   })
 
-  it('BW-2 the project moved (projectService.update path) → the snapshot follows; deleting the project afterwards falls back to the new path', () => {
+  it('BW-2 the project moved (projectService.update path) → the snapshot follows; deleting the project afterwards falls back to the new path', async () => {
     const B = createBot('B', 'p1')
     const C = sessionService.create({ parentId: B }, { id: 'C' }).id
     const moved = join(root, 'moved-root')
     mkdirSync(moved, { recursive: true })
 
-    projectService.update('p1', { path: moved })
+    await projectService.update('p1', { path: moved })
     expect(sessionRecords.findById(B)!.settings.workingDirectory).toBe(moved)
     expect(sessionRecords.findById(C)!.settings.workingDirectory).toBe(moved)
     expect(sessionService.getById(B)!.workingDirectory).toBe(moved)
 
-    projectService.delete('p1')
+    await projectService.delete('p1')
     expect(sessionService.getById(B)!.workingDirectory).toBe(moved)
     expect(sessionService.getById(C)!.workingDirectory).toBe(moved)
   })
 
-  it('BW-2 a path change leaves other sessions alone: members, temp sessions and references to another project', () => {
-    const p2 = addProject('p2')
+  it('BW-2 a path change leaves other sessions alone: members, temp sessions and references to another project', async () => {
+    const p2 = await addProject('p2')
     const member = sessionService.create({ projectId: 'p1' }, { id: 'M' }).id
     const temp = createTemp('T')
     sessionRecords.updateSettings(temp, { workingDirectory: '/elsewhere' })
@@ -863,7 +1007,7 @@ describe('BW-1..4 a bot session references its work project instead of belonging
       other: JSON.stringify(sessionRecords.findById(other)!.settings)
     }
 
-    projectService.update('p1', { path: join(root, 'moved-root') })
+    await projectService.update('p1', { path: join(root, 'moved-root') })
 
     expect(JSON.stringify(sessionRecords.findById(member)!.settings)).toBe(before.member)
     expect(JSON.stringify(sessionRecords.findById(temp)!.settings)).toBe(before.temp)
@@ -890,9 +1034,9 @@ describe('BW-1..4 a bot session references its work project instead of belonging
     expect(sessionRecords.findByProjectId('p1')).toEqual([])
   })
 
-  it('BW-3 after the project is deleted, a fork and a new sub-session use the snapshot', () => {
+  it('BW-3 after the project is deleted, a fork and a new sub-session use the snapshot', async () => {
     const B = createBot('B', 'p1')
-    projectService.delete('p1')
+    await projectService.delete('p1')
     forkOf(B, 'F')
     const C = sessionService.create({ parentId: B }, { id: 'C' }).id
 
@@ -932,7 +1076,7 @@ describe('BW-1..4 a bot session references its work project instead of belonging
     const B = createBot('B', 'p1')
     forkOf(B, 'F')
     writeSentinel(holder.projectRoot, 'project')
-    projectService.delete('p1')
+    await projectService.delete('p1')
 
     await sessionService.delete(B)
     await sessionService.delete('F')
@@ -1183,5 +1327,536 @@ describe('ST-1..7 a sub-session borrows its parent’s session temp folder (temp
     await sessionService.delete('OLD')
     expect(cleaned()).toContain('OLD')
     expect(cleaned()).not.toContain(P)
+  })
+})
+
+// ─── 项目删除：scope 守卫与迟到/移出成员（DEL-02 / DEL-03） ─────────────────
+
+describe('project delete · desktop sessionService scope guard', () => {
+  it('DEL-DESK-01 带 scope 删除非成员是 no-op；跨项目 child 不被级联；p2 与会话完全不动；无 scope 保持旧级联语义', async () => {
+    await addProject('p2')
+    const R1 = sessionService.create({ projectId: 'p1' }, { id: 'R1' }).id
+    const C1 = sessionService.create({ parentId: R1, projectId: 'p1' }, { id: 'C1' }).id
+    const R2 = sessionService.create({ projectId: 'p2' }, { id: 'R2' }).id
+    // 跨项目父子关系：p1 的父会话下面挂一个 p2 成员的 child
+    const X2 = sessionService.create({ parentId: R1, projectId: 'p1' }, { id: 'X2' }).id
+    expect(sessionService.updateProjectId(X2, 'p2')).toBe(true)
+    const p2RowBefore = structuredClone(sessionRecords.findById(R2)!)
+    const x2RowBefore = structuredClone(sessionRecords.findById(X2)!)
+
+    // 带 scope 删除非成员：彻底 no-op
+    await sessionService.delete(R2, { projectId: 'p1' })
+    await sessionService.delete(X2, { projectId: 'p1' })
+    expect(sessionRecords.findById(R2)).toEqual(p2RowBefore)
+    expect(sessionRecords.findById(X2)).toEqual(x2RowBefore)
+
+    // 带 scope 删除 p1 根：只级联同项目的孩子
+    await sessionService.delete(R1, { projectId: 'p1' })
+    expect(sessionRecords.findById(R1)).toBeUndefined()
+    expect(sessionRecords.findById(C1)).toBeUndefined()
+    expect(sessionRecords.findById(X2)).toEqual(x2RowBefore)
+    expect(sessionRecords.findById(R2)).toEqual(p2RowBefore)
+
+    // 无 scope 删除回归：普通会话删除仍级联子会话
+    const T = createTemp('T')
+    const TC = createTemp('TC', { parentId: T })
+    await sessionService.delete(T)
+    expect(sessionRecords.findById(T)).toBeUndefined()
+    expect(sessionRecords.findById(TC)).toBeUndefined()
+  })
+
+  it('DEL-DESK-02 删除当前成员期间移出被准入拒绝：MOVED 仍是 p1 成员并随项目清理；p2 与非成员保留；恰一次 project.changed', async () => {
+    await addProject('p2')
+    const GONE = sessionService.create({ projectId: 'p1' }, { id: 'GONE' }).id
+    const MOVED = sessionService.create({ projectId: 'p1' }, { id: 'MOVED' }).id
+    const P2 = sessionService.create({ projectId: 'p2' }, { id: 'P2' }).id
+    // 成员列表按 lastActiveAt DESC 排序：锁定 GONE 先被清理，MOVED 才会在挂起时尝试移出
+    ;(holder.db as DatabaseSync)
+      .prepare('UPDATE sessions SET lastActiveAt = ? WHERE id = ?')
+      .run(2000, GONE)
+    ;(holder.db as DatabaseSync)
+      .prepare('UPDATE sessions SET lastActiveAt = ? WHERE id = ?')
+      .run(1000, MOVED)
+    expect(sessionRecords.findByProjectId('p1').map((session) => session.id)).toEqual([GONE, MOVED])
+    const events: string[] = []
+    const off = appEventBus.subscribe((event) => {
+      if (event.type === 'project.changed') events.push(event.type)
+    })
+    // 清理挂起时尝试把 MOVED 移出/移入 p2：均被准入拒绝，MOVED 仍在 p1
+    let moved = false
+    sessionService.onDeleting((id) => {
+      if (id === GONE && !moved) {
+        moved = true
+        expect(sessionService.updateProjectId(MOVED, null)).toBe(false)
+        expect(sessionService.updateProjectId(MOVED, 'p2')).toBe(false)
+        expect(sessionRecords.findById(MOVED)!.projectId).toBe('p1')
+        // 无关会话写不被阻断
+        sessionService.updateTitle(P2, 'P2 renamed')
+        sessionService.updateKnowledgeBases(P2, ['kb'])
+        createTemp('TEMP-DURING')
+      }
+    })
+    try {
+      await projectService.delete('p1')
+      expect(moved).toBe(true)
+      expect(sessionRecords.findById(GONE)).toBeUndefined()
+      // MOVED 未被移出：随项目清理一起删除（不得出现 p1 已删而 MOVED 存活/已移出）
+      expect(sessionRecords.findById(MOVED)).toBeUndefined()
+      expect(sessionRecords.findById(P2)).toEqual(
+        expect.objectContaining({ id: P2, projectId: 'p2', title: 'P2 renamed' })
+      )
+      expect(sessionRecords.findById('TEMP-DURING')).toBeDefined()
+      expect(holder.projects.p1).toBeUndefined()
+      expect(holder.projects.p2).toBeDefined()
+      expect(events).toEqual(['project.changed'])
+    } finally {
+      off()
+    }
+  })
+
+  it('DEL-DESK-03 清理挂起时新建成员被准入拒绝（不落 LATE）；项目删除且恰一次事件', async () => {
+    await addProject('p2')
+    const R1 = sessionService.create({ projectId: 'p1' }, { id: 'R1' }).id
+    const events: string[] = []
+    const off = appEventBus.subscribe((event) => {
+      if (event.type === 'project.changed') events.push(event.type)
+    })
+    let createError: unknown
+    let late: string | undefined
+    sessionService.onDeleting((id) => {
+      if (id === R1 && !late) {
+        try {
+          late = sessionService.create({ title: 'late', projectId: 'p1' }, { id: 'LATE' }).id
+        } catch (error) {
+          createError = error
+        }
+        expect(sessionRecords.findById('LATE')).toBeUndefined()
+      }
+    })
+    try {
+      await projectService.delete('p1')
+      expect(late).toBeUndefined()
+      expect(createError).toBeInstanceOf(ProjectMembershipBlockedError)
+      expect(sessionRecords.findById(R1)).toBeUndefined()
+      expect(sessionRecords.findById('LATE')).toBeUndefined()
+      expect(holder.projects.p1).toBeUndefined()
+      expect(holder.projects.p2).toBeDefined()
+      expect(events).toEqual(['project.changed'])
+    } finally {
+      off()
+    }
+  })
+
+  it('ADM-DESK-01 真实 sessionService 清理当前成员 GONE 挂起：移出/移入返回 false 且行仍 p1；无关写不阻断；释放后清理完成恰一次事件', async () => {
+    await addProject('p2')
+    const GONE = sessionService.create({ projectId: 'p1' }, { id: 'GONE' }).id
+    const P2 = sessionService.create({ projectId: 'p2' }, { id: 'P2' }).id
+    const TEMP = createTemp('TEMP')
+    const events: string[] = []
+    const off = appEventBus.subscribe((event) => {
+      if (event.type === 'project.changed') events.push(event.type)
+    })
+    const deleteGate = gate()
+    fakeHost.deleteGate = deleteGate
+    const deleting = projectService.delete('p1')
+    try {
+      await vi.waitFor(() => expect(fakeHost.callsOf('delete')).toContain(GONE))
+      expect(sessionRecords.findById(GONE)).toBeDefined()
+      expect(sessionRecords.findById(GONE)!.projectId).toBe('p1')
+      expect(sessionService.updateProjectId(GONE, null)).toBe(false)
+      expect(sessionService.updateProjectId(GONE, 'p2')).toBe(false)
+      expect(sessionRecords.findById(GONE)!.projectId).toBe('p1')
+      // 对 p2 成员与无项目临时会话的改名/设置/创建不被阻断
+      sessionService.updateTitle(P2, 'P2 renamed')
+      sessionService.updateKnowledgeBases(P2, ['kb'])
+      sessionService.updateTitle(TEMP, 'TEMP renamed')
+      const P2NEW = sessionService.create({ projectId: 'p2' }, { id: 'P2NEW' }).id
+      const TEMPNEW = createTemp('TEMPNEW')
+      expect(sessionRecords.findById(P2)).toMatchObject({ title: 'P2 renamed' })
+      expect(sessionRecords.findById(P2NEW)).toMatchObject({ id: 'P2NEW', projectId: 'p2' })
+      expect(sessionRecords.findById(TEMPNEW)).toMatchObject({ id: 'TEMPNEW', projectId: null })
+      expect(holder.projects.p1).toBeDefined()
+      expect(events).toEqual([])
+
+      deleteGate.release()
+      await deleting
+      expect(sessionRecords.findById(GONE)).toBeUndefined()
+      expect(sessionRecords.findById(P2)).toBeDefined()
+      expect(sessionRecords.findById(P2NEW)).toBeDefined()
+      expect(sessionRecords.findById(TEMP)).toBeDefined()
+      expect(sessionRecords.findById(TEMPNEW)).toBeDefined()
+      expect(holder.projects.p1).toBeUndefined()
+      expect(holder.projects.p2).toBeDefined()
+      expect(events).toEqual(['project.changed'])
+    } finally {
+      deleteGate.release()
+      await deleting.catch(() => undefined)
+      fakeHost.deleteGate = undefined
+      off()
+    }
+  })
+
+  it('ADM-DESK-02 最终提交边界迟到成员：新建/移入/派生/fork 均被拒绝且不落行；释放后项目删除恰一次事件、重载无残留', async () => {
+    await addProject('p2')
+    const R1 = sessionService.create({ projectId: 'p1' }, { id: 'R1' }).id
+    const R2 = sessionService.create({ projectId: 'p1' }, { id: 'R2' }).id
+    const P2 = sessionService.create({ projectId: 'p2' }, { id: 'P2' }).id
+    const TEMP = createTemp('TEMP')
+    ;(holder.db as DatabaseSync)
+      .prepare('UPDATE sessions SET lastActiveAt = ? WHERE id = ?')
+      .run(2000, R1)
+    ;(holder.db as DatabaseSync)
+      .prepare('UPDATE sessions SET lastActiveAt = ? WHERE id = ?')
+      .run(1000, R2)
+    expect(sessionRecords.findByProjectId('p1').map((session) => session.id)).toEqual([R1, R2])
+    const staleSource = structuredClone(sessionRecords.findById(R2)!)
+    const events: string[] = []
+    const off = appEventBus.subscribe((event) => {
+      if (event.type === 'project.changed') events.push(event.type)
+    })
+    const cleanupGate = gate()
+    fakeHost.deleteGate = cleanupGate
+    const finalStarted = gate()
+    const finalGate = gate()
+    let finalGated = false
+    holder.deleteHook = async (id) => {
+      if (id === 'p1' && !finalGated) {
+        finalGated = true
+        finalStarted.release()
+        await finalGate.promise
+      }
+    }
+    // 清理挂起期间（R2 仍在库中）：forkSession 被准入拒绝且不落 fork 行/存储
+    let forkResult: unknown
+    let forkDuringCleanup = false
+    const deleting = projectService.delete('p1')
+    try {
+      await vi.waitFor(() => expect(fakeHost.callsOf('delete')).toContain(R1))
+      const { forkSession } = await import('../sessionFork')
+      forkResult = await forkSession({ sessionId: R2 })
+      forkDuringCleanup = true
+      expect(forkResult).toEqual({ success: false, reason: 'failed' })
+      expect(sessionRecords.findById(R2)).toBeDefined()
+      expect(sessionRecords.findByProjectId('p1').map((session) => session.id)).toEqual([R1, R2])
+      cleanupGate.release()
+      await finalStarted.promise
+
+      // 最终边界：清理已完成，停在项目行删除前
+      expect(sessionRecords.findByProjectId('p1')).toEqual([])
+      expect(() => sessionService.create({ projectId: 'p1' })).toThrow(
+        ProjectMembershipBlockedError
+      )
+      expect(() => sessionService.create({ parentId: 'gone', projectId: 'p1' })).toThrow(
+        ProjectMembershipBlockedError
+      )
+      expect(sessionService.updateProjectId(P2, 'p1')).toBe(false)
+      expect(sessionService.updateProjectId(TEMP, 'p1')).toBe(false)
+      expect(sessionRecords.findById(P2)!.projectId).toBe('p2')
+      expect(sessionRecords.findById(TEMP)!.projectId).toBeNull()
+      expect(() => sessionService.insertForkRow(staleSource, 'LATE-FORK')).toThrow(
+        ProjectMembershipBlockedError
+      )
+      expect(sessionRecords.findById('LATE-FORK')).toBeUndefined()
+      expect(sessionRecords.findById('LATE')).toBeUndefined()
+      const p1Rows = (holder.db as DatabaseSync)
+        .prepare('SELECT id FROM sessions WHERE projectId = ? ORDER BY id')
+        .all('p1') as Array<{ id: string }>
+      expect(p1Rows).toEqual([])
+      // 无关写仍可用
+      expect(sessionService.create({ projectId: 'p2' }, { id: 'P2-NEW' }).id).toBe('P2-NEW')
+      sessionService.updateTitle(TEMP, 'TEMP ok')
+      expect(events).toEqual([])
+
+      finalGate.release()
+      await deleting
+      expect(forkDuringCleanup).toBe(true)
+      expect(holder.projects.p1).toBeUndefined()
+      expect(holder.projects.p2).toBeDefined()
+      expect(events).toEqual(['project.changed'])
+      expect(sessionRecords.findById('LATE-FORK')).toBeUndefined()
+      expect(sessionRecords.findById('LATE')).toBeUndefined()
+      expect(sessionRecords.findById(P2)).toBeDefined()
+      expect(sessionRecords.findById('P2-NEW')).toBeDefined()
+      expect(sessionRecords.findById(TEMP)).toBeDefined()
+
+      await projectService.init()
+      const lateRows = (holder.db as DatabaseSync)
+        .prepare("SELECT id FROM sessions WHERE projectId = 'p1' OR id IN ('LATE', 'LATE-FORK')")
+        .all() as Array<{ id: string }>
+      expect(lateRows).toEqual([])
+      expect(projectService.getById('p1')).toBeUndefined()
+    } finally {
+      cleanupGate.release()
+      finalGate.release()
+      await deleting.catch(() => undefined)
+      fakeHost.deleteGate = undefined
+      holder.deleteHook = undefined
+      off()
+    }
+  })
+
+  it('DEL-DESK-04 bot 仅引用 workProject 不是成员：项目删除后 bot 存活并使用已提交路径快照', async () => {
+    const B = createBot('B', 'p1')
+    const child = sessionService.create({ parentId: B }, { id: 'BC' }).id
+    await projectService.delete('p1')
+    expect(holder.projects.p1).toBeUndefined()
+    expect(sessionRecords.findById(B)).toBeDefined()
+    expect(sessionRecords.findById(child)).toBeDefined()
+    expect(sessionService.getById(B)!.workingDirectory).toBe(holder.projectRoot)
+    expect(sessionService.getById(child)!.workingDirectory).toBe(holder.projectRoot)
+  })
+
+  it('ADM-DESK-03 删除后旧 id 写点全覆盖：create/派生/fork/updateProjectId 全拒绝且不落行；init 后仍拒绝', async () => {
+    await addProject('p2')
+    const NORMAL = sessionService.create({ projectId: 'p2' }, { id: 'NORMAL' }).id
+    const TEMP = createTemp('TEMP')
+    await projectService.delete('p1')
+    expect(holder.projects.p1).toBeUndefined()
+
+    const orphanParent = insertRaw('ORPHAN-PARENT', { projectId: 'p1' })
+    const orphanSource = insertRaw('ORPHAN-SOURCE', { projectId: 'p1' })
+    const orphanForkSource = sessionRecords.findById(orphanSource)!
+    const beforeIds = (
+      (holder.db as DatabaseSync).prepare('SELECT id FROM sessions ORDER BY id').all() as Array<{
+        id: string
+      }>
+    ).map((row) => row.id)
+
+    expect(() => sessionService.create({ projectId: 'p1' })).toThrow(ProjectMembershipBlockedError)
+    expect(() => sessionService.create({ parentId: orphanParent, projectId: 'p1' })).toThrow(
+      ProjectMembershipBlockedError
+    )
+    expect(() => sessionService.insertForkRow(orphanForkSource, 'ORPHAN-FORK')).toThrow(
+      ProjectMembershipBlockedError
+    )
+    expect(sessionService.updateProjectId(NORMAL, 'p1')).toBe(false)
+    expect(sessionService.updateProjectId(TEMP, 'p1')).toBe(false)
+    expect(sessionRecords.findById(NORMAL)!.projectId).toBe('p2')
+    expect(sessionRecords.findById(TEMP)!.projectId).toBeNull()
+    expect(sessionRecords.findById('ORPHAN-FORK')).toBeUndefined()
+    expect(
+      (
+        (holder.db as DatabaseSync).prepare('SELECT id FROM sessions ORDER BY id').all() as Array<{
+          id: string
+        }>
+      ).map((row) => row.id)
+    ).toEqual(beforeIds)
+
+    // 删除后 init（重新读库快照）与重建服务快照仍拒绝
+    await projectService.init()
+    expect(() => sessionService.create({ projectId: 'p1' })).toThrow(ProjectMembershipBlockedError)
+    expect(sessionService.updateProjectId(TEMP, 'p1')).toBe(false)
+  })
+
+  it('ADM-DESK-04 legacy 孤儿可迁出修复；删除中来源 p1 拒绝迁出；无关写正常', async () => {
+    await addProject('p2')
+    const orphanNull = insertRaw('ORPHAN-NULL', { projectId: 'gone' })
+    const orphanP2 = insertRaw('ORPHAN-P2', { projectId: 'gone' })
+    const GONE = sessionService.create({ projectId: 'p1' }, { id: 'GONE' }).id
+    const P2 = sessionService.create({ projectId: 'p2' }, { id: 'P2' }).id
+    const TEMP = createTemp('TEMP')
+
+    expect(sessionService.updateProjectId(orphanNull, null)).toBe(true)
+    expect(sessionRecords.findById(orphanNull)!.projectId).toBeNull()
+    expect(sessionService.updateProjectId(orphanP2, 'p2')).toBe(true)
+    expect(sessionRecords.findById(orphanP2)!.projectId).toBe('p2')
+
+    const deleteGate = gate()
+    fakeHost.deleteGate = deleteGate
+    const deleting = projectService.delete('p1')
+    try {
+      await vi.waitFor(() => expect(fakeHost.callsOf('delete')).toContain(GONE))
+      expect(sessionService.updateProjectId(GONE, null)).toBe(false)
+      expect(sessionService.updateProjectId(GONE, 'p2')).toBe(false)
+      expect(sessionRecords.findById(GONE)!.projectId).toBe('p1')
+      // 无关项目/临时会话创建、改名、知识库设置正常
+      const P2NEW = sessionService.create({ projectId: 'p2' }, { id: 'P2NEW' }).id
+      const TEMPNEW = createTemp('TEMPNEW')
+      sessionService.updateTitle(P2, 'P2 renamed')
+      sessionService.updateKnowledgeBases(P2, ['kb'])
+      expect(sessionRecords.findById(P2)).toMatchObject({
+        id: P2,
+        projectId: 'p2',
+        title: 'P2 renamed'
+      })
+      expect(sessionRecords.findById(P2NEW)!.projectId).toBe('p2')
+      expect(sessionRecords.findById(TEMPNEW)!.projectId).toBeNull()
+      expect(sessionRecords.findById(TEMP)).toBeDefined()
+      deleteGate.release()
+      await deleting
+      expect(sessionRecords.findById(GONE)).toBeUndefined()
+    } finally {
+      deleteGate.release()
+      await deleting.catch(() => undefined)
+      fakeHost.deleteGate = undefined
+    }
+  })
+
+  it('ADM-DESK-05 隐藏载体公开创建需 ensure 行；bot workProject 指向缺失/旧项目不抛成员准入错误', async () => {
+    const hidden = KNOWLEDGE_PROJECT_ID
+    expect(() => sessionService.create({ projectId: hidden }, { id: 'HIDDEN-NO-ROW' })).toThrow(
+      ProjectMembershipBlockedError
+    )
+    expect(sessionRecords.findById('HIDDEN-NO-ROW')).toBeUndefined()
+
+    await projectService.ensureProject({ id: hidden, path: '/kb' })
+    const member = sessionService.create({ projectId: hidden }, { id: 'HIDDEN-MEMBER' }).id
+    expect(sessionRecords.findById(member)!.projectId).toBe(hidden)
+    expect(sessionRecords.findByProjectId(hidden).map((row) => row.id)).toContain(member)
+
+    const B = sessionService.create(
+      { title: 'B', bot: 'scout', workProject: 'missing-project' },
+      { id: 'BOT-MISSING' }
+    ).id
+    expect(sessionRecords.findById(B)!.projectId).toBeNull()
+    expect(sessionRecords.findById(B)!.settings).not.toHaveProperty('workProject')
+
+    await projectService.delete('p1')
+    const afterDelete = sessionService.create(
+      { title: 'B2', bot: 'scout', workProject: 'p1' },
+      { id: 'BOT-OLD' }
+    ).id
+    expect(sessionRecords.findById(afterDelete)!.projectId).toBeNull()
+    expect(sessionRecords.findById(afterDelete)).toBeDefined()
+  })
+
+  it('ADM-DESK-06 公开 updateProjectId 到无行 hidden/形似 id 拒绝；ensure 后通过；bot/临时不受影响', async () => {
+    const TEMP = createTemp('TEMP')
+    expect(sessionService.updateProjectId(TEMP, KNOWLEDGE_PROJECT_ID)).toBe(false)
+    expect(sessionService.updateProjectId(TEMP, '__knowledge__fake')).toBe(false)
+    expect(sessionService.updateProjectId(TEMP, REGISTRY_NOTE_PROJECT_IDS.bot)).toBe(false)
+    expect(sessionRecords.findById(TEMP)!.projectId).toBeNull()
+
+    await projectService.ensureProject({ id: REGISTRY_NOTE_PROJECT_IDS.bot, path: '/bots' })
+    expect(sessionService.updateProjectId(TEMP, REGISTRY_NOTE_PROJECT_IDS.bot)).toBe(true)
+    expect(sessionRecords.findById(TEMP)!.projectId).toBe(REGISTRY_NOTE_PROJECT_IDS.bot)
+
+    const bot = createBot('BOT-OK', 'p1')
+    expect(sessionService.updateProjectId(bot, KNOWLEDGE_PROJECT_ID)).toBe(false)
+    expect(sessionRecords.findById(bot)!.projectId).toBeNull()
+  })
+})
+
+describe('desktop admission fail-closed · 未 ready 与空目标（ADM-DESK-07）', () => {
+  it('ADM-DESK-07 无关 project.update 后 refresh 失败使 ProjectService 不 ready：updateProject 到旧目标失败不落盘；create 空/空白 projectId 拒绝且无行', async () => {
+    await addProject('p2')
+    const S = sessionService.create({ projectId: 'p2' }, { id: 'S' }).id
+    const rowBefore = structuredClone(sessionRecords.findById(S)!)
+
+    holder.findAllFailOnce = true
+    await expect(projectService.update('p2', { name: 'P2 renamed' })).rejects.toThrow(
+      'project snapshot refresh failed'
+    )
+
+    expect(sessionService.updateProjectId(S, 'p1')).toBe(false)
+    expect(sessionRecords.findById(S)).toEqual(rowBefore)
+    expect(sessionRecords.findById(S)!.projectId).toBe('p2')
+
+    expect(() => sessionService.create({ title: 'EMPTY-ID', projectId: '' })).toThrow(
+      ProjectMembershipBlockedError
+    )
+    expect(() => sessionService.create({ title: 'BLANK-ID', projectId: '   ' })).toThrow(
+      ProjectMembershipBlockedError
+    )
+    expect(sessionRecords.findById('EMPTY-ID')).toBeUndefined()
+    const rows = (holder.db as DatabaseSync)
+      .prepare("SELECT id FROM sessions WHERE id IN ('EMPTY-ID', 'BLANK-ID')")
+      .all() as Array<{ id: string }>
+    expect(rows).toEqual([])
+  })
+})
+
+describe('desktop project port · bot 快照单事务原子更新', () => {
+  it('A 的 UPDATE 被 trigger 拒绝时整批事务回滚（B 也保持原值 / 缺键仍缺键），端口抛原始错误；项目保持旧路径 0 事件；撤掉 trigger 后成功时同日志全部更新为新路径', async () => {
+    const B1 = insertRaw('BOT-OLD', {
+      projectId: null,
+      lastActiveAt: 3000,
+      settings: {
+        enabledTools: [],
+        bot: 'scout',
+        workProject: 'p1',
+        workingDirectory: '/old-bot'
+      }
+    })
+    const B2 = insertRaw('BOT-NOKEY', {
+      projectId: null,
+      lastActiveAt: 2000,
+      settings: { enabledTools: [], bot: 'scout', workProject: 'p1' }
+    })
+    const A = insertRaw('BOT-FAIL', {
+      projectId: null,
+      lastActiveAt: 1000,
+      settings: {
+        enabledTools: [],
+        bot: 'scout',
+        workProject: 'p1',
+        workingDirectory: '/old-a'
+      }
+    })
+    const beforeB1 = sessionService.getById(B1)!
+    expect(beforeB1.settings.workingDirectory).toBe('/old-bot')
+    expect(beforeB1.workingDirectory).toBe(holder.projectRoot)
+    const beforeB2 = sessionService.getById(B2)!
+    expect(beforeB2.settings).not.toHaveProperty('workingDirectory')
+    expect(beforeB2.workingDirectory).toBe(holder.projectRoot)
+
+    const events: string[] = []
+    const off = appEventBus.subscribe((event) => {
+      if (event.type === 'project.changed') events.push(event.type)
+    })
+    ;(holder.db as DatabaseSync).exec(`CREATE TRIGGER block_bot_fail BEFORE UPDATE ON sessions
+      WHEN NEW.id = 'BOT-FAIL' AND json_extract(NEW.settings, '$.workingDirectory') = '/new-root'
+      BEGIN SELECT RAISE(ABORT, 'settings blocked'); END`)
+    try {
+      await expect(projectService.update('p1', { path: '/new-root' })).rejects.toThrow(
+        'settings blocked'
+      )
+      expect(holder.projects.p1?.path).toBe(holder.projectRoot)
+      expect(projectService.getById('p1')?.path).toBe(holder.projectRoot)
+      expect(events).toEqual([])
+
+      // 单事务回滚：B1 恢复原值、B2 保持缺键、A 保持原值，无部分 '/new-root' 残留
+      const afterB1 = sessionService.getById(B1)!
+      expect(afterB1.settings.workingDirectory).toBe('/old-bot')
+      expect(afterB1.workingDirectory).toBe(holder.projectRoot)
+      const afterB2 = sessionService.getById(B2)!
+      expect(afterB2.settings).not.toHaveProperty('workingDirectory')
+      expect(afterB2.workingDirectory).toBe(holder.projectRoot)
+      expect(sessionService.getById(A)!.settings.workingDirectory).toBe('/old-a')
+      const rowsAfterFailure = (holder.db as DatabaseSync)
+        .prepare(
+          "SELECT id, json_extract(settings, '$.workingDirectory') AS wd FROM sessions WHERE id IN ('BOT-OLD', 'BOT-NOKEY', 'BOT-FAIL') ORDER BY id"
+        )
+        .all() as Array<{ id: string; wd: string | null }>
+      expect(rowsAfterFailure).toEqual([
+        { id: 'BOT-FAIL', wd: '/old-a' },
+        { id: 'BOT-NOKEY', wd: null },
+        { id: 'BOT-OLD', wd: '/old-bot' }
+      ])
+
+      // 撤掉注入后成功：两个目标（含原先缺键的 bot）同时更新为候选路径，项目与公开 SessionInfo 两处都新
+      ;(holder.db as DatabaseSync).exec('DROP TRIGGER block_bot_fail')
+      const result = await projectService.update('p1', { path: '/new-root' })
+      expect(result).toMatchObject({ success: true, changed: true })
+      expect(projectService.getById('p1')?.path).toBe('/new-root')
+      expect(events).toEqual(['project.changed'])
+      for (const id of [B1, B2, A]) {
+        const info = sessionService.getById(id)!
+        expect(info.settings.workingDirectory, id).toBe('/new-root')
+        expect(info.workingDirectory, id).toBe('/new-root')
+      }
+      const rowsAfterSuccess = (holder.db as DatabaseSync)
+        .prepare(
+          "SELECT id, json_extract(settings, '$.workingDirectory') AS wd FROM sessions WHERE id IN ('BOT-OLD', 'BOT-NOKEY', 'BOT-FAIL') ORDER BY id"
+        )
+        .all() as Array<{ id: string; wd: string | null }>
+      expect(rowsAfterSuccess).toEqual([
+        { id: 'BOT-FAIL', wd: '/new-root' },
+        { id: 'BOT-NOKEY', wd: '/new-root' },
+        { id: 'BOT-OLD', wd: '/new-root' }
+      ])
+    } finally {
+      off()
+    }
   })
 })

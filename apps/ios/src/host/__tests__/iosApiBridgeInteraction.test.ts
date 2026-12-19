@@ -21,7 +21,6 @@ import {
 import type {
   DurableSession,
   EnforceOpts,
-  ExecRuntimeClient,
   SessionHost,
   SessionHostDeps
 } from '@shuvix/agent-runtime'
@@ -68,10 +67,6 @@ const PLAN_ITEMS = [
   { content: 'Verify', status: 'pending' }
 ] as const
 
-interface ClientWithRealPath extends ExecRuntimeClient {
-  realpath(path: string, followSymlinks?: boolean): Promise<string>
-}
-
 interface RecordedRequest {
   messages: Message[]
   tools: Tool[]
@@ -100,25 +95,67 @@ const mocks = vi.hoisted(() => {
   const planReads: Array<{ session: DurableSession; callId: string | undefined }> = []
   const securityEvents: string[] = []
   const invocationOpts: EnforceOpts[] = []
+  const securityEnvs: Array<{ host?: string; platform?: string; workspaceDir?: string }> = []
+  const enforcedPaths: Array<{ mode: string; path: string; opts: EnforceOpts }> = []
+  const enforcedCommands: Array<{
+    command: string
+    cwd?: string
+    sandboxed?: boolean
+  }> = []
   const originalArgs: Array<{ tool: string; args: unknown }> = []
   const openedStorageNames: string[] = []
   let status: SandboxStatus = { phase: 'idle' }
 
-  const client: ClientWithRealPath = {
+  const client = {
     realpath: vi.fn(async (path: string) => path),
-    stat: vi.fn(async () => ({ exists: true, is_dir: false, size: 4 })),
-    readdir: vi.fn(async () => []),
-    readBytes: vi.fn(async () => ({ data: new TextEncoder().encode('text'), eof: true })),
-    writeBytes: vi.fn(async () => undefined),
-    rename: vi.fn(async () => undefined),
-    remove: vi.fn(async () => undefined),
-    listFiles: vi.fn(async () => ({ files: [] })),
-    grep: vi.fn(async () => ({ matches: [] })),
-    execSpawn: vi.fn(async () => ({
-      output: (async function* () {})(),
-      kill: vi.fn(async () => undefined),
-      waitExit: vi.fn(async () => ({ exit_code: 0 }))
-    }))
+    stat: vi.fn(async (_path: string) => ({ exists: true, is_dir: false, size: 4 })),
+    readdir: vi.fn(async (_path: string) => [] as Array<{ name: string; is_dir: boolean }>),
+    readBytes: vi.fn(async (_path: string, _offset: number, _length: number) => ({
+      data: new TextEncoder().encode('text'),
+      eof: true
+    })),
+    writeBytes: vi.fn(
+      async (
+        _path: string,
+        _data: Uint8Array,
+        _opts?: { createDirs?: boolean; atomic?: boolean }
+      ) => undefined
+    ),
+    rename: vi.fn(async (_from: string, _to: string) => undefined),
+    remove: vi.fn(async (_path: string) => undefined),
+    listFiles: vi.fn(
+      async (_opts: {
+        cwd: string
+        globs?: string[]
+        sort_by_mtime?: boolean
+        limit?: number
+      }) => ({
+        files: [] as Array<{ path: string }>
+      })
+    ),
+    grep: vi.fn(
+      async (_opts: {
+        cwd: string
+        pattern: string
+        include?: string
+        ignore_case?: boolean
+        max_matches?: number
+      }) => ({ matches: [] as Array<{ file: string; line: number; text: string }> })
+    ),
+    execSpawn: vi.fn(
+      async (_opts: {
+        argv: string[]
+        cwd: string
+        merge_stderr?: boolean
+        stream_output?: boolean
+        max_output_bytes?: number
+        kill_on_disconnect?: boolean
+      }) => ({
+        output: (async function* () {})(),
+        kill: vi.fn(async () => undefined),
+        waitExit: vi.fn(async () => ({ exit_code: 0 }))
+      })
+    )
   }
   const driver = {
     getStatus: vi.fn(() => ({ ...status })),
@@ -143,6 +180,9 @@ const mocks = vi.hoisted(() => {
     planReads,
     securityEvents,
     invocationOpts,
+    securityEnvs,
+    enforcedPaths,
+    enforcedCommands,
     originalArgs,
     openedStorageNames,
     client,
@@ -169,6 +209,9 @@ const mocks = vi.hoisted(() => {
       planReads.length = 0
       securityEvents.length = 0
       invocationOpts.length = 0
+      securityEnvs.length = 0
+      enforcedPaths.length = 0
+      enforcedCommands.length = 0
       originalArgs.length = 0
       openedStorageNames.length = 0
       status = { phase: 'idle' }
@@ -258,6 +301,9 @@ vi.mock('@shuvix/agent-runtime', async (importOriginal) => {
       return await actual.readTaskList(session, beforeToolCallId)
     }),
     createSecurityContext: vi.fn((...args: Parameters<typeof actual.createSecurityContext>) => {
+      mocks.securityEnvs.push({
+        ...(args[1] as { host?: string; platform?: string; workspaceDir?: string })
+      })
       const context = actual.createSecurityContext(...args)
       const invocation = context.enforceInvocation.bind(context)
       vi.spyOn(context, 'enforceInvocation').mockImplementation(async (opts) => {
@@ -269,11 +315,17 @@ vi.mock('@shuvix/agent-runtime', async (importOriginal) => {
       })
       const path = context.enforcePath.bind(context)
       vi.spyOn(context, 'enforcePath').mockImplementation(async (...pathArgs) => {
+        mocks.enforcedPaths.push({ mode: pathArgs[0], path: pathArgs[1], opts: pathArgs[2] })
         if (mocks.recordSecurity) mocks.securityEvents.push('path')
         return await path(...pathArgs)
       })
       const command = context.enforceCommand.bind(context)
       vi.spyOn(context, 'enforceCommand').mockImplementation(async (...commandArgs) => {
+        mocks.enforcedCommands.push({
+          command: commandArgs[0].command,
+          ...(commandArgs[0].cwd === undefined ? {} : { cwd: commandArgs[0].cwd }),
+          ...(commandArgs[0].sandboxed === undefined ? {} : { sandboxed: commandArgs[0].sandboxed })
+        })
         if (mocks.recordSecurity) mocks.securityEvents.push('command')
         return await command(...commandArgs)
       })
@@ -1006,5 +1058,253 @@ describe('iosApiBridge · SQLite 真重开', () => {
     expect(JSON.stringify(mocks.requests[0].messages)).toContain('User selected: B')
     waiter.off()
     reopenedWaiter.off()
+  })
+})
+
+describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () => {
+  function seedPathFixture(): void {
+    const now = 1000
+    const project = {
+      id: 'p1',
+      name: 'P1',
+      path: '/work/proj',
+      systemPrompt: 'PROJ PROMPT',
+      settings: {},
+      archivedAt: 0,
+      createdAt: now,
+      updatedAt: now
+    }
+    mocks.files.set('ios-projects.json', JSON.stringify([project]))
+    const state = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
+    const session = (
+      id: string,
+      extra: Record<string, unknown>,
+      settings: Record<string, unknown>
+    ) => ({
+      id,
+      title: id,
+      projectId: null,
+      parentId: null,
+      provider: 'faux',
+      model: 'faux-1',
+      systemPrompt: '',
+      modelMetadata: { thinkingLevel: 'off' },
+      settings: {
+        enabledTools: [],
+        runtimeEnvId: 'ios-alpine',
+        ...settings
+      },
+      createdAt: now,
+      updatedAt: now,
+      lastActiveAt: now,
+      ...extra
+    })
+    state.sessions = [
+      session('member', { projectId: 'p1' }, { workingDirectory: '/work/proj' }),
+      session('temp', {}, { workingDirectory: '/tmp/own' }),
+      session('bot', {}, { bot: 'helper', workProject: 'p1', workingDirectory: '/old/snapshot' }),
+      session('snap', {}, { workingDirectory: '/old/snapshot' })
+    ]
+    state.aclEntries = []
+    mocks.files.set(STATE_FILE, JSON.stringify(state))
+  }
+
+  async function toolFor(sessionId: string, name: string): Promise<ToolRegistration> {
+    const tools = await mocks.sessionDeps.toolHost.buildBuiltinTools({
+      sessionId,
+      sandboxed: true
+    })
+    const tool = tools.find((candidate) => candidate.name === name)
+    if (!tool) throw new Error(`missing tool ${name}`)
+    return tool
+  }
+
+  it('ROOT-01 iOS 根会话构造忽略 legacy 项目/会话 enabledTools 内置名：不扩张工具表、不崩溃', async () => {
+    seedPathFixture()
+    const projects = JSON.parse(mocks.files.get('ios-projects.json')!) as Array<
+      Record<string, unknown>
+    >
+    projects[0].settings = { enabledTools: ['bash'], knowledgeBases: ['kb'] }
+    mocks.files.set('ios-projects.json', JSON.stringify(projects))
+    const state = JSON.parse(mocks.files.get(STATE_FILE)!) as {
+      sessions: Array<{ id: string; settings: Record<string, unknown> }>
+    }
+    const member = state.sessions.find((session) => session.id === 'member')!
+    member.settings = { ...member.settings, enabledTools: ['bash'] }
+    mocks.files.set(STATE_FILE, JSON.stringify(state))
+
+    const api = await createApi()
+    const info = await api.agent.getInfo('member', { ensure: true })
+    expect(info).not.toBeNull()
+    const lock = mocks.currentSession('member').lock!
+    const definitions = await api.tools.definitions()
+    expect(lock.toolNames.filter((name) => name === 'bash')).toHaveLength(1)
+    expect([...lock.toolNames].sort()).toEqual(definitions.map((tool) => tool.name).sort())
+    expect((await api.agent.init({ sessionId: 'member' }))?.success).toBe(true)
+  })
+
+  it('成员会话在 agent.init / resolveAgentConfig / prompt / ACL / 工具 cwd / 安全上下文使用项目路径；路径更新后同一会话立即生效；临时与快照会话保持自身路径', async () => {
+    seedPathFixture()
+    const api = await createApi()
+    for (const id of ['member', 'temp', 'snap']) {
+      await api.agent.getInfo(id, { ensure: true })
+    }
+    await api.project.getById('p1')
+
+    // 初始：成员实时解析项目路径
+    expect((await api.session.getById('member'))?.workingDirectory).toBe('/work/proj')
+    expect((await api.agent.init({ sessionId: 'member' }))?.workingDirectory).toBe('/work/proj')
+    expect(
+      (await api.session.listAcl('member')).some(
+        (entry) => entry.source === 'workdir' && entry.target === '/work/proj'
+      )
+    ).toBe(true)
+    const initialConfig = await mocks.sessionDeps.resolveAgentConfig('member')
+    expect(initialConfig.cwd).toBe('/work/proj')
+    expect(initialConfig.profile.systemPrompt).toContain('PROJ PROMPT')
+    const initialPrompt = await mocks.sessionDeps.promptBlocks!({
+      sessionId: 'member',
+      kind: 'root',
+      cwd: initialConfig.cwd ?? '',
+      toolNames: []
+    })
+    expect(initialPrompt.environment).toContain('/work/proj')
+
+    // 工具默认 cwd / 相对路径解析 / 安全上下文按项目路径
+    mocks.recordSecurity = true
+    const readTool = await toolFor('member', 'read')
+    const writeTool = await toolFor('member', 'write')
+    const lsTool = await toolFor('member', 'ls')
+    const grepTool = await toolFor('member', 'grep')
+    const globTool = await toolFor('member', 'glob')
+    const bashTool = await toolFor('member', 'bash')
+    mocks.client.stat.mockClear()
+    mocks.client.readBytes.mockClear()
+    mocks.client.writeBytes.mockClear()
+    mocks.client.listFiles.mockClear()
+    mocks.client.grep.mockClear()
+    mocks.client.execSpawn.mockClear()
+
+    await execute(readTool, { path: 'notes.md' }, 'path-read')
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/work/proj/notes.md')
+    await execute(writeTool, { path: 'out.txt', content: 'x' }, 'path-write')
+    expect(mocks.client.writeBytes.mock.calls.at(-1)?.[0]).toBe('/work/proj/out.txt')
+    await execute(lsTool, {}, 'path-ls')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
+    await execute(lsTool, { path: 'sub' }, 'path-ls-rel')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj/sub')
+    await execute(grepTool, { pattern: 'x' }, 'path-grep')
+    expect(mocks.client.grep.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
+    await execute(globTool, { pattern: '*.ts' }, 'path-glob')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
+    const bashDefault = await execute(bashTool, { command: 'pwd', description: 'pwd' }, 'path-bash')
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
+    expect((bashDefault.details as { cwd?: string } | undefined)?.cwd).toBe('/work/proj')
+    const bashRelative = await execute(
+      bashTool,
+      { command: 'pwd', description: 'pwd rel', cwd: 'sub' },
+      'path-bash-rel'
+    )
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj/sub')
+    expect((bashRelative.details as { cwd?: string } | undefined)?.cwd).toBe('/work/proj/sub')
+    expect(mocks.enforcedPaths.some((entry) => entry.path === '/work/proj/notes.md')).toBe(true)
+    expect(mocks.enforcedPaths.some((entry) => entry.path === '/work/proj/out.txt')).toBe(true)
+    expect(mocks.enforcedCommands.some((entry) => entry.cwd === '/work/proj')).toBe(true)
+    expect(mocks.enforcedCommands.some((entry) => entry.cwd === '/work/proj/sub')).toBe(true)
+    expect(mocks.securityEnvs.at(-1)?.workspaceDir).toBe('/work/proj')
+
+    // 临时会话 / 仅有旧快照的会话使用自身路径
+    expect((await api.session.getById('temp'))?.workingDirectory).toBe('/tmp/own')
+    expect((await mocks.sessionDeps.resolveAgentConfig('temp')).cwd).toBe('/tmp/own')
+    expect((await api.session.getById('snap'))?.workingDirectory).toBe('/old/snapshot')
+    expect((await mocks.sessionDeps.resolveAgentConfig('snap')).cwd).toBe('/old/snapshot')
+    const tempTools = await mocks.sessionDeps.toolHost.buildBuiltinTools({
+      sessionId: 'temp',
+      sandboxed: true
+    })
+    const tempRead = tempTools.find((candidate) => candidate.name === 'read')!
+    const tempBash = tempTools.find((candidate) => candidate.name === 'bash')!
+    mocks.client.stat.mockClear()
+    mocks.client.execSpawn.mockClear()
+    await execute(tempRead, { path: 'temp.txt' }, 'temp-read')
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/tmp/own/temp.txt')
+    await execute(tempBash, { command: 'pwd', description: 'temp' }, 'temp-bash')
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/tmp/own')
+
+    const beforeState = JSON.parse(mocks.files.get(STATE_FILE)!) as {
+      sessions: Array<{ id: string; settings: Record<string, unknown> }>
+    }
+    const memberBefore = JSON.stringify(
+      beforeState.sessions.find((session) => session.id === 'member')?.settings
+    )
+
+    // 路径更新：同一会话立即生效（含已构建工具对象与安全上下文）
+    await api.project.update({ id: 'p1', path: '/work/proj2' })
+    expect((await api.session.getById('member'))?.workingDirectory).toBe('/work/proj2')
+    expect((await api.agent.init({ sessionId: 'member' }))?.workingDirectory).toBe('/work/proj2')
+    expect(
+      (await api.session.listAcl('member')).some(
+        (entry) => entry.source === 'workdir' && entry.target === '/work/proj2'
+      )
+    ).toBe(true)
+    const afterConfig = await mocks.sessionDeps.resolveAgentConfig('member')
+    expect(afterConfig.cwd).toBe('/work/proj2')
+    const afterPrompt = await mocks.sessionDeps.promptBlocks!({
+      sessionId: 'member',
+      kind: 'root',
+      cwd: afterConfig.cwd ?? '',
+      toolNames: []
+    })
+    expect(afterPrompt.environment).toContain('/work/proj2')
+
+    mocks.client.stat.mockClear()
+    mocks.client.writeBytes.mockClear()
+    mocks.client.listFiles.mockClear()
+    mocks.client.grep.mockClear()
+    mocks.client.execSpawn.mockClear()
+    mocks.enforcedPaths.length = 0
+    mocks.enforcedCommands.length = 0
+    mocks.securityEnvs.length = 0
+    await execute(readTool, { path: 'after.md' }, 'after-read')
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/work/proj2/after.md')
+    await execute(writeTool, { path: 'after.txt', content: 'x' }, 'after-write')
+    expect(mocks.client.writeBytes.mock.calls.at(-1)?.[0]).toBe('/work/proj2/after.txt')
+    await execute(lsTool, {}, 'after-ls')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    await execute(grepTool, { pattern: 'x' }, 'after-grep')
+    expect(mocks.client.grep.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    await execute(globTool, { pattern: '*.md' }, 'after-glob')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    await execute(bashTool, { command: 'pwd', description: 'after' }, 'after-bash')
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    expect(mocks.enforcedPaths.some((entry) => entry.path === '/work/proj2/after.md')).toBe(true)
+    expect(mocks.enforcedCommands.some((entry) => entry.cwd === '/work/proj2')).toBe(true)
+    expect(mocks.securityEnvs.at(-1)?.workspaceDir).toBe('/work/proj2')
+
+    // 临时 / 快照会话不被项目路径影响
+    expect((await api.session.getById('temp'))?.workingDirectory).toBe('/tmp/own')
+    expect((await api.session.getById('snap'))?.workingDirectory).toBe('/old/snapshot')
+    mocks.client.stat.mockClear()
+    await execute(tempRead, { path: 'still-temp.txt' }, 'temp-read-2')
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/tmp/own/still-temp.txt')
+    const snapTools = await mocks.sessionDeps.toolHost.buildBuiltinTools({
+      sessionId: 'snap',
+      sandboxed: true
+    })
+    mocks.client.stat.mockClear()
+    await execute(
+      snapTools.find((candidate) => candidate.name === 'read')!,
+      { path: 'snap.md' },
+      'snap-read'
+    )
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/old/snapshot/snap.md')
+
+    // 成员会话 storage / 元数据行不被路径更新重写
+    const afterState = JSON.parse(mocks.files.get(STATE_FILE)!) as {
+      sessions: Array<{ id: string; settings: Record<string, unknown> }>
+    }
+    expect(
+      JSON.stringify(afterState.sessions.find((session) => session.id === 'member')?.settings)
+    ).toBe(memberBefore)
   })
 })

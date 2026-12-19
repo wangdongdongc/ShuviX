@@ -37,6 +37,7 @@ const api = {
 
 let container: HTMLDivElement | null = null
 let root: Root | null = null
+const onClose = vi.fn()
 
 async function flushEffects(): Promise<void> {
   for (let i = 0; i < 4; i++) {
@@ -51,9 +52,19 @@ async function mountDialog(projectId = 'p1'): Promise<void> {
   document.body.appendChild(container)
   root = createRoot(container)
   await act(async () => {
-    root!.render(createElement(ProjectEditDialog, { projectId, onClose: () => {} }))
+    root!.render(createElement(ProjectEditDialog, { projectId, onClose }))
   })
   await flushEffects()
+}
+
+async function clickButton(label: string): Promise<void> {
+  const button = [...container!.querySelectorAll('button')].find(
+    (candidate) => candidate.textContent?.trim() === label
+  )
+  if (!button) throw new Error(`no button ${label}`)
+  await act(async () => {
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  })
 }
 
 beforeAll(async () => {
@@ -68,7 +79,16 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  onClose.mockReset()
   ;(window as unknown as { api: typeof api }).api = api
+  api.project.getById.mockResolvedValue({
+    id: 'p1',
+    name: 'Demo',
+    path: '/tmp/demo',
+    systemPrompt: '',
+    settings: {}
+  })
+  api.knowledge.baseOptions.mockResolvedValue({ options: [], selected: [] })
   api.project.agentOptions.mockResolvedValue([])
   api.tools.list.mockResolvedValue([
     { name: 'mcp:github', description: 'GitHub', group: 'mcp:github' },
@@ -134,4 +154,77 @@ describe('ProjectEditDialog 扩展能力 tab 角标（CF-05）', () => {
     expect(extTab).not.toBeNull()
     expect(extTab!.querySelector('.tabular-nums')).toBeNull()
   })
+})
+
+describe('ProjectEditDialog 保存与归档失败态（UI-02）', () => {
+  const dialog = (): Element | null => container!.querySelector('[data-project-config-dialog]')
+  const alertText = (): string | null =>
+    container!.querySelector('[role="alert"]')?.textContent?.trim() ?? null
+  const basicSelected = (): boolean =>
+    container!.querySelector('[data-config-tab="basic"]')?.getAttribute('aria-selected') === 'true'
+
+  it.each(['fulfilled-false', 'reject'] as const)(
+    '保存失败（%s）：不关闭、保留弹窗、回 basic 显示 alert、请求只含公开字段；重试成功才关闭一次',
+    async (mode) => {
+      api.project.update.mockReset()
+      if (mode === 'fulfilled-false') api.project.update.mockResolvedValueOnce({ success: false })
+      else api.project.update.mockRejectedValueOnce(new Error('offline'))
+
+      await mountDialog('p1')
+      // 先切到扩展 tab：失败后必须回到 basic 让错误可见
+      const extTab = container!.querySelector<HTMLButtonElement>('[data-config-tab="extensions"]')!
+      await act(async () => {
+        extTab.click()
+      })
+      await clickButton(en.common.save)
+      await flushEffects()
+
+      expect(api.project.update).toHaveBeenCalledTimes(1)
+      const patch = api.project.update.mock.calls[0][0] as Record<string, unknown>
+      expect(patch.id).toBe('p1')
+      expect(patch).not.toHaveProperty('settings')
+      expect(patch).not.toHaveProperty('knowledgeBases')
+      expect(Object.keys(patch).sort()).toEqual(
+        expect.arrayContaining(['id', 'name', 'path', 'systemPrompt', 'enabledTools', 'tool'])
+      )
+      expect(onClose).not.toHaveBeenCalled()
+      expect(dialog()).not.toBeNull()
+      expect(alertText()).toBe(en.projectForm.defaultAgentSaveError)
+      expect(basicSelected()).toBe(true)
+
+      api.project.update.mockResolvedValueOnce({ success: true })
+      await clickButton(en.common.save)
+      await flushEffects()
+      expect(api.project.update).toHaveBeenCalledTimes(2)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(['fulfilled-false', 'reject'] as const)(
+    '归档失败（%s）：不关闭、保留弹窗、回 basic 显示 alert；重试成功才关闭一次',
+    async (mode) => {
+      api.project.update.mockReset()
+      if (mode === 'fulfilled-false') api.project.update.mockResolvedValueOnce({ success: false })
+      else api.project.update.mockRejectedValueOnce(new Error('offline'))
+
+      await mountDialog('p1')
+      await clickButton(en.projectForm.archiveProject)
+      await clickButton(en.projectForm.archiveConfirmAction)
+      await flushEffects()
+
+      expect(api.project.update).toHaveBeenCalledTimes(1)
+      expect(api.project.update.mock.calls[0][0]).toEqual({ id: 'p1', archived: true })
+      expect(onClose).not.toHaveBeenCalled()
+      expect(dialog()).not.toBeNull()
+      expect(alertText()).toBe(en.projectForm.defaultAgentSaveError)
+      expect(basicSelected()).toBe(true)
+
+      api.project.update.mockResolvedValueOnce({ success: true })
+      await clickButton(en.projectForm.archiveProject)
+      await clickButton(en.projectForm.archiveConfirmAction)
+      await flushEffects()
+      expect(api.project.update).toHaveBeenCalledTimes(2)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    }
+  )
 })

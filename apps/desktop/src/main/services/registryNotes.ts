@@ -14,7 +14,7 @@ import {
   type RegistryNoteKind
 } from '@shuvix/chat-protocol/registryNotes'
 import { appEventBus } from '../utils/appEventBus'
-import { projectDao } from '../dao/projectDao'
+import { projectService } from './projectService'
 import { sessionRecords } from './sessionRecords'
 import { sessionService } from './sessionService'
 import { botService } from './botService'
@@ -56,35 +56,13 @@ function isRegularFile(path: string): boolean {
 }
 
 /** 确保该注册表的隐藏项目存在并返回（目录由新建文件时懒建）。不发 project.changed —— 列表不可见 */
-export function ensureRegistryNoteProject(kind: RegistryNoteKind): Project {
+export async function ensureRegistryNoteProject(kind: RegistryNoteKind): Promise<Project> {
   const { name, dir } = REGISTRIES[kind]
-  const id = REGISTRY_NOTE_PROJECT_IDS[kind]
-  const root = dir()
-  const existing = projectDao.findById(id)
-  if (existing) {
-    // 容错：历史行 path / name 与当前值不一致时纠正（如 home 目录迁移）
-    const patch: Partial<Pick<Project, 'name' | 'path'>> = {}
-    if (existing.path !== root) patch.path = root
-    if (existing.name !== name) patch.name = name
-    if (Object.keys(patch).length > 0) {
-      projectDao.update(id, patch)
-      return { ...existing, ...patch }
-    }
-    return existing
-  }
-  const now = Date.now()
-  const project: Project = {
-    id,
+  return await projectService.ensureProject({
+    id: REGISTRY_NOTE_PROJECT_IDS[kind],
     name,
-    path: root,
-    systemPrompt: '',
-    settings: {},
-    archivedAt: 0,
-    createdAt: now,
-    updatedAt: now
-  }
-  projectDao.insert(project)
-  return project
+    path: dir()
+  })
 }
 
 /**
@@ -93,17 +71,17 @@ export function ensureRegistryNoteProject(kind: RegistryNoteKind): Project {
  * `fileName` 来自渲染进程，按不可信入参处理：只接受该目录下已存在的单个 `.md`，否则抛错。`title`
  * 只在新建会话时用（缺省文件名去后缀）。回带工作目录 —— 设置页据此认出「这条笔记的文件变了」。
  */
-export function openRegistryNote(
+export async function openRegistryNote(
   kind: RegistryNoteKind,
   fileName: string,
   title?: string
-): SessionInfo {
+): Promise<SessionInfo> {
   const valid =
     /^[^/\\]+\.md$/i.test(fileName) &&
     !fileName.startsWith('.') &&
     isRegularFile(join(REGISTRIES[kind].dir(), fileName))
   if (!valid) throw new Error(`Invalid ${kind} file: ${fileName}`)
-  const project = ensureRegistryNoteProject(kind)
+  const project = await ensureRegistryNoteProject(kind)
   const session =
     sessionRecords.findByProjectAndNotebookPath(project.id, fileName) ??
     sessionService.create({

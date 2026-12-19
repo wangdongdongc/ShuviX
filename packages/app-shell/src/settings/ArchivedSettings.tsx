@@ -34,11 +34,21 @@ export function ArchivedSettings({
   const { t } = useTranslation()
   const { archivedProjects } = useProjects()
   const [subTab, setSubTab] = useState('projects')
+  const [restoreFailedId, setRestoreFailedId] = useState<string | null>(null)
   const extra = extraTabs.find((tab) => tab.key === subTab)
 
   const handleRestore = async (id: string): Promise<void> => {
-    // 项目列表经 useProjects() 订阅 'project.changed' 自动刷新
-    await getChatApi().project.update({ id, archived: false })
+    try {
+      // 项目列表经 useProjects() 订阅 'project.changed' 自动刷新
+      const result = await getChatApi().project.update({ id, archived: false })
+      if (result?.success === false) {
+        setRestoreFailedId(id)
+        return
+      }
+      setRestoreFailedId(null)
+    } catch {
+      setRestoreFailedId(id)
+    }
   }
 
   return (
@@ -71,6 +81,11 @@ export function ArchivedSettings({
                 <span className="flex-1 min-w-0 truncate text-[13px] group-hover:pr-16">
                   {p.name}
                 </span>
+                {restoreFailedId === p.id && (
+                  <span role="alert" className="text-[11px] text-error">
+                    {t('settings.projectRestoreFailed')}
+                  </span>
+                )}
                 <div className="absolute right-2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
                   <button
                     onClick={() => void handleRestore(p.id)}

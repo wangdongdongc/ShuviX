@@ -67,6 +67,8 @@ export interface CreateExecRuntimeToolsOptions {
   getClient: () => Promise<ExecRuntimeClient>
   /** 默认工作目录（POSIX 路径，如 `/data/workspace`） */
   defaultCwd: string
+  /** 可选：每次执行时解析当前默认工作目录（项目路径会变化时使用） */
+  getDefaultCwd?: () => string
   /** 可选的环境说明，附加到 `bash` 描述末尾 */
   environmentNote?: string
   /** 可选日志回调（供宿主写入应用日志） */
@@ -126,7 +128,8 @@ async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 }
 
 export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): ToolRegistration[] {
-  const { getClient, defaultCwd, environmentNote, onLog } = opts
+  const { getClient, defaultCwd, getDefaultCwd, environmentNote, onLog } = opts
+  const currentCwd = (): string => getDefaultCwd?.() ?? defaultCwd
   const log = (level: 'info' | 'warn' | 'error', scope: string, msg: string): void => {
     onLog?.(level, scope, msg)
   }
@@ -301,7 +304,8 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
           )
           log('info', 'bash', `exec: ${args.command.slice(0, 120)}`)
           const client = await raceAbort(getClient(), signal)
-          const cwd = args.cwd ? resolvePosixPath(defaultCwd, args.cwd) : defaultCwd
+          const root = currentCwd()
+          const cwd = args.cwd ? resolvePosixPath(root, args.cwd) : root
           const res = await runText(client, args.command, cwd, signal, timeoutMs)
           log(
             res.exitCode === 0 ? 'info' : 'warn',
@@ -343,7 +347,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('read', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const target = resolvePosixPath(defaultCwd, args.path)
+          const target = resolvePosixPath(currentCwd(), args.path)
           const st = await raceAbort(client.stat(target), signal)
           if (!st.exists) {
             return { output: [{ type: 'text', text: `File not found: ${target}` }], isError: true }
@@ -396,7 +400,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('write', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const target = resolvePosixPath(defaultCwd, args.path)
+          const target = resolvePosixPath(currentCwd(), args.path)
           const bytes = encodeUtf8(args.content)
           await raceAbort(
             client.writeBytes(target, bytes, { createDirs: true, atomic: true }),
@@ -425,7 +429,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('edit', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const target = resolvePosixPath(defaultCwd, args.path)
+          const target = resolvePosixPath(currentCwd(), args.path)
           const { bytes, truncated } = await readFileBounded(client, target, signal)
           if (truncated) {
             return {
@@ -479,7 +483,8 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('ls', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const dir = args.path ? resolvePosixPath(defaultCwd, args.path) : defaultCwd
+          const root = currentCwd()
+          const dir = args.path ? resolvePosixPath(root, args.path) : root
           const listed = await raceAbort(client.listFiles({ cwd: dir, limit: 500 }), signal)
           return {
             output: [
@@ -515,7 +520,8 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('grep', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const root = args.path ? resolvePosixPath(defaultCwd, args.path) : defaultCwd
+          const base = currentCwd()
+          const root = args.path ? resolvePosixPath(base, args.path) : base
           const include = args.include ?? args.glob
           const res = await raceAbort(
             client.grep({
@@ -549,7 +555,8 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('glob', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const root = args.path ? resolvePosixPath(defaultCwd, args.path) : defaultCwd
+          const base = currentCwd()
+          const root = args.path ? resolvePosixPath(base, args.path) : base
           const res = await raceAbort(
             client.listFiles({
               cwd: root,
@@ -583,8 +590,9 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('move', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const from = resolvePosixPath(defaultCwd, args.from)
-          const to = resolvePosixPath(defaultCwd, args.to)
+          const root = currentCwd()
+          const from = resolvePosixPath(root, args.from)
+          const to = resolvePosixPath(root, args.to)
           await raceAbort(client.rename(from, to), signal)
           return { output: [{ type: 'text', text: `Moved ${from} -> ${to}` }] }
         })
@@ -605,7 +613,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         const signal = context?.abortSignal
         return await runTool('delete', signal, async () => {
           const client = await raceAbort(getClient(), signal)
-          const target = resolvePosixPath(defaultCwd, args.path)
+          const target = resolvePosixPath(currentCwd(), args.path)
           await raceAbort(client.remove(target), signal)
           return { output: [{ type: 'text', text: `Deleted ${target}` }] }
         })

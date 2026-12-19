@@ -19,6 +19,7 @@ import { isBotSessionSettings, workProjectOf } from '@shuvix/chat-protocol/botSe
 import { isChromeTabSessionSettings } from '@shuvix/chat-protocol/chromeTabSession'
 import { isHiddenProjectId } from '@shuvix/chat-protocol/hiddenProjects'
 import { projectDao } from '../dao/projectDao'
+import { ProjectMembershipBlockedError } from '@shuvix/app-storage'
 import { createLogger } from '../logger'
 import {
   broadcastSessionConfigChanged,
@@ -26,6 +27,7 @@ import {
 } from '../utils/sessionConfigBroadcast'
 import { sessionRecords } from './sessionRecords'
 import { sessionService } from './sessionService'
+import { projectService } from './projectService'
 import { sessionRunStatus } from './subSessionRunner'
 
 const log = createLogger('SessionMove')
@@ -240,6 +242,22 @@ export function planSessionMove(
 /** 搬一棵树：改归属 → 笔记本路径 → 目录变了就重建系统提示词 */
 async function moveTree(candidate: MoveCandidate, project: MoveProject): Promise<MovedSession> {
   const ids = [candidate.id, ...candidate.children]
+  const fromProjects = ids.map((id) => sessionRecords.pick(id, ['projectId'])?.projectId)
+  const releaseMembership = projectService.admitMembership([project.id], {
+    sources: fromProjects
+  })
+  try {
+    return await moveTreeAdmitted(candidate, project, ids)
+  } finally {
+    releaseMembership()
+  }
+}
+
+async function moveTreeAdmitted(
+  candidate: MoveCandidate,
+  project: MoveProject,
+  ids: string[]
+): Promise<MovedSession> {
   const directoryChanged = !samePath(candidate.fromProject.path, project.path)
   const notebookPath = sessionRecords.pickSettings(candidate.id, ['notebookPath'])?.notebookPath
   for (const id of ids) sessionRecords.updateProjectId(id, project.id)
@@ -295,7 +313,18 @@ export async function applySessionMove(
     if (judged.kind === 'refused') outcome.refused.push(judged.refusal)
     else if (judged.kind === 'already') {
       outcome.already.push({ id: judged.id, title: judged.title })
-    } else outcome.moved.push(await moveTree(judged.candidate, plan.project))
+    } else {
+      try {
+        outcome.moved.push(await moveTree(judged.candidate, plan.project))
+      } catch (err) {
+        if (!(err instanceof ProjectMembershipBlockedError)) throw err
+        outcome.refused.push({
+          id: judged.candidate.id,
+          title: judged.candidate.title,
+          reason: 'That project is being deleted or is no longer available.'
+        })
+      }
+    }
   }
   if (outcome.moved.length > 0) broadcastSessionListChanged()
   return outcome

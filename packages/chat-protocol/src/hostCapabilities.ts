@@ -28,6 +28,10 @@ export interface HostCapabilities {
   autoUpdate: boolean
   /** 小组件应用 */
   widgets: boolean
+  /** 项目级扩展能力勾选（MCP / 小组件） */
+  projectExtensions: boolean
+  /** 项目级知识库默认勾选 */
+  projectKnowledgeBases: boolean
 }
 
 export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
@@ -41,7 +45,9 @@ export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   dbCredentials: true,
   webSearchConfig: true,
   autoUpdate: true,
-  widgets: true
+  widgets: true,
+  projectExtensions: true,
+  projectKnowledgeBases: true
 }
 
 export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
@@ -55,7 +61,9 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   dbCredentials: false,
   webSearchConfig: false,
   autoUpdate: false,
-  widgets: false
+  widgets: false,
+  projectExtensions: false,
+  projectKnowledgeBases: false
 }
 
 export function getHostCapabilities(partial?: Partial<HostCapabilities>): HostCapabilities {

@@ -30,6 +30,8 @@ import {
 import { httpLogDao } from '../dao/httpLogDao'
 import { providerDao } from '../dao/providerDao'
 import { projectDao } from '../dao/projectDao'
+import { ProjectMembershipBlockedError } from '@shuvix/app-storage'
+import { projectService } from './projectService'
 import { settingsDao } from '../dao/settingsDao'
 import { t } from '../i18n'
 import { getTempWorkspace, getToolResultsBase, tempWorkspaceOwnerOf } from '../utils/paths'
@@ -564,16 +566,21 @@ export class SessionService {
       updatedAt: now,
       lastActiveAt: now
     }
-    sessionRecords.insert(session, { ephemeral })
-    // 权限表：派生行按此刻的设置生成；子会话先复制父会话授予的路径（快照，之后各管各的）
-    sessionAcl.initialize(id, parentId ? { sessionId: parentId, fork: false } : undefined)
-    recordCreatedOnCalendar(id, now)
-    // 内存会话不在任何列表里，没有列表变化可广播
-    if (!ephemeral) broadcastSessionListChanged()
-    // 注：指令文件不在创建时注入。改为在用户首次发送 prompt 时按当前配置懒注入
-    // （由 AgentSession.prompt 判定 agent 上下文是否为空），使得用户可以在
-    // 创建会话后、发送第一条消息前任意切换配置。
-    return session
+    const releaseMembership = projectService.admitMembership([pid])
+    try {
+      sessionRecords.insert(session, { ephemeral })
+      // 权限表：派生行按此刻的设置生成；子会话先复制父会话授予的路径（快照，之后各管各的）
+      sessionAcl.initialize(id, parentId ? { sessionId: parentId, fork: false } : undefined)
+      recordCreatedOnCalendar(id, now)
+      // 内存会话不在任何列表里，没有列表变化可广播
+      if (!ephemeral) broadcastSessionListChanged()
+      // 注：指令文件不在创建时注入。改为在用户首次发送 prompt 时按当前配置懒注入
+      // （由 AgentSession.prompt 判定 agent 上下文是否为空），使得用户可以在
+      // 创建会话后、发送第一条消息前任意切换配置。
+      return session
+    } finally {
+      releaseMembership()
+    }
   }
 
   /**
@@ -589,6 +596,15 @@ export class SessionService {
    */
   insertForkRow(source: Session, id: string): Session {
     const from = source.settings
+    const releaseMembership = projectService.admitMembership([source.projectId])
+    try {
+      return this.insertForkRowAdmitted(source, id, from)
+    } finally {
+      releaseMembership()
+    }
+  }
+
+  private insertForkRowAdmitted(source: Session, id: string, from: SessionSettings): Session {
     const settings: SessionSettings = {}
     // 扩展能力勾选只带 mcp: 条目过去：旧会话里存着的 skill: 条目不再被认，分支不必再抄一份
     if (from.enabledTools) settings.enabledTools = sessionScopedTools(from.enabledTools)
@@ -812,14 +828,28 @@ export class SessionService {
    * 不变（用户 2026-10-31）—— 挪进项目会让它既在 bot 名下又是项目的成员，项目一删就被连带删掉。拒绝时回 false
    */
   updateProjectId(id: string, projectId: string | null): boolean {
-    const settings = sessionRecords.pick(id, ['settings'])?.settings
+    const row = sessionRecords.pick(id, ['projectId', 'settings'])
+    const settings = row?.settings
     if (isBotSessionSettings(settings) || workProjectOf(settings)) {
       log.warn(`拒绝把 bot 会话 ${id} 挪进项目：它只归属 bot`)
       return false
     }
-    sessionRecords.updateProjectId(id, projectId)
-    if (!sessionRecords.isEphemeral(id)) broadcastSessionListChanged()
-    return true
+    let releaseMembership: () => void
+    try {
+      releaseMembership = projectService.admitMembership([projectId], {
+        sources: [row?.projectId]
+      })
+    } catch (error) {
+      if (error instanceof ProjectMembershipBlockedError) return false
+      throw error
+    }
+    try {
+      sessionRecords.updateProjectId(id, projectId)
+      if (!sessionRecords.isEphemeral(id)) broadcastSessionListChanged()
+      return true
+    } finally {
+      releaseMembership()
+    }
   }
 
   /**
@@ -872,16 +902,7 @@ export class SessionService {
     const entries = [entry, toolOptOut(entry)]
     const affected = sessionRecords.removeEnabledTools(entries)
     for (const id of affected) broadcastSessionConfigChanged(id)
-    for (const project of projectDao.findAll()) {
-      const tools = project.settings?.enabledTools
-      if (!Array.isArray(tools) || !tools.some((name) => entries.includes(name))) continue
-      projectDao.update(project.id, {
-        settings: {
-          ...project.settings,
-          enabledTools: tools.filter((name) => !entries.includes(name))
-        }
-      })
-    }
+    await projectService.removeEnabledTools(entries)
     await Promise.all(
       affected.map(async (id) => {
         try {
@@ -1145,12 +1166,19 @@ export class SessionService {
   }
 
   /** 删除会话（同时清理 AgentSession、后台任务、消息、HTTP 日志和临时工作目录） */
-  async delete(id: string): Promise<void> {
+  async delete(id: string, scope?: { projectId: string }): Promise<void> {
+    // 项目删除的范围约束：目标必须仍是该项目的成员，且只级联同一项目的子会话，
+    // 避免移出项目或跨项目父子关系误删非成员。
+    if (scope) {
+      const row = sessionRecords.findById(id)
+      if (!row || row.projectId !== scope.projectId) return
+    }
     // 子会话先走一遍同样的清理（嵌套只有一层，所以不会递归下去第二层）。
     // 放在最前面：父会话的资源清理不该被子会话的运行时拖着。删除确认框已经告诉用户
     // 会一起删掉几条（见 useSessionDelete）——这是「递归删」唯一的补偿。
     for (const child of sessionRecords.findChildren(id)) {
-      await this.delete(child.id)
+      if (scope && child.projectId !== scope.projectId) continue
+      await this.delete(child.id, scope)
     }
     // 后台任务是会话资源：必须在下面 rm tool_results 之前杀掉，否则进程还活着写一个已删目录。
     // 放在关停运行时**之前**：run 可能正等着某个后台任务，先杀掉才不会把关停一直吊着。

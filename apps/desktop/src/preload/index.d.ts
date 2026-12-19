@@ -189,6 +189,10 @@ declare global {
     enabledTools?: string[]
     /** 子会话被父级钉下的档案名（session 工具 agent_profile）；根会话的档案由形态推导，不读它 */
     agentProfile?: string
+    /** bot 会话引用的工作项目 id（只引用，不表示项目成员） */
+    workProject?: string
+    /** 项目工作目录快照（项目删除后 bot 会话退回此目录） */
+    workingDirectory?: string
     /** 绑定的运行环境 ID（缺省或 'host' 表示宿主机本机） */
     runtimeEnvId?: string
   }

@@ -129,7 +129,9 @@ export class SettingsStore {
       try {
         await (beforeWrite ?? this.beforeWrite)?.()
         const value = merge(this.get(key))
-        this.rows.set(key, value)
+        // A later set/remove already owns the optimistic value. The update still persists in
+        // invocation order, but must not overwrite that newer optimistic state when it runs.
+        if (this.versions.get(key) === version) this.rows.set(key, value)
         await this.repository.upsert(key, value)
         this.confirmedRows.set(key, value)
       } catch (error) {

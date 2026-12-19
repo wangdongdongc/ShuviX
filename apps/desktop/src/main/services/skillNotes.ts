@@ -22,7 +22,7 @@ import {
   skillExternalProjectId,
   skillNotebookPath
 } from '@shuvix/chat-protocol/skillNotes'
-import { projectDao } from '../dao/projectDao'
+import { projectService } from './projectService'
 import { sessionRecords } from './sessionRecords'
 import { sessionService } from './sessionService'
 import { skillService } from './skillService'
@@ -69,30 +69,12 @@ function skillDirName(skill: Skill): string {
 }
 
 /** 确保某个承载项目存在并与当前根目录一致；不发 project.changed —— 列表不可见 */
-function ensureCarrier(id: string, name: string, root: string): Project {
-  const existing = projectDao.findById(id)
-  if (existing) {
-    // 容错：历史行的 path / name 与当前值不一致时纠正（home 迁移、内置目录随语言切换）
-    const patch: Partial<Pick<Project, 'name' | 'path'>> = {}
-    if (existing.path !== root) patch.path = root
-    if (existing.name !== name) patch.name = name
-    if (Object.keys(patch).length === 0) return existing
-    projectDao.update(id, patch)
-    return { ...existing, ...patch }
-  }
-  const now = Date.now()
-  const project: Project = {
+async function ensureCarrier(id: string, name: string, root: string): Promise<Project> {
+  return await projectService.ensureProject({
     id,
     name,
-    path: root,
-    systemPrompt: '',
-    settings: {},
-    archivedAt: 0,
-    createdAt: now,
-    updatedAt: now
-  }
-  projectDao.insert(project)
-  return project
+    path: root
+  })
 }
 
 /**
@@ -101,7 +83,7 @@ function ensureCarrier(id: string, name: string, root: string): Project {
  * `name` 来自渲染进程，按不可信入参处理：只接受**当前注册表里真的有**的技能，并再确认那份
  * SKILL.md 确实存在 —— 技能目录可能刚被删掉，清单是上一轮扫描的。
  */
-export function openSkillNote(name: string, title?: string): SessionInfo {
+export async function openSkillNote(name: string, title?: string): Promise<SessionInfo> {
   const skill = skillService.findByName(name)
   if (!skill) throw new Error(`Skill "${name}" not found`)
   const carrier = carrierOf(skill)
@@ -113,7 +95,7 @@ export function openSkillNote(name: string, title?: string): SessionInfo {
     throw new Error(`Skill file not found: ${notebookPath}`)
   }
 
-  const project = ensureCarrier(carrier.id, carrierName(skill), carrier.root)
+  const project = await ensureCarrier(carrier.id, carrierName(skill), carrier.root)
   const session =
     sessionRecords.findByProjectAndNotebookPath(project.id, notebookPath) ??
     sessionService.create({
@@ -129,9 +111,9 @@ export function openSkillNote(name: string, title?: string): SessionInfo {
  * 那一版上。技能目录名各语言相同，所以已经开着的笔记 notebookPath 不变，读到的就是新语言的
  * 那份文件（与内置知识库同策）。
  */
-export function syncSkillBuiltinProject(): void {
-  if (!projectDao.findById(SKILL_BUILTIN_PROJECT_ID)) return
-  ensureCarrier(SKILL_BUILTIN_PROJECT_ID, 'Builtin Skills', getBuiltinSkillsDir())
+export async function syncSkillBuiltinProject(): Promise<void> {
+  if (!projectService.getById(SKILL_BUILTIN_PROJECT_ID)) return
+  await ensureCarrier(SKILL_BUILTIN_PROJECT_ID, 'Builtin Skills', getBuiltinSkillsDir())
 }
 
 /**
@@ -140,9 +122,8 @@ export function syncSkillBuiltinProject(): void {
  */
 export async function dropExternalSkillCarrier(dirName: string): Promise<void> {
   const id = skillExternalProjectId(dirName)
-  if (!projectDao.findById(id)) return
-  for (const session of sessionRecords.findByProjectId(id)) await sessionService.delete(session.id)
-  projectDao.deleteById(id)
+  if (!projectService.getById(id)) return
+  await projectService.delete(id)
 }
 
 export { isSkillProjectId }

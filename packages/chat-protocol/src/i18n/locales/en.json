@@ -754,6 +754,7 @@
     "tabGeneral": "General",
     "tabArchived": "Archived",
     "archivedSubTabProjects": "Projects",
+    "projectRestoreFailed": "Could not restore project",
     "archivedSubTabWidgets": "Widgets",
     "archivedSubTabBots": "Bots",
     "archivedBotsEmpty": "No archived bots",

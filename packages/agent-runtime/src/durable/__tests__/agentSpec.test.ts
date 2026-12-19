@@ -276,3 +276,24 @@ describe('决策表 —— 内置权限审查员（permission-reviewer）', () =
     expect(resolveThinkingLevel('spawned', profile, 'high')).toBe('low')
   })
 })
+
+describe('ROOT-01 root overlay 规则回归', () => {
+  it('profile 自带内置工具不能被 overlay 增加/取消；只有 mcp: 条目可增删（含 -mcp:）；legacy 内置名不扩张工具表', () => {
+    const profile = ['read', 'bash', 'agent']
+    // 内置名（增/减）都不影响档案白名单
+    expect(normalizeToolNames('root', profile, ['write', '-bash', '-read', 'bash'])).toEqual(
+      profile
+    )
+    // 只有 mcp: / -mcp: 起作用，保持顺序且去重
+    expect(
+      normalizeToolNames('root', profile, ['mcp:new', 'mcp:new', '-mcp:late', 'bash', 'mcp:late'])
+    ).toEqual([...profile, 'mcp:new'])
+    expect(normalizeToolNames('root', ['read', 'mcp:old', 'bash'], ['-mcp:old'])).toEqual([
+      'read',
+      'bash'
+    ])
+    // 同一项既勾又取消：取消赢；档案没声明的取消记号什么也不做
+    expect(normalizeToolNames('root', profile, ['mcp:x', '-mcp:x'])).toEqual(profile)
+    expect(normalizeToolNames('root', profile, ['-mcp:undeclared'])).toEqual(profile)
+  })
+})

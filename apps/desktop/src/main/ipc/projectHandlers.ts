@@ -1,7 +1,5 @@
 import { defineHandler } from './registry'
-import { projectService, KNOWN_PROJECT_FIELDS } from '../services/projectService'
-import { sessionRecords } from '../services/sessionRecords'
-import { sessionService } from '../services/sessionService'
+import { projectService } from '../services/projectService'
 import type { ProjectCreateParams, ProjectUpdateParams, ProjectDeleteParams } from '../types'
 
 /**
@@ -26,15 +24,14 @@ export function registerProjectHandlers(): void {
   })
 
   /** 创建项目 */
-  defineHandler('project:create', (_ctx, params: ProjectCreateParams) => {
-    const project = projectService.create(params)
-    return project
+  defineHandler('project:create', async (_ctx, params: ProjectCreateParams) => {
+    return await projectService.create(params)
   })
 
   /** 更新项目 */
-  defineHandler('project:update', (_ctx, params: ProjectUpdateParams) => {
-    projectService.update(params.id, params)
-    return { success: true }
+  defineHandler('project:update', async (_ctx, params: ProjectUpdateParams) => {
+    const result = await projectService.update(params.id, params)
+    return { success: result.success }
   })
 
   /**
@@ -44,20 +41,12 @@ export function registerProjectHandlers(): void {
    * 项目知识库（`~/.shuvix/knowledge-shuvix/projects/<id>`）是用户写下的条目，这里不删
    */
   defineHandler('project:delete', async (_ctx, params: ProjectDeleteParams) => {
-    const members = sessionRecords.findByProjectId(params.id)
-    const ids = new Set(members.map((s) => s.id))
-    // 只删顶层的那几条：子会话随父会话级联（父会话不在这个项目里的子会话 —— 不该有 —— 照样单删）
-    for (const s of members) {
-      if (!s.parentId || !ids.has(s.parentId)) await sessionService.delete(s.id)
-    }
-    projectService.delete(params.id)
+    await projectService.delete(params.id)
     return { success: true }
   })
 
   defineHandler('project:agentOptions', () => projectService.agentOptions())
 
   /** 获取已知项目字段的元数据（labelKey + desc） */
-  defineHandler('project:getKnownFields', () => {
-    return KNOWN_PROJECT_FIELDS
-  })
+  defineHandler('project:getKnownFields', () => projectService.knownFields())
 }

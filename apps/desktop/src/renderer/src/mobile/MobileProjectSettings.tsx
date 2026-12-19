@@ -15,6 +15,7 @@ import { ChevronRight } from 'lucide-react'
 import { isImeComposing } from '@shuvix/chat-ui'
 import { ConfirmDialog, ExtensionsSection } from '@shuvix/app-shell'
 import type { ProjectAgentOption } from '@shuvix/chat-protocol/chatApi'
+import { getHostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import type { ToolItem } from '../components/common/ToolSelectList'
 import { MobilePage, pageCard, pageRow, pageRowBase, pageSectionLabel } from './MobilePage'
 import type { MobileProjectPage } from './panelPure'
@@ -56,6 +57,7 @@ export function MobileProjectSettings({
   onClosed
 }: MobileProjectSettingsProps): React.JSX.Element | null {
   const { t } = useTranslation()
+  const hostCaps = getHostCapabilities(window.api.app?.capabilities)
   const [data, setData] = useState<Loaded | null>(null)
   const [mcpTools, setMcpTools] = useState<ToolItem[]>([])
   const [kbOptions, setKbOptions] = useState<{ name: string; label: string }[]>([])
@@ -69,11 +71,16 @@ export function MobileProjectSettings({
     let alive = true
     void Promise.all([
       window.api.project.getById(projectId),
-      // 候选项取不到时，项目本身照样能改名、改提示词、归档
-      window.api.knowledge.baseOptions().catch(() => ({
-        options: [] as { name: string; label: string }[],
-        selected: [] as string[]
-      })),
+      // 候选项取不到时，项目本身照样能改名、改提示词、归档；不支持的项目配置页不加载候选项
+      hostCaps.projectKnowledgeBases
+        ? window.api.knowledge.baseOptions().catch(() => ({
+            options: [] as { name: string; label: string }[],
+            selected: [] as string[]
+          }))
+        : Promise.resolve({
+            options: [] as { name: string; label: string }[],
+            selected: [] as string[]
+          }),
       window.api.project.agentOptions?.().catch(() => null)
     ])
       .then(([project, kb, agents]) => {
@@ -104,12 +111,13 @@ export function MobileProjectSettings({
     return () => {
       alive = false
     }
-  }, [projectId, onClosed])
+  }, [projectId, onClosed, hostCaps.projectKnowledgeBases])
 
   const save = useCallback(
     (patch: Parameters<typeof window.api.project.update>[0]): Promise<boolean> =>
       window.api.project.update(patch).then(
-        () => true,
+        // 服务端可能以 fulfilled `{ success: false }` 表示未命中/未保存，不能当成功
+        (result) => result?.success === true,
         // 没存上（连接断了）：不抛，交回 false
         () => false
       ),
@@ -120,7 +128,7 @@ export function MobileProjectSettings({
   const toolProfile =
     agentOptions?.find((option) => option.name === data?.defaultAgent)?.name ?? 'work'
   useEffect(() => {
-    if (!loaded) return
+    if (!loaded || !hostCaps.projectExtensions) return
     let alive = true
     void window.api.tools
       .list(undefined, { profile: toolProfile })
@@ -131,7 +139,7 @@ export function MobileProjectSettings({
     return () => {
       alive = false
     }
-  }, [loaded, toolProfile])
+  }, [loaded, toolProfile, hostCaps.projectExtensions])
 
   const changeDefaultAgent = async (value: string | null): Promise<void> => {
     if (!data || savingAgent || value === data.defaultAgent) return
@@ -208,7 +216,13 @@ export function MobileProjectSettings({
     knowledge: t('sessionConfig.knowledgeGroup')
   }
 
-  if (page !== 'index') {
+  const extensionsSupported = hostCaps.projectExtensions && mcpTools.length > 0
+  const knowledgeSupported = hostCaps.projectKnowledgeBases && kbOptions.length > 0
+  if (
+    page === 'prompt' ||
+    (page === 'extensions' && hostCaps.projectExtensions) ||
+    (page === 'knowledge' && hostCaps.projectKnowledgeBases)
+  ) {
     return (
       <MobilePage
         kind={`project-${page}`}
@@ -407,12 +421,12 @@ export function MobileProjectSettings({
             )}
           </div>
 
-          {(mcpTools.length > 0 || kbOptions.length > 0) && (
+          {(extensionsSupported || knowledgeSupported) && (
             <section>
               <div className={pageSectionLabel}>{t('mobile.projectDefaults')}</div>
               <div className={pageCard}>
-                {mcpTools.length > 0 && navRow('extensions', mcpCount > 0 ? String(mcpCount) : '')}
-                {kbOptions.length > 0 && navRow('knowledge', kbCount > 0 ? String(kbCount) : '')}
+                {extensionsSupported && navRow('extensions', mcpCount > 0 ? String(mcpCount) : '')}
+                {knowledgeSupported && navRow('knowledge', kbCount > 0 ? String(kbCount) : '')}
               </div>
             </section>
           )}

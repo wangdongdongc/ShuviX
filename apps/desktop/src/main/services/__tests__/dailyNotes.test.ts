@@ -21,8 +21,38 @@ vi.mock('../../utils/paths', () => ({
 vi.mock('../../i18n', () => ({
   t: (key: string, opts?: { day?: string }) => (opts?.day ? `${key}:${opts.day}` : key)
 }))
-vi.mock('../../dao/projectDao', () => ({
-  projectDao: { findById: vi.fn(), insert: vi.fn(), update: vi.fn() }
+const projects = vi.hoisted(() => new Map<string, Project>())
+vi.mock('../projectService', () => ({
+  projectService: {
+    ensureProject: vi.fn(
+      async (params: { id: string; name?: string; path?: string }): Promise<Project> => {
+        const existing = projects.get(params.id)
+        if (existing) {
+          const next = {
+            ...existing,
+            ...(params.name !== undefined ? { name: params.name } : {}),
+            ...(params.path !== undefined ? { path: params.path } : {}),
+            updatedAt: existing.updatedAt + 1
+          }
+          projects.set(params.id, next)
+          return next
+        }
+        const now = Date.now()
+        const created: Project = {
+          id: params.id,
+          name: params.name ?? '',
+          path: params.path ?? '',
+          systemPrompt: '',
+          settings: {},
+          archivedAt: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+        projects.set(params.id, created)
+        return created
+      }
+    )
+  }
 }))
 vi.mock('../../dao/sessionDao', () => ({
   sessionDao: { findByProjectAndNotebookPath: vi.fn() }
@@ -33,10 +63,10 @@ vi.mock('../sessionService', () => ({
   }
 }))
 
-import { projectDao } from '../../dao/projectDao'
 import { sessionDao } from '../../dao/sessionDao'
 import { appEventBus } from '../../utils/appEventBus'
 import { sessionService } from '../sessionService'
+import { projectService } from '../projectService'
 import {
   ensureDailyDir,
   ensureDailyProject,
@@ -79,8 +109,8 @@ const sessionRow = (over: Partial<Session> = {}): Session =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  projects.clear()
   tmp.base = join(tmpdir(), `shuvix-daily-${process.pid}-${Math.random().toString(36).slice(2)}`)
-  vi.mocked(projectDao.findById).mockReturnValue(undefined)
   vi.mocked(sessionDao.findByProjectAndNotebookPath).mockReturnValue(undefined)
 })
 
@@ -116,15 +146,20 @@ describe('哪些天写了 / 那天写了什么', () => {
 })
 
 describe('打开那一天', () => {
-  it('DS-4 第一次打开：按内置模板建文件（目录一并建）、插隐藏项目行、建笔记本会话（文件名 / 标题），广播一次 daily.changed', () => {
-    const session = openReport(DAY)
+  it('DS-4 第一次打开：按内置模板建文件（目录一并建）、经共享 ensureProject 建隐藏项目、建笔记本会话（文件名 / 标题），广播一次 daily.changed', async () => {
+    const session = await openReport(DAY)
 
     const text = readFileSync(fileOf(DAY), 'utf8')
     expect(text.startsWith('---\nshuvix: daily v1\n---\n')).toBe(true)
     expect(text).toContain('## daily.template.done')
     expect(text.match(/^## /gm)).toHaveLength(1)
 
-    expect(vi.mocked(projectDao.insert).mock.calls[0][0]).toMatchObject({
+    expect(projectService.ensureProject).toHaveBeenCalledWith({
+      id: DAILY_PROJECT_ID,
+      name: 'Daily',
+      path: dailyDir()
+    })
+    expect(projects.get(DAILY_PROJECT_ID)).toMatchObject({
       id: DAILY_PROJECT_ID,
       path: dailyDir()
     })
@@ -137,51 +172,56 @@ describe('打开那一天', () => {
     expect(publish.mock.calls).toEqual([[{ type: 'daily.changed' }]])
   })
 
-  it('DS-5 再次打开：复用那条会话；文件已在就不重写、不广播', () => {
+  it('DS-5 再次打开：复用那条会话；文件已在就不重写、不广播', async () => {
     put(`${DAY}.md`, '我自己写的\n')
-    vi.mocked(projectDao.findById).mockReturnValue(dailyRow())
+    projects.set(DAILY_PROJECT_ID, dailyRow())
     vi.mocked(sessionDao.findByProjectAndNotebookPath).mockReturnValue(
       sessionRow({ id: 'existing', projectId: DAILY_PROJECT_ID })
     )
 
-    expect(openReport(DAY).id).toBe('existing')
+    expect((await openReport(DAY)).id).toBe('existing')
     expect(sessionDao.findByProjectAndNotebookPath).toHaveBeenCalledWith(
       DAILY_PROJECT_ID,
       `${DAY}.md`
     )
     expect(sessionService.create).not.toHaveBeenCalled()
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    expect(projects.size).toBe(1)
     expect(readFileSync(fileOf(DAY), 'utf8')).toBe('我自己写的\n')
     expect(publish).not.toHaveBeenCalled()
   })
 
-  it('DS-6 未来的日子与不是日子的入参：拒绝，什么都不建', () => {
+  it('DS-6 未来的日子与不是日子的入参：拒绝，什么都不建', async () => {
     const tomorrow = new Date()
     tomorrow.setDate(tomorrow.getDate() + 1)
     for (const day of [localDayKey(tomorrow), '2025-02-30', '../../etc/passwd', '']) {
-      expect(() => openReport(day), day).toThrow()
+      await expect(openReport(day), day).rejects.toThrow()
     }
     expect(existsSync(dailyDir())).toBe(false)
     expect(sessionService.create).not.toHaveBeenCalled()
   })
 
-  it('DS-7 今天可以写（「未来」从明天算起）', () => {
+  it('DS-7 今天可以写（「未来」从明天算起）', async () => {
     const today = localDayKey(new Date())
-    openReport(today)
+    await openReport(today)
     expect(existsSync(fileOf(today))).toBe(true)
   })
 
-  it('DS-8 目录里有用户的 `_template.md`：照它建', () => {
+  it('DS-8 目录里有用户的 `_template.md`：照它建', async () => {
     put('_template.md', '## 今天\n\n- \n')
-    openReport(DAY)
+    await openReport(DAY)
     expect(readFileSync(fileOf(DAY), 'utf8')).toBe('## 今天\n\n- \n')
   })
 
-  it('DS-9 隐藏项目行的 path 漂移（home 迁移）：补 path，不重插', () => {
-    vi.mocked(projectDao.findById).mockReturnValue(dailyRow({ path: '/old/home/.shuvix/daily' }))
-    expect(ensureDailyProject().path).toBe(dailyDir())
-    expect(projectDao.update).toHaveBeenCalledWith(DAILY_PROJECT_ID, { path: dailyDir() })
-    expect(projectDao.insert).not.toHaveBeenCalled()
+  it('DS-9 隐藏项目行的 path 漂移（home 迁移）：经共享 ensureProject 补 path，不重插', async () => {
+    projects.set(DAILY_PROJECT_ID, dailyRow({ path: '/old/home/.shuvix/daily' }))
+    expect((await ensureDailyProject()).path).toBe(dailyDir())
+    expect(projectService.ensureProject).toHaveBeenCalledWith({
+      id: DAILY_PROJECT_ID,
+      name: 'Daily',
+      path: dailyDir()
+    })
+    expect(projects.size).toBe(1)
+    expect(projects.get(DAILY_PROJECT_ID)?.path).toBe(dailyDir())
   })
 })
 
@@ -191,7 +231,8 @@ describe('触发运行前建好目录', () => {
     ensureDailyDir()
     expect(existsSync(dailyDir())).toBe(true)
     expect(reportDaysInMonth(2025, 3)).toEqual([])
-    expect(projectDao.insert).not.toHaveBeenCalled()
+    expect(projectService.ensureProject).not.toHaveBeenCalled()
+    expect(projects.size).toBe(0)
     expect(publish).not.toHaveBeenCalled()
 
     put(`${DAY}.md`, '---\nshuvix: daily v1\n---\n\n- 写过的\n')

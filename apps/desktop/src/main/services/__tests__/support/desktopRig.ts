@@ -101,7 +101,21 @@ vi.mock('../../../dao/database', () => {
       return (rig.db as { prepare: (sql: string) => unknown }).prepare(sql)
     }
   }
-  return { BaseDao, databaseManager: { getDb: () => rig.db } }
+  return {
+    BaseDao,
+    databaseManager: {
+      getDb: () => rig.db,
+      getSharedBusinessExecutor: () => ({
+        exec: async () => {},
+        run: async () => {},
+        runCounted: async () => 0,
+        get: async () => undefined,
+        all: async () => [],
+        transaction: async () => undefined,
+        close: async () => {}
+      })
+    }
+  }
 })
 vi.mock('../../../dao/providerDao', () => ({
   providerDao: {
@@ -111,8 +125,14 @@ vi.mock('../../../dao/providerDao', () => ({
     findAllEnabledModels: () => []
   }
 }))
-vi.mock('../../../dao/settingsDao', () => ({ settingsDao: { findByKey: () => undefined } }))
-vi.mock('../../../dao/projectDao', () => ({ projectDao: { pick: () => undefined } }))
+vi.mock('../../../dao/settingsDao', () => ({
+  settingsDao: { findByKey: () => undefined },
+  desktopSettingsReady: Promise.resolve(44)
+}))
+vi.mock('../../../dao/projectDao', () => ({
+  installProjectDaoFacade: () => undefined,
+  projectDao: { pick: () => undefined }
+}))
 vi.mock('../../../dao/sessionDayPromptDao', () => ({
   sessionDayPromptDao: { deleteBySessionId: () => undefined }
 }))

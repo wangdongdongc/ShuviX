@@ -14,6 +14,7 @@
  *   SM-7  rebaseNotebookPath 与搬动时的 notebookPath：新根之内是相对路径（forward-slash），之外是绝对路径
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ProjectMembershipBlockedError } from '@shuvix/app-storage'
 import type { Session, SessionSettings } from '../../dao/types/session'
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +24,17 @@ const mocks = vi.hoisted(() => ({
   status: new Map<string, string>(),
   rebuild: vi.fn(),
   listChanged: vi.fn(),
-  configChanged: vi.fn()
+  configChanged: vi.fn(),
+  admitMembership: vi.fn<
+    (
+      targets: ReadonlyArray<string | null | undefined>,
+      options?: {
+        sources?: ReadonlyArray<string | null | undefined>
+        trustedVirtualCarriers?: ReadonlyArray<string | null | undefined>
+      }
+    ) => () => void
+  >(),
+  updateProjectId: vi.fn<(id: string, projectId: string | null) => void>()
 }))
 
 vi.mock('../../logger', () => ({
@@ -42,6 +53,17 @@ vi.mock('../sessionService', () => ({
 vi.mock('../subSessionRunner', () => ({
   sessionRunStatus: (id: string) => mocks.status.get(id) ?? 'idle'
 }))
+vi.mock('../projectService', () => ({
+  projectService: {
+    admitMembership: (
+      targets: ReadonlyArray<string | null | undefined>,
+      options?: {
+        sources?: ReadonlyArray<string | null | undefined>
+        trustedVirtualCarriers?: ReadonlyArray<string | null | undefined>
+      }
+    ) => mocks.admitMembership(targets, options)
+  }
+}))
 vi.mock('../sessionRecords', () => {
   const row = (id: string): Session | undefined => mocks.rows.get(id) as Session | undefined
   return {
@@ -57,6 +79,7 @@ vi.mock('../sessionRecords', () => {
           return s.projectId === projectId && s.settings.notebookPath === notebookPath
         }),
       updateProjectId: (id: string, projectId: string | null) => {
+        mocks.updateProjectId(id, projectId)
         const r = row(id)
         if (r) r.projectId = projectId
       },
@@ -116,6 +139,8 @@ beforeEach(() => {
   mocks.rebuild.mockReset().mockResolvedValue({ success: true })
   mocks.listChanged.mockReset()
   mocks.configChanged.mockReset()
+  mocks.admitMembership.mockReset().mockImplementation(() => () => {})
+  mocks.updateProjectId.mockReset()
   add('me', 'pB')
 })
 
@@ -360,5 +385,125 @@ describe('笔记本路径（SM-7）', () => {
     mocks.projects.set('pB', { id: 'pB', name: 'Auth', path: '/work/big' })
     await applySessionMove('me', plan(['note2']))
     expect((mocks.rows.get('note2') as unknown as Session).settings.notebookPath).toBe('docs/b.md')
+  })
+})
+
+describe('ADM-MOVE-01 移入写点接入成员准入', () => {
+  it('ADM-MOVE-01 来源项目正在删除：该条进入 refused（含删除原因），不调用 updateProjectId、不广播；其他已搬条目保留', async () => {
+    add('a', 'pA')
+    add('a1', 'pA', { parentId: 'a' })
+    add('c', 'pC')
+    const planned = plan(['a', 'c'])
+    expect(planned.candidates.map((candidate) => candidate.id)).toEqual(['a', 'c'])
+    mocks.admitMembership.mockImplementation((_targets, options) => {
+      if (options?.sources?.some((id) => id === 'pA')) {
+        throw new ProjectMembershipBlockedError('pA')
+      }
+      return () => {}
+    })
+
+    const outcome = await applySessionMove('me', planned)
+
+    expect(outcome.moved.map((item) => item.id)).toEqual(['c'])
+    expect(outcome.refused).toEqual([
+      {
+        id: 'a',
+        title: 'T-a',
+        reason: 'That project is being deleted or is no longer available.'
+      }
+    ])
+    expect(mocks.admitMembership).toHaveBeenCalledWith(
+      ['pB'],
+      expect.objectContaining({ sources: expect.arrayContaining(['pA']) })
+    )
+    expect(mocks.updateProjectId.mock.calls.map(([id]) => id)).not.toContain('a')
+    expect(mocks.updateProjectId.mock.calls.map(([id]) => id)).not.toContain('a1')
+    expect([projectOf('a'), projectOf('a1')]).toEqual(['pA', 'pA'])
+    expect(projectOf('c')).toBe('pB')
+    expect(mocks.listChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('ADM-MOVE-01 目标项目准入被拒（被删/不存在）：不调用 updateProjectId、不广播，并透传 options', async () => {
+    add('a', 'pA')
+    add('b', 'pA')
+    const planned = plan(['a', 'b'])
+    mocks.admitMembership.mockImplementation((targets) => {
+      if (targets.some((id) => id === 'pB')) throw new ProjectMembershipBlockedError('pB')
+      return () => {}
+    })
+
+    const outcome = await applySessionMove('me', planned)
+
+    expect(outcome.moved).toEqual([])
+    expect(outcome.refused.map((item) => item.id)).toEqual(['a', 'b'])
+    for (const refusal of outcome.refused) {
+      expect(refusal.reason).toContain('being deleted')
+    }
+    expect(mocks.admitMembership).toHaveBeenCalledWith(
+      ['pB'],
+      expect.objectContaining({ sources: expect.arrayContaining(['pA']) })
+    )
+    expect(mocks.updateProjectId).not.toHaveBeenCalled()
+    expect([projectOf('a'), projectOf('b')]).toEqual(['pA', 'pA'])
+    expect(mocks.listChanged).not.toHaveBeenCalled()
+    expect(mocks.configChanged).not.toHaveBeenCalled()
+  })
+})
+
+describe('ADM-MOVE-02 legacy 孤儿来源与目标缺失', () => {
+  it('ADM-MOVE-02 legacy 孤儿来源（projectId=gone）移入真实 pB 成功：根+子会话改归属，options 收到来源', async () => {
+    add('lost', 'gone')
+    add('lost-child', 'gone', { parentId: 'lost' })
+    mocks.admitMembership.mockImplementation((targets) => {
+      for (const id of targets) {
+        if (typeof id === 'string' && !mocks.projects.has(id)) {
+          throw new ProjectMembershipBlockedError(id)
+        }
+      }
+      return () => {}
+    })
+    const planned = plan(['lost'])
+    expect(planned.candidates.map((candidate) => candidate.id)).toEqual(['lost'])
+
+    const outcome = await applySessionMove('me', planned)
+
+    expect(outcome.refused).toEqual([])
+    expect(outcome.moved.map((item) => item.id)).toEqual(['lost'])
+    expect([projectOf('lost'), projectOf('lost-child')]).toEqual(['pB', 'pB'])
+    expect(mocks.admitMembership).toHaveBeenCalledWith(
+      ['pB'],
+      expect.objectContaining({ sources: expect.arrayContaining(['gone']) })
+    )
+    expect(mocks.listChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('ADM-MOVE-02 计划后目标项目不存在：apply 返回 refused（being deleted/no longer available），不搬不改归属不广播', async () => {
+    add('a', 'pA')
+    const planned = plan(['a'])
+    // 出卡后目标项目行消失（例如已删除）
+    mocks.projects.delete('pB')
+    mocks.admitMembership.mockImplementation((targets) => {
+      for (const id of targets) {
+        if (typeof id === 'string' && !mocks.projects.has(id)) {
+          throw new ProjectMembershipBlockedError(id)
+        }
+      }
+      return () => {}
+    })
+
+    const outcome = await applySessionMove('me', planned)
+
+    expect(outcome.moved).toEqual([])
+    expect(outcome.refused).toEqual([
+      {
+        id: 'a',
+        title: 'T-a',
+        reason: 'That project is being deleted or is no longer available.'
+      }
+    ])
+    expect(projectOf('a')).toBe('pA')
+    expect(mocks.updateProjectId).not.toHaveBeenCalled()
+    expect(mocks.listChanged).not.toHaveBeenCalled()
+    expect(mocks.configChanged).not.toHaveBeenCalled()
   })
 })

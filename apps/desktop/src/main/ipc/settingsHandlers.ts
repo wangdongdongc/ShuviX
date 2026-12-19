@@ -56,7 +56,7 @@ export function registerSettingsHandlers(): void {
       changeLanguage(params.value)
       // 内置知识库按界面语言选目录：失效它的扫描 / 检索缓存、把承载项目指向新语言那一版、让侧栏重扫
       refreshBuiltinKnowledge()
-      syncKnowledgeBuiltinProject()
+      await syncKnowledgeBuiltinProject()
       // 内置档案按界面语言选**文件**（`work.zh.md`）：目录不变、没有缓存要失效，但侧栏那一组
       // 把显示名直接摆在屏幕上，而它只在展开 / 窗口聚焦 / agent.changed 时重扫 —— 语言就是在
       // 另一个窗口切的，回主窗前那批行还挂着上一种语言的名字
@@ -66,7 +66,7 @@ export function registerSettingsHandlers(): void {
       // 内置 hook 的显示名 / 描述同样按界面语言取：侧栏「Hooks」那一组跟着重扫
       appEventBus.publish({ type: 'hook.changed' })
       // 内置技能同样按语言分目录：承载项目改指新语言那一版，侧栏那一组重扫（行标签取自 SKILL.md）
-      syncSkillBuiltinProject()
+      await syncSkillBuiltinProject()
       appEventBus.publish({ type: 'skill.changed' })
     }
     // 主题变更时同步 nativeTheme（让 widget 等 webContents 的 prefers-color-scheme 跟随）

@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   daoFindAll: vi.fn<() => unknown[]>(),
   projectPick: vi.fn<(id: string, cols: string[]) => unknown>(),
   projectFindAll: vi.fn<() => unknown[]>(),
-  projectUpdate: vi.fn<(id: string, fields: Record<string, unknown>) => void>(),
+  projectRemoveEnabledTools: vi.fn<(entries: readonly string[]) => Promise<void>>(),
   getProfile: vi.fn<(name: string) => unknown>(),
   broadcastSessionConfigChanged: vi.fn<(sessionId: string) => void>(),
   warn: vi.fn<(message: string) => void>()
@@ -60,9 +60,11 @@ vi.mock('../../dao/providerDao', () => ({
 vi.mock('../../dao/projectDao', () => ({
   projectDao: {
     pick: mocks.projectPick,
-    findAll: mocks.projectFindAll,
-    update: mocks.projectUpdate
+    findAll: mocks.projectFindAll
   }
+}))
+vi.mock('../projectService', () => ({
+  projectService: { removeEnabledTools: mocks.projectRemoveEnabledTools }
 }))
 vi.mock('../models', () => ({
   getModelRegistry: vi.fn(),
@@ -115,7 +117,7 @@ beforeAll(async () => {
   ;({ sessionService } = await import('../sessionService'))
 })
 
-// ─── 内存行表（sessionDao / projectDao 的替身） ─────────────────────────────
+// ─── 内存行表（sessionDao / projectDao 只读快照与 projectService 的替身） ─────────────────────────────
 
 interface MemSession {
   id: string
@@ -180,9 +182,15 @@ beforeEach(() => {
   mocks.daoFindAll.mockImplementation(() => structuredClone([...sessions.values()]))
   mocks.projectPick.mockReturnValue(undefined)
   mocks.projectFindAll.mockImplementation(() => structuredClone([...projects.values()]))
-  mocks.projectUpdate.mockImplementation((id, fields) => {
-    const row = projects.get(id)
-    if (row) Object.assign(row, structuredClone(fields))
+  mocks.projectRemoveEnabledTools.mockImplementation(async (entries) => {
+    const wanted = new Set(entries)
+    for (const row of projects.values()) {
+      const tools = row.settings.enabledTools
+      if (!Array.isArray(tools)) continue
+      const next = tools.filter((name) => !wanted.has(String(name)))
+      if (next.length === tools.length) continue
+      row.settings = { ...row.settings, enabledTools: next }
+    }
   })
   mocks.getProfile.mockImplementation((name) => ({
     name,
@@ -202,16 +210,30 @@ describe('forgetServerSelection', () => {
 
     await sessionService.forgetServerSelection('widget-a-b')
 
-    expect(mocks.projectUpdate.mock.calls.map((call) => call[0]).sort()).toEqual([
-      'archived',
-      'with'
-    ])
+    expect(mocks.projectRemoveEnabledTools).toHaveBeenCalledTimes(1)
+    expect(mocks.projectRemoveEnabledTools).toHaveBeenCalledWith([TICK, OPT_OUT])
     expect(projects.get('with')!.settings).toEqual({
       enabledTools: ['mcp:x'],
       knowledgeBases: ['kb']
     })
     expect(projects.get('archived')!.settings).toEqual({ enabledTools: [] })
+    expect(projects.get('without')!.settings).toEqual({ enabledTools: ['mcp:x'] })
+    expect(projects.get('none')!.settings).toEqual({ knowledgeBases: ['kb'] })
     expect(projects.get('not-array')!.settings).toEqual({ enabledTools: TICK })
+  })
+
+  it('FS-3b removeEnabledTools 失败原样拒绝，不伪成功；只发一次移除调用', async () => {
+    seedProject('with', { enabledTools: [TICK], knowledgeBases: ['kb'] })
+    const failure = new Error('project remove failed')
+    mocks.projectRemoveEnabledTools.mockRejectedValueOnce(failure)
+
+    await expect(sessionService.forgetServerSelection('widget-a-b')).rejects.toBe(failure)
+    expect(mocks.projectRemoveEnabledTools).toHaveBeenCalledTimes(1)
+    expect(mocks.projectRemoveEnabledTools).toHaveBeenCalledWith([TICK, OPT_OUT])
+    expect(projects.get('with')!.settings).toEqual({
+      enabledTools: [TICK],
+      knowledgeBases: ['kb']
+    })
   })
 
   it('FS-4 只抹这一台的两种记号：前缀相同的别的组件、别的服务器都不动，次序不变', async () => {

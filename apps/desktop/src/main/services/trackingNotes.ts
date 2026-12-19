@@ -35,7 +35,7 @@ import {
   type TrackingStatus
 } from '@shuvix/chat-protocol/trackingNotes'
 import { writeFileAtomic } from '../utils/atomicWrite'
-import { projectDao } from '../dao/projectDao'
+import { projectService } from './projectService'
 import { appEventBus } from '../utils/appEventBus'
 import { getDefaultTrackingDir } from '../utils/paths'
 import { createLogger } from '../logger'
@@ -57,27 +57,12 @@ function isRegularFile(path: string): boolean {
 }
 
 /** 确保跟踪项目录的隐藏项目存在并返回（目录在第一次写入时才建）。不发 project.changed —— 列表不可见 */
-export function ensureTrackingProject(): Project {
-  const root = getDefaultTrackingDir()
-  const existing = projectDao.findById(TRACKING_PROJECT_ID)
-  if (existing) {
-    if (existing.path === root) return existing
-    projectDao.update(TRACKING_PROJECT_ID, { path: root })
-    return { ...existing, path: root }
-  }
-  const now = Date.now()
-  const project: Project = {
+export async function ensureTrackingProject(): Promise<Project> {
+  return await projectService.ensureProject({
     id: TRACKING_PROJECT_ID,
     name: 'Tracking',
-    path: root,
-    systemPrompt: '',
-    settings: {},
-    archivedAt: 0,
-    createdAt: now,
-    updatedAt: now
-  }
-  projectDao.insert(project)
-  return project
+    path: getDefaultTrackingDir()
+  })
 }
 
 /** 侧栏清单：目录里的每份跟踪项，按修改时间倒序。目录还没有就是空的 */
@@ -114,12 +99,12 @@ export function listTrackingItems(): TrackingItem[] {
 }
 
 /** 打开 / 复用一份跟踪项的笔记本会话；入参按不可信处理：只认目录里真实存在的文件 */
-export function openTrackingNote(fileName: string, title?: string): SessionInfo {
+export async function openTrackingNote(fileName: string, title?: string): Promise<SessionInfo> {
   if (!isTrackingFileName(fileName)) throw new Error(`Not a tracking file: ${fileName}`)
   if (!isRegularFile(join(getDefaultTrackingDir(), fileName))) {
     throw new Error(`Tracking file not found: ${fileName}`)
   }
-  const project = ensureTrackingProject()
+  const project = await ensureTrackingProject()
   const session =
     sessionRecords.findByProjectAndNotebookPath(project.id, fileName) ??
     sessionService.create({

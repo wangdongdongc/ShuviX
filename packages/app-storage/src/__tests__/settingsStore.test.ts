@@ -576,4 +576,92 @@ describe('SettingsStore · update 读改写 FIFO', () => {
     expect(store.get('key')).toBe('u2')
     expect(repository.durable.get('key')).toBe('u2')
   })
+
+  const updateLaterCases = (['set', 'remove'] as const).flatMap((operation) =>
+    [true, false].flatMap((updateSucceeds) =>
+      [true, false].map((laterSucceeds) => ({
+        id: `SS-${operation === 'set' ? 20 : 21}-${
+          updateSucceeds ? (laterSucceeds ? 'a' : 'b') : laterSucceeds ? 'c' : 'd'
+        }`,
+        operation,
+        updateSucceeds,
+        laterSucceeds
+      }))
+    )
+  )
+
+  it.each(updateLaterCases)(
+    '$id update→$operation 混排：U=$updateSucceeds、后写=$laterSucceeds 时旧 update 不覆盖新乐观值，最终三视图一致',
+    async ({ operation, updateSucceeds, laterSucceeds }) => {
+      const repository = makeRepository({ key: 'old' })
+      const updateGate = deferred<void>()
+      const laterGate = deferred<void>()
+      const laterStarted = deferred<void>()
+      const updateFailure = new Error('update failed')
+      const laterFailure = new Error(`${operation} failed`)
+      const events: string[] = []
+      repository.upsert.mockImplementation(async (key, value) => {
+        events.push(`upsert:${value}`)
+        if (value === 'old+update' && !updateSucceeds) throw updateFailure
+        if (value === 'from-set' && !laterSucceeds) throw laterFailure
+        repository.durable.set(key, value)
+      })
+      repository.remove.mockImplementation(async (key) => {
+        events.push('remove')
+        if (!laterSucceeds) throw laterFailure
+        repository.durable.delete(key)
+      })
+      const store = new SettingsStore(repository)
+      await store.init()
+      const merge = vi.fn((current: string | undefined) => `${current}+update`)
+
+      const update = store.update('key', merge, () => updateGate.promise)
+      const later =
+        operation === 'set'
+          ? store.set('key', 'from-set', async () => {
+              laterStarted.resolve()
+              await laterGate.promise
+            })
+          : store.remove('key', async () => {
+              laterStarted.resolve()
+              await laterGate.promise
+            })
+      const updateAssertion = updateSucceeds
+        ? expect(update).resolves.toBeUndefined()
+        : expect(update).rejects.toBe(updateFailure)
+      const laterAssertion = laterSucceeds
+        ? expect(later).resolves.toBeUndefined()
+        : expect(later).rejects.toBe(laterFailure)
+      const laterOptimistic = operation === 'set' ? { key: 'from-set' } : {}
+
+      expect(store.getAll()).toEqual({ key: 'old' })
+      expect(store.getAllOptimistic()).toEqual(laterOptimistic)
+      updateGate.resolve()
+      await updateAssertion
+      await laterStarted.promise
+
+      expect(merge).toHaveBeenCalledWith('old')
+      expect(store.getAll()).toEqual({
+        key: updateSucceeds ? 'old+update' : 'old'
+      })
+      expect(store.getAllOptimistic()).toEqual(laterOptimistic)
+      expect(events).toEqual(['upsert:old+update'])
+
+      laterGate.resolve()
+      await laterAssertion
+
+      const expected = laterSucceeds
+        ? operation === 'set'
+          ? { key: 'from-set' }
+          : {}
+        : { key: updateSucceeds ? 'old+update' : 'old' }
+      expect(events).toEqual([
+        'upsert:old+update',
+        operation === 'set' ? 'upsert:from-set' : 'remove'
+      ])
+      expect(store.getAll()).toEqual(expected)
+      expect(store.getAllOptimistic()).toEqual(expected)
+      expect(Object.fromEntries(repository.durable)).toEqual(expected)
+    }
+  )
 })

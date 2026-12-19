@@ -754,6 +754,7 @@
     "tabGeneral": "一般",
     "tabArchived": "アーカイブ",
     "archivedSubTabProjects": "プロジェクト",
+    "projectRestoreFailed": "プロジェクトを復元できませんでした",
     "archivedSubTabWidgets": "ウィジェット",
     "archivedSubTabBots": "Bots",
     "archivedBotsEmpty": "アーカイブした bot はありません",
