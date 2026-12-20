@@ -106,6 +106,7 @@ import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkerne
 import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosOAuthFlows'
 import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
 import { createIosSessionAclService } from './iosAcl'
+import { createIosMdMetaStore } from './iosMdMeta'
 import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
@@ -118,7 +119,8 @@ import {
   listIosBuiltinSkillGroups,
   listIosBuiltinSkills,
   listIosKnowledgeMentions,
-  readIosBuiltinNote
+  readIosBuiltinNote,
+  resolveIosBuiltinAgentProfile
 } from './iosBuiltinRegistries'
 import {
   ProjectMembershipBlockedError,
@@ -554,6 +556,7 @@ class IosAppHost {
   private projectService!: SharedProjectService
   private sessionCatalog!: IosSessionCatalog
   private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
+  private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
   private unreadAndCalendar!: IosUnreadAndCalendarHost
   private viewedSessionId: string | null = null
   private viewVisible = true
@@ -667,6 +670,7 @@ class IosAppHost {
       workspaceDir,
       language: () => this.settings.get('general.language') || 'zh',
       aclEntries: () => this.aclFor(sessionId, workspaceDir),
+      isPolicyDisabled: (objectId) => this.mdMeta?.isDisabled(objectId) ?? false,
       persistGrant: (mode, path) => {
         void this.grantAclConfirmed(sessionId, path, mode)
       },
@@ -1025,6 +1029,7 @@ class IosAppHost {
         )
     })
 
+    this.mdMeta = await createIosMdMetaStore()
     this.projectService = await createIosProjectService(this.projectPorts())
     this.sessionCatalog = await createIosSessionCatalog({
       membership: {
@@ -1189,19 +1194,14 @@ class IosAppHost {
           (session?.settings.thinkingLevel as ThinkingLevel | undefined) ||
           (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
           'off'
+        const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
+        const profileName = project?.settings.defaultAgent ?? 'work'
+        const baseProfile = resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
+        const availableToolNames = new Set(this.catalogTools().map((tool) => tool.name))
         return {
           profile: {
-            name: project?.settings.defaultAgent ?? 'work',
-            displayName: 'ShuviX',
-            description: 'On-device ShuviX assistant',
-            tools: this.catalogTools().map((tool) => tool.name),
-            promptBlocks: ['environment'],
-            systemPrompt: [
-              'You are ShuviX running natively on iOS. Answer concisely and helpfully. When asked to inspect/edit workspace files or run shell commands, use your built-in tools (which run inside the on-device Alpine Linux shuvix-execd sandbox).',
-              project?.systemPrompt
-            ]
-              .filter((part) => part && part.trim().length > 0)
-              .join('\n\n')
+            ...baseProfile,
+            tools: baseProfile.tools.filter((name) => availableToolNames.has(name))
           },
           ...(provider && modelId ? { model: { provider, modelId } } : {}),
           thinkingLevel,
@@ -1209,20 +1209,26 @@ class IosAppHost {
           toolOverlay: session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
         }
       },
-      promptBlocks: (ctx) => ({
-        environment: renderEnvironment(
-          this.settings.get('general.language') === 'en' ? 'en' : 'zh',
-          {
-            workingDirectory: this.workspaceDirForSession(ctx.rootSessionId ?? ctx.sessionId),
+      promptBlocks: (ctx) => {
+        const rootSid = ctx.rootSessionId ?? ctx.sessionId
+        const session = this.sessionCatalog.getById(rootSid)
+        const project = session?.projectId
+          ? this.projectService.getById(session.projectId)
+          : undefined
+        const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
+        return {
+          environment: renderEnvironment(lang, {
+            workingDirectory: this.workspaceDirForSession(rootSid),
             shell: '/bin/sh',
             os: 'Alpine Linux (iOS on-device Wasm sandbox, zero-Node)',
             platform: 'linux',
             date: localDate(),
-            language: this.settings.get('general.language') === 'en' ? 'English' : '中文',
+            language: lang === 'en' ? 'English' : '中文',
             appVersion: IOS_APP_VERSION
-          }
-        )
-      }),
+          }),
+          ...(project?.systemPrompt?.trim() ? { project_prompt: project.systemPrompt.trim() } : {})
+        }
+      },
       openStorage: (sessionId) => {
         if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
           throw new Error(`Session ${sessionId} is not available`)
@@ -2771,7 +2777,8 @@ class IosAppHost {
         list: () => []
       },
       subAgent: {
-        list: () => listIosBuiltinAgents(this.settings.get('general.language') || 'zh'),
+        list: () =>
+          listIosBuiltinAgents(this.settings.get('general.language') || 'zh', this.mdMeta),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.fileName.replace(/\.md$/, '')}`,
@@ -2785,7 +2792,8 @@ class IosAppHost {
         listInvalid: () => []
       },
       policy: {
-        list: () => listIosBuiltinPolicies(this.settings.get('general.language') || 'zh'),
+        list: () =>
+          listIosBuiltinPolicies(this.settings.get('general.language') || 'zh', this.mdMeta),
         getSource: (params) =>
           getIosBuiltinPolicySource(params.name, this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
@@ -2801,7 +2809,7 @@ class IosAppHost {
         listInvalid: () => []
       },
       hook: {
-        list: () => listIosBuiltinHooks(this.settings.get('general.language') || 'zh'),
+        list: () => listIosBuiltinHooks(this.settings.get('general.language') || 'zh', this.mdMeta),
         getSource: (params) =>
           getIosBuiltinHookSource(params.name, this.settings.get('general.language') || 'zh'),
         openNote: (params) =>

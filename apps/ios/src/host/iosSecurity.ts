@@ -32,6 +32,7 @@ export interface IosSecurityDeps {
   persistGrant: (mode: 'read' | 'write', path: string) => void
   requestUserInput: (request: InputRequest) => Promise<InputResponse>
   isDirectory: (path: string) => Promise<boolean>
+  isPolicyDisabled?: (objectId: string) => boolean
   logger: RuntimeLogger
 }
 
@@ -67,6 +68,12 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
     },
     getLanguage: deps.language,
     readBuiltinPolicyMd: readIosBuiltinPolicyMd,
+    ...(deps.isPolicyDisabled
+      ? {
+          isPolicyDisabled: (policy) =>
+            Boolean(policy.objectId && deps.isPolicyDisabled!(policy.objectId))
+        }
+      : {}),
     isDirectory: deps.isDirectory,
     persistGrant: deps.persistGrant,
     requestUserInput: deps.requestUserInput,

@@ -4,12 +4,20 @@
  */
 import {
   BUILTIN_BOT_SEEDS,
+  BUILTIN_HOOK_SPECS,
+  BUILTIN_POLICY_SPECS,
   buildBuiltinHooks,
   buildBuiltinPolicies,
   buildBuiltinProfiles,
   builtinMdFileNames,
-  parseBotDefinitionFile
+  parseBotDefinitionFile,
+  type AgentProfile
 } from '@shuvix/agent-runtime'
+import {
+  isDisableableObjectId,
+  parseObjectId,
+  type MdObjectKind
+} from '@shuvix/chat-protocol/mdMeta'
 import type { KnowledgeEntry, KnowledgeMentionEntry } from '@shuvix/chat-protocol/knowledge'
 import type { Skill, SkillGroup } from '../../../desktop/src/main/types/skill'
 
@@ -58,10 +66,42 @@ export function readIosBuiltinPolicyMd(fileName: string): string | null {
   return readPolicyMd(fileName)
 }
 
-export function listIosBuiltinAgents(language: string): SubAgentInfo[] {
+function isKnownDisableableBuiltin(objectId: string, kind: MdObjectKind): boolean {
+  if (!isDisableableObjectId(objectId)) return false
+  const parsed = parseObjectId(objectId)
+  if (parsed?.form !== 'builtin' || parsed.kind !== kind) return false
+  const specs = kind === 'hook' ? BUILTIN_HOOK_SPECS : BUILTIN_POLICY_SPECS
+  return specs.some((spec) => spec.name === parsed.name)
+}
+
+export interface IosRegistryMetaReader {
+  fillFor?: (objectId: string, kind: MdObjectKind) => Record<string, unknown> | undefined
+  isDisabled?: (objectId: string) => boolean
+}
+
+export function resolveIosBuiltinAgentProfile(
+  name: string,
+  language: string,
+  meta?: IosRegistryMetaReader
+): AgentProfile {
   const profiles = buildBuiltinProfiles({
     language,
-    readMd: readAgentMd
+    readMd: readAgentMd,
+    ...(meta?.fillFor ? { fill: (id) => meta.fillFor!(id, 'agent') } : {})
+  })
+  return (
+    profiles.find((p) => p.name === name) ?? profiles.find((p) => p.name === 'work') ?? profiles[0]!
+  )
+}
+
+export function listIosBuiltinAgents(
+  language: string,
+  meta?: IosRegistryMetaReader
+): SubAgentInfo[] {
+  const profiles = buildBuiltinProfiles({
+    language,
+    readMd: readAgentMd,
+    ...(meta?.fillFor ? { fill: (id) => meta.fillFor!(id, 'agent') } : {})
   })
   return profiles.map((p) => ({
     name: p.name,
@@ -76,22 +116,28 @@ export function listIosBuiltinAgents(language: string): SubAgentInfo[] {
   }))
 }
 
-export function listIosBuiltinPolicies(language: string): PolicyInfo[] {
+export function listIosBuiltinPolicies(
+  language: string,
+  meta?: IosRegistryMetaReader
+): PolicyInfo[] {
   const policies = buildBuiltinPolicies({ language, readMd: readPolicyMd })
-  return policies.map((p) => ({
-    name: p.name,
-    displayName: p.displayName || p.name,
-    description: p.description,
-    ...(p.scope ? { scope: p.scope as PolicyInfo['scope'] } : {}),
-    ...(p.lets ? { lets: { ...p.lets } } : {}),
-    rules: p.rules as unknown as PolicyInfo['rules'],
-    body: p.body,
-    source: 'builtin' as const,
-    basePath: '',
-    ...(p.objectId ? { objectId: p.objectId } : {}),
-    disableable: false,
-    disabled: false
-  }))
+  return policies.map((p) => {
+    const disableable = p.objectId ? isKnownDisableableBuiltin(p.objectId, 'policy') : false
+    return {
+      name: p.name,
+      displayName: p.displayName || p.name,
+      description: p.description,
+      ...(p.scope ? { scope: p.scope as PolicyInfo['scope'] } : {}),
+      ...(p.lets ? { lets: { ...p.lets } } : {}),
+      rules: p.rules as unknown as PolicyInfo['rules'],
+      body: p.body,
+      source: 'builtin' as const,
+      basePath: '',
+      ...(p.objectId ? { objectId: p.objectId } : {}),
+      disableable,
+      disabled: disableable && p.objectId ? Boolean(meta?.isDisabled?.(p.objectId)) : false
+    }
+  })
 }
 
 export function getIosBuiltinPolicySource(
@@ -105,20 +151,23 @@ export function getIosBuiltinPolicySource(
   return { error: `Builtin policy not found: ${name}` }
 }
 
-export function listIosBuiltinHooks(language: string): HookInfo[] {
+export function listIosBuiltinHooks(language: string, meta?: IosRegistryMetaReader): HookInfo[] {
   const hooks = buildBuiltinHooks({ language, readMd: readHookMd })
-  return hooks.map((h) => ({
-    name: h.name,
-    displayName: h.displayName || h.name,
-    description: h.description,
-    agent: h.agent,
-    triggers: h.bindings.map((b) => b.trigger),
-    source: 'builtin' as const,
-    basePath: '',
-    ...(h.objectId ? { objectId: h.objectId } : {}),
-    disableable: false,
-    disabled: false
-  }))
+  return hooks.map((h) => {
+    const disableable = h.objectId ? isKnownDisableableBuiltin(h.objectId, 'hook') : false
+    return {
+      name: h.name,
+      displayName: h.displayName || h.name,
+      description: h.description,
+      agent: h.agent,
+      triggers: h.bindings.map((b) => b.trigger),
+      source: 'builtin' as const,
+      basePath: '',
+      ...(h.objectId ? { objectId: h.objectId } : {}),
+      disableable,
+      disabled: disableable && h.objectId ? Boolean(meta?.isDisabled?.(h.objectId)) : false
+    }
+  })
 }
 
 export function getIosBuiltinHookSource(

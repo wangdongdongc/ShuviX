@@ -225,3 +225,15 @@ export {
   type DerivedPathEntry,
   type SessionAclRow
 } from './sessionAcl'
+export {
+  AsyncMdMetaStore,
+  InMemoryMdAttrDao,
+  MD_ATTR_SQL,
+  MdAttrSqliteDao,
+  decodeMdAttrRow,
+  validateMdAttrWrite,
+  type AsyncMdAttrRepository,
+  type MdAttr,
+  type MdAttrKey,
+  type MdAttrRow
+} from './mdAttr'
