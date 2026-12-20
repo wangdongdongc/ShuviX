@@ -23,7 +23,9 @@ import {
   createExecRuntimeTools,
   createModelRegistry,
   createSessionHost,
+  createSuggestTool,
   createTaskListTool,
+  createTaskRegistry,
   createViewServer,
   egressDecisionOf,
   FrameLink,
@@ -55,6 +57,7 @@ import {
   type SessionHost,
   type SyncSession,
   type SyncSessionClosedReason,
+  type TaskRegistry,
   type ToolHost,
   type ViewServer
 } from '@shuvix/agent-runtime'
@@ -79,6 +82,7 @@ import {
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
 import { TASK_LIST_TOOL_NAME } from '@shuvix/chat-protocol/taskList'
+import { suggestionGroupKey, suggestionToAccept } from '@shuvix/chat-protocol/suggestions'
 import type { AclEntry } from '@shuvix/chat-protocol/sessionAcl'
 import type { JsonValue, SyncLinkChannel } from '@shuvix/chat-protocol/sync'
 import {
@@ -565,7 +569,9 @@ class IosAppHost {
   private viewVisible = true
   private registry!: ModelRegistry
   private sessionHost!: SessionHost
+  private taskRegistry!: TaskRegistry
   private viewServer!: ViewServer
+  private readonly sentSuggestions = new Map<string, number>()
   private readonly knownStorages = new Set<string>()
   private readonly openedListeners = new Set<(session: SyncSession) => void>()
   private readonly closedListeners = new Set<
@@ -644,6 +650,9 @@ class IosAppHost {
       createAskTool({
         requestUserInput: (request) => this.requestUserInput(sessionId, request),
         label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS.ask.labelKey)
+      }),
+      createSuggestTool({
+        label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS.suggest.labelKey)
       }),
       createTaskListTool({
         label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS[TASK_LIST_TOOL_NAME].labelKey),
@@ -826,6 +835,7 @@ class IosAppHost {
       return isSessionInDeletionScope(row, record.scopeProjectId ?? null)
     })
     for (const sessionId of eligibleIds) {
+      this.taskRegistry.killBySession(sessionId)
       await this.viewServer.deleteSession(sessionId)
       await this.sessionHost.delete(sessionId)
       await this.aclService?.deleteSession(sessionId)
@@ -1176,6 +1186,21 @@ class IosAppHost {
 
     const sessionStorage = createIosSessionStorage(this.knownStorages)
 
+    this.taskRegistry = createTaskRegistry({
+      broadcast: (task) =>
+        this.emit('agent:event', { type: 'bg_task', sessionId: task.sessionId, task }),
+      deliver: (sessionId, text) => {
+        void (async () => {
+          const ds = this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId))
+          if (!ds) return
+          if (this.runningSessions.has(sessionId)) {
+            await ds.steer(text, this.sessionEntryCallbacks(sessionId)).catch(() => undefined)
+          } else {
+            await ds.submitUser(text, this.sessionEntryCallbacks(sessionId)).catch(() => undefined)
+          }
+        })()
+      }
+    })
     const rawSessionHost = createSessionHost({
       models: this.registry.models,
       modelCatalog,
@@ -1187,42 +1212,9 @@ class IosAppHost {
           this.policyProviderName(request.provider),
           request.model
         ),
-      resolveAgentConfig: (sessionId): AgentConfig => {
-        const session = this.sessionCatalog.getById(sessionId)
-        const project = session?.projectId
-          ? this.projectService.getById(session.projectId)
-          : undefined
-        const workspaceDir = this.workspaceDirForSession(sessionId)
-        const def = this.resolveDefaultModel()
-        const provider = session?.settings.model?.provider || def.provider
-        const modelId = session?.settings.model?.modelId || def.model
-        const thinkingLevel =
-          (session?.settings.thinkingLevel as ThinkingLevel | undefined) ||
-          (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
-          'off'
-        const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
-        const profileName = project?.settings.defaultAgent ?? 'work'
-        const baseProfile =
-          this.userRegistries.resolveAgentProfile(profileName, lang, this.mdMeta) ??
-          resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
-        const availableToolNames = new Set(this.catalogTools().map((tool) => tool.name))
-        return {
-          profile: {
-            ...baseProfile,
-            tools: baseProfile.tools.filter((name) => availableToolNames.has(name))
-          },
-          ...(provider && modelId ? { model: { provider, modelId } } : {}),
-          thinkingLevel,
-          cwd: workspaceDir,
-          toolOverlay: session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
-        }
-      },
+      resolveAgentConfig: (sessionId): AgentConfig => this.resolveAgentConfigFor(sessionId),
       promptBlocks: (ctx) => {
         const rootSid = ctx.rootSessionId ?? ctx.sessionId
-        const session = this.sessionCatalog.getById(rootSid)
-        const project = session?.projectId
-          ? this.projectService.getById(session.projectId)
-          : undefined
         const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
         return {
           environment: renderEnvironment(lang, {
@@ -1233,8 +1225,17 @@ class IosAppHost {
             date: localDate(),
             language: lang === 'en' ? 'English' : '中文',
             appVersion: IOS_APP_VERSION
-          }),
-          ...(project?.systemPrompt?.trim() ? { project_prompt: project.systemPrompt.trim() } : {})
+          })
+        }
+      },
+      promptHost: {
+        resolveProjectPrompt: (rootSessionId) => {
+          const session = this.sessionCatalog.getById(rootSessionId)
+          const project = session?.projectId
+            ? this.projectService.getById(session.projectId)
+            : undefined
+          const text = project?.systemPrompt?.trim()
+          return text ? text : null
         }
       },
       openStorage: (sessionId) => {
@@ -1248,7 +1249,9 @@ class IosAppHost {
           ? sessionStorage.storageExists(sessionId)
           : false,
       deleteStorage: sessionStorage.deleteStorage,
-      isPinned: (sid) => this.viewServer?.hasSubscribers(sid) ?? false,
+      isPinned: (sid) =>
+        (this.taskRegistry?.runningCount(sid) ?? 0) > 0 ||
+        (this.viewServer?.hasSubscribers(sid) ?? false),
       eventSink: {
         broadcast: (event: ChatEvent) => {
           this.emit('agent:event', event)
@@ -1593,6 +1596,41 @@ class IosAppHost {
 
   private emitAppEvent(event: AppEvent): void {
     this.emit('app:event', event)
+  }
+
+  private resolveAgentConfigFor(
+    sessionId: string,
+    override?: { enabledTools?: readonly string[]; provider?: string; model?: string }
+  ): AgentConfig {
+    const session = this.sessionCatalog.getById(sessionId)
+    const project = session?.projectId ? this.projectService.getById(session.projectId) : undefined
+    const workspaceDir = this.workspaceDirForSession(sessionId)
+    const def = this.resolveDefaultModel()
+    const provider = override?.provider ?? session?.settings.model?.provider ?? def.provider
+    const modelId = override?.model ?? session?.settings.model?.modelId ?? def.model
+    const thinkingLevel =
+      (session?.settings.thinkingLevel as ThinkingLevel | undefined) ||
+      (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
+      'off'
+    const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
+    const profileName = project?.settings.defaultAgent ?? 'work'
+    const baseProfile =
+      this.userRegistries.resolveAgentProfile(profileName, lang, this.mdMeta) ??
+      resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
+    const availableToolNames = new Set(this.catalogTools().map((tool) => tool.name))
+    return {
+      profile: {
+        ...baseProfile,
+        tools: baseProfile.tools.filter((name) => availableToolNames.has(name))
+      },
+      ...(provider && modelId ? { model: { provider, modelId } } : {}),
+      thinkingLevel,
+      cwd: workspaceDir,
+      toolOverlay:
+        override?.enabledTools !== undefined
+          ? [...override.enabledTools]
+          : (session?.settings?.enabledTools ?? project?.settings.enabledTools ?? [])
+    }
   }
 
   private resolveDefaultModel(): { provider: string; model: string } {
@@ -2383,8 +2421,59 @@ class IosAppHost {
           )
           return res as Awaited<ReturnType<ShuviXAPI['agent']['compact']>>
         },
-        previewChange: () => ({ locked: false, cache: 'none', reasons: [], promptTokens: 0 }),
-        systemPromptStatus: () => ({ frozen: false, stale: [] }),
+        previewChange: async (params) => {
+          const none = {
+            locked: false,
+            cache: 'none' as const,
+            reasons: [],
+            promptTokens: 0
+          }
+          const ds =
+            this.sessionHost.get(params.sessionId) ??
+            (await this.sessionHost.peek(params.sessionId))
+          if (!ds?.lock) return none
+          try {
+            const config = this.resolveAgentConfigFor(params.sessionId, {
+              ...(params.enabledTools !== undefined ? { enabledTools: params.enabledTools } : {}),
+              ...(params.provider !== undefined ? { provider: params.provider } : {}),
+              ...(params.model !== undefined ? { model: params.model } : {})
+            })
+            return await ds.previewAgentChange(config)
+          } catch (error) {
+            if (error instanceof SessionClosedError) return none
+            throw error
+          }
+        },
+        systemPromptStatus: async (sessionId) => {
+          const ds = this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId))
+          if (!ds?.lock) return { frozen: false, stale: [] }
+          try {
+            return await ds.systemPromptStatus()
+          } catch (error) {
+            if (error instanceof SessionClosedError) return { frozen: false, stale: [] }
+            throw error
+          }
+        },
+        systemPromptDiff: async (sessionId, key) => {
+          const ds = this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId))
+          if (!ds?.lock) return null
+          try {
+            return await ds.systemPromptDiff(key)
+          } catch (error) {
+            if (error instanceof SessionClosedError) return null
+            throw error
+          }
+        },
+        rebuildSystemPrompt: async (sessionId) => {
+          const ds = this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId))
+          if (!ds?.lock) return { success: true }
+          try {
+            return await ds.rebuildSystemPrompt()
+          } catch (error) {
+            if (error instanceof SessionClosedError) return { success: false, reason: 'busy' }
+            throw error
+          }
+        },
         contextStatus: (sessionId) =>
           getSessionContextStatus(this.sessionHost, sessionId, this.catalogTools().length),
         getInfo: async (sessionId, options) => {
@@ -2707,9 +2796,62 @@ class IosAppHost {
       library: {
         timeline: () => ({ entries: [], sessions: {} })
       },
+      suggestion: {
+        accept: async (params) => {
+          const { sessionId, ...ref } = params
+          const key = `${sessionId}\n${suggestionGroupKey(ref.messageId, ref.toolCallId)}`
+          const prev = this.sentSuggestions.get(key)
+          if (prev !== undefined && Date.now() - prev < 10_000) {
+            return { success: false, reason: 'closed' }
+          }
+          const messages = await listSessionMessages(this.sessionHost, sessionId)
+          const found = suggestionToAccept(messages, ref)
+          if (!found.ok) return { success: false, reason: found.reason }
+          this.sentSuggestions.set(key, Date.now())
+          const ds = await this.sessionHost.open(sessionId)
+          const activity = this.sessionEntryCallbacks(sessionId)
+          try {
+            if (this.runningSessions.has(sessionId)) {
+              const res = await ds.steer(found.message, {
+                onAdmitted: activity.onAdmitted,
+                onPlaced: activity.onPlaced
+              })
+              if ('error' in res && res.error) {
+                this.sentSuggestions.delete(key)
+                return { success: false, reason: 'failed', error: res.error }
+              }
+              return { success: true }
+            }
+            void ds
+              .submitUser(found.message, {
+                onAdmitted: activity.onAdmitted,
+                onPlaced: activity.onPlaced
+              })
+              .then((res) => {
+                if ('error' in res && res.error) this.sentSuggestions.delete(key)
+              })
+              .catch(() => {
+                this.sentSuggestions.delete(key)
+              })
+            return { success: true }
+          } catch (error) {
+            this.sentSuggestions.delete(key)
+            return {
+              success: false,
+              reason: 'failed',
+              error: error instanceof Error ? error.message : String(error)
+            }
+          }
+        }
+      },
       bgTask: {
-        list: () => [],
-        listAll: () => []
+        list: ({ sessionId }) => this.taskRegistry.list(sessionId),
+        listAll: () => this.taskRegistry.listAll(),
+        stop: ({ toolCallId, force }) => ({
+          success: this.taskRegistry.stop(toolCallId, { force })
+        }),
+        dismiss: ({ toolCallId }) => ({ success: this.taskRegistry.dismiss(toolCallId) }),
+        clearDone: ({ sessionId }) => ({ cleared: this.taskRegistry.clearFinished(sessionId) })
       },
       command: {
         list: () => []

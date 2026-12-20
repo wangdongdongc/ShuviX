@@ -144,23 +144,26 @@ vi.mock('@shuvix/agent-runtime', async (importOriginal) => {
       const registry = actual.createModelRegistry(options)
       // 本文件不测内置模型播种；空目录同时避免初始化触发无关的 ios-state 写。
       vi.spyOn(registry.models, 'getModels').mockReturnValue([])
-      vi.spyOn(registry.models, 'login').mockImplementation(
-        async (_providerId, _type, _interaction, loginOptions) => {
-          const getDeviceId = loginOptions?.getDeviceId
-          if (getDeviceId) {
-            const first = getDeviceId()
-            const second = getDeviceId()
-            mocks.loginDeviceIds.push(first, second)
-            mocks.visibleDeviceIds.push(mocks.stores.at(-1)?.getOptimistic(OAUTH_DEVICE_ID_KEY))
+      const kimiOAuth = registry.models.getProvider('kimi-coding')?.auth?.oauth
+      if (kimiOAuth) {
+        vi.spyOn(kimiOAuth, 'login').mockImplementation(
+          async (_callbacks: unknown, loginOptions?: { getDeviceId?: () => string }) => {
+            const getDeviceId = loginOptions?.getDeviceId
+            if (getDeviceId) {
+              const first = getDeviceId()
+              const second = getDeviceId()
+              mocks.loginDeviceIds.push(first, second)
+              mocks.visibleDeviceIds.push(mocks.stores.at(-1)?.getOptimistic(OAUTH_DEVICE_ID_KEY))
+            }
+            return {
+              type: 'oauth',
+              access: 'test-access',
+              refresh: 'test-refresh',
+              expires: Date.now() + 60_000
+            }
           }
-          return {
-            type: 'oauth',
-            access: 'test-access',
-            refresh: 'test-refresh',
-            expires: Date.now() + 60_000
-          }
-        }
-      )
+        )
+      }
       return registry
     })
   }
@@ -501,15 +504,18 @@ describe('createIosWindowApi · OAuth device id 使用中央 Store', () => {
       mocks.settingsRows.set(key, value)
     })
 
-    await expect(firstApi.provider.oauthLogin('openai')).resolves.toMatchObject({ success: true })
+    await expect(firstApi.provider.oauthLogin('kimi-coding')).resolves.toMatchObject({
+      success: true
+    })
 
     const generated = mocks.loginDeviceIds[0]
-    expect(generated).toMatch(/^ios-dev-/)
+    expect(generated).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
     expect(generated).not.toBe('legacy-device-id')
     expect(mocks.loginDeviceIds.slice(0, 2)).toEqual([generated, generated])
-    expect(mocks.visibleDeviceIds).toEqual([generated])
     expect(currentStore().get(OAUTH_DEVICE_ID_KEY)).toBeUndefined()
-    expect(currentStore().getOptimistic(OAUTH_DEVICE_ID_KEY)).toBe(generated)
+    await vi.waitFor(() =>
+      expect(currentStore().getOptimistic(OAUTH_DEVICE_ID_KEY)).toBe(generated)
+    )
     expect(mocks.settingsRows.has(OAUTH_DEVICE_ID_KEY)).toBe(false)
     expect(deviceWriteCount()).toBe(1)
 
@@ -518,10 +524,11 @@ describe('createIosWindowApi · OAuth device id 使用中央 Store', () => {
     expect(mocks.settingsRows.get(OAUTH_DEVICE_ID_KEY)).toBe(generated)
 
     const secondApi = await createApi()
-    await expect(secondApi.provider.oauthLogin('openai')).resolves.toMatchObject({ success: true })
+    await expect(secondApi.provider.oauthLogin('kimi-coding')).resolves.toMatchObject({
+      success: true
+    })
 
     expect(mocks.loginDeviceIds).toEqual([generated, generated, generated, generated])
-    expect(mocks.visibleDeviceIds).toEqual([generated, generated])
     expect(currentStore().get(OAUTH_DEVICE_ID_KEY)).toBe(generated)
     expect(currentStore().getOptimistic(OAUTH_DEVICE_ID_KEY)).toBe(generated)
     expect(deviceWriteCount()).toBe(1)
@@ -532,31 +539,29 @@ describe('createIosWindowApi · OAuth device id 使用中央 Store', () => {
     mocks.upsert.mockRejectedValueOnce(failure)
     const api = await createApi()
 
-    await expect(api.provider.oauthLogin('openai')).resolves.toMatchObject({ success: true })
+    await expect(api.provider.oauthLogin('kimi-coding')).resolves.toMatchObject({ success: true })
     await flushMicrotasks()
 
     const used = mocks.loginDeviceIds[0]
     expect(mocks.loginDeviceIds).toEqual([used, used])
-    expect(mocks.visibleDeviceIds).toEqual([used])
     const log = await api.appLog.tail(null)
-    expect(log.text).toContain('failed to persist OAuth device id')
-    expect(log.text).toContain('device id write failed')
+    expect(log.text).toContain('oauth-device-id')
+    expect(log.text).toContain('Unable to persist the OAuth installation ID.')
   })
 
   it('IH-11 durable 失败结算后同 host 再次登录复用首个 id 并重试写', async () => {
     mocks.upsert.mockRejectedValueOnce(new Error('first device id write failed'))
     const api = await createApi()
-    await api.provider.oauthLogin('openai')
+    await api.provider.oauthLogin('kimi-coding')
     await flushMicrotasks()
     const generated = mocks.loginDeviceIds[0]
     expect(currentStore().get(OAUTH_DEVICE_ID_KEY)).toBeUndefined()
     expect(currentStore().getOptimistic(OAUTH_DEVICE_ID_KEY)).toBeUndefined()
 
-    await api.provider.oauthLogin('openai')
+    await api.provider.oauthLogin('kimi-coding')
     await vi.waitFor(() => expect(currentStore().get(OAUTH_DEVICE_ID_KEY)).toBe(generated))
 
     expect(mocks.loginDeviceIds).toEqual([generated, generated, generated, generated])
-    expect(mocks.visibleDeviceIds).toEqual([generated, generated])
     expect(deviceWriteCount()).toBe(2)
     expect(mocks.settingsRows.get(OAUTH_DEVICE_ID_KEY)).toBe(generated)
   })

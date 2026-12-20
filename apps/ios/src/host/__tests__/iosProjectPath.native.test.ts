@@ -388,13 +388,15 @@ describe('iOS native project path · 真实执行一致性（PATH-01）', () => 
     ).toBe(true)
     const initialConfig = await mocks.sessionDeps!.resolveAgentConfig('member')
     expect(initialConfig.cwd).toBe('/work/proj')
-    expect(initialConfig.profile.systemPrompt).toContain('PROJ PROMPT')
     const initialPrompt = await mocks.sessionDeps!.promptBlocks!({
       sessionId: 'member',
       kind: 'root',
       cwd: initialConfig.cwd ?? '',
       toolNames: []
     })
+    expect(await mocks.sessionDeps!.promptHost!.resolveProjectPrompt!('member')).toContain(
+      'PROJ PROMPT'
+    )
     expect(initialPrompt.environment).toContain('/work/proj')
 
     const readTool = await toolFor('member', 'read')

@@ -580,14 +580,19 @@ describe('iosApiBridge · 共享交互工具目录与 lock', () => {
     const definitions = await api.tools.definitions()
     const fallback = await api.agent.contextStatus('not-persisted')
     expect(fallback.toolCount).toBe(definitions.length)
-    expect(fallback.toolCount).toBe(11)
+    expect(fallback.toolCount).toBe(12)
 
     const { id } = await api.session.create({ title: 'Ensure only' })
     expect(mocks.requests).toHaveLength(0)
     const info = await api.agent.getInfo(id, { ensure: true })
-    expect(info?.tools.map((tool) => tool.name)).toEqual(definitions.map((tool) => tool.name))
+    expect(info?.tools.map((tool) => tool.name).sort()).toEqual(
+      definitions
+        .map((tool) => tool.name)
+        .filter((name) => name !== 'delete' && name !== 'move')
+        .sort()
+    )
     expect(mocks.requests).toHaveLength(0)
-    expect((await api.agent.contextStatus(id)).toolCount).toBe(definitions.length)
+    expect((await api.agent.contextStatus(id)).toolCount).toBe(info?.tools.length)
   })
 
   it('真实 SessionHost 模型请求里的 ask fields schema 保留 key/label/type 及三者 required', async () => {
@@ -1149,7 +1154,12 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     const lock = mocks.currentSession('member').lock!
     const definitions = await api.tools.definitions()
     expect(lock.toolNames.filter((name) => name === 'bash')).toHaveLength(1)
-    expect([...lock.toolNames].sort()).toEqual(definitions.map((tool) => tool.name).sort())
+    expect([...lock.toolNames].sort()).toEqual(
+      definitions
+        .map((tool) => tool.name)
+        .filter((name) => name !== 'delete' && name !== 'move')
+        .sort()
+    )
     expect((await api.agent.init({ sessionId: 'member' }))?.success).toBe(true)
   })
 
@@ -1171,13 +1181,15 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     ).toBe(true)
     const initialConfig = await mocks.sessionDeps.resolveAgentConfig('member')
     expect(initialConfig.cwd).toBe('/work/proj')
-    expect(initialConfig.profile.systemPrompt).toContain('PROJ PROMPT')
     const initialPrompt = await mocks.sessionDeps.promptBlocks!({
       sessionId: 'member',
       kind: 'root',
       cwd: initialConfig.cwd ?? '',
       toolNames: []
     })
+    expect(await mocks.sessionDeps.promptHost!.resolveProjectPrompt!('member')).toContain(
+      'PROJ PROMPT'
+    )
     expect(initialPrompt.environment).toContain('/work/proj')
 
     // 工具默认 cwd / 相对路径解析 / 安全上下文按项目路径

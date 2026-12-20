@@ -38,6 +38,9 @@ export default defineConfig({
   server: {
     host: true,
     port: 5179,
+    fs: {
+      allow: [resolve(__dirname, '../..')]
+    },
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp'

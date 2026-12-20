@@ -203,6 +203,7 @@ describe('iOS 中央设置生产依赖图', () => {
         resolve(sourceRoot, 'host/iosSqlite.ts'),
         resolve(sourceRoot, 'host/iosNativeFs.ts'),
         resolve(appStorageRoot, 'index.ts'),
+        resolve(appStorageRoot, 'mdAttr.ts'),
         resolve(appStorageRoot, 'settings.ts'),
         resolve(appStorageRoot, 'schema.ts'),
         resolve(appStorageRoot, 'schemaBaseline.ts'),
@@ -215,9 +216,13 @@ describe('iOS 中央设置生产依赖图', () => {
         resolve(appStorageRoot, 'providerLiteLLM.ts'),
         resolve(appStorageRoot, 'providerService.ts'),
         resolve(appStorageRoot, 'providerSqliteRepository.ts'),
+        resolve(appStorageRoot, 'sessionAcl.ts'),
         resolve(appStorageRoot, 'sessionCatalog.ts'),
         resolve(appStorageRoot, 'sessionCatalogDao.ts'),
-        resolve(appStorageRoot, 'sessionCatalogService.ts')
+        resolve(appStorageRoot, 'sessionCatalogService.ts'),
+        resolve(appStorageRoot, 'sessionDayPrompt.ts'),
+        resolve(appStorageRoot, 'sessionPresence.ts'),
+        resolve(appStorageRoot, 'sessionUnread.ts')
       ])
     )
   })
