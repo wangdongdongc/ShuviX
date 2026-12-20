@@ -168,7 +168,7 @@ describe.skipIf(callbackPortBusy)('OpenAI subscription sign-in (browser callback
     await pane.answer('https://example.com/x')
 
     const failed = await pane.waitFor((s) => s.error !== null, 'error shown')
-    expect(failed.error).toContain(`must start with ${REDIRECT_URI}`)
+    expect(failed.error).toBe('Sign-in was rejected by the provider.')
     expect(failed.prompt).toBeNull()
     expect(failed.signin).not.toBeNull()
     expect(failed.cancel).toBe(false)

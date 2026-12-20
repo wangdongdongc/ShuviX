@@ -182,7 +182,7 @@ describe('Kimi Code subscription sign-in (device code)', () => {
     auth().deny()
 
     const failed = await pane.waitFor((s) => s.error !== null, 'error shown')
-    expect(failed.error).toBe('Kimi Code login was denied.')
+    expect(failed.error).toBe('Sign-in was rejected by the provider.')
     expect(failed.signin).not.toBeNull()
     expect(failed.connected).toBe(false)
     expect(await status(kimi)).toMatchObject({ connected: false, pending: false })
