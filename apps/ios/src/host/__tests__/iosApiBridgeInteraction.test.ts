@@ -392,7 +392,7 @@ function seedFauxState(): void {
     })
   )
   mocks.files.set(
-    STATE_FILE,
+    'ios-providers.json',
     JSON.stringify({
       providers: [
         {
@@ -407,7 +407,8 @@ function seedFauxState(): void {
           isEnabled: 1,
           sortOrder: 0,
           createdAt: now,
-          updatedAt: now
+          updatedAt: now,
+          oauth: ''
         }
       ],
       models: [
@@ -420,10 +421,10 @@ function seedFauxState(): void {
           capabilities: '{}'
         }
       ],
-      sessions: [],
-      aclEntries: []
+      settings: {}
     })
   )
+  mocks.files.set(STATE_FILE, '{}')
 }
 
 async function createApi(): Promise<ShuviXAPI> {
@@ -580,7 +581,7 @@ describe('iosApiBridge · 共享交互工具目录与 lock', () => {
     const definitions = await api.tools.definitions()
     const fallback = await api.agent.contextStatus('not-persisted')
     expect(fallback.toolCount).toBe(definitions.length)
-    expect(fallback.toolCount).toBe(12)
+    expect(fallback.toolCount).toBe(14)
 
     const { id } = await api.session.create({ title: 'Ensure only' })
     expect(mocks.requests).toHaveLength(0)

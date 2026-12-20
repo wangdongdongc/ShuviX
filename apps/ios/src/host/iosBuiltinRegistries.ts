@@ -138,6 +138,10 @@ export function getIosBuiltinPolicySource(
   return { error: `Builtin policy not found: ${name}` }
 }
 
+export function buildIosBuiltinHooks(language: string) {
+  return buildBuiltinHooks({ language, readMd: readHookMd })
+}
+
 export function listIosBuiltinHooks(language: string, meta?: IosRegistryMetaReader): HookInfo[] {
   const hooks = buildBuiltinHooks({ language, readMd: readHookMd })
   return hooks.map((h) => {

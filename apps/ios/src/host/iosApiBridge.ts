@@ -20,9 +20,12 @@ import {
   buildMdMetaNoteView,
   buildMultimodalUserInput,
   createAskTool,
+  createDispatchAgentTool,
   createExecRuntimeTools,
+  createHookRunner,
   createModelRegistry,
   createSessionHost,
+  createSubAgentManager,
   createSuggestTool,
   createTaskListTool,
   createTaskRegistry,
@@ -40,14 +43,17 @@ import {
   redactFormResponse,
   readTaskList,
   renderEnvironment,
+  resolveHookRunModel,
   resolvePosixPath,
   rollbackSessionMessage,
   SessionClosedError,
+  toInProcessAgentType,
   validateMdMetaFillTarget,
   validateMdMetaSetEnabled,
   validateMdMetaSetFill,
   type AgentConfig,
   type DurableSession,
+  type HookRunner,
   type ModelCatalog,
   type ModelRegistry,
   type ProviderCredentialPort,
@@ -55,6 +61,7 @@ import {
   type ProviderRow,
   type SecurityContext,
   type SessionHost,
+  type SubAgentManager,
   type SyncSession,
   type SyncSessionClosedReason,
   type TaskRegistry,
@@ -119,6 +126,7 @@ import { createIosFileLibraryStore } from './iosLibrary'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
 import { createIosMcpServerStore } from './iosMcpServers'
 import { createIosAuxiliaryStores, type IosAuxiliaryStores } from './iosAuxiliaryStores'
+import { createIosSessionTool } from './iosSessionTool'
 import { IosUserRegistries } from './iosUserRegistries'
 import {
   getIosBuiltinHookSource,
@@ -567,6 +575,8 @@ class IosAppHost {
   private registry!: ModelRegistry
   private sessionHost!: SessionHost
   private taskRegistry!: TaskRegistry
+  private subAgentManager!: SubAgentManager
+  private hookRunner!: HookRunner
   private viewServer!: ViewServer
   private readonly sentSuggestions = new Map<string, number>()
   private readonly knownStorages = new Set<string>()
@@ -666,10 +676,93 @@ class IosAppHost {
   /** 工具目录与实际装配共用同一份名单，后续交互工具只在这里增加。 */
   private catalogTools(sessionId = ''): ToolRegistration[] {
     const workspaceDir = this.workspaceDirForSession(sessionId)
-    return [
+    const tools: ToolRegistration[] = [
       ...buildIosRuntimeTools(workspaceDir, () => this.workspaceDirForSession(sessionId)),
       ...this.interactionTools(sessionId)
     ]
+    if (this.subAgentManager && this.userRegistries) {
+      const lang = this.settings?.get('general.language') || 'zh'
+      tools.push(
+        createDispatchAgentTool({
+          sessionId,
+          manager: this.subAgentManager,
+          registry: this.userRegistries.asSubAgentRegistry(lang),
+          abortError: 'Aborted'
+        })
+      )
+      tools.push(
+        createIosSessionTool({
+          sessionId,
+          sessionCatalog: this.sessionCatalog,
+          renameSession: async (sid, title) => {
+            const changed = await this.sessionCatalog.autoTitleIfDefault(sid, title)
+            if (!changed) await this.sessionCatalog.rename(sid, title, 'auto')
+            this.emit('agent:event', {
+              type: 'session_title_updated',
+              sessionId: sid,
+              title
+            })
+          },
+          createSubSession: async ({ parentId, title, agentProfile }) => {
+            const parent = this.sessionCatalog.getById(parentId)
+            const created = await this.sessionCatalog.createSession({
+              id: makeId('sess'),
+              ...(title?.trim() ? { title: title.trim() } : {}),
+              defaultTitle: 'Sub-session',
+              projectId: parent?.projectId ?? null,
+              parentId,
+              settings: {
+                enabledTools: parent?.settings.enabledTools ?? [],
+                runtimeEnvId: this.resolveRuntimeEnvId(parent?.settings.runtimeEnvId),
+                ...(agentProfile ? { agentProfile } : {})
+              }
+            })
+            await this.aclService.initializeSession(created.id, {
+              sessionId: parentId,
+              fork: false
+            })
+            await this.unreadAndCalendar.dayPrompts.recordSessionCreated(
+              created.id,
+              created.createdAt
+            )
+            this.emitAppEvent({ type: 'session.configChanged', sessionId: created.id })
+            return { id: created.id, title: created.title }
+          },
+          promptSession: async (sid, text) => {
+            const ds = await this.sessionHost.open(sid)
+            const res = await ds.submitUser(text, this.sessionEntryCallbacks(sid))
+            return 'error' in res && res.error
+              ? { success: false, error: res.error }
+              : { success: true }
+          },
+          steerSession: async (sid, text) => {
+            const ds = await this.sessionHost.open(sid)
+            const res = await ds.steer(text, this.sessionEntryCallbacks(sid))
+            return 'error' in res && res.error
+              ? { success: false, error: res.error }
+              : { success: true }
+          },
+          stopSession: async (sid) => {
+            await this.sessionHost.get(sid)?.abort()
+          },
+          readSessionMessages: async (sid, limit) => {
+            const msgs = await listSessionMessages(this.sessionHost, sid)
+            return msgs.slice(-Math.max(1, Math.min(limit, 100))).map((m) => ({
+              role: m.role,
+              text: typeof m.content === 'string' ? m.content : ''
+            }))
+          },
+          moveSession: async (sid, projectId) => {
+            const changed = await this.sessionCatalog.changeProject(sid, projectId)
+            if (changed) {
+              this.emitAppEvent({ type: 'session.configChanged', sessionId: sid })
+            }
+            return changed
+          }
+        })
+      )
+    }
+    return tools
   }
 
   private securityFor(sessionId: string, workspaceOverride?: string): SecurityContext {
@@ -832,6 +925,7 @@ class IosAppHost {
       return isSessionInDeletionScope(row, record.scopeProjectId ?? null)
     })
     for (const sessionId of eligibleIds) {
+      this.hookRunner?.abortSession(sessionId)
       this.taskRegistry.killBySession(sessionId)
       await this.viewServer.deleteSession(sessionId)
       await this.sessionHost.delete(sessionId)
@@ -1253,6 +1347,7 @@ class IosAppHost {
         }
       },
       onSessionOpened: (session: DurableSession) => {
+        this.subAgentManager?.indexSession(session)
         for (const fn of [...this.openedListeners]) {
           try {
             fn(session)
@@ -1262,6 +1357,7 @@ class IosAppHost {
         }
       },
       onSessionClosed: (sessionId, reason) => {
+        this.subAgentManager?.onSessionClosed(sessionId, reason)
         for (const fn of [...this.closedListeners]) {
           try {
             fn(sessionId, reason)
@@ -1286,6 +1382,51 @@ class IosAppHost {
     })
 
     this.sessionHost = this.wrapSessionHost(rawSessionHost)
+
+    this.subAgentManager = createSubAgentManager({
+      sessions: this.sessionHost,
+      broadcast: (event) => this.emit('agent:event', event),
+      tasks: this.taskRegistry
+    })
+
+    this.hookRunner = createHookRunner({
+      manager: this.subAgentManager,
+      listHooks: () => {
+        const lang = this.settings.get('general.language') || 'zh'
+        return this.userRegistries.listHooksForEngine(lang, this.mdMeta)
+      },
+      resolveAgentProfile: (name) => {
+        const lang = this.settings.get('general.language') || 'zh'
+        const profile =
+          this.userRegistries.resolveAgentProfile(name, lang, this.mdMeta) ??
+          resolveIosBuiltinAgentProfile(name, lang, this.mdMeta)
+        return profile ? toInProcessAgentType(profile) : null
+      },
+      resolveRunModel: ({ sessionId }) =>
+        resolveHookRunModel({
+          session: this.sessionHost.get(sessionId),
+          catalog: modelCatalog,
+          selection: () => {
+            const row = this.sessionCatalog.getById(sessionId)
+            if (!row) return null
+            const def = this.resolveDefaultModel()
+            const provider = row.settings.model?.provider ?? def.provider
+            const modelId = row.settings.model?.modelId ?? def.model
+            return {
+              model: provider && modelId ? { provider, modelId } : null,
+              thinkingLevel: (row.settings.thinkingLevel as ThinkingLevel | undefined) ?? 'off',
+              capabilities: provider && modelId ? this.capabilitiesOf(provider, modelId) : {}
+            }
+          }
+        }),
+      isInterrupted: ({ sessionId }) => this.sessionHost.get(sessionId)?.isInterrupted() === true,
+      env: { host: 'ios', platform: 'ios' },
+      logger: {
+        info: (m) => iosAppLog.append('info', 'hook', m),
+        warn: (m) => iosAppLog.append('warn', 'hook', m),
+        error: (m) => iosAppLog.append('error', 'hook', m)
+      }
+    })
 
     this.viewServer = createViewServer({
       host: {
@@ -1506,7 +1647,12 @@ class IosAppHost {
       (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
       'off'
     const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
-    const profileName = project?.settings.defaultAgent ?? 'work'
+    const profileName =
+      session?.settings.agentProfile ??
+      (session?.settings.bot ? 'bot' : undefined) ??
+      (session?.settings.notebookPath ? 'notebook' : undefined) ??
+      project?.settings.defaultAgent ??
+      'work'
     const baseProfile =
       this.userRegistries.resolveAgentProfile(profileName, lang, this.mdMeta) ??
       resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
@@ -1613,25 +1759,47 @@ class IosAppHost {
     }
   }
 
-  private async applyAutoTitle(sessionId: string, maskedText: string): Promise<void> {
-    const title = maskedText.trim().slice(0, 32)
-    if (!title) return
-    try {
-      const changed = await this.sessionCatalog.autoTitleIfDefault(sessionId, title)
-      if (changed) {
-        this.emit('agent:event', {
-          type: 'session_title_updated',
-          sessionId,
-          title
-        })
-      }
-    } catch (error) {
-      iosAppLog.append(
-        'warn',
-        'session-title',
-        `auto title failed session=${sessionId}: ${error instanceof Error ? error.message : String(error)}`
-      )
-    }
+  private firePromptAcceptedHook(sessionId: string, promptText: string): void {
+    const row = this.sessionCatalog.getById(sessionId)
+    if (!row || row.settings.notebookPath) return
+    const profileName = this.resolveAgentConfigFor(sessionId).profile.name
+    this.hookRunner.fire('session.prompt-accepted', {
+      sessionId,
+      profileName,
+      title: row.title,
+      isDefaultTitle: row.title === 'New Chat' || row.title === '新对话',
+      promptText,
+      origin: 'local'
+    })
+  }
+
+  private async fireTurnCompletedHook(sessionId: string): Promise<void> {
+    const row = this.sessionCatalog.getById(sessionId)
+    if (!row || row.settings.notebookPath) return
+    const profileName = this.resolveAgentConfigFor(sessionId).profile.name
+    const msgs = await listSessionMessages(this.sessionHost, sessionId).catch(() => [])
+    const textMsgs = msgs.filter(
+      (m) =>
+        (m.role === 'user' || m.role === 'assistant') &&
+        typeof m.content === 'string' &&
+        m.content.trim().length > 0
+    )
+    const turnCount = textMsgs.filter((m) => m.role === 'user').length
+    const recentText = textMsgs
+      .slice(-6)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).trim()}`)
+      .join('\n')
+      .slice(-1000)
+    this.hookRunner.fire('session.turn-completed', {
+      sessionId,
+      profileName,
+      title: row.title,
+      isDefaultTitle: row.title === 'New Chat' || row.title === '新对话',
+      turnCount,
+      textMessageCount: textMsgs.length,
+      titleAutoGenerated: row.settings.titleOrigin === 'auto',
+      recentText
+    })
   }
 
   private runtimeEnvs(): RuntimeEnvironment[] {
@@ -1956,7 +2124,13 @@ class IosAppHost {
         },
         delete: (params) => this.projectService.delete(params.id).then(() => ({ success: true })),
         getKnownFields: () => this.projectService.knownFields(),
-        agentOptions: () => [{ name: 'work', label: 'ShuviX' }]
+        agentOptions: () => {
+          const lang = this.settings.get('general.language') || 'zh'
+          return this.userRegistries
+            .listAgents(lang, this.mdMeta)
+            .filter((a) => !a.overridden)
+            .map((a) => ({ name: a.name, label: a.displayName || a.name }))
+        }
       },
 
       session: {
@@ -1966,34 +2140,33 @@ class IosAppHost {
           return s ? this.toSessionInfo(s) : null
         },
         create: async (params) => {
-          if (params?.parentId !== undefined && params.parentId !== null) {
-            throw new Error('Sub-sessions are not supported by the iOS runtime yet')
-          }
-          if (params?.bot?.trim()) {
-            throw new Error('Bot sessions are not supported by the iOS runtime yet')
-          }
-          if (params?.workProject?.trim()) {
-            throw new Error('Bot work projects are not supported by the iOS runtime yet')
-          }
           if (params?.notebookPath?.trim()) {
             throw new Error('Notebook sessions are only opened through their note entry')
           }
-          const projectId = params?.projectId ?? null
+          const parentId = params?.parentId ?? null
+          const botName = params?.bot?.trim() || undefined
+          const workProject = params?.workProject?.trim() || undefined
+          const projectId = botName ? null : (params?.projectId ?? null)
           const project = projectId ? this.projectService.getById(projectId) : undefined
           const rawTitle = typeof params?.title === 'string' ? params.title.trim() : ''
           const settings: SessionSettings = {
             enabledTools: project?.settings.enabledTools ?? [],
-            runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId)
+            runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId),
+            ...(botName ? { bot: botName } : {}),
+            ...(workProject ? { workProject } : {})
           }
           const session = await this.sessionCatalog.createSession({
             id: makeId('sess'),
             ...(rawTitle ? { title: rawTitle } : {}),
             defaultTitle: 'New Chat',
             projectId,
-            parentId: null,
+            parentId,
             settings
           })
-          await this.aclService.initializeSession(session.id)
+          await this.aclService.initializeSession(
+            session.id,
+            parentId ? { sessionId: parentId, fork: false } : undefined
+          )
           await this.unreadAndCalendar.dayPrompts.recordSessionCreated(
             session.id,
             session.createdAt
@@ -2186,16 +2359,19 @@ class IosAppHost {
               ? (await ds.redaction.maskComposerTexts([text], secrets))[0]
               : text
           const activity = this.sessionEntryCallbacks(params.sessionId)
-          let autoTitleTask: Promise<void> | undefined
+          let hookFired = false
           const res = await ds.submitUser(buildMultimodalUserInput(text, params.images), {
             ...(secrets === undefined ? {} : { composer: { secrets } }),
             onAdmitted: (info) => {
               activity.onAdmitted(info)
-              autoTitleTask ??= this.applyAutoTitle(params.sessionId, admittedText)
+              if (!hookFired) {
+                hookFired = true
+                this.firePromptAcceptedHook(params.sessionId, admittedText)
+              }
             },
             onPlaced: (info) => activity.onPlaced(info)
           })
-          if (autoTitleTask) await autoTitleTask
+          void this.fireTurnCompletedHook(params.sessionId)
           if ('error' in res && res.error) {
             return { success: false, error: res.error, code: res.code }
           }

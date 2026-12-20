@@ -18,15 +18,20 @@ import {
   resolvePolicyFiles,
   resolveShadowing,
   type AgentProfile,
+  type HookRegistryEntry,
+  type ParsedHookFile,
   type ParsedPolicyFile,
+  type SubAgentRegistry,
   type UserPolicyFile
 } from '@shuvix/agent-runtime'
 import * as nativeFs from './iosNativeFs'
 import {
+  buildIosBuiltinHooks,
   listIosBuiltinAgents,
   listIosBuiltinBots,
   listIosBuiltinHooks,
   listIosBuiltinPolicies,
+  resolveIosBuiltinAgentProfile,
   type IosRegistryMetaReader
 } from './iosBuiltinRegistries'
 
@@ -365,6 +370,52 @@ export class IosUserRegistries {
       }
     }
     return { bots, shadowed, invalid, archived: [] }
+  }
+
+  asSubAgentRegistry(language: string): SubAgentRegistry {
+    const map = new Map<string, AgentProfile>()
+    for (const info of this.listAgents(language)) {
+      if (info.overridden) continue
+      const profile = this.resolveAgentProfile(info.name, language)
+      if (profile) map.set(profile.name, profile)
+    }
+    return {
+      get: (name: string) => map.get(name),
+      list: () => [...map.values()]
+    }
+  }
+
+  listHooksForEngine(language: string, meta?: IosRegistryMetaReader): HookRegistryEntry[] {
+    const builtins = buildIosBuiltinHooks(language)
+    const candidates: Array<{
+      name: string
+      source: 'builtin' | 'user'
+      fileName?: string
+      value: { file: ParsedHookFile; source: 'builtin' | 'user' }
+    }> = builtins.map((file) => ({
+      name: file.name,
+      source: 'builtin',
+      value: { file, source: 'builtin' }
+    }))
+    for (const [fileName, content] of this.userHooks) {
+      const parsed = parseHookDefinitionFile(content, registryFileBase(fileName))
+      if (!parsed) continue
+      candidates.push({
+        name: parsed.name,
+        source: 'user',
+        fileName,
+        value: { file: parsed, source: 'user' }
+      })
+    }
+    const resolved = resolveShadowing(candidates)
+    const active: HookRegistryEntry[] = []
+    for (const item of resolved) {
+      if (item.shadowedBy) continue
+      const { file, source } = item.value
+      if (file.objectId && meta?.isDisabled?.(file.objectId)) continue
+      active.push({ file, source })
+    }
+    return active
   }
 
   resolveBotContext(botName: string, language: string): string | null {
