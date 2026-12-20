@@ -17,6 +17,7 @@ import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import {
   AgentCreationError,
+  buildMdMetaNoteView,
   buildMultimodalUserInput,
   createAskTool,
   createExecRuntimeTools,
@@ -40,6 +41,9 @@ import {
   resolvePosixPath,
   rollbackSessionMessage,
   SessionClosedError,
+  validateMdMetaFillTarget,
+  validateMdMetaSetEnabled,
+  validateMdMetaSetFill,
   type AgentConfig,
   type DurableSession,
   type ModelCatalog,
@@ -107,15 +111,13 @@ import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosO
 import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
 import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
+import { IosUserRegistries } from './iosUserRegistries'
 import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
   IOS_BUILTIN_NOTE_PREFIX,
-  listIosBuiltinAgents,
   listIosBuiltinBots,
-  listIosBuiltinHooks,
   listIosBuiltinKnowledge,
-  listIosBuiltinPolicies,
   listIosBuiltinSkillGroups,
   listIosBuiltinSkills,
   listIosKnowledgeMentions,
@@ -557,6 +559,7 @@ class IosAppHost {
   private sessionCatalog!: IosSessionCatalog
   private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
   private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
+  private userRegistries!: IosUserRegistries
   private unreadAndCalendar!: IosUnreadAndCalendarHost
   private viewedSessionId: string | null = null
   private viewVisible = true
@@ -670,6 +673,7 @@ class IosAppHost {
       workspaceDir,
       language: () => this.settings.get('general.language') || 'zh',
       aclEntries: () => this.aclFor(sessionId, workspaceDir),
+      getUserPolicies: () => this.userRegistries?.getUserPolicies() ?? [],
       isPolicyDisabled: (objectId) => this.mdMeta?.isDisabled(objectId) ?? false,
       persistGrant: (mode, path) => {
         void this.grantAclConfirmed(sessionId, path, mode)
@@ -1030,6 +1034,8 @@ class IosAppHost {
     })
 
     this.mdMeta = await createIosMdMetaStore()
+    this.userRegistries = new IosUserRegistries()
+    await this.userRegistries.initialize()
     this.projectService = await createIosProjectService(this.projectPorts())
     this.sessionCatalog = await createIosSessionCatalog({
       membership: {
@@ -1196,7 +1202,9 @@ class IosAppHost {
           'off'
         const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
         const profileName = project?.settings.defaultAgent ?? 'work'
-        const baseProfile = resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
+        const baseProfile =
+          this.userRegistries.resolveAgentProfile(profileName, lang, this.mdMeta) ??
+          resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
         const availableToolNames = new Set(this.catalogTools().map((tool) => tool.name))
         return {
           profile: {
@@ -2776,9 +2784,108 @@ class IosAppHost {
       mcp: {
         list: () => []
       },
+      mdMeta: {
+        get: (params) => {
+          const session = this.sessionCatalog.getById(params.sessionId)
+          const notePath = session?.settings?.notebookPath
+          if (!notePath || !notePath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) return null
+          const rest = notePath.slice(IOS_BUILTIN_NOTE_PREFIX.length)
+          const slash = rest.indexOf('/')
+          if (slash < 0) return null
+          const rawKind = rest.slice(0, slash)
+          if (
+            rawKind !== 'agent' &&
+            rawKind !== 'policy' &&
+            rawKind !== 'hook' &&
+            rawKind !== 'bot'
+          ) {
+            return null
+          }
+          const lang = this.settings.get('general.language') || 'zh'
+          const rawText = readIosBuiltinNote(notePath, lang)
+          return buildMdMetaNoteView({
+            kind: rawKind,
+            builtin: true,
+            rawText,
+            fillFor: (id, kind) => this.mdMeta.fillFor(id, kind),
+            isDisabled: (id) => this.mdMeta.isDisabled(id)
+          })
+        },
+        setEnabled: async (params) => {
+          const checked = validateMdMetaSetEnabled(params)
+          if (!checked.ok) return checked.result
+          const changed = await this.mdMeta.setEnabled(checked.objectId, checked.enabled)
+          if (changed) this.emitAppEvent({ type: `${checked.kind}.changed` })
+          return { success: true }
+        },
+        setFill: async (params) => {
+          const session = this.sessionCatalog.getById(params.sessionId)
+          const notePath = session?.settings?.notebookPath
+          if (!notePath || !notePath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
+            return { success: false, reason: 'not-registry-note' }
+          }
+          const rawKind = notePath.slice(IOS_BUILTIN_NOTE_PREFIX.length).split('/')[0]
+          if (
+            rawKind !== 'agent' &&
+            rawKind !== 'policy' &&
+            rawKind !== 'hook' &&
+            rawKind !== 'bot'
+          ) {
+            return { success: false, reason: 'not-registry-note' }
+          }
+          const rawText = readIosBuiltinNote(
+            notePath,
+            this.settings.get('general.language') || 'zh'
+          )
+          const checked = validateMdMetaSetFill({
+            kind: rawKind,
+            rawText,
+            objectId: params.objectId,
+            key: params.key,
+            value: params.value
+          })
+          if (!checked.ok) return checked.result
+          await this.mdMeta.setFill(checked.objectId, checked.key, checked.value)
+          this.emitAppEvent({ type: `${rawKind}.changed` })
+          return { success: true }
+        },
+        unsetFill: async (params) => {
+          const session = this.sessionCatalog.getById(params.sessionId)
+          const notePath = session?.settings?.notebookPath
+          if (!notePath || !notePath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
+            return { success: false, reason: 'not-registry-note' }
+          }
+          const rawKind = notePath.slice(IOS_BUILTIN_NOTE_PREFIX.length).split('/')[0]
+          if (
+            rawKind !== 'agent' &&
+            rawKind !== 'policy' &&
+            rawKind !== 'hook' &&
+            rawKind !== 'bot'
+          ) {
+            return { success: false, reason: 'not-registry-note' }
+          }
+          const rawText = readIosBuiltinNote(
+            notePath,
+            this.settings.get('general.language') || 'zh'
+          )
+          const checked = validateMdMetaFillTarget({
+            kind: rawKind,
+            rawText,
+            objectId: params.objectId,
+            key: params.key
+          })
+          if (!checked.ok) return checked.result
+          const removed = await this.mdMeta.unsetFill(checked.objectId, checked.key)
+          if (removed) this.emitAppEvent({ type: `${rawKind}.changed` })
+          return { success: true }
+        }
+      },
       subAgent: {
         list: () =>
-          listIosBuiltinAgents(this.settings.get('general.language') || 'zh', this.mdMeta),
+          this.userRegistries.listAgents(
+            this.settings.get('general.language') || 'zh',
+            this.mdMeta
+          ),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.fileName.replace(/\.md$/, '')}`,
@@ -2789,13 +2896,23 @@ class IosAppHost {
             `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.name}`,
             params.title || params.name
           ),
-        listInvalid: () => []
+        listInvalid: () => this.userRegistries.listInvalidAgents(this.mdMeta),
+        deleteByFile: async (params) => {
+          const res = await this.userRegistries.deleteUserFile('agent', params.fileName)
+          if (res.success) this.emitAppEvent({ type: 'agent.changed' })
+          return res
+        }
       },
       policy: {
         list: () =>
-          listIosBuiltinPolicies(this.settings.get('general.language') || 'zh', this.mdMeta),
+          this.userRegistries.listPolicies(
+            this.settings.get('general.language') || 'zh',
+            this.mdMeta
+          ),
         getSource: (params) =>
-          getIosBuiltinPolicySource(params.name, this.settings.get('general.language') || 'zh'),
+          this.userRegistries.readUserFile('policy', params.name) !== null
+            ? { text: this.userRegistries.readUserFile('policy', params.name)! }
+            : getIosBuiltinPolicySource(params.name, this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.fileName.replace(/\.md$/, '')}`,
@@ -2806,12 +2923,20 @@ class IosAppHost {
             `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.name}`,
             params.title || params.name
           ),
-        listInvalid: () => []
+        listInvalid: () => this.userRegistries.listInvalidPolicies(),
+        deleteByFile: async (params) => {
+          const res = await this.userRegistries.deleteUserFile('policy', params.fileName)
+          if (res.success) this.emitAppEvent({ type: 'policy.changed' })
+          return res
+        }
       },
       hook: {
-        list: () => listIosBuiltinHooks(this.settings.get('general.language') || 'zh', this.mdMeta),
+        list: () =>
+          this.userRegistries.listHooks(this.settings.get('general.language') || 'zh', this.mdMeta),
         getSource: (params) =>
-          getIosBuiltinHookSource(params.name, this.settings.get('general.language') || 'zh'),
+          this.userRegistries.readUserFile('hook', params.name) !== null
+            ? { text: this.userRegistries.readUserFile('hook', params.name)! }
+            : getIosBuiltinHookSource(params.name, this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.fileName.replace(/\.md$/, '')}`,
@@ -2822,7 +2947,12 @@ class IosAppHost {
             `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.name}`,
             params.title || params.name
           ),
-        listInvalid: () => []
+        listInvalid: () => this.userRegistries.listInvalidHooks(),
+        deleteByFile: async (params) => {
+          const res = await this.userRegistries.deleteUserFile('hook', params.fileName)
+          if (res.success) this.emitAppEvent({ type: 'hook.changed' })
+          return res
+        }
       },
       tracking: {
         list: () => []

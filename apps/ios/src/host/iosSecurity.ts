@@ -12,7 +12,8 @@ import {
   type EnforceOutcome,
   type RuntimeLogger,
   type SecurityContext,
-  type SecurityHostProvider
+  type SecurityHostProvider,
+  type UserPolicyFile
 } from '@shuvix/agent-runtime'
 import {
   pathAclView,
@@ -32,6 +33,7 @@ export interface IosSecurityDeps {
   persistGrant: (mode: 'read' | 'write', path: string) => void
   requestUserInput: (request: InputRequest) => Promise<InputResponse>
   isDirectory: (path: string) => Promise<boolean>
+  getUserPolicies?: () => UserPolicyFile[]
   isPolicyDisabled?: (objectId: string) => boolean
   logger: RuntimeLogger
 }
@@ -68,6 +70,7 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
     },
     getLanguage: deps.language,
     readBuiltinPolicyMd: readIosBuiltinPolicyMd,
+    ...(deps.getUserPolicies ? { getUserPolicies: deps.getUserPolicies } : {}),
     ...(deps.isPolicyDisabled
       ? {
           isPolicyDisabled: (policy) =>

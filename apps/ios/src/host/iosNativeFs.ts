@@ -4,12 +4,15 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
+export interface HostDirEntry {
+  name: string
+  isDirectory: boolean
+}
+
 interface ShuviXFsPluginApi {
   readText(options: { path: string }): Promise<{ exists: boolean; text?: string }>
   writeText(options: { path: string; text: string }): Promise<{ ok: boolean }>
-  listDir(options: {
-    path?: string
-  }): Promise<{ entries: Array<{ name: string; isDirectory: boolean }> }>
+  listDir(options: { path?: string }): Promise<{ entries: HostDirEntry[] }>
   remove(options: { path: string }): Promise<{ ok: boolean }>
 }
 
@@ -38,4 +41,34 @@ export async function removeHostFile(relPath: string): Promise<void> {
     return
   }
   window.localStorage.removeItem(WEB_PREFIX + relPath)
+}
+
+export async function listHostDir(relPath = ''): Promise<HostDirEntry[]> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await ShuviXFs.listDir({ path: relPath })
+      return Array.isArray(res.entries) ? res.entries : []
+    } catch {
+      return []
+    }
+  }
+  const normalized = relPath.replace(/^\/+|\/+$/g, '')
+  const prefix = WEB_PREFIX + (normalized ? `${normalized}/` : '')
+  const seen = new Map<string, boolean>()
+  for (let i = 0; i < window.localStorage.length; i++) {
+    const key = window.localStorage.key(i)
+    if (!key || !key.startsWith(prefix)) continue
+    const rest = key.slice(prefix.length)
+    if (!rest) continue
+    const slash = rest.indexOf('/')
+    if (slash < 0) {
+      if (!seen.has(rest)) seen.set(rest, false)
+    } else {
+      const dir = rest.slice(0, slash)
+      seen.set(dir, true)
+    }
+  }
+  return [...seen.entries()]
+    .map(([name, isDirectory]) => ({ name, isDirectory }))
+    .sort((a, b) => a.name.localeCompare(b.name))
 }

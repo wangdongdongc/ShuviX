@@ -264,6 +264,18 @@ export {
 // 智能体安全模块 —— 统一评估函数（allow/ask/deny）+ 内置策略 md + PEP 门面。
 // 请求按 主体/操作/客体/环境 建模；宿主经 SecurityHostProvider 注入平台细节。
 export {
+  buildMdMetaNoteView,
+  builtinObjectKindOf,
+  extractMdObjectId,
+  isKnownDisableableBuiltin,
+  normalizeMdFillValue,
+  parseMdFrontmatterFields,
+  validateMdFill,
+  validateMdMetaFillTarget,
+  validateMdMetaSetEnabled,
+  validateMdMetaSetFill
+} from './mdMetaRules'
+export {
   createSecurityContext,
   gateVerdictOf,
   GATE_DOWNGRADED_MESSAGE,

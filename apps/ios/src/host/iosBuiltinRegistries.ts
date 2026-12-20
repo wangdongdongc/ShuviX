@@ -4,20 +4,15 @@
  */
 import {
   BUILTIN_BOT_SEEDS,
-  BUILTIN_HOOK_SPECS,
-  BUILTIN_POLICY_SPECS,
   buildBuiltinHooks,
   buildBuiltinPolicies,
   buildBuiltinProfiles,
   builtinMdFileNames,
+  isKnownDisableableBuiltin,
   parseBotDefinitionFile,
   type AgentProfile
 } from '@shuvix/agent-runtime'
-import {
-  isDisableableObjectId,
-  parseObjectId,
-  type MdObjectKind
-} from '@shuvix/chat-protocol/mdMeta'
+import type { MdObjectKind } from '@shuvix/chat-protocol/mdMeta'
 import type { KnowledgeEntry, KnowledgeMentionEntry } from '@shuvix/chat-protocol/knowledge'
 import type { Skill, SkillGroup } from '../../../desktop/src/main/types/skill'
 
@@ -64,14 +59,6 @@ const readHookMd = makeReader(HOOK_MDS)
 /** 安全引擎与策略注册表共用同一份构建期内联 md，避免“展示的”和“执行的”漂移。 */
 export function readIosBuiltinPolicyMd(fileName: string): string | null {
   return readPolicyMd(fileName)
-}
-
-function isKnownDisableableBuiltin(objectId: string, kind: MdObjectKind): boolean {
-  if (!isDisableableObjectId(objectId)) return false
-  const parsed = parseObjectId(objectId)
-  if (parsed?.form !== 'builtin' || parsed.kind !== kind) return false
-  const specs = kind === 'hook' ? BUILTIN_HOOK_SPECS : BUILTIN_POLICY_SPECS
-  return specs.some((spec) => spec.name === parsed.name)
 }
 
 export interface IosRegistryMetaReader {
