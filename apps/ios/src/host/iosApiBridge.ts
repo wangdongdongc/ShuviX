@@ -122,7 +122,9 @@ import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosO
 import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
 import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
-import { createIosFileLibraryStore } from './iosLibrary'
+import { addIosLibraryItem, createIosFileLibraryStore } from './iosLibrary'
+import { listIosArtifacts, readIosArtifact } from './iosArtifacts'
+import { IosKnowledgeManager } from './iosKnowledge'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
 import { createIosMcpRuntime, type IosMcpRuntime } from './iosMcpServers'
 import { createIosAuxiliaryStores, type IosAuxiliaryStores } from './iosAuxiliaryStores'
@@ -132,10 +134,8 @@ import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
   IOS_BUILTIN_NOTE_PREFIX,
-  listIosBuiltinKnowledge,
   listIosBuiltinSkillGroups,
   listIosBuiltinSkills,
-  listIosKnowledgeMentions,
   readIosBuiltinNote,
   resolveIosBuiltinAgentProfile
 } from './iosBuiltinRegistries'
@@ -564,6 +564,7 @@ class IosAppHost {
   private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
   private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
   private fileLibrary!: AsyncFileLibraryStore
+  private knowledgeManager = new IosKnowledgeManager()
   private triggerLogs!: AsyncTriggerLogStore
   private mcpRuntime!: IosMcpRuntime
   private auxiliaryStores!: IosAuxiliaryStores
@@ -1035,10 +1036,6 @@ class IosAppHost {
       },
       validateFields: (params) => {
         const seeded = 'settings' in params ? params.settings : undefined
-        const knowledgeBases = params.knowledgeBases ?? seeded?.knowledgeBases
-        if (knowledgeBases && knowledgeBases.length > 0) {
-          throw new Error('Project knowledge bases are not supported by the iOS runtime yet')
-        }
         const tool = params.tool ?? seeded?.tool
         if (tool && Object.keys(tool).length > 0) {
           throw new Error('Advanced project tool settings are not supported by the iOS runtime yet')
@@ -1335,6 +1332,15 @@ class IosAppHost {
           if (!botName) return null
           const lang = this.settings.get('general.language') || 'zh'
           return this.userRegistries.resolveBotContext(botName, lang)
+        },
+        resolveKnowledgeBases: (rootSessionId) => {
+          const session = this.sessionCatalog.getById(rootSessionId)
+          const project = session?.projectId
+            ? this.projectService.getById(session.projectId)
+            : undefined
+          const selected =
+            session?.settings.knowledgeBases ?? project?.settings.knowledgeBases ?? []
+          return this.knowledgeManager.resolveGuide(selected)
         }
       },
       openStorage: (sessionId) => {
@@ -2845,14 +2851,27 @@ class IosAppHost {
         listArchived: () => []
       },
       knowledge: {
-        list: () => listIosBuiltinKnowledge(this.settings.get('general.language') || 'zh'),
+        list: () => this.knowledgeManager.listAll(this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${params.path}`,
+            params.path.startsWith('knowledge/')
+              ? params.path
+              : `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${params.path}`,
             params.title || params.path.split('/').pop()?.replace(/\.md$/, '') || 'Guide'
-          )
+          ),
+        createBase: async (params) => {
+          const res = await this.knowledgeManager.createBase(params.name)
+          if (res.success) this.emitAppEvent({ type: 'knowledge.changed' })
+          return res
+        },
+        createEntry: async (params) => {
+          const res = await this.knowledgeManager.createEntry(params.dir, params.title)
+          if (res.success) this.emitAppEvent({ type: 'knowledge.changed' })
+          return res
+        }
       },
       library: {
+        add: (params) => addIosLibraryItem(this.fileLibrary, params),
         timeline: async () => {
           const rows = await this.fileLibrary.timeline()
           const entries = buildLibraryTimelineEntries(rows, () => true)
@@ -3252,7 +3271,7 @@ class IosAppHost {
       },
       mentions: {
         listKnowledgeEntries: () =>
-          listIosKnowledgeMentions(this.settings.get('general.language') || 'zh'),
+          this.knowledgeManager.listMentions(this.settings.get('general.language') || 'zh'),
         listSessions: ({ sessionId }) =>
           buildSessionMentions(
             this.sessionCatalog.list(),
@@ -3261,7 +3280,8 @@ class IosAppHost {
           )
       },
       artifact: {
-        list: () => []
+        list: ({ sessionId }) => listIosArtifacts(sessionId),
+        read: ({ sessionId, name }) => readIosArtifact(sessionId, name)
       },
       dbCredential: {
         list: () => []
@@ -3387,7 +3407,17 @@ class IosAppHost {
     }
 
     return compileInvokeHandlers(handlers, {
-      knowledgeBaseOptions: () => ({ options: [], selected: [], explicit: false })
+      knowledgeBaseOptions: async (params) => {
+        const session = params?.sessionId
+          ? this.sessionCatalog.getById(params.sessionId)
+          : undefined
+        const project = session?.projectId
+          ? this.projectService.getById(session.projectId)
+          : undefined
+        const explicit = session?.settings.knowledgeBases !== undefined
+        const selected = session?.settings.knowledgeBases ?? project?.settings.knowledgeBases
+        return this.knowledgeManager.baseOptions(selected, explicit)
+      }
     })
   }
 
