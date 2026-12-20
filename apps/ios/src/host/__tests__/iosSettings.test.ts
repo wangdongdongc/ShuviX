@@ -204,6 +204,7 @@ describe('iOS 中央设置生产依赖图', () => {
         resolve(sourceRoot, 'host/iosNativeFs.ts'),
         resolve(appStorageRoot, 'fileLibrary.ts'),
         resolve(appStorageRoot, 'index.ts'),
+        resolve(appStorageRoot, 'mcpServer.ts'),
         resolve(appStorageRoot, 'mdAttr.ts'),
         resolve(appStorageRoot, 'settings.ts'),
         resolve(appStorageRoot, 'schema.ts'),

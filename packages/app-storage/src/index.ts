@@ -265,3 +265,15 @@ export {
   type SyncTriggerLogSqlite,
   type TriggerLogRow
 } from './triggerLog'
+export {
+  AsyncMcpServerSqliteDao,
+  InMemoryMcpServerDao,
+  MCP_SERVER_SQL,
+  McpServerSqliteDao,
+  mergeMcpMetadataJson,
+  type AsyncMcpServerStore,
+  type McpMetadataPatch,
+  type McpSecretCodec,
+  type McpServerUpdateFields,
+  type SyncMcpServerSqlite
+} from './mcpServer'

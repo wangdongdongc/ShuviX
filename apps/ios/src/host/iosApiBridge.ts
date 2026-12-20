@@ -117,6 +117,7 @@ import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
 import { createIosFileLibraryStore } from './iosLibrary'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
+import { createIosMcpServerStore } from './iosMcpServers'
 import { IosUserRegistries } from './iosUserRegistries'
 import {
   getIosBuiltinHookSource,
@@ -143,6 +144,7 @@ import {
   type Session,
   type BuiltinCatalogModel,
   type AsyncFileLibraryStore,
+  type AsyncMcpServerStore,
   type AsyncTriggerLogStore,
   buildLibraryTimelineEntries,
   buildLibraryTimelineView,
@@ -571,6 +573,7 @@ class IosAppHost {
   private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
   private fileLibrary!: AsyncFileLibraryStore
   private triggerLogs!: AsyncTriggerLogStore
+  private mcpServers!: AsyncMcpServerStore
   private userRegistries!: IosUserRegistries
   private unreadAndCalendar!: IosUnreadAndCalendarHost
   private viewedSessionId: string | null = null
@@ -1055,6 +1058,7 @@ class IosAppHost {
     this.mdMeta = await createIosMdMetaStore()
     this.fileLibrary = await createIosFileLibraryStore()
     this.triggerLogs = await createIosTriggerLogStore()
+    this.mcpServers = await createIosMcpServerStore()
     this.userRegistries = new IosUserRegistries()
     await this.userRegistries.initialize()
     this.projectService = await createIosProjectService(this.projectPorts())
@@ -2954,7 +2958,73 @@ class IosAppHost {
         }
       },
       mcp: {
-        list: () => []
+        list: async () => {
+          const rows = await this.mcpServers.findAll()
+          return rows.map((row) => ({
+            ...row,
+            status: 'disconnected' as const,
+            toolCount: 0
+          }))
+        },
+        add: async (params) => {
+          const name = params.name.trim()
+          if (!name || name.includes('__')) {
+            return { success: false, id: '', error: 'Invalid MCP server name' }
+          }
+          if (await this.mcpServers.findByName(name)) {
+            return { success: false, id: '', error: `MCP server "${name}" already exists` }
+          }
+          const now = Date.now()
+          const id = makeId('mcp')
+          await this.mcpServers.insert({
+            id,
+            name,
+            type: params.type,
+            command: params.command ?? '',
+            args: JSON.stringify(params.args ?? []),
+            env: JSON.stringify(params.env ?? {}),
+            url: params.url ?? '',
+            headers: JSON.stringify(params.headers ?? {}),
+            metadata: params.cwd ? JSON.stringify({ cwd: params.cwd }) : '{}',
+            isEnabled: 1,
+            isBuiltin: 0,
+            cachedTools: '[]',
+            createdAt: now,
+            updatedAt: now
+          })
+          return { success: true, id }
+        },
+        update: async (params) => {
+          const existing = await this.mcpServers.findById(params.id)
+          if (!existing) return { success: false, error: 'MCP server not found' }
+          if (params.name !== undefined) {
+            const trimmed = params.name.trim()
+            if (!trimmed || trimmed.includes('__')) {
+              return { success: false, error: 'Invalid MCP server name' }
+            }
+            const conflict = await this.mcpServers.findByName(trimmed)
+            if (conflict && conflict.id !== params.id) {
+              return { success: false, error: `MCP server "${trimmed}" already exists` }
+            }
+          }
+          await this.mcpServers.update(params.id, {
+            ...(params.name !== undefined ? { name: params.name.trim() } : {}),
+            ...(params.type !== undefined ? { type: params.type } : {}),
+            ...(params.command !== undefined ? { command: params.command } : {}),
+            ...(params.args !== undefined ? { args: JSON.stringify(params.args) } : {}),
+            ...(params.env !== undefined ? { env: JSON.stringify(params.env) } : {}),
+            ...(params.url !== undefined ? { url: params.url } : {}),
+            ...(params.headers !== undefined ? { headers: JSON.stringify(params.headers) } : {}),
+            ...(params.isEnabled !== undefined ? { isEnabled: params.isEnabled ? 1 : 0 } : {}),
+            ...(params.cwd !== undefined ? { metadata: { cwd: params.cwd || undefined } } : {})
+          })
+          return { success: true }
+        },
+        delete: async (id) => {
+          await this.mcpServers.deleteById(id)
+          return { success: true }
+        },
+        getTools: () => []
       },
       mdMeta: {
         get: (params) => {
