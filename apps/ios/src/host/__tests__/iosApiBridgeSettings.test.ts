@@ -447,13 +447,14 @@ describe('createIosWindowApi · 中央 SettingsStore 独占设置', () => {
     mocks.settingsRows.set('general.language', 'en')
     mocks.settingsRows.set('general.defaultProvider', 'new-provider')
     mocks.settingsRows.set('general.defaultModel', 'new-model')
-    seedState(
-      {
-        'general.language': 'zh',
-        'general.defaultProvider': 'legacy-provider',
-        'general.defaultModel': 'legacy-model'
-      },
-      {
+    seedState({
+      'general.language': 'zh',
+      'general.defaultProvider': 'legacy-provider',
+      'general.defaultModel': 'legacy-model'
+    })
+    mocks.files.set(
+      'ios-providers.json',
+      JSON.stringify({
         providers: [
           {
             id: 'new-provider',
@@ -480,7 +481,7 @@ describe('createIosWindowApi · 中央 SettingsStore 独占设置', () => {
             capabilities: '{}'
           }
         ]
-      }
+      })
     )
 
     const api = await createApi()
