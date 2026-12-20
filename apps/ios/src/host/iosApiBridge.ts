@@ -109,6 +109,7 @@ import {
 } from '../../../desktop/src/shared/buildApi'
 import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkernelExecDriver'
 import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosOAuthFlows'
+import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
 import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
@@ -556,6 +557,9 @@ class IosAppHost {
   private providerLegacyCarrier: Record<string, unknown> | null = null
   private projectService!: SharedProjectService
   private sessionCatalog!: IosSessionCatalog
+  private unreadAndCalendar!: IosUnreadAndCalendarHost
+  private viewedSessionId: string | null = null
+  private viewVisible = true
   private registry!: ModelRegistry
   private sessionHost!: SessionHost
   private viewServer!: ViewServer
@@ -899,6 +903,8 @@ class IosAppHost {
     for (const sessionId of eligibleIds) {
       await this.viewServer.deleteSession(sessionId)
       await this.sessionHost.delete(sessionId)
+      await this.unreadAndCalendar?.unread.forgetSession(sessionId)
+      await this.unreadAndCalendar?.dayPrompts.forgetSession(sessionId)
     }
     await this.sessionCatalog.deletePreparedDeletion(plan)
     await this.finalizeDeletedSessionState(eligibleIds, record)
@@ -1107,6 +1113,35 @@ class IosAppHost {
         admitMembership: (targets, options) => this.projectService.admitMembership(targets, options)
       }
     })
+    this.unreadAndCalendar = await createIosUnreadAndCalendar({
+      getSession: (id) => this.sessionCatalog.getById(id),
+      unreadDeps: {
+        isSessionRow: (sessionId) =>
+          !this.sessionCatalog.isSealed(sessionId) && this.sessionCatalog.has(sessionId),
+        pickChromeTabSettings: (sessionId) => {
+          const s = this.sessionCatalog.getById(sessionId)
+          return s ? { chromeTab: s.settings.chromeTab } : undefined
+        },
+        publish: (sessionId, unread) => {
+          this.emitAppEvent({ type: 'session.unreadChanged', sessionId, unread })
+        },
+        onError: (message, err) => {
+          iosAppLog.append('warn', 'unread', `${message}: ${String(err)}`)
+        }
+      },
+      dayPromptDeps: {
+        pickChromeTabSettings: (sessionId) => {
+          const s = this.sessionCatalog.getById(sessionId)
+          return s ? { chromeTab: s.settings.chromeTab } : undefined
+        },
+        touchActive: async (sessionId) => {
+          await this.sessionCatalog.touchActive(sessionId)
+        }
+      }
+    })
+    this.unreadAndCalendar.presence.setLocalInFrontChecker(
+      (sessionId) => this.viewVisible && this.viewedSessionId === sessionId
+    )
     for (const record of this.data.pendingSessionDeletions) {
       this.sessionCatalog.seal(record.sessionIds)
     }
@@ -1260,6 +1295,7 @@ class IosAppHost {
       eventSink: {
         broadcast: (event: ChatEvent) => {
           this.emit('agent:event', event)
+          void this.unreadAndCalendar?.unread.observe(event)
         }
       },
       onSessionOpened: (session: DurableSession) => {
@@ -1673,13 +1709,15 @@ class IosAppHost {
     const record = (entryId?: number): void => {
       if (recorded || entryId === undefined) return
       recorded = true
-      void this.sessionCatalog.touchActive(sessionId).catch((error) => {
-        iosAppLog.append(
-          'warn',
-          'session-activity',
-          `lastActiveAt update failed session=${sessionId}: ${error instanceof Error ? error.message : String(error)}`
-        )
-      })
+      void this.unreadAndCalendar.dayPrompts
+        .recordUserEntry(sessionId, entryId, Date.now(), 'local')
+        .catch((error) => {
+          iosAppLog.append(
+            'warn',
+            'session-activity',
+            `day prompt / lastActiveAt update failed session=${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          )
+        })
     }
     return {
       onAdmitted: (info) => record(info.entryId),
@@ -2083,6 +2121,10 @@ class IosAppHost {
             parentId: null,
             settings
           })
+          await this.unreadAndCalendar.dayPrompts.recordSessionCreated(
+            session.id,
+            session.createdAt
+          )
           return this.toSessionInfo(session)
         },
         updateTitle: async (params) => {
@@ -2141,12 +2183,11 @@ class IosAppHost {
           return { success: true }
         },
         unread: () => {
+          const all = this.unreadAndCalendar.unread.list()
           const out: Record<string, SessionUnread> = {}
-          const now = Date.now()
-          for (const id of this.data.unreadSessionIds) {
+          for (const [id, entry] of Object.entries(all)) {
             if (this.sessionCatalog.isSealed(id) || !this.sessionCatalog.has(id)) continue
-            const s = this.sessionCatalog.getById(id)
-            out[id] = { since: s?.lastActiveAt ?? now, failed: false, manual: true }
+            out[id] = entry
           }
           return out
         },
@@ -2154,35 +2195,12 @@ class IosAppHost {
           if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
             return { success: false }
           }
-          try {
-            const ok = await this.runStateTransaction((draft) => {
-              if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
-                return { result: false, changed: false }
-              }
-              if (!draft.unreadSessionIds.includes(sessionId)) {
-                return { result: true, changed: false }
-              }
-              draft.unreadSessionIds = draft.unreadSessionIds.filter((x) => x !== sessionId)
-              return { result: true, changed: true }
-            })
-            return { success: ok }
-          } catch {
-            return { success: false }
-          }
+          await this.unreadAndCalendar.unread.markRead(sessionId)
+          return { success: true }
         },
         markAllRead: async () => {
-          try {
-            const ok = await this.runStateTransaction((draft) => {
-              if (draft.unreadSessionIds.length === 0) {
-                return { result: true, changed: false }
-              }
-              draft.unreadSessionIds = []
-              return { result: true, changed: true }
-            })
-            return { success: ok }
-          } catch {
-            return { success: false }
-          }
+          await this.unreadAndCalendar.unread.markAllRead()
+          return { success: true }
         },
         markUnread: async (sessionId) => {
           if (
@@ -2192,21 +2210,8 @@ class IosAppHost {
           ) {
             return { success: false }
           }
-          try {
-            const ok = await this.runStateTransaction((draft) => {
-              if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
-                return { result: false, changed: false }
-              }
-              if (draft.unreadSessionIds.includes(sessionId)) {
-                return { result: true, changed: false }
-              }
-              draft.unreadSessionIds.push(sessionId)
-              return { result: true, changed: true }
-            })
-            return { success: ok }
-          } catch {
-            return { success: false }
-          }
+          await this.unreadAndCalendar.unread.markUnread(sessionId)
+          return { success: true }
         },
         listAcl: (sessionId) => this.aclFor(sessionId),
         grantAcl: async (params) => {
@@ -2956,10 +2961,15 @@ class IosAppHost {
         status: () => []
       },
       calendar: {
-        daysInMonth: () => [],
-        sessionsOnDay: () => [],
+        daysInMonth: (params) =>
+          this.unreadAndCalendar.dayPrompts.daysInMonth(params.year, params.month),
+        sessionsOnDay: async (params) =>
+          (await this.unreadAndCalendar.dayPrompts.sessionsOnDay(params.day)).map((s) =>
+            this.toSessionInfo(s)
+          ),
         reportDaysInMonth: () => [],
-        firstEntryOnDay: () => null,
+        firstEntryOnDay: (params) =>
+          this.unreadAndCalendar.dayPrompts.firstEntryOnDay(params.sessionId, params.day),
         reportOnDay: () => null
       },
       pinChat: {
@@ -3009,6 +3019,16 @@ class IosAppHost {
         getLastEvent: () => null
       },
       notification: {
+        reportActiveSession: (sessionId, visible) => {
+          this.viewedSessionId = sessionId ?? null
+          if (typeof visible === 'boolean') {
+            this.viewVisible = visible
+          } else if (typeof document !== 'undefined') {
+            this.viewVisible = document.visibilityState === 'visible'
+          }
+          this.unreadAndCalendar.presence.noteShown(this.viewedSessionId)
+          return { success: true }
+        },
         consumePendingOpenSession: () => null
       },
       appLog: {

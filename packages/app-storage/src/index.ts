@@ -180,3 +180,30 @@ export {
   type LiteLLMModelEntry
 } from './providerLiteLLM'
 export { resolveDefaultModelSelection, type DefaultModelResolution } from './providerDefaults'
+export { SessionPresenceTracker } from './sessionPresence'
+export {
+  AsyncSessionUnreadController,
+  InMemorySessionUnreadStore,
+  SESSION_UNREAD_SQL,
+  SessionUnreadSqliteDao,
+  SyncSessionUnreadController,
+  decodeSessionUnreadRow,
+  type AsyncSessionUnreadRepository,
+  type SessionUnreadHostDeps,
+  type SessionUnreadRow,
+  type SyncSessionUnreadStore
+} from './sessionUnread'
+export {
+  AsyncSessionDayPromptService,
+  CREATED_ENTRY_ID,
+  HUMAN_ORIGIN_KINDS,
+  InMemorySessionDayPromptDao,
+  SESSION_DAY_PROMPT_SQL,
+  SessionDayPromptSqliteDao,
+  isSessionOnCalendar,
+  localDayKey,
+  monthDayRange,
+  type AsyncSessionDayPromptRepository,
+  type SessionDayPromptHostDeps,
+  type SessionDayPromptRow
+} from './sessionDayPrompt'

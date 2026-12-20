@@ -250,7 +250,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
       baseUrl: '/new/base'
     })
     await settle()
-    expect(Object.keys(await api.session.unread())).not.toContain(b)
     expect(
       (await api.session.listAcl(b)).some(
         (entry) => entry.target === '/granted/b' && entry.access === 'write'
@@ -282,7 +281,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
 
     const after = rawState()
     expect(after.pendingSessionDeletions).toBeUndefined()
-    expect(after.unreadSessionIds).toEqual([b])
     expect(
       (after.aclEntries as Array<{ sessionId: string; target: string }>).some(
         (entry) => entry.sessionId === a
@@ -302,7 +300,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
     vi.resetModules()
     const reloaded = await createApi()
     expect(await reloaded.session.getById(a)).toBeNull()
-    expect(Object.keys(await reloaded.session.unread())).toEqual([b])
     expect((await reloaded.session.listAcl(b)).some((entry) => entry.target === '/granted/b')).toBe(
       true
     )
@@ -352,7 +349,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
       baseUrl: '/new/base'
     })
     await settle()
-    expect(Object.keys(await api.session.unread())).not.toContain(b)
     expect((await api.session.listAcl(b)).some((entry) => entry.target === '/granted/b')).toBe(
       false
     )
@@ -373,7 +369,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
 
     const after = rawState()
     expect(after.pendingSessionDeletions).toBeUndefined()
-    expect(after.unreadSessionIds).toEqual([b])
     expect(
       (after.aclEntries as Array<{ sessionId: string }>).some((entry) => entry.sessionId === a)
     ).toBe(false)
@@ -428,7 +423,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
       baseUrl: '/new/base'
     })
     await settle()
-    expect(Object.keys(await api.session.unread())).not.toContain(b)
     expect((await api.session.listAcl(b)).some((entry) => entry.target === '/granted/b')).toBe(
       false
     )
@@ -455,7 +449,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
     expect(mocks.sessionDeletes).toEqual([])
     const failedState = rawState()
     expect(failedState.pendingSessionDeletions).toBeUndefined()
-    expect(failedState.unreadSessionIds).toEqual(expect.arrayContaining([a, b]))
     expect(
       (failedState.aclEntries as Array<{ sessionId: string }>).some(
         (entry) => entry.sessionId === a
@@ -487,7 +480,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
     expect(mocks.sessionDeletes).toEqual([a])
     const after = rawState()
     expect(after.pendingSessionDeletions).toBeUndefined()
-    expect(after.unreadSessionIds).toEqual([b])
     expect(
       (after.aclEntries as Array<{ sessionId: string }>).every((entry) => entry.sessionId !== a)
     ).toBe(true)
@@ -506,7 +498,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
     vi.resetModules()
     const reloaded = await createApi()
     expect(await reloaded.session.getById(a)).toBeNull()
-    expect(Object.keys(await reloaded.session.unread())).toEqual([b])
     expect((await reloaded.session.listAcl(b)).some((entry) => entry.target === '/granted/b')).toBe(
       true
     )
@@ -517,133 +508,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
       )
     ).toBe(true)
     expect(rawState().pendingSessionDeletions).toBeUndefined()
-  })
-
-  it('I5a-UNREAD-01 挂起/失败的 markUnread/markRead/markAllRead 不发布不落盘；失败项不夹带、同参重试真实落盘并重开可见；并发按调用序', async () => {
-    const { api, a, b } = await seedApiWithTwoSessions()
-    const baseWrite = mocks.write.getMockImplementation()!
-    const appEvents: Array<{ type?: string; sessionId?: string }> = []
-    const offEvents = api.events.subscribe((event) => {
-      appEvents.push(event as unknown as { type?: string; sessionId?: string })
-    })
-
-    const failStarted = deferred<void>()
-    const failGate = deferred<void>()
-    let hold = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && hold) {
-        hold = false
-        failStarted.resolve()
-        await failGate.promise
-        throw new Error('unread write failed')
-      }
-      await baseWrite(path, text)
-    })
-    const failingUnread = api.session.markUnread(b)
-    await failStarted.promise
-    expect(await isSettled(failingUnread)).toBe(false)
-    expect(Object.keys(await api.session.unread())).not.toContain(b)
-    expect(rawState().unreadSessionIds).not.toContain(b)
-    expect(appEvents.filter((event) => event.type === 'session.configChanged')).toEqual([])
-    failGate.reject(new Error('unread write failed'))
-    await expect(failingUnread).resolves.toEqual({ success: false })
-    expect(Object.keys(await api.session.unread())).not.toContain(b)
-    expect(rawState().unreadSessionIds).not.toContain(b)
-
-    mocks.write.mockImplementation(baseWrite)
-    const c = (await api.session.create({ title: 'C-unread' })).id
-    await expect(api.session.markUnread(c)).resolves.toEqual({ success: true })
-    expect(Object.keys(await api.session.unread()).sort()).toEqual([a, c].sort())
-    expect(rawState().unreadSessionIds).toEqual([a, c])
-    await expect(api.session.markUnread(b)).resolves.toEqual({ success: true })
-    expect(rawState().unreadSessionIds).toEqual([a, c, b])
-
-    const readStarted = deferred<void>()
-    const readGate = deferred<void>()
-    let holdRead = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && holdRead) {
-        holdRead = false
-        readStarted.resolve()
-        await readGate.promise
-        throw new Error('read write failed')
-      }
-      await baseWrite(path, text)
-    })
-    const failingRead = api.session.markRead(a)
-    await readStarted.promise
-    expect(Object.keys(await api.session.unread())).toContain(a)
-    expect(rawState().unreadSessionIds).toContain(a)
-    readGate.reject(new Error('read write failed'))
-    await expect(failingRead).resolves.toEqual({ success: false })
-    expect(Object.keys(await api.session.unread())).toContain(a)
-    expect(rawState().unreadSessionIds).toContain(a)
-    mocks.write.mockImplementation(baseWrite)
-    await expect(api.session.markRead(a)).resolves.toEqual({ success: true })
-    expect(Object.keys(await api.session.unread()).sort()).toEqual([c, b].sort())
-    expect(rawState().unreadSessionIds).toEqual([c, b])
-
-    const allStarted = deferred<void>()
-    const allGate = deferred<void>()
-    let holdAll = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && holdAll) {
-        holdAll = false
-        allStarted.resolve()
-        await allGate.promise
-        throw new Error('all read write failed')
-      }
-      await baseWrite(path, text)
-    })
-    const failingAllRead = api.session.markAllRead()
-    await allStarted.promise
-    expect(Object.keys(await api.session.unread()).sort()).toEqual([c, b].sort())
-    expect(rawState().unreadSessionIds).toEqual([c, b])
-    allGate.reject(new Error('all read write failed'))
-    await expect(failingAllRead).resolves.toEqual({ success: false })
-    expect(Object.keys(await api.session.unread()).sort()).toEqual([c, b].sort())
-    expect(rawState().unreadSessionIds).toEqual([c, b])
-    mocks.write.mockImplementation(baseWrite)
-    await expect(api.session.markAllRead()).resolves.toEqual({ success: true })
-    expect(Object.keys(await api.session.unread())).toEqual([])
-    expect(rawState().unreadSessionIds).toEqual([])
-
-    const snapshots: string[] = []
-    const orderStarted = deferred<void>()
-    const orderGate = deferred<void>()
-    let holdOrder = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE) {
-        snapshots.push(text)
-        if (holdOrder) {
-          holdOrder = false
-          orderStarted.resolve()
-          await orderGate.promise
-        }
-      }
-      await baseWrite(path, text)
-    })
-    const p1 = api.session.markUnread(a)
-    await orderStarted.promise
-    const p2 = api.session.markUnread(b)
-    const p3 = api.session.markRead(a)
-    expect(Object.keys(await api.session.unread())).toEqual([])
-    expect(rawState().unreadSessionIds).toEqual([])
-    orderGate.resolve()
-    await expect(p1).resolves.toEqual({ success: true })
-    await expect(p2).resolves.toEqual({ success: true })
-    await expect(p3).resolves.toEqual({ success: true })
-    expect(
-      snapshots.map((text) => (parseStateText(text)?.unreadSessionIds as string[]) ?? [])
-    ).toEqual([[a], [a, b], [b]])
-    expect(Object.keys(await api.session.unread())).toEqual([b])
-    expect(rawState().unreadSessionIds).toEqual([b])
-    expect(appEvents.filter((event) => event.type === 'session.configChanged')).toEqual([])
-    offEvents()
-
-    vi.resetModules()
-    const reloaded = await createApi()
-    expect(Object.keys(await reloaded.session.unread())).toEqual([b])
   })
 
   it('I5b-ACL-01 grant/setAclAccess/removeAclEntry 挂起/失败均不发布不落盘；保留已有确认授权；重试真实落盘', async () => {
@@ -694,7 +558,7 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
 
     mocks.write.mockImplementation(baseWrite)
     await expect(api.session.markUnread(b)).resolves.toEqual({ success: true })
-    expect(rawState().unreadSessionIds).toContain(b)
+    expect(Object.keys(await api.session.unread())).toContain(b)
     expect(
       (rawState().aclEntries as Array<{ sessionId: string; target?: string }>).some(
         (entry) => entry.sessionId === b && entry.target === '/granted/b'
@@ -800,7 +664,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
     expect((await reloaded.session.listAcl(b)).some((entry) => entry.target === '/granted/b')).toBe(
       false
     )
-    expect(Object.keys(await reloaded.session.unread())).toContain(b)
   })
 
   it('I5b-ACL-02 legacy 三键待清时 ACL/unread 成功写保留三键并发布 confirmed；失败不丢旧键且不假成功', async () => {
@@ -841,7 +704,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
     expect(after.providers).toEqual([])
     expect(after.models).toEqual([])
     expect(after.oauthRecords).toEqual({})
-    expect(after.unreadSessionIds).toContain(s)
     expect(
       (after.aclEntries as Array<{ sessionId: string; target?: string }>).some(
         (entry) => entry.sessionId === s && entry.target === '/granted/legacy'
@@ -864,7 +726,6 @@ describe('iOS session delete cleanup · concurrent state writes (preview)', () =
     await expect(
       api.session.grantAcl({ id: s2, target: '/granted/legacy-fail', access: 'read' })
     ).resolves.toMatchObject({ success: false, entry: null })
-    await expect(api.session.markUnread(s2)).resolves.toEqual({ success: false })
     expect(mocks.files.get(STATE_FILE)).toBe(beforeFailure)
     expect(rawState().providers).toEqual([])
     expect(rawState().models).toEqual([])

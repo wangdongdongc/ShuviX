@@ -375,7 +375,7 @@ describe('iOS session catalog · native 真源与恢复', () => {
     })
     expect(mocks.files.get(SESSIONS_FILE)).toBe('{broken json')
 
-    await api.session.markUnread(created.id)
+    await api.session.grantAcl({ id: created.id, target: '/data/workspace', access: 'read' })
     expect(rawState()).not.toHaveProperty('sessions')
     expect(JSON.stringify(rawState())).not.toContain('legacy-state')
     expect(mocks.read.mock.calls.map(([path]) => path)).not.toContain(SESSIONS_FILE)
@@ -505,19 +505,20 @@ describe('iOS session API · native parity', () => {
     )
     expect(sqlSession('s1')?.settings.runtimeEnvId).toBe('ios-alpine')
 
-    // unread 只认目录里存在且未封存的会话
+    // unread 只认目录里存在且未封存的会话（落入共享 shuvix.db.session_unread，不再读 ios-state.json）
+    await expect(api.session.markUnread('s1')).resolves.toEqual({ success: true })
     expect(Object.keys(await api.session.unread())).toEqual(['s1'])
     await expect(api.session.markRead('missing')).resolves.toEqual({ success: false })
     await expect(api.session.markUnread('missing')).resolves.toEqual({ success: false })
     await expect(api.session.markRead('s1')).resolves.toEqual({ success: true })
-    expect(Object.keys(await api.session.unread())).toEqual([])
+    expect((await api.session.unread())['s1']?.readAt).toBeTypeOf('number')
 
     // 删除清理 SQL 行、未读与 ACL
     mocks.sessionDeletes.length = 0
     await expect(api.session.delete('s1')).resolves.toEqual({ success: true })
     expect(mocks.sessionDeletes).toEqual(['s1'])
     expect(sqlSession('s1')).toBeUndefined()
-    expect(rawState().unreadSessionIds).toEqual([])
+    expect(await api.session.unread()).toEqual({})
     expect(rawState().aclEntries).toEqual([])
     expect(rawState().pendingSessionDeletions).toBeUndefined()
     await expect(api.message.clear('missing')).resolves.toEqual({ success: false })
