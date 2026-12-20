@@ -200,6 +200,7 @@ export interface AsyncMcpServerStore {
   findByName(name: string): Promise<McpServer | undefined>
   insert(server: McpServer): Promise<void>
   update(id: string, fields: McpServerUpdateFields): Promise<void>
+  updateCachedTools(id: string, toolsJson: string): Promise<void>
   deleteById(id: string): Promise<void>
 }
 
@@ -300,6 +301,10 @@ export class AsyncMcpServerSqliteDao implements AsyncMcpServerStore {
     await this.db.run(`UPDATE mcp_servers SET ${sets.join(', ')} WHERE id = ?`, ...values)
   }
 
+  async updateCachedTools(id: string, toolsJson: string): Promise<void> {
+    await this.db.run(MCP_SERVER_SQL.updateCachedTools, toolsJson, id)
+  }
+
   async deleteById(id: string): Promise<void> {
     await this.db.run(MCP_SERVER_SQL.deleteById, id)
   }
@@ -344,6 +349,11 @@ export class InMemoryMcpServerDao implements AsyncMcpServerStore {
       updatedAt: Date.now()
     }
     this.rows.set(id, next)
+  }
+
+  async updateCachedTools(id: string, toolsJson: string): Promise<void> {
+    const existing = this.rows.get(id)
+    if (existing) existing.cachedTools = toolsJson
   }
 
   async deleteById(id: string): Promise<void> {

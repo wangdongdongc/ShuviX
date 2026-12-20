@@ -124,7 +124,7 @@ import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
 import { createIosFileLibraryStore } from './iosLibrary'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
-import { createIosMcpServerStore } from './iosMcpServers'
+import { createIosMcpRuntime, type IosMcpRuntime } from './iosMcpServers'
 import { createIosAuxiliaryStores, type IosAuxiliaryStores } from './iosAuxiliaryStores'
 import { createIosSessionTool } from './iosSessionTool'
 import { IosUserRegistries } from './iosUserRegistries'
@@ -153,7 +153,6 @@ import {
   type Session,
   type BuiltinCatalogModel,
   type AsyncFileLibraryStore,
-  type AsyncMcpServerStore,
   type AsyncTriggerLogStore,
   buildLibraryTimelineEntries,
   buildLibraryTimelineView,
@@ -566,7 +565,7 @@ class IosAppHost {
   private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
   private fileLibrary!: AsyncFileLibraryStore
   private triggerLogs!: AsyncTriggerLogStore
-  private mcpServers!: AsyncMcpServerStore
+  private mcpRuntime!: IosMcpRuntime
   private auxiliaryStores!: IosAuxiliaryStores
   private userRegistries!: IosUserRegistries
   private unreadAndCalendar!: IosUnreadAndCalendarHost
@@ -1045,12 +1044,10 @@ class IosAppHost {
           throw new Error('Advanced project tool settings are not supported by the iOS runtime yet')
         }
       },
-      normalizeEnabledTools: (tools) => {
-        if (tools.length > 0) {
-          throw new Error('Project extensions are not supported by the iOS runtime yet')
-        }
-        return []
-      },
+      normalizeEnabledTools: (tools) =>
+        tools.filter(
+          (t) => typeof t === 'string' && (t.startsWith('mcp:') || t.startsWith('mcp__'))
+        ),
       knownFields: iosProjectKnownFields,
       sessions: {
         listMembers: async (projectId) => this.listSessionMembers(projectId),
@@ -1123,7 +1120,7 @@ class IosAppHost {
     this.mdMeta = await createIosMdMetaStore()
     this.fileLibrary = await createIosFileLibraryStore()
     this.triggerLogs = await createIosTriggerLogStore()
-    this.mcpServers = await createIosMcpServerStore()
+    this.mcpRuntime = await createIosMcpRuntime()
     this.auxiliaryStores = await createIosAuxiliaryStores()
     this.userRegistries = new IosUserRegistries()
     await this.userRegistries.initialize()
@@ -1256,7 +1253,21 @@ class IosAppHost {
           })
         )
       },
-      resolveAgentTools: async () => ({ sandboxed: true }),
+      resolveAgentTools: async ({ rootSessionId }) => {
+        const session = this.sessionCatalog.getById(rootSessionId)
+        const project = session?.projectId
+          ? this.projectService.getById(session.projectId)
+          : undefined
+        const overlay = session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
+        const mcpTools =
+          overlay.length > 0 && this.mcpRuntime
+            ? await this.mcpRuntime.resolveToolsForOverlay(overlay)
+            : []
+        return {
+          sandboxed: true,
+          ...(mcpTools.length > 0 ? { extraTools: mcpTools } : {})
+        }
+      },
       rebuildAgentTools: () => ({})
     }
 
@@ -2989,25 +3000,18 @@ class IosAppHost {
         }
       },
       mcp: {
-        list: async () => {
-          const rows = await this.mcpServers.findAll()
-          return rows.map((row) => ({
-            ...row,
-            status: 'disconnected' as const,
-            toolCount: 0
-          }))
-        },
+        list: () => this.mcpRuntime.listInfo(),
         add: async (params) => {
           const name = params.name.trim()
           if (!name || name.includes('__')) {
             return { success: false, id: '', error: 'Invalid MCP server name' }
           }
-          if (await this.mcpServers.findByName(name)) {
+          if (this.mcpRuntime.findByName(name)) {
             return { success: false, id: '', error: `MCP server "${name}" already exists` }
           }
           const now = Date.now()
           const id = makeId('mcp')
-          await this.mcpServers.insert({
+          await this.mcpRuntime.insert({
             id,
             name,
             type: params.type,
@@ -3026,19 +3030,19 @@ class IosAppHost {
           return { success: true, id }
         },
         update: async (params) => {
-          const existing = await this.mcpServers.findById(params.id)
+          const existing = this.mcpRuntime.findById(params.id)
           if (!existing) return { success: false, error: 'MCP server not found' }
           if (params.name !== undefined) {
             const trimmed = params.name.trim()
             if (!trimmed || trimmed.includes('__')) {
               return { success: false, error: 'Invalid MCP server name' }
             }
-            const conflict = await this.mcpServers.findByName(trimmed)
+            const conflict = this.mcpRuntime.findByName(trimmed)
             if (conflict && conflict.id !== params.id) {
               return { success: false, error: `MCP server "${trimmed}" already exists` }
             }
           }
-          await this.mcpServers.update(params.id, {
+          await this.mcpRuntime.update(params.id, {
             ...(params.name !== undefined ? { name: params.name.trim() } : {}),
             ...(params.type !== undefined ? { type: params.type } : {}),
             ...(params.command !== undefined ? { command: params.command } : {}),
@@ -3052,10 +3056,12 @@ class IosAppHost {
           return { success: true }
         },
         delete: async (id) => {
-          await this.mcpServers.deleteById(id)
+          await this.mcpRuntime.deleteById(id)
           return { success: true }
         },
-        getTools: () => []
+        connect: (id) => this.mcpRuntime.connect(id),
+        disconnect: (id) => this.mcpRuntime.disconnect(id),
+        getTools: (id) => this.mcpRuntime.getTools(id)
       },
       mdMeta: {
         get: (params) => {

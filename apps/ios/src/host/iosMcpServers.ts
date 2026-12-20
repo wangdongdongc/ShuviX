@@ -1,19 +1,176 @@
 /**
- * iOS MCP Server persistence adapter over shared `@shuvix/app-storage` (`AsyncMcpServerSqliteDao`
- * on native `shuvix.db`, `InMemoryMcpServerDao` on browser preview).
+ * iOS MCP Runtime — wires `@shuvix/agent-runtime`'s shared `McpManager` over `@shuvix/app-storage`'s
+ * `AsyncMcpServerStore` (`shuvix.db.mcp_servers` on native, `InMemoryMcpServerDao` on preview).
+ *
+ * Supports remote Streamable HTTP and legacy HTTP+SSE transports natively in WKWebView (`fetch` /
+ * `EventSource`). Local `stdio` subprocesses are honestly rejected as desktop-only.
  */
 import { Capacitor } from '@capacitor/core'
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { ToolRegistration } from '@earendil-works/pi-durable'
+import { McpManager } from '@shuvix/agent-runtime'
 import {
   AsyncMcpServerSqliteDao,
   InMemoryMcpServerDao,
-  type AsyncMcpServerStore
+  type AsyncMcpServerStore,
+  type McpServerUpdateFields
 } from '@shuvix/app-storage'
+import type { McpServer, McpServerInfo, McpToolInfo } from '@shuvix/chat-protocol/types/mcp'
 import { openIosAppDatabase } from './iosAppDatabase'
 
-export async function createIosMcpServerStore(): Promise<AsyncMcpServerStore> {
-  if (Capacitor.isNativePlatform()) {
-    const db = await openIosAppDatabase()
-    return new AsyncMcpServerSqliteDao(db)
+function parseHeaders(json: string): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(json || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>
+    }
+  } catch {
+    // ignore malformed headers JSON
   }
-  return new InMemoryMcpServerDao()
+  return {}
+}
+
+export class IosMcpRuntime {
+  private readonly cache = new Map<string, McpServer>()
+  readonly manager: McpManager
+
+  constructor(private readonly store: AsyncMcpServerStore) {
+    this.manager = new McpManager({
+      store: {
+        findById: (id) => this.cache.get(id),
+        findEnabled: () =>
+          [...this.cache.values()]
+            .filter((s) => s.isEnabled === 1)
+            .sort((a, b) => a.createdAt - b.createdAt),
+        findAll: () => [...this.cache.values()].sort((a, b) => a.createdAt - b.createdAt),
+        updateCachedTools: (id, toolsJson) => {
+          const row = this.cache.get(id)
+          if (row) row.cachedTools = toolsJson
+          void this.store.updateCachedTools(id, toolsJson).catch(() => undefined)
+        },
+        rememberTransport: (id, transport) => {
+          void this.store.update(id, { metadata: { transport } }).catch(() => undefined)
+        }
+      },
+      createTransport: (server, _scope, opts) => {
+        if (server.type !== 'http') {
+          throw new Error(
+            `MCP transport "${server.type}" requires a local process and is only supported on desktop`
+          )
+        }
+        const headers = parseHeaders(server.headers)
+        const url = new URL(server.url)
+        return opts?.sse
+          ? new SSEClientTransport(url, { requestInit: { headers } })
+          : new StreamableHTTPClientTransport(url, { requestInit: { headers } })
+      },
+      legacySse: true
+    })
+  }
+
+  async initialize(): Promise<void> {
+    this.cache.clear()
+    for (const row of await this.store.findAll()) {
+      this.cache.set(row.id, row)
+    }
+  }
+
+  listInfo(): McpServerInfo[] {
+    return [...this.cache.values()]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((row) => ({
+        ...row,
+        status: this.manager.getStatus(row.id),
+        error: this.manager.getError(row.id),
+        toolCount: this.manager.getServerToolInfos(row.id).length
+      }))
+  }
+
+  findById(id: string): McpServer | undefined {
+    return this.cache.get(id)
+  }
+
+  findByName(name: string): McpServer | undefined {
+    return [...this.cache.values()].find((r) => r.name === name)
+  }
+
+  async insert(server: McpServer): Promise<void> {
+    await this.store.insert(server)
+    this.cache.set(server.id, { ...server })
+  }
+
+  async update(id: string, fields: McpServerUpdateFields): Promise<void> {
+    await this.store.update(id, fields)
+    const refreshed = await this.store.findById(id)
+    if (refreshed) this.cache.set(id, refreshed)
+  }
+
+  async deleteById(id: string): Promise<void> {
+    await this.manager.disconnect(id).catch(() => undefined)
+    this.manager.retireServer(id)
+    await this.store.deleteById(id)
+    this.cache.delete(id)
+  }
+
+  async connect(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      await this.manager.connect(id)
+      return { success: true }
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
+  async disconnect(id: string): Promise<{ success: boolean }> {
+    await this.manager.disconnect(id).catch(() => undefined)
+    return { success: true }
+  }
+
+  getTools(id: string): McpToolInfo[] {
+    return this.manager.getServerToolInfos(id)
+  }
+
+  async resolveToolsForOverlay(enabledTools: readonly string[]): Promise<ToolRegistration[]> {
+    const serverNames = new Set<string>()
+    const specificTools = new Set<string>()
+    for (const item of enabledTools) {
+      if (item.startsWith('mcp:')) {
+        serverNames.add(item.slice(4))
+      } else if (item.startsWith('mcp__')) {
+        const rest = item.slice(5)
+        const sep = rest.indexOf('__')
+        if (sep > 0) {
+          serverNames.add(rest.slice(0, sep))
+          specificTools.add(item)
+        }
+      }
+    }
+    if (serverNames.size === 0) return []
+    const out: ToolRegistration[] = []
+    for (const serverName of serverNames) {
+      const ok = await this.manager.ensureServerByName(serverName).catch(() => false)
+      if (!ok) continue
+      const regs = this.manager.getRegistrationsByServerName(serverName)
+      const wantAll = enabledTools.includes(`mcp:${serverName}`)
+      for (const reg of regs) {
+        if (wantAll || specificTools.has(reg.name)) {
+          out.push(reg as unknown as ToolRegistration)
+        }
+      }
+    }
+    return out
+  }
+}
+
+export async function createIosMcpRuntime(): Promise<IosMcpRuntime> {
+  const store: AsyncMcpServerStore = Capacitor.isNativePlatform()
+    ? new AsyncMcpServerSqliteDao(await openIosAppDatabase())
+    : new InMemoryMcpServerDao()
+  const runtime = new IosMcpRuntime(store)
+  await runtime.initialize()
+  return runtime
 }
