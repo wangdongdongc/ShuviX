@@ -67,7 +67,6 @@ function raceWithAbort<T>(operation: Promise<T>, signal: AbortSignal | undefined
 interface PortCredentialLifecycle {
   chains: Map<string, Promise<void>>
   epochs: Map<string, number>
-  refreshChains: Map<string, Promise<void>>
 }
 
 /**
@@ -81,7 +80,7 @@ function lifecycleOf(port: ProviderCredentialPort): PortCredentialLifecycle {
   const key = port as unknown as object
   let lifecycle = portLifecycles.get(key)
   if (!lifecycle) {
-    lifecycle = { chains: new Map(), epochs: new Map(), refreshChains: new Map() }
+    lifecycle = { chains: new Map(), epochs: new Map() }
     portLifecycles.set(key, lifecycle)
   }
   return lifecycle
@@ -126,22 +125,6 @@ export function createDbCredentialStore(port: ProviderCredentialPort): Coordinat
     lifecycle.chains.set(providerId, tail)
     void tail.then(() => {
       if (lifecycle.chains.get(providerId) === tail) lifecycle.chains.delete(providerId)
-    })
-    return run
-  }
-
-  const trackRefresh = <T>(providerId: string, task: () => Promise<T>): Promise<T> => {
-    const previous = lifecycle.refreshChains.get(providerId) ?? Promise.resolve()
-    const run = previous.catch(() => undefined).then(task)
-    const tail = run.then(
-      () => undefined,
-      () => undefined
-    )
-    lifecycle.refreshChains.set(providerId, tail)
-    void tail.then(() => {
-      if (lifecycle.refreshChains.get(providerId) === tail) {
-        lifecycle.refreshChains.delete(providerId)
-      }
     })
     return run
   }
@@ -230,33 +213,26 @@ export function createDbCredentialStore(port: ProviderCredentialPort): Coordinat
   ): Promise<Credential | undefined> => {
     requireRow(providerId)
     const epoch = epochOf(providerId)
-    return await trackRefresh(providerId, async () => {
-      if (signal?.aborted) throw abortReason(signal)
-      if (epochOf(providerId) !== epoch) {
-        // Another store already confirmed a newer OAuth generation while this refresh was
-        // waiting. Return the confirmed current credential instead of another network round.
-        return currentCredential(providerId)
-      }
-      const next = await fn(currentCredential(providerId))
-      // Deliberately no abort check here: a credential `fn` produced (a rotated refresh
-      // token above all) is persisted even when the caller gave up meanwhile — dropping it
-      // would leave only an invalidated token behind and force a re-login.
-      if (next === undefined) return currentCredential(providerId)
-      if (next.type === 'oauth') {
-        return await trackSharedWrite(providerId, async () => {
-          if (epochOf(providerId) !== epoch) {
-            // A confirmed OAuth state change (logout, new sign-in, another rotation) superseded
-            // this refresh. Fulfil the CredentialStore contract by returning the current
-            // post-write credential, never the discarded token.
-            return currentCredential(providerId)
-          }
-          return await persistNext(providerId, requireRow(providerId), next)
-        })
-      }
-      return await trackSharedWrite(providerId, async () =>
-        persistNext(providerId, requireRow(providerId), next)
-      )
-    })
+    if (signal?.aborted) throw abortReason(signal)
+    const next = await fn(currentCredential(providerId))
+    // Deliberately no abort check here: a credential `fn` produced (a rotated refresh
+    // token above all) is persisted even when the caller gave up meanwhile — dropping it
+    // would leave only an invalidated token behind and force a re-login.
+    if (next === undefined) return currentCredential(providerId)
+    if (next.type === 'oauth') {
+      return await trackSharedWrite(providerId, async () => {
+        if (epochOf(providerId) !== epoch) {
+          // A confirmed OAuth state change (logout, new sign-in, another rotation) superseded
+          // this refresh. Fulfil the CredentialStore contract by returning the current
+          // post-write credential, never the discarded token.
+          return currentCredential(providerId)
+        }
+        return await persistNext(providerId, requireRow(providerId), next)
+      })
+    }
+    return await trackSharedWrite(providerId, async () =>
+      persistNext(providerId, requireRow(providerId), next)
+    )
   }
 
   return {

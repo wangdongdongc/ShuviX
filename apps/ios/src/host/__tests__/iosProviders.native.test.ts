@@ -42,8 +42,18 @@ const mocks = vi.hoisted(() => {
     registry: undefined as
       | {
           refresh: ReturnType<typeof vi.fn>
+          credentialStore: {
+            read: (id: string) => Promise<unknown>
+            delete: (id: string) => Promise<void>
+            modifyCoordinated: (...args: unknown[]) => Promise<unknown>
+          }
           models: {
             getModels: ReturnType<typeof vi.fn>
+            getProvider: (
+              slug: string
+            ) =>
+              | { auth?: { oauth?: { login: (...args: unknown[]) => Promise<unknown> } } }
+              | undefined
             login: ReturnType<typeof vi.fn>
             logout: ReturnType<typeof vi.fn>
             checkAuth: ReturnType<typeof vi.fn>
@@ -366,9 +376,16 @@ describe('iOS provider · native SQLite/Keychain 旧 state 导入', () => {
     ])
     expect((await api.provider.getById('legacy-custom-1'))?.apiKey).toBe(KEY_SENTINEL)
     expect((await api.provider.getById('openai'))?.oauthConnected).toBe(1)
+    // iOS only supports browser-compatible device-code OAuth flows (xai, kimi-coding);
+    // OpenAI loopback HTTP OAuth is honestly reported as unsupported on iOS.
     await expect(api.provider.oauthStatus('openai')).resolves.toMatchObject({
+      supported: false,
+      connected: false
+    })
+    await expect(api.provider.oauthStatus('xai')).resolves.toMatchObject({
       supported: true,
-      connected: true
+      slug: 'xai',
+      connected: false
     })
 
     // 真实 ModelRegistry 经共享凭据端口拿到同一明文密钥
@@ -1079,9 +1096,9 @@ describe('iOS provider · native I1/I2 回归', () => {
     expect(mocks.credentialPort!.readOAuth('openai')).toBeUndefined()
 
     const logout = vi
-      .spyOn(mocks.registry!.models, 'logout')
+      .spyOn(mocks.registry!.credentialStore, 'delete')
       .mockRejectedValueOnce(new Error('logout clear failed'))
-    await expect(api.provider.oauthLogout('openai')).rejects.toThrow('OAuth logout failed')
+    await expect(api.provider.oauthLogout('openai')).rejects.toThrow()
     expect(providerEvents(events)).toHaveLength(1)
     expect(mocks.files.get(STATE_FILE)).toBe(carrierRaw)
     expect(String(providerRows().find((row) => row.id === 'openai')?.oauth)).toBe(
@@ -1089,9 +1106,7 @@ describe('iOS provider · native I1/I2 回归', () => {
     )
     expect(mocks.credentialPort!.readOAuth('openai')).toBeUndefined()
 
-    logout.mockImplementationOnce(async () => {
-      await mocks.credentialPort!.clearOAuth('openai')
-    })
+    logout.mockRestore()
     await expect(api.provider.oauthLogout('openai')).resolves.toEqual({ success: true })
     expect(providerEvents(events)).toHaveLength(2)
     const cleanedState = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>

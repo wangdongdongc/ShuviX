@@ -39,6 +39,24 @@ export {
 export type { ProviderCredentialPort, ProviderRow, ProviderModelRow } from './models/port'
 export { rowForProviderId } from './models/port'
 export {
+  ProviderOAuthCoordinator,
+  ProviderOAuthError,
+  PROVIDER_OAUTH_DEVICE_ID_KEY,
+  DEFAULT_PROVIDER_OAUTH_SLUGS,
+  providerOAuthSafeMessage,
+  type ProviderOAuthCoordinatorOptions,
+  type ProviderOAuthLoginOptions,
+  type ProviderOAuthLoginResult,
+  type ProviderOAuthStatus,
+  type ProviderOAuthUiEvent,
+  type ProviderOAuthPromptInput,
+  type ProviderOAuthErrorCode,
+  type ProviderOAuthDiagnostic,
+  type ProviderOAuthSettingsPort,
+  type ProviderOAuthModelsPort,
+  type ProviderOAuthCredentialPort
+} from './models/providerOAuthCoordinator'
+export {
   resolveLockModel,
   type LockModel,
   type LockModelRefusalKind,

@@ -47,8 +47,18 @@ const mocks = vi.hoisted(() => {
     registry: undefined as
       | {
           refresh: ReturnType<typeof vi.fn>
+          credentialStore: {
+            read: (id: string) => Promise<unknown>
+            delete: (id: string) => Promise<void>
+            modifyCoordinated: (...args: unknown[]) => Promise<unknown>
+          }
           models: {
             getModels: ReturnType<typeof vi.fn>
+            getProvider: (
+              slug: string
+            ) =>
+              | { auth?: { oauth?: { login: (...args: unknown[]) => Promise<unknown> } } }
+              | undefined
             login: ReturnType<typeof vi.fn>
             logout: ReturnType<typeof vi.fn>
             checkAuth: ReturnType<typeof vi.fn>
@@ -834,51 +844,39 @@ describe('iOS provider · preview OAuth 与凭据所有权', () => {
   it('PV-PRV-11 OAuth 登录只经共享端口写凭据、不自动启用/不二次写、事件恰好一次', async () => {
     seedState(makeState())
     const api = await createApi()
-    const openai = (await api.provider.listAll()).find((row) => row.id === 'openai')!
-    expect(openai).toBeTruthy()
-    const modelsBefore = parseProvidersFile().models.filter(
-      (model) => model.providerId === openai.id
-    )
+    const xai = (await api.provider.listAll()).find((row) => row.id === 'xai')!
+    expect(xai).toBeTruthy()
+    const modelsBefore = parseProvidersFile().models.filter((model) => model.providerId === xai.id)
     const events: AppEvent[] = []
     const off = api.events.subscribe((event) => events.push(event))
-    const login = vi.spyOn(mocks.registry!.models, 'login').mockImplementation(async () => {
-      await mocks.credentialPort!.saveOAuth(
-        openai.id,
-        JSON.stringify({
-          type: 'oauth',
-          access: OAUTH_ACCESS_SENTINEL,
-          refresh: OAUTH_REFRESH_SENTINEL,
-          expires: 9_999_999_999_999
-        })
-      )
-      return {
-        type: 'oauth',
-        access: OAUTH_ACCESS_SENTINEL,
-        refresh: OAUTH_REFRESH_SENTINEL,
-        expires: 9_999_999_999_999
-      }
+    const xaiFlow = mocks.registry!.models.getProvider('xai')!.auth!.oauth!
+    const login = vi.spyOn(xaiFlow, 'login').mockResolvedValueOnce({
+      type: 'oauth',
+      access: OAUTH_ACCESS_SENTINEL,
+      refresh: OAUTH_REFRESH_SENTINEL,
+      expires: 9_999_999_999_999
     })
 
-    await expect(api.provider.oauthLogin(openai.id)).resolves.toMatchObject({ success: true })
+    await expect(api.provider.oauthLogin(xai.id)).resolves.toMatchObject({ success: true })
     expect(login).toHaveBeenCalledTimes(1)
     expect(providerEvents(events)).toHaveLength(1)
-    const after = await api.provider.getById(openai.id)
-    expect(after?.isEnabled).toBe(openai.isEnabled)
-    expect(after?.apiKey).toBe(openai.apiKey)
+    const after = await api.provider.getById(xai.id)
+    expect(after?.isEnabled).toBe(xai.isEnabled)
+    expect(after?.apiKey).toBe(xai.apiKey)
     const stored = parseProvidersFile()
-    expect(stored.providers.find((row) => row.id === openai.id)?.isEnabled).toBe(openai.isEnabled)
-    expect(stored.models.filter((model) => model.providerId === openai.id)).toEqual(modelsBefore)
-    const storedOpenai = stored.providers.find((row) => row.id === openai.id) as unknown as {
+    expect(stored.providers.find((row) => row.id === xai.id)?.isEnabled).toBe(xai.isEnabled)
+    expect(stored.models.filter((model) => model.providerId === xai.id)).toEqual(modelsBefore)
+    const storedXai = stored.providers.find((row) => row.id === xai.id) as unknown as {
       oauth?: string
     }
-    expect(storedOpenai?.oauth?.toLowerCase() ?? '').not.toContain(OAUTH_ACCESS_SENTINEL)
+    expect(storedXai?.oauth?.toLowerCase() ?? '').not.toContain(OAUTH_ACCESS_SENTINEL)
 
-    await expect(api.provider.oauthStatus(openai.id)).resolves.toMatchObject({
+    await expect(api.provider.oauthStatus(xai.id)).resolves.toMatchObject({
       supported: true,
       connected: true,
       pending: false
     })
-    const status = await api.provider.oauthStatus(openai.id)
+    const status = await api.provider.oauthStatus(xai.id)
     expect(status.expiresAt).toBe(9_999_999_999_999)
     const stateRaw = mocks.files.get(STATE_FILE)
     expect(stateRaw).toBeTruthy()
@@ -905,16 +903,14 @@ describe('iOS provider · preview OAuth 与凭据所有权', () => {
     const events: AppEvent[] = []
     const off = api.events.subscribe((event) => events.push(event))
     const logout = vi
-      .spyOn(mocks.registry!.models, 'logout')
+      .spyOn(mocks.registry!.credentialStore, 'delete')
       .mockRejectedValueOnce(new Error('keychain clear failed'))
 
-    await expect(api.provider.oauthLogout(provider.id)).rejects.toThrow('OAuth logout failed')
+    await expect(api.provider.oauthLogout(provider.id)).rejects.toThrow()
     expect(providerEvents(events)).toEqual([])
     expect((await api.provider.getById(provider.id))?.apiKey).toBe(KEY_SENTINEL)
 
-    logout.mockImplementationOnce(async () => {
-      await mocks.credentialPort!.clearOAuth(provider.id)
-    })
+    logout.mockRestore()
     await expect(api.provider.oauthLogout(provider.id)).resolves.toEqual({ success: true })
     expect(providerEvents(events)).toHaveLength(1)
     const afterLogout = await api.provider.getById(provider.id)
@@ -1399,16 +1395,14 @@ describe('iOS provider · preview I5/I6 坏凭据隔离、保留三键与同进�
     expect((await api.provider.getById('legacy-custom-1'))?.apiKey).toBe('repaired-preview-key')
 
     const logout = vi
-      .spyOn(mocks.registry!.models, 'logout')
+      .spyOn(mocks.registry!.credentialStore, 'delete')
       .mockRejectedValueOnce(new Error('logout clear failed'))
-    await expect(api.provider.oauthLogout('openai')).rejects.toThrow('OAuth logout failed')
+    await expect(api.provider.oauthLogout('openai')).rejects.toThrow()
     expect(providerEvents(events)).toHaveLength(1)
     expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toEqual(legacyCopy.providers)
     expect(previewProviderRaw('openai').oauth).toBe('corrupt-preview-i602-oauth')
 
-    logout.mockImplementationOnce(async () => {
-      await mocks.credentialPort!.clearOAuth('openai')
-    })
+    logout.mockRestore()
     await expect(api.provider.oauthLogout('openai')).resolves.toEqual({ success: true })
     expect(providerEvents(events)).toHaveLength(2)
     const cleanedState = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>

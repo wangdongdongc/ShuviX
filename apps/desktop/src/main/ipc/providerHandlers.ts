@@ -146,6 +146,7 @@ export function registerProviderHandlers(): void {
    * 占着本机回调端口和这家的登录名额，直到重启。
    */
   defineHandler('provider:oauthLogin', async (ctx, id: string) => {
+    const owner = ctx.client.id
     // 发起方没了就不再推（pushTo 自己会跳过）
     const send = (payload: ProviderOAuthUiEvent): void => {
       pushTo(ctx.client, 'provider:oauth-event', payload)
@@ -153,63 +154,36 @@ export function registerProviderHandlers(): void {
     // 顺手把验证页 / 授权页打开；打不开也不算失败，界面上有链接可以手动走。
     // 这个地址来自提供商服务器的响应（或 pi 拼的授权地址），不是写死的，所以同样过 externalOpen 那道闸
     // 网络客户端（浏览器）发起的：不在这台电脑上开浏览器（远处的人看不见），它的界面上有链接
-    const openInBrowser = (url: string): void => {
+    const openExternal = (url: string): void => {
       if (ctx.client.kind !== 'window' || !isClientAlive(ctx.client)) return
       void routeExternalUrl(url, { parent: windowOf(ctx) })
     }
-    const stopWatching = onClientGone(ctx.client, () => providerOAuthService.cancelLogin(id))
-    const result = await providerOAuthService.login(id, (e) => {
-      switch (e.type) {
-        case 'device_code':
-          send({
-            providerId: id,
-            kind: 'device_code',
-            userCode: e.userCode,
-            verificationUri: e.verificationUri,
-            expiresInSeconds: e.expiresInSeconds
-          })
-          openInBrowser(e.verificationUri)
-          return
-        case 'auth_url':
-          send({ providerId: id, kind: 'auth_url', url: e.url })
-          openInBrowser(e.url)
-          return
-        case 'prompt':
-          send({
-            providerId: id,
-            kind: 'prompt',
-            promptId: e.promptId,
-            input: e.input,
-            message: e.message,
-            placeholder: e.placeholder
-          })
-          return
-        case 'prompt_closed':
-          send({ providerId: id, kind: 'prompt_closed', promptId: e.promptId })
-          return
-        case 'info':
-        case 'progress':
-          send({ providerId: id, kind: 'message', message: e.message })
-      }
-    })
-    stopWatching()
-    send({ providerId: id, kind: 'finished' })
-    return result
+    const stopWatching = onClientGone(ctx.client, () => providerOAuthService.cancelForOwner(owner))
+    try {
+      return await providerOAuthService.login(id, send, { owner, openExternal })
+    } finally {
+      stopWatching()
+    }
   })
 
-  /** 回答登录中的提问（浏览器回不到本机时粘贴的地址）；提问已经不在 → success: false */
+  /** 回答登录中的提问（浏览器回不到本机时粘贴的地址）；提问已经不在或非发起方 → success: false */
   defineHandler(
     'provider:oauthAnswer',
-    (_ctx, params: { id: string; promptId: string; value: string }) => {
+    (ctx, params: { id: string; promptId: string; value: string }) => {
       return {
-        success: providerOAuthService.answerPrompt(params.id, params.promptId, params.value)
+        success: providerOAuthService.answerPrompt(
+          params.id,
+          params.promptId,
+          params.value,
+          ctx.client.id
+        )
       }
     }
   )
 
   /** 取消进行中的登录 */
-  defineHandler('provider:oauthCancel', (_ctx, id: string) => {
-    providerOAuthService.cancelLogin(id)
+  defineHandler('provider:oauthCancel', (ctx, id: string) => {
+    providerOAuthService.cancelLogin(id, ctx.client.id)
     return { success: true }
   })
 

@@ -13,7 +13,6 @@
  * - 工具与终端执行：按需懒启动零 Node.js Alpine Unkernel + 1.88 MiB 静态 `shuvix-execd`（SEP v1）。
  */
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import type { AuthEvent, AuthPrompt } from '@earendil-works/pi-ai'
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import {
@@ -33,6 +32,7 @@ import {
   listCompactedUserIndex,
   listSessionMessages,
   piProviderIdOf,
+  ProviderOAuthCoordinator,
   redactComposerResponse,
   redactFormResponse,
   readTaskList,
@@ -67,7 +67,6 @@ import { IOS_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
 import { KNOWLEDGE_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
-import { parseOAuthCredentialJson } from '@shuvix/chat-protocol/providerIdentity'
 import {
   DEFAULT_RUNTIME_ENV_SETTING_KEY,
   DEFAULT_UNIKERNEL_CONFIG,
@@ -109,6 +108,7 @@ import {
   type WebApi
 } from '../../../desktop/src/shared/buildApi'
 import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkernelExecDriver'
+import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosOAuthFlows'
 import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
@@ -162,8 +162,6 @@ const STATE_FILE = 'ios-state.json'
 const SANDBOX_CWD = '/data/workspace'
 const IOS_SANDBOX_ENV_ID = 'ios-alpine'
 const IOS_APP_VERSION = 'ios-native'
-const OAUTH_PROVIDER_SLUGS: ReadonlySet<string> = new Set(['xai', 'kimi-coding', 'openai'])
-const OAUTH_DEVICE_ID_KEY = 'provider.oauthDeviceId'
 
 /**
  * iOS 进程内环形应用日志缓冲：按 `apps/desktop/src/shared/appLog.ts` 的行格式记录运行时日志，
@@ -570,12 +568,8 @@ class IosAppHost {
   private readonly syncFrameListeners = new Set<(link: string, frame: JsonValue) => void>()
   private readonly syncLinks = new Map<string, FrameLink>()
   private readonly ptys = new Map<string, PtyHandle>()
-  private readonly oauthLogins = new Map<string, AbortController>()
-  private oauthDeviceIdCache: string | undefined
-  private readonly oauthPrompts = new Map<
-    string,
-    { id: string; resolve: (value: string) => void; close: (reason: Error) => void }
-  >()
+  private oauthCoordinator!: ProviderOAuthCoordinator
+  private readonly oauthOwnerId = makeId('ios-bridge')
   private persistInFlight: Promise<void> | null = null
   private persistDirty = false
   private persistError: unknown
@@ -1134,8 +1128,34 @@ class IosAppHost {
       this.knownStorages.add(s.id)
     }
 
+    ensureIosOAuthFlowsRegistered()
     const credPort = this.providerService.credentialPort()
     this.registry = createModelRegistry({ port: credPort })
+    this.oauthCoordinator = new ProviderOAuthCoordinator({
+      models: () => this.registry.models,
+      port: () => this.providerService.credentialPort(),
+      credentialStore: () => this.registry.credentialStore,
+      settings: {
+        get: (key) => this.settings.get(key),
+        getOptimistic: (key) => this.settings.getOptimistic(key),
+        set: (key, value) => this.settings.set(key, value)
+      },
+      supportedSlugs: IOS_SUPPORTED_OAUTH_SLUGS,
+      openExternal: async (url) => {
+        if (Capacitor.isNativePlatform()) {
+          await ShuviXSystem.openExternal({ url })
+        } else if (typeof window !== 'undefined') {
+          window.open(url, '_blank', 'noopener,noreferrer')
+        }
+      },
+      onDiagnostic: (diag) => {
+        iosAppLog.append(
+          diag.code ? 'warn' : 'info',
+          'provider',
+          `${diag.slug ?? diag.providerId ?? 'provider'} ${diag.operation}: ${diag.message}`
+        )
+      }
+    })
     await this.providerService.syncAllBuiltinModels()
     await this.providerService.fillAllMissingCapabilities()
 
@@ -1582,30 +1602,6 @@ class IosAppHost {
     this.emit('app:event', event)
   }
 
-  private oauthSlugOf(providerRowId: string): string | undefined {
-    const provider = this.providerService.getById(providerRowId)
-    if (!provider || provider.isBuiltin !== 1) return undefined
-    return OAUTH_PROVIDER_SLUGS.has(provider.name) ? provider.name : undefined
-  }
-
-  private oauthDeviceId(): string {
-    const existing = this.settings.getOptimistic(OAUTH_DEVICE_ID_KEY)
-    if (existing) {
-      this.oauthDeviceIdCache = existing
-      return existing
-    }
-    const next = this.oauthDeviceIdCache ?? makeId('ios-dev')
-    this.oauthDeviceIdCache = next
-    void this.settings.set(OAUTH_DEVICE_ID_KEY, next).catch((error) => {
-      iosAppLog.append('error', 'settings', `failed to persist OAuth device id: ${String(error)}`)
-    })
-    return next
-  }
-
-  private oauthExpiresOf(json: string | undefined): number | null {
-    return parseOAuthCredentialJson(json)?.expires ?? null
-  }
-
   private resolveDefaultModel(): { provider: string; model: string } {
     const providers = this.providerService.listAll()
     const models = providers.flatMap((provider) => this.providerService.listModels(provider.id))
@@ -2007,172 +2003,36 @@ class IosAppHost {
         },
         oauthStatus: async (id) => {
           await this.settleProviderSideEffects()
-          const slug = this.oauthSlugOf(id)
-          if (!slug) {
-            return { supported: false, connected: false, expiresAt: null, pending: false }
-          }
-          let connected = false
-          try {
-            connected = (await this.registry.models.checkAuth(slug))?.type === 'oauth'
-          } catch {
-            connected = false
-          }
-          const oauth = this.providerService.readOAuthCredential(id)
-          return {
-            supported: true,
-            slug,
-            connected,
-            expiresAt: connected ? this.oauthExpiresOf(oauth) : null,
-            pending: this.oauthLogins.has(slug)
-          }
+          return await this.oauthCoordinator.status(id)
         },
         oauthLogin: async (id) => {
-          const slug = this.oauthSlugOf(id)
-          if (!slug) return { success: false, error: `Provider ${id} does not support OAuth` }
-          if (this.oauthLogins.has(slug)) {
-            return { success: false, error: 'OAuth login already in progress' }
-          }
-          const controller = new AbortController()
-          this.oauthLogins.set(slug, controller)
-          try {
-            await this.registry.models.login(
-              slug,
-              'oauth',
-              {
-                signal: controller.signal,
-                notify: (e: AuthEvent) => {
-                  switch (e.type) {
-                    case 'device_code':
-                      this.emit('provider:oauth-event', {
-                        providerId: id,
-                        kind: 'device_code',
-                        userCode: e.userCode,
-                        verificationUri: e.verificationUri,
-                        expiresInSeconds: e.expiresInSeconds
-                      })
-                      return
-                    case 'auth_url':
-                      this.emit('provider:oauth-event', {
-                        providerId: id,
-                        kind: 'auth_url',
-                        url: e.url
-                      })
-                      return
-                    case 'info':
-                    case 'progress':
-                      this.emit('provider:oauth-event', {
-                        providerId: id,
-                        kind: 'message',
-                        message: e.message
-                      })
-                  }
-                },
-                prompt: (pr: AuthPrompt) => {
-                  if (pr.type === 'select') {
-                    return Promise.reject(new Error('OAuth select prompt not supported'))
-                  }
-                  const promptId = makeId('oauth-prompt')
-                  const input =
-                    pr.type === 'manual_code'
-                      ? 'manual_code'
-                      : pr.type === 'secret'
-                        ? 'secret'
-                        : 'text'
-                  return new Promise<string>((resolve, reject) => {
-                    const close = (reason: Error): void => {
-                      if (this.oauthPrompts.get(slug)?.id === promptId) {
-                        this.oauthPrompts.delete(slug)
-                        this.emit('provider:oauth-event', {
-                          providerId: id,
-                          kind: 'prompt_closed',
-                          promptId
-                        })
-                        reject(reason)
-                      }
-                    }
-                    this.oauthPrompts.set(slug, {
-                      id: promptId,
-                      resolve: (val) => {
-                        if (this.oauthPrompts.get(slug)?.id === promptId) {
-                          this.oauthPrompts.delete(slug)
-                          this.emit('provider:oauth-event', {
-                            providerId: id,
-                            kind: 'prompt_closed',
-                            promptId
-                          })
-                          resolve(val)
-                        }
-                      },
-                      close
-                    })
-                    pr.signal?.addEventListener('abort', () => close(new Error('Aborted')), {
-                      once: true
-                    })
-                    this.emit('provider:oauth-event', {
-                      providerId: id,
-                      kind: 'prompt',
-                      promptId,
-                      input,
-                      message: pr.message,
-                      placeholder: pr.placeholder
-                    })
-                  })
-                }
-              },
-              { getDeviceId: () => this.oauthDeviceId(), agentName: 'ShuviX' }
-            )
-            // Credential persistence (shared provider store) is the sole change/event owner;
-            // do not auto-enable the provider, seed models, or persist ios-state provider keys.
+          const result = await this.oauthCoordinator.login(
+            id,
+            (payload) => this.emit('provider:oauth-event', payload),
+            { owner: this.oauthOwnerId }
+          )
+          if (result.success) {
             await this.scheduleLegacyProviderCleanupRetry()
-            return { success: true }
-          } catch (err) {
-            if (controller.signal.aborted) {
-              return { success: false, error: 'OAuth login cancelled', cancelled: true }
-            }
-            iosAppLog.append('warn', 'provider', `OAuth login failed: ${safeIosProviderError(err)}`)
-            return { success: false, error: 'OAuth login failed' }
-          } finally {
-            this.oauthLogins.delete(slug)
-            this.oauthPrompts.get(slug)?.close(new Error('Login finished'))
-            this.emit('provider:oauth-event', { providerId: id, kind: 'finished' })
           }
+          return result
         },
         oauthCancel: (id) => {
-          const slug = this.oauthSlugOf(id)
-          if (slug) {
-            this.oauthLogins.get(slug)?.abort()
-            this.oauthPrompts.get(slug)?.close(new Error('Cancelled'))
-          }
+          this.oauthCoordinator.cancelLogin(id, this.oauthOwnerId)
           return { success: true }
         },
         oauthLogout: async (id) => {
-          const slug = this.oauthSlugOf(id)
-          try {
-            if (slug) {
-              await this.registry.models.logout(slug)
-            } else {
-              await this.providerService.clearOAuthCredential(id)
-            }
-          } catch (err) {
-            iosAppLog.append(
-              'warn',
-              'provider',
-              `OAuth logout failed: ${safeIosProviderError(err)}`
-            )
-            throw new Error('OAuth logout failed')
-          }
+          await this.oauthCoordinator.logout(id)
           await this.scheduleLegacyProviderCleanupRetry()
           return { success: true }
         },
-        oauthAnswer: (params) => {
-          const slug = this.oauthSlugOf(params.id)
-          const pending = slug ? this.oauthPrompts.get(slug) : undefined
-          if (pending && pending.id === params.promptId) {
-            pending.resolve(params.value)
-            return { success: true }
-          }
-          return { success: false }
-        }
+        oauthAnswer: (params) => ({
+          success: this.oauthCoordinator.answerPrompt(
+            params.id,
+            params.promptId,
+            params.value,
+            this.oauthOwnerId
+          )
+        })
       },
 
       project: {
@@ -3161,12 +3021,20 @@ class IosAppHost {
       knowledgeBaseOptions: () => ({ options: [], selected: [], explicit: false })
     })
   }
+
+  dispose(): void {
+    this.oauthCoordinator?.dispose()
+  }
 }
+
+let activeIosHost: IosAppHost | undefined
 
 export async function createIosWindowApi(): Promise<WebApi> {
   installIosLogHooks()
+  activeIosHost?.dispose()
   const host = new IosAppHost()
   await host.init()
+  activeIosHost = host
   const transport = host.createTransport()
   const api = buildApi(API_TABLE, transport, {
     ...createCommonOverrides(transport),

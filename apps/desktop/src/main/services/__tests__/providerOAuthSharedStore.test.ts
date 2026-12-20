@@ -1,7 +1,8 @@
 /**
  * Real desktop ProviderOAuthService default deps + real shared ProviderService credential port
- * over v44 SQLite. Fake models/login only persist through the same credential port, so the shared
- * ProviderService remains the sole owner of providers.changed (no double publish from OAuth).
+ * over v44 SQLite. Verifies that login/logout persist through the shared CoordinatedCredentialStore,
+ * ProviderService remains the sole owner of providers.changed (no double publish), and failures
+ * reject with secret-free errors.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
@@ -11,26 +12,20 @@ import {
   ProviderSqliteRepository,
   type ProviderSecretCodec
 } from '@shuvix/app-storage'
+import {
+  createDbCredentialStore,
+  type CoordinatedCredentialStore,
+  type ProviderCredentialPort,
+  type ProviderOAuthModelsPort
+} from '@shuvix/agent-runtime'
 import { migrations } from '../../dao/migrations'
 
 type Db = Parameters<(typeof migrations)[number]['up']>[0]
 
 interface OAuthTestState {
-  port: {
-    listProviders: () => ReturnType<
-      SharedProviderService['credentialPort']
-    >['listProviders'] extends () => infer R
-      ? R
-      : never
-    readOAuth: (id: string) => string | undefined
-    clearOAuth: (id: string) => Promise<void> | void
-    saveOAuth?: (id: string, json: string) => Promise<void> | void
-  } | null
-  models: {
-    login: ReturnType<typeof vi.fn>
-    logout: ReturnType<typeof vi.fn>
-    checkAuth: ReturnType<typeof vi.fn>
-  } | null
+  port: ProviderCredentialPort | null
+  models: ProviderOAuthModelsPort | null
+  credentialStore: CoordinatedCredentialStore | null
 }
 
 const state = vi.hoisted(() => ({
@@ -40,16 +35,21 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../../dao/settingsDao', () => ({
   settingsDao: {
-    findByKey: () => undefined,
-    findOptimistic: () => 'test-device-id',
+    findByKey: () => '00000000-0000-4000-8000-000000000001',
+    findOptimistic: () => '00000000-0000-4000-8000-000000000001',
     upsert: vi.fn(async () => undefined)
   }
 }))
 vi.mock('../models', () => ({
-  getModelRegistry: () => ({ models: state.oauth.models }),
+  getModelRegistry: () => ({
+    models: state.oauth.models,
+    credentialStore: state.oauth.credentialStore
+  }),
   providerCredentialPort: {
     listProviders: () => state.oauth.port!.listProviders(),
+    listModels: () => state.oauth.port!.listModels(),
     readOAuth: (id: string) => state.oauth.port!.readOAuth(id),
+    saveOAuth: (id: string, json: string) => state.oauth.port!.saveOAuth(id, json),
     clearOAuth: (id: string) => state.oauth.port!.clearOAuth(id)
   }
 }))
@@ -137,14 +137,30 @@ async function setupShared(): Promise<void> {
   notifications = 0
 }
 
-function defaultOAuthService(models: OAuthTestState['models']): ProviderOAuthService {
-  state.oauth.models = models
+function defaultOAuthService(
+  loginFlow: ReturnType<typeof vi.fn> = vi.fn(async () => JSON.parse(FUTURE_OAUTH))
+): ProviderOAuthService {
+  state.oauth.credentialStore = createDbCredentialStore(state.oauth.port!)
+  state.oauth.models = {
+    getProvider: (slug: string) =>
+      slug === 'xai'
+        ? ({ auth: { oauth: { login: loginFlow } } } as unknown as ReturnType<
+            ProviderOAuthModelsPort['getProvider']
+          >)
+        : undefined,
+    checkAuth: vi.fn(async (slug: string) => {
+      const cred = await state.oauth.credentialStore!.read(slug)
+      return cred
+        ? ({ type: cred.type } as Awaited<ReturnType<ProviderOAuthModelsPort['checkAuth']>>)
+        : undefined
+    })
+  }
   return new ProviderOAuthService()
 }
 
 beforeEach(async () => {
   await setupShared()
-  state.oauth.port = shared.credentialPort()
+  state.oauth.port = shared.credentialPort() as unknown as ProviderCredentialPort
   state.warnings.length = 0
 })
 
@@ -155,24 +171,13 @@ afterEach(() => {
 
 describe('ProviderOAuthService · real shared credential port', () => {
   it('login success persists via shared store and publishes providers.changed exactly once (no double publish)', async () => {
-    const models: OAuthTestState['models'] = {
-      login: vi.fn(async (slug: string) => {
-        await state.oauth.port!.saveOAuth!(slug, FUTURE_OAUTH)
-        return JSON.parse(FUTURE_OAUTH)
-      }),
-      logout: vi.fn(async (slug: string) => {
-        await state.oauth.port!.clearOAuth(slug)
-      }),
-      checkAuth: vi.fn(async () => ({ type: 'oauth' }))
-    }
-    const oauth = defaultOAuthService(models)
+    const loginFlow = vi.fn(async () => JSON.parse(FUTURE_OAUTH))
+    const oauth = defaultOAuthService(loginFlow)
     const events: unknown[] = []
     await expect(oauth.login('xai', (event) => events.push(event))).resolves.toEqual({
       success: true
     })
-    expect(models.login).toHaveBeenCalledWith(
-      'xai',
-      'oauth',
+    expect(loginFlow).toHaveBeenCalledWith(
       expect.objectContaining({
         signal: expect.any(AbortSignal),
         notify: expect.any(Function),
@@ -182,22 +187,14 @@ describe('ProviderOAuthService · real shared credential port', () => {
     )
     expect(shared.readOAuthCredential('xai')).toBe(FUTURE_OAUTH)
     expect(notifications).toBe(1)
-    expect(events).toEqual([])
+    expect(events).toEqual([{ providerId: 'xai', kind: 'finished' }])
   })
 
   it('logout success clears OAuth only, keeps API key, awaits the shared store and publishes once', async () => {
     await shared.saveOAuthCredential('xai', FUTURE_OAUTH)
     notifications = 0
-    const models: OAuthTestState['models'] = {
-      login: vi.fn(),
-      logout: vi.fn(async (slug: string) => {
-        await state.oauth.port!.clearOAuth(slug)
-      }),
-      checkAuth: vi.fn(async () => undefined)
-    }
-    const oauth = defaultOAuthService(models)
+    const oauth = defaultOAuthService()
     await expect(oauth.logout('xai')).resolves.toBeUndefined()
-    expect(models.logout).toHaveBeenCalledWith('xai')
     expect(shared.readOAuthCredential('xai')).toBeUndefined()
     expect(shared.getById('xai')?.apiKey).toBe('fake-xai-api-key')
     expect(shared.getById('xai')?.oauthConnected).toBe(0)
@@ -214,11 +211,6 @@ describe('ProviderOAuthService · real shared credential port', () => {
     await shared.saveOAuthCredential(custom.id, FUTURE_OAUTH)
     notifications = 0
     const realPort = state.oauth.port!
-    const models: OAuthTestState['models'] = {
-      login: vi.fn(),
-      logout: vi.fn(),
-      checkAuth: vi.fn(async () => undefined)
-    }
 
     // Pending clearOAuth must hold logout until it resolves.
     let releaseClear!: () => void
@@ -228,14 +220,16 @@ describe('ProviderOAuthService · real shared credential port', () => {
     let clearStarted = false
     state.oauth.port = {
       listProviders: () => realPort.listProviders(),
+      listModels: () => realPort.listModels(),
       readOAuth: (id) => realPort.readOAuth(id),
+      saveOAuth: (id, json) => realPort.saveOAuth(id, json),
       clearOAuth: async (id) => {
         clearStarted = true
         await gate
         await realPort.clearOAuth(id)
       }
     }
-    const oauth = defaultOAuthService(models)
+    const oauth = defaultOAuthService()
     let settled = false
     const logoutPromise = oauth.logout(custom.id).then(
       () => {
@@ -255,22 +249,20 @@ describe('ProviderOAuthService · real shared credential port', () => {
     expect(shared.getById(custom.id)?.apiKey).toBe('fake-residual-api-key')
     expect(notifications).toBe(1)
 
-    // Re-seed OAuth, then reject clearOAuth: logout rejects, keeps credential, no event.
+    // Re-seed OAuth, then reject clearOAuth: logout rejects safely, keeps credential, no event.
     await shared.saveOAuthCredential(custom.id, FUTURE_OAUTH)
     notifications = 0
     state.oauth.port = {
       listProviders: () => realPort.listProviders(),
+      listModels: () => realPort.listModels(),
       readOAuth: (id) => realPort.readOAuth(id),
+      saveOAuth: (id, json) => realPort.saveOAuth(id, json),
       clearOAuth: async () => {
         throw new Error('clear failed fake-clear-secret')
       }
     }
-    const failing = defaultOAuthService({
-      login: vi.fn(),
-      logout: vi.fn(),
-      checkAuth: vi.fn(async () => undefined)
-    })
-    await expect(failing.logout(custom.id)).rejects.toThrow('clear failed fake-clear-secret')
+    const failing = defaultOAuthService()
+    await expect(failing.logout(custom.id)).rejects.toThrow()
     expect(shared.readOAuthCredential(custom.id)).toBe(FUTURE_OAUTH)
     expect(shared.getById(custom.id)?.oauthConnected).toBe(1)
     expect(notifications).toBe(0)

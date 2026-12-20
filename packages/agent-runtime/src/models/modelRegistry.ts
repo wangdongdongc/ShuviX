@@ -23,7 +23,7 @@ import {
 } from '@earendil-works/pi-ai'
 import type { RuntimeNetwork } from '../types'
 import { buildProviderEntries } from './catalog'
-import { createDbCredentialStore } from './credentialStore'
+import { createDbCredentialStore, type CoordinatedCredentialStore } from './credentialStore'
 import { withNetwork } from './networkModels'
 import { piProviderIdOf, type ProviderCredentialPort } from './port'
 
@@ -51,6 +51,11 @@ export interface ModelRegistry {
   readonly models: Models
   /** The undecorated collection the registry maintains; `models` sees its changes live. */
   readonly mutable: MutableModels
+  /**
+   * The same CredentialStore instance backing `models`. Host-level OAuth orchestration must
+   * use this explicit seam for reads/writes instead of private pi-ai model fields.
+   */
+  readonly credentialStore: CoordinatedCredentialStore
   /** Re-read the rows and re-sync the providers. Rejects (changing nothing) if the port throws. */
   refresh(): Promise<void>
   /** The ref of a model row; undefined when the row id is unknown (model ids are not checked). */
@@ -63,8 +68,9 @@ const REMOVED_PROVIDER_LABEL = '(removed provider)'
 
 export function createModelRegistry(options: ModelRegistryOptions): ModelRegistry {
   const { port } = options
+  const credentialStore = createDbCredentialStore(port)
   const mutable = createModels({
-    credentials: createDbCredentialStore(port),
+    credentials: credentialStore,
     ...(options.authContext ? { authContext: options.authContext } : {})
   })
 
@@ -122,6 +128,7 @@ export function createModelRegistry(options: ModelRegistryOptions): ModelRegistr
   return {
     models,
     mutable,
+    credentialStore,
     refresh: async () => sync(),
     modelRefOf: (providerRowId, modelId) => {
       const row = port.listProviders().find((candidate) => candidate.id === providerRowId)

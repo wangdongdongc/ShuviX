@@ -26,7 +26,10 @@
  */
 import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ProviderOAuthEvent } from '../../services/providerOAuthService'
+import type {
+  ProviderOAuthLoginOptions,
+  ProviderOAuthUiEvent
+} from '../../services/providerOAuthService'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 
@@ -64,6 +67,7 @@ vi.mock('../../services/providerOAuthService', () => ({
     login: vi.fn(),
     answerPrompt: vi.fn(),
     cancelLogin: vi.fn(),
+    cancelForOwner: vi.fn(),
     logout: vi.fn()
   }
 }))
@@ -127,15 +131,19 @@ async function startLogin(
   id = PROVIDER
 ): Promise<{
   ipc: Promise<LoginResult>
-  notify: (event: ProviderOAuthEvent) => void
+  notify: (event: ProviderOAuthUiEvent) => void
+  openExternal: (url: string) => void | Promise<unknown>
+  owner: string
   finish: (result: LoginResult) => void
 }> {
-  let notify: ((event: ProviderOAuthEvent) => void) | undefined
+  let notify: ((event: ProviderOAuthUiEvent) => void) | undefined
+  let options: ProviderOAuthLoginOptions | undefined
   let finish: ((result: LoginResult) => void) | undefined
   oauth.login.mockImplementationOnce(
-    (_id: string, n: (event: ProviderOAuthEvent) => void) =>
+    (_id: string, n: (event: ProviderOAuthUiEvent) => void, opts?: ProviderOAuthLoginOptions) =>
       new Promise<LoginResult>((resolve) => {
         notify = n
+        options = opts
         finish = resolve
       })
   )
@@ -143,7 +151,13 @@ async function startLogin(
   if (!handler) throw new Error('provider:oauthLogin not registered')
   const ipc = handler({ sender }, id) as Promise<LoginResult>
   await vi.waitFor(() => expect(notify).toBeDefined())
-  return { ipc, notify: notify!, finish: finish! }
+  return {
+    ipc,
+    notify: notify!,
+    openExternal: options!.openExternal!,
+    owner: options!.owner!,
+    finish: finish!
+  }
 }
 
 const invoke = (channel: string, ...args: unknown[]): unknown => {
@@ -158,19 +172,24 @@ beforeEach(() => {
   state.fromWebContents.length = 0
 })
 
-describe('provider:oauthLogin event mapping', () => {
-  it('IPC-1 device_code is forwarded without intervalSeconds and the verification page is opened on the sender’s window', async () => {
+describe('provider:oauthLogin event forwarding & openExternal', () => {
+  it('IPC-1 device_code is forwarded and openExternal routes on the sender’s window', async () => {
     const sender = new FakeSender()
-    const { ipc, notify, finish } = await startLogin(sender)
-    expect(oauth.login).toHaveBeenCalledWith(PROVIDER, expect.any(Function))
+    const { ipc, notify, openExternal, owner, finish } = await startLogin(sender)
+    expect(oauth.login).toHaveBeenCalledWith(
+      PROVIDER,
+      expect.any(Function),
+      expect.objectContaining({ owner, openExternal: expect.any(Function) })
+    )
 
     notify({
-      type: 'device_code',
+      providerId: PROVIDER,
+      kind: 'device_code',
       userCode: 'ABCD-1234',
       verificationUri: 'https://auth.example/device?user_code=ABCD-1234',
-      intervalSeconds: 5,
       expiresInSeconds: 900
     })
+    openExternal('https://auth.example/device?user_code=ABCD-1234')
 
     expect(sender.events()).toEqual([
       {
@@ -181,7 +200,6 @@ describe('provider:oauthLogin event mapping', () => {
         expiresInSeconds: 900
       }
     ])
-    expect(sender.events()[0]).not.toHaveProperty('intervalSeconds')
     expect(route).toHaveBeenCalledTimes(1)
     expect(route).toHaveBeenCalledWith('https://auth.example/device?user_code=ABCD-1234', {
       parent: state.parent
@@ -192,12 +210,13 @@ describe('provider:oauthLogin event mapping', () => {
     await ipc
   })
 
-  it('IPC-2 auth_url is forwarded as exactly {providerId, kind, url} and the URL is opened', async () => {
+  it('IPC-2 auth_url is forwarded and openExternal opens the URL', async () => {
     const sender = new FakeSender()
-    const { ipc, notify, finish } = await startLogin(sender)
+    const { ipc, notify, openExternal, finish } = await startLogin(sender)
     const url = 'https://auth.example/authorize?state=s&ext_agent_host_id=urn%3Auuid%3Ax'
 
-    notify({ type: 'auth_url', url, instructions: 'Complete sign-in in your browser.' })
+    notify({ providerId: PROVIDER, kind: 'auth_url', url })
+    openExternal(url)
 
     expect(sender.events()).toStrictEqual([{ providerId: PROVIDER, kind: 'auth_url', url }])
     expect(route).toHaveBeenCalledTimes(1)
@@ -212,14 +231,21 @@ describe('provider:oauthLogin event mapping', () => {
     const { ipc, notify, finish } = await startLogin(sender)
 
     notify({
-      type: 'prompt',
+      providerId: PROVIDER,
+      kind: 'prompt',
       promptId: 'p-1',
       input: 'manual_code',
       message: 'paste the final redirect URL',
       placeholder: 'http://127.0.0.1:1455/auth/callback'
     })
-    notify({ type: 'prompt', promptId: 'p-2', input: 'secret', message: 'Password?' })
-    notify({ type: 'prompt_closed', promptId: 'p-1' })
+    notify({
+      providerId: PROVIDER,
+      kind: 'prompt',
+      promptId: 'p-2',
+      input: 'secret',
+      message: 'Password?'
+    })
+    notify({ providerId: PROVIDER, kind: 'prompt_closed', promptId: 'p-1' })
 
     expect(sender.events()).toEqual([
       {
@@ -245,12 +271,16 @@ describe('provider:oauthLogin event mapping', () => {
     await ipc
   })
 
-  it('IPC-4 info and progress become one-line messages', async () => {
+  it('IPC-4 message events are forwarded as-is and open nothing', async () => {
     const sender = new FakeSender()
     const { ipc, notify, finish } = await startLogin(sender)
 
-    notify({ type: 'info', message: 'heads up', links: [{ url: 'https://docs.example' }] })
-    notify({ type: 'progress', message: 'Exchanging authorization code for tokens...' })
+    notify({ providerId: PROVIDER, kind: 'message', message: 'heads up' })
+    notify({
+      providerId: PROVIDER,
+      kind: 'message',
+      message: 'Exchanging authorization code for tokens...'
+    })
 
     expect(sender.events()).toStrictEqual([
       { providerId: PROVIDER, kind: 'message', message: 'heads up' },
@@ -274,11 +304,17 @@ describe('provider:oauthLogin lifetime', () => {
     sender.destroy()
 
     expect(() => {
-      notify({ type: 'device_code', userCode: 'X', verificationUri: 'https://auth.example/d' })
-      notify({ type: 'auth_url', url: 'https://auth.example/a' })
-      notify({ type: 'prompt', promptId: 'p', input: 'text', message: 'm' })
-      notify({ type: 'prompt_closed', promptId: 'p' })
-      notify({ type: 'progress', message: 'm' })
+      notify({
+        providerId: PROVIDER,
+        kind: 'device_code',
+        userCode: 'X',
+        verificationUri: 'https://auth.example/d'
+      })
+      notify({ providerId: PROVIDER, kind: 'auth_url', url: 'https://auth.example/a' })
+      notify({ providerId: PROVIDER, kind: 'prompt', promptId: 'p', input: 'text', message: 'm' })
+      notify({ providerId: PROVIDER, kind: 'prompt_closed', promptId: 'p' })
+      notify({ providerId: PROVIDER, kind: 'message', message: 'm' })
+      notify({ providerId: PROVIDER, kind: 'finished' })
     }).not.toThrow()
     finish({ success: false, error: 'Login cancelled', cancelled: true })
 
@@ -294,22 +330,19 @@ describe('provider:oauthLogin lifetime', () => {
     { success: true },
     { success: false, error: 'device code expired' },
     { success: false, error: 'Login cancelled', cancelled: true }
-  ])(
-    'IPC-6 / IPC-9 returns the service result unchanged (%o) and sends finished last',
-    async (result) => {
-      const sender = new FakeSender()
-      const { ipc, notify, finish } = await startLogin(sender)
-      notify({ type: 'progress', message: 'working' })
+  ])('IPC-6 / IPC-9 returns the service result unchanged (%o)', async (result) => {
+    const sender = new FakeSender()
+    const { ipc, notify, finish } = await startLogin(sender)
+    notify({ providerId: PROVIDER, kind: 'message', message: 'working' })
+    notify({ providerId: PROVIDER, kind: 'finished' })
 
-      finish(result)
+    finish(result)
 
-      await expect(ipc).resolves.toStrictEqual(result)
-      const events = sender.events()
-      expect(events).toHaveLength(2)
-      expect(events.at(-1)).toStrictEqual({ providerId: PROVIDER, kind: 'finished' })
-      expect(events.filter((e) => (e as { kind: string }).kind === 'finished')).toHaveLength(1)
-    }
-  )
+    await expect(ipc).resolves.toStrictEqual(result)
+    const events = sender.events()
+    expect(events).toHaveLength(2)
+    expect(events.at(-1)).toStrictEqual({ providerId: PROVIDER, kind: 'finished' })
+  })
 
   it('IPC-9 no finished event when the sender was destroyed', async () => {
     const sender = new FakeSender()
@@ -322,19 +355,19 @@ describe('provider:oauthLogin lifetime', () => {
     expect(sender.sent).toEqual([])
   })
 
-  it('IPC-10 the sender being destroyed mid-login cancels that login', async () => {
+  it('IPC-10 the sender being destroyed mid-login cancels logins for that owner', async () => {
     const sender = new FakeSender()
-    const { ipc, finish } = await startLogin(sender)
-    expect(oauth.cancelLogin).not.toHaveBeenCalled()
+    const { ipc, owner, finish } = await startLogin(sender)
+    expect(oauth.cancelForOwner).not.toHaveBeenCalled()
 
     sender.destroy()
 
-    expect(oauth.cancelLogin).toHaveBeenCalledTimes(1)
-    expect(oauth.cancelLogin).toHaveBeenCalledWith(PROVIDER)
+    expect(oauth.cancelForOwner).toHaveBeenCalledTimes(1)
+    expect(oauth.cancelForOwner).toHaveBeenCalledWith(owner)
 
     finish({ success: false, error: 'Login cancelled', cancelled: true })
     await ipc
-    expect(oauth.cancelLogin).toHaveBeenCalledTimes(1)
+    expect(oauth.cancelForOwner).toHaveBeenCalledTimes(1)
   })
 
   it('IPC-10 after a normal settle the destroyed listener is removed: a later destroy cancels nothing', async () => {
@@ -347,16 +380,16 @@ describe('provider:oauthLogin lifetime', () => {
     expect(sender.listenerCount('destroyed')).toBe(0)
 
     sender.destroy()
-    expect(oauth.cancelLogin).not.toHaveBeenCalled()
+    expect(oauth.cancelForOwner).not.toHaveBeenCalled()
   })
 
   it('IPC-11 nothing is opened externally once the sender is destroyed', async () => {
     const sender = new FakeSender()
-    const { ipc, notify, finish } = await startLogin(sender)
+    const { ipc, openExternal, finish } = await startLogin(sender)
     sender.destroy()
 
-    notify({ type: 'device_code', userCode: 'X', verificationUri: 'https://auth.example/d' })
-    notify({ type: 'auth_url', url: 'https://auth.example/a' })
+    openExternal('https://auth.example/d')
+    openExternal('https://auth.example/a')
 
     expect(route).not.toHaveBeenCalled()
     finish({ success: false, error: 'Login cancelled', cancelled: true })
@@ -367,13 +400,13 @@ describe('provider:oauthLogin lifetime', () => {
     route.mockImplementationOnce(async () => false)
     const sender = new FakeSender()
     const first = await startLogin(sender)
-    first.notify({ type: 'device_code', userCode: 'X', verificationUri: 'https://auth.example/d' })
+    first.openExternal('https://auth.example/d')
     first.finish({ success: true })
     await expect(first.ipc).resolves.toEqual({ success: true })
 
     route.mockImplementationOnce(() => new Promise<boolean>(() => {}))
     const second = await startLogin(new FakeSender())
-    second.notify({ type: 'auth_url', url: 'https://auth.example/a' })
+    second.openExternal('https://auth.example/a')
     second.finish({ success: false, error: 'boom' })
     await expect(second.ipc).resolves.toEqual({ success: false, error: 'boom' })
     expect(route).toHaveBeenCalledTimes(2)
@@ -381,7 +414,7 @@ describe('provider:oauthLogin lifetime', () => {
 })
 
 describe('provider:oauthAnswer', () => {
-  it('IPC-7 forwards (id, promptId, value) to answerPrompt and mirrors its answer as {success}', async () => {
+  it('IPC-7 forwards (id, promptId, value, owner) to answerPrompt and mirrors its answer as {success}', async () => {
     oauth.answerPrompt.mockReturnValueOnce(true)
     expect(
       await invoke('provider:oauthAnswer', {
@@ -393,14 +426,15 @@ describe('provider:oauthAnswer', () => {
     expect(oauth.answerPrompt).toHaveBeenLastCalledWith(
       PROVIDER,
       'p-1',
-      'http://127.0.0.1:1455/auth/callback?code=c'
+      'http://127.0.0.1:1455/auth/callback?code=c',
+      expect.any(String)
     )
 
     oauth.answerPrompt.mockReturnValueOnce(false)
     expect(
       await invoke('provider:oauthAnswer', { id: PROVIDER, promptId: 'stale', value: 'v' })
     ).toEqual({ success: false })
-    expect(oauth.answerPrompt).toHaveBeenLastCalledWith(PROVIDER, 'stale', 'v')
+    expect(oauth.answerPrompt).toHaveBeenLastCalledWith(PROVIDER, 'stale', 'v', expect.any(String))
     expect(oauth.answerPrompt).toHaveBeenCalledTimes(2)
   })
 })
@@ -441,17 +475,21 @@ describe('provider:oauthLogin from a network client', () => {
   async function startNetLogin(): Promise<{
     conn: FakeNetworkConnection
     ipc: Promise<LoginResult>
-    notify: (event: ProviderOAuthEvent) => void
+    notify: (event: ProviderOAuthUiEvent) => void
+    openExternal: (url: string) => void | Promise<unknown>
+    owner: string
     finish: (result: LoginResult) => void
   }> {
     const conn = fakeConnection(netClient(1))
     networkTransport.add(conn)
-    let notify: ((event: ProviderOAuthEvent) => void) | undefined
+    let notify: ((event: ProviderOAuthUiEvent) => void) | undefined
+    let options: ProviderOAuthLoginOptions | undefined
     let finish: ((result: LoginResult) => void) | undefined
     oauth.login.mockImplementationOnce(
-      (_id: string, n: (event: ProviderOAuthEvent) => void) =>
+      (_id: string, n: (event: ProviderOAuthUiEvent) => void, opts?: ProviderOAuthLoginOptions) =>
         new Promise<LoginResult>((resolve) => {
           notify = n
+          options = opts
           finish = resolve
         })
     )
@@ -459,7 +497,14 @@ describe('provider:oauthLogin from a network client', () => {
     if (!definition) throw new Error('provider:oauthLogin not defined')
     const ipc = definition.fn(netCtx(1), PROVIDER) as Promise<LoginResult>
     await vi.waitFor(() => expect(notify).toBeDefined())
-    return { conn, ipc, notify: notify!, finish: finish! }
+    return {
+      conn,
+      ipc,
+      notify: notify!,
+      openExternal: options!.openExternal!,
+      owner: options!.owner!,
+      finish: finish!
+    }
   }
 
   const pushed = (conn: FakeNetworkConnection): unknown[] =>
@@ -467,16 +512,19 @@ describe('provider:oauthLogin from a network client', () => {
       .filter((m) => m.t === 'push' && m.channel === CHANNEL)
       .map((m) => (m as { args: unknown[] }).args[0])
 
-  it('NH-6 device_code / auth_url are pushed on the connection, nothing is opened, finished comes last', async () => {
-    const { conn, ipc, notify, finish } = await startNetLogin()
+  it('NH-6 device_code / auth_url are pushed on the connection, openExternal opens nothing on host', async () => {
+    const { conn, ipc, notify, openExternal, finish } = await startNetLogin()
     notify({
-      type: 'device_code',
+      providerId: PROVIDER,
+      kind: 'device_code',
       userCode: 'ABCD-1234',
       verificationUri: 'https://auth.example/device',
-      intervalSeconds: 5,
       expiresInSeconds: 900
     })
-    notify({ type: 'auth_url', url: 'https://auth.example/a' })
+    openExternal('https://auth.example/device')
+    notify({ providerId: PROVIDER, kind: 'auth_url', url: 'https://auth.example/a' })
+    openExternal('https://auth.example/a')
+    notify({ providerId: PROVIDER, kind: 'finished' })
     finish({ success: true })
     await expect(ipc).resolves.toStrictEqual({ success: true })
     expect(pushed(conn)).toStrictEqual([
@@ -494,15 +542,15 @@ describe('provider:oauthLogin from a network client', () => {
     expect(state.fromWebContents).toEqual([])
   })
 
-  it('NH-7 the connection closing mid-login cancels that login once', async () => {
-    const { conn, ipc, finish } = await startNetLogin()
-    expect(oauth.cancelLogin).not.toHaveBeenCalled()
+  it('NH-7 the connection closing mid-login cancels logins for that owner once', async () => {
+    const { conn, ipc, owner, finish } = await startNetLogin()
+    expect(oauth.cancelForOwner).not.toHaveBeenCalled()
     conn.close(1001, 'gone')
-    expect(oauth.cancelLogin).toHaveBeenCalledTimes(1)
-    expect(oauth.cancelLogin).toHaveBeenCalledWith(PROVIDER)
+    expect(oauth.cancelForOwner).toHaveBeenCalledTimes(1)
+    expect(oauth.cancelForOwner).toHaveBeenCalledWith(owner)
     finish({ success: false, error: 'Login cancelled', cancelled: true })
     await expect(ipc).resolves.toMatchObject({ cancelled: true })
-    expect(oauth.cancelLogin).toHaveBeenCalledTimes(1)
+    expect(oauth.cancelForOwner).toHaveBeenCalledTimes(1)
     expect(pushed(conn)).toStrictEqual([])
   })
 
@@ -514,6 +562,6 @@ describe('provider:oauthLogin from a network client', () => {
     await ipc
     expect(conn.closeHandlerCount()).toBe(before - 1)
     conn.close(1000, 'bye')
-    expect(oauth.cancelLogin).not.toHaveBeenCalled()
+    expect(oauth.cancelForOwner).not.toHaveBeenCalled()
   })
 })
