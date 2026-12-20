@@ -1,8 +1,7 @@
 import { isReservedMcpServerName } from '@shuvix/chat-protocol/widgetServers'
 import { app } from 'electron'
 import { v7 as uuidv7 } from 'uuid'
-import { providerDao } from '../dao/providerDao'
-import { appEventBus } from '../utils/appEventBus'
+import { providerService } from './providerService'
 import { mcpDao } from '../dao/mcpDao'
 import { mcpService } from './mcpService'
 import { createLogger } from '../logger'
@@ -22,7 +21,6 @@ import {
   parseConfigSharePayload,
   planConfigImport
 } from '@shuvix/chat-protocol/configShareCore'
-import type { ApiProtocol } from '@shuvix/chat-protocol/types/provider'
 import type { McpServer } from '../dao/types'
 
 const log = createLogger('ConfigShare')
@@ -48,9 +46,9 @@ function stripRecordValues<V>(record: Record<string, V>): Record<string, string>
 class ConfigShareService {
   /** 构建 Dialog 渲染用的"已开启候选集" */
   buildExportSnapshot(): ExportSnapshot {
-    const enabledProviders = providerDao.findEnabled()
+    const enabledProviders = providerService.listEnabled()
     const providers = enabledProviders.map((p) => {
-      const enabledModels = providerDao.findEnabledModels(p.id)
+      const enabledModels = providerService.listEnabledModels(p.id)
       return {
         name: p.name,
         displayName: p.displayName || p.name,
@@ -76,11 +74,11 @@ class ConfigShareService {
     const mcpSelections = new Map(options.mcpServers.map((s) => [s.name, s]))
 
     const exportedProviders: ExportedProvider[] = []
-    for (const provider of providerDao.findEnabled()) {
+    for (const provider of providerService.listEnabled()) {
       const sel = providerSelections.get(provider.name)
       if (!sel) continue
 
-      const allModels = providerDao.findEnabledModels(provider.id)
+      const allModels = providerService.listEnabledModels(provider.id)
       const modelIdSet = new Set(sel.modelIds)
       const pickedModels = allModels
         .filter((m) => modelIdSet.has(m.modelId))
@@ -161,7 +159,7 @@ class ConfigShareService {
 
   /** 预计算每项将执行的动作（复用共享判定，注入本端 DAO 查询） */
   planImport(payload: ConfigSharePayload): ImportPlan {
-    const providerByName = new Map(providerDao.findAll().map((p) => [p.name, p]))
+    const providerByName = new Map(providerService.listAll().map((p) => [p.name, p]))
     return planConfigImport(payload, {
       findProvider: (name) => {
         const p = providerByName.get(name)
@@ -185,16 +183,14 @@ class ConfigShareService {
     const modelKeySet = new Set(selection.modelKeys)
     const mcpNameSet = new Set(selection.mcpNames)
 
-    const providerResults: ImportResult['providers'] = []
-    for (const exported of payload.providers ?? []) {
-      if (!providerNameSet.has(exported.name)) continue
-      try {
-        await this.applyProvider(exported, modelKeySet)
-        providerResults.push({ name: exported.name, ok: true })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        log.error(`import provider "${exported.name}" failed: ${msg}`)
-        providerResults.push({ name: exported.name, ok: false, error: msg })
+    const providerResults = await providerService.importProviderConfigs(
+      payload.providers ?? [],
+      providerNameSet,
+      modelKeySet
+    )
+    for (const result of providerResults) {
+      if (!result.ok) {
+        log.error(`import provider "${result.name}" failed: ${result.error ?? 'unknown error'}`)
       }
     }
 
@@ -211,61 +207,7 @@ class ConfigShareService {
       }
     }
 
-    // 导入直接写 providerDao（未走 providerService）→ 在此发布 providers.changed
-    if (providerResults.length > 0) appEventBus.publish({ type: 'providers.changed' })
     return { providers: providerResults, mcpServers: mcpResults }
-  }
-
-  private async applyProvider(exported: ExportedProvider, modelKeySet: Set<string>): Promise<void> {
-    const existing = providerDao.findAll().find((p) => p.name === exported.name)
-    let providerId: string
-
-    if (!existing) {
-      providerId = uuidv7()
-      providerDao.insert({
-        id: providerId,
-        name: exported.name,
-        baseUrl: exported.baseUrl ?? '',
-        apiKey: exported.apiKey ?? '',
-        apiProtocol: exported.apiProtocol as ApiProtocol,
-        metadata: JSON.stringify(exported.metadata ?? {})
-      })
-    } else if (existing.isBuiltin === 1) {
-      providerId = existing.id
-      if (exported.apiKey !== null) providerDao.updateApiKey(providerId, exported.apiKey)
-      if (exported.baseUrl) providerDao.updateBaseUrl(providerId, exported.baseUrl)
-    } else {
-      providerId = existing.id
-      if (exported.apiKey !== null) providerDao.updateApiKey(providerId, exported.apiKey)
-      if (exported.baseUrl !== null) providerDao.updateBaseUrl(providerId, exported.baseUrl)
-      providerDao.updateApiProtocol(providerId, exported.apiProtocol)
-      if (exported.metadata !== null) {
-        providerDao.updateMetadata(providerId, JSON.stringify(exported.metadata))
-      }
-    }
-
-    // 确保 provider 本身启用
-    providerDao.updateEnabled(providerId, true)
-
-    // 处理选中的 models
-    const existingModels = providerDao.findModelsByProvider(providerId)
-    const modelByModelId = new Map(existingModels.map((m) => [m.modelId, m]))
-    for (const model of exported.models) {
-      const selectionKey = `${exported.name}::${model.modelId}`
-      if (!modelKeySet.has(selectionKey)) continue
-      let modelRow = modelByModelId.get(model.modelId)
-      if (!modelRow) {
-        providerDao.insertModel(providerId, model.modelId)
-        modelRow = providerDao
-          .findModelsByProvider(providerId)
-          .find((m) => m.modelId === model.modelId)
-      } else {
-        providerDao.updateModelEnabled(modelRow.id, true)
-      }
-      if (modelRow && model.capabilities) {
-        providerDao.patchCapabilities(modelRow.id, model.capabilities)
-      }
-    }
   }
 
   private async applyMcpServer(exported: ExportedMcpServer): Promise<void> {

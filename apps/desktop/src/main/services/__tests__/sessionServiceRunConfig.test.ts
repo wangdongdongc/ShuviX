@@ -211,9 +211,9 @@ describe('resolveRunConfig —— 会话的模型连同思考档位（子会话�
       'general.defaultModel': 'm-default'
     }
     mocks.findByKey.mockImplementation((key) => defaults[key])
-    mocks.findEnabled.mockReturnValue([{ id: 'p-default' }])
+    mocks.findEnabled.mockReturnValue([{ id: 'p-default', isEnabled: 1 }])
     mocks.findEnabledModels.mockImplementation((p) =>
-      p === 'p-default' ? [{ modelId: 'm-default' }] : []
+      p === 'p-default' ? [{ providerId: 'p-default', modelId: 'm-default', isEnabled: 1 }] : []
     )
 
     expect(await sessionService.resolveRunConfig(SID)).toEqual({
@@ -260,9 +260,9 @@ describe('resolveRunConfig —— 会话的模型连同思考档位（子会话�
       'general.defaultModel': 'm-default',
       'general.defaultThinkingLevel': 'low'
     })
-    mocks.findEnabled.mockReturnValue([{ id: 'p-default' }])
+    mocks.findEnabled.mockReturnValue([{ id: 'p-default', isEnabled: 1 }])
     mocks.findEnabledModels.mockImplementation((p) =>
-      p === 'p-default' ? [{ modelId: 'm-default' }] : []
+      p === 'p-default' ? [{ providerId: 'p-default', modelId: 'm-default', isEnabled: 1 }] : []
     )
     catalog('p-default', 'm-default', { reasoning: true })
 
@@ -301,9 +301,9 @@ describe('RC-6 档案声明的模型 / 档位：会话没选过时的缺省，�
       'general.defaultModel': 'm-default',
       ...extra
     })
-    mocks.findEnabled.mockReturnValue([{ id: 'p-default' }])
+    mocks.findEnabled.mockReturnValue([{ id: 'p-default', isEnabled: 1 }])
     mocks.findEnabledModels.mockImplementation((p) =>
-      p === 'p-default' ? [{ modelId: 'm-default' }] : []
+      p === 'p-default' ? [{ providerId: 'p-default', modelId: 'm-default', isEnabled: 1 }] : []
     )
   }
 
@@ -412,9 +412,9 @@ describe('RC-7 newSessionDefaults：还没建的会话会用什么（欢迎页�
       'general.defaultModel': 'm-default',
       'general.defaultThinkingLevel': 'high'
     })
-    mocks.findEnabled.mockReturnValue([{ id: 'p-default' }])
+    mocks.findEnabled.mockReturnValue([{ id: 'p-default', isEnabled: 1 }])
     mocks.findEnabledModels.mockImplementation((p) =>
-      p === 'p-default' ? [{ modelId: 'm-default' }] : []
+      p === 'p-default' ? [{ providerId: 'p-default', modelId: 'm-default', isEnabled: 1 }] : []
     )
   }
 

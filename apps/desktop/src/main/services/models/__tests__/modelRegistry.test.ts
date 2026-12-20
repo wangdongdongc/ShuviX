@@ -48,6 +48,7 @@ import { installLlmNetwork } from '../llmNetwork'
 import {
   createDesktopModelRegistry,
   getModelRegistry,
+  refreshDesktopModelRegistryIfBuilt,
   resetModelRegistry,
   resolveModelSelection,
   resolveRequestApiKey
@@ -138,17 +139,30 @@ describe('the singleton', () => {
     expect(first.models.getModel('xai', 'grok-4.5')).toBeDefined()
   })
 
-  it('REG-2 providers.changed on the app event bus refreshes it: a new custom model shows up', async () => {
+  it('REG-2 singleton is refreshed by refreshDesktopModelRegistryIfBuilt, not by appEventBus; explicit events registry still refreshes', async () => {
     const registry = getModelRegistry()
     expect(registry.models.getModel(CUSTOM_UUID, 'llama')).toBeUndefined()
 
     mocks.port.rows.push(customRow(CUSTOM_UUID))
     mocks.port.modelRows.push(modelRow(CUSTOM_UUID, 'llama'))
-    // 没广播之前：provider 的形状不会自己变
+    const callsBeforePublish = mocks.port.listCalls
+    appEventBus.publish({ type: 'providers.changed' })
+    await Promise.resolve()
+    expect(mocks.port.listCalls).toBe(callsBeforePublish)
     expect(registry.models.getModel(CUSTOM_UUID, 'llama')).toBeUndefined()
 
+    await refreshDesktopModelRegistryIfBuilt()
+    expect(registry.models.getModel(CUSTOM_UUID, 'llama')).toBeDefined()
+
+    // Explicitly constructed registry with an event bus still refreshes on providers.changed.
+    const secondId = '0193a7c2-0000-7000-8000-0000000000c2'
+    const explicit = createDesktopModelRegistry({ port: mocks.port, events: appEventBus })
+    expect(explicit.models.getModel(secondId, 'second-model')).toBeUndefined()
+    mocks.port.rows.push(customRow(secondId))
+    mocks.port.modelRows.push(modelRow(secondId, 'second-model'))
     appEventBus.publish({ type: 'providers.changed' })
-    await vi.waitFor(() => expect(registry.models.getModel(CUSTOM_UUID, 'llama')).toBeDefined())
+    await vi.waitFor(() => expect(explicit.models.getModel(secondId, 'second-model')).toBeDefined())
+    explicit.dispose()
   })
 
   it('REG-3 other app events do not refresh it', async () => {
@@ -165,14 +179,25 @@ describe('the singleton', () => {
     expect(registry.models.getModel(CUSTOM_UUID, 'llama')).toBeUndefined()
   })
 
-  it('REG-4 a failing refresh is logged, never thrown at the publisher, and keeps the old providers', async () => {
-    const registry = getModelRegistry()
+  it('REG-4 a failing refresh on the events path is logged, never thrown at the publisher, and keeps old providers', async () => {
+    const registry = createDesktopModelRegistry({ port: mocks.port, events: appEventBus })
+    expect(registry.models.getModel('xai', 'grok-4.5')).toBeDefined()
     mocks.port.failNextList = true
 
     expect(() => appEventBus.publish({ type: 'providers.changed' })).not.toThrow()
     await vi.waitFor(() => expect(mocks.warn).toHaveBeenCalled())
 
     expect(String(mocks.warn.mock.calls[0][0])).toContain('db is gone')
+    expect(registry.models.getModel('xai', 'grok-4.5')).toBeDefined()
+    registry.dispose()
+  })
+
+  it('REG-4b explicit refreshDesktopModelRegistryIfBuilt rejects on failure and keeps the old singleton providers', async () => {
+    const registry = getModelRegistry()
+    expect(registry.models.getModel('xai', 'grok-4.5')).toBeDefined()
+    mocks.port.failNextList = true
+
+    await expect(refreshDesktopModelRegistryIfBuilt()).rejects.toThrow('db is gone')
     expect(registry.models.getModel('xai', 'grok-4.5')).toBeDefined()
   })
 

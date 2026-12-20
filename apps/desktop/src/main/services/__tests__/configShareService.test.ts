@@ -24,11 +24,12 @@ type Row = Record<string, unknown>
 const state = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>> }))
 
 vi.mock('electron', () => ({ app: { getVersion: () => '9.9.9' } }))
-vi.mock('../../dao/providerDao', () => ({
-  providerDao: {
-    findEnabled: vi.fn(() => []),
-    findEnabledModels: vi.fn(() => []),
-    findAll: vi.fn(() => [])
+vi.mock('../providerService', () => ({
+  providerService: {
+    listEnabled: vi.fn(() => []),
+    listEnabledModels: vi.fn(() => []),
+    listAll: vi.fn(() => []),
+    importProviderConfigs: vi.fn(async () => [])
   }
 }))
 vi.mock('../../utils/appEventBus', () => ({ appEventBus: { publish: vi.fn() } }))

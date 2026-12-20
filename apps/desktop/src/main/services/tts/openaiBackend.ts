@@ -43,31 +43,38 @@ export class OpenAITtsBackend implements TtsBackendMain {
     const model = settingsDao.findByKey('voice.tts.openai.model') || 'tts-1'
     const speed = Number(settingsDao.findByKey('voice.tts.openai.speed')) || 1.0
 
-    log.info(
-      `Synthesizing TTS (${input.length} chars, voice=${voice}, model=${model}) via ${baseUrl}`
-    )
+    log.info(`Synthesizing TTS (${input.length} chars, voice=${voice}, model=${model})`)
 
-    const response = await fetch(`${baseUrl}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model,
-        input,
-        voice,
-        speed,
-        response_format: 'mp3'
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}/audio/speech`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          input,
+          voice,
+          speed,
+          response_format: 'mp3'
+        })
       })
-    })
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '')
-      throw new Error(`TTS API error (${response.status}): ${errText}`)
+    } catch {
+      throw new Error('TTS API error (network)')
     }
 
-    const arrayBuffer = await response.arrayBuffer()
+    if (!response.ok) {
+      throw new Error(`TTS API error (HTTP ${response.status})`)
+    }
+
+    let arrayBuffer: ArrayBuffer
+    try {
+      arrayBuffer = await response.arrayBuffer()
+    } catch {
+      throw new Error('TTS API error (invalid response)')
+    }
     log.info(`TTS audio received (${formatBytes(arrayBuffer.byteLength)})`)
 
     writeFileSync(params.outputPath, Buffer.from(arrayBuffer))

@@ -17,6 +17,7 @@
  * 不碰单例；碰了单例的用 `resetModelRegistry()` 收尾。
  */
 import { registerBunOAuthFlows } from '@earendil-works/pi-ai/bun-oauth'
+import { toSafeProviderAuthError } from '@shuvix/chat-protocol/providerErrors'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import {
   createModelRegistry,
@@ -27,7 +28,6 @@ import {
   type RuntimeNetwork
 } from '@shuvix/agent-runtime'
 import type { AppEventBus } from '@shuvix/chat-protocol/appEvents'
-import { appEventBus } from '../../utils/appEventBus'
 import { createLogger } from '../../logger'
 import { llmNetwork } from './llmNetwork'
 import { providerCredentialPort } from './providerCredentialPort'
@@ -90,14 +90,19 @@ export function createDesktopModelRegistry(
 
 let singleton: DesktopModelRegistry | undefined
 
-/** 主进程唯一的模型注册表（懒建） */
+/** 主进程唯一的模型注册表（懒建；形状刷新由 ProviderService 确认后的副作用钩子驱动） */
 export function getModelRegistry(): ModelRegistry {
   singleton ??= createDesktopModelRegistry({
     port: providerCredentialPort,
-    network: llmNetwork,
-    events: appEventBus
+    network: llmNetwork
   })
   return singleton
+}
+
+/** Refresh the already-built production registry; lazy construction reads current rows itself. */
+export async function refreshDesktopModelRegistryIfBuilt(): Promise<void> {
+  if (!singleton) return
+  await singleton.refresh()
 }
 
 /** 丢掉单例（退订），下一次 `getModelRegistry()` 重新建 —— 只给测试用 */
@@ -145,8 +150,12 @@ export async function resolveRequestApiKey(
   const row = port.listProviders().find((candidate) => candidate.id === providerRowId)
   const providerId = row ? piProviderIdOf(row) : undefined
   if (!providerId) return undefined
-  const result = await registry.models.getAuth(providerId)
-  return result?.auth.apiKey || undefined
+  try {
+    const result = await registry.models.getAuth(providerId)
+    return result?.auth.apiKey || undefined
+  } catch (error) {
+    throw toSafeProviderAuthError(error)
+  }
 }
 
 function errorText(err: unknown): string {

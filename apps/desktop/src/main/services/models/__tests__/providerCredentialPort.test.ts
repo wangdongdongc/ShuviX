@@ -1,45 +1,13 @@
 /**
- * providerCredentialPort —— 模型层看 provider 表的端口，跑在**真的** ProviderDao + 真 SQL 上
- * （node:sqlite 内存库，迁移从 v1 跑起，同 dao 的迁移测试）与真的加密（utils/crypto，密钥文件放
- * 临时目录）。better-sqlite3 是给 Electron 编的，Node 单测加载不了，所以只把 BaseDao 的连接换掉。
+ * providerCredentialPort —— 桌面模型层端口，跑在共享 ProviderService + 真 v44 SQL + 真桌面加密上。
  *
- *   PCP-1  listProviders：所有行（含停用）、布尔位、解密后的 key、无 key → ''、不带 oauth 列；与 findAll 同序
- *   PCP-2  某一行的 key 解不开 → 那一行读成 ''，其余行照常
- *   PCP-3  listModels：所有 provider 的所有模型行（含停用）、布尔位、capabilities 原文、NULL → ''
- *   PCP-4  saveOAuth(json) → readOAuth 逐字节返回原文：type 与 provider 自带的额外字段都在
- *   PCP-5  落库格式不变：oauth 列是 `$SHUVIX_ENC$v1$` 密文、不含令牌明文，decrypt 回来 = 原文
- *   PCP-6  旧记录（上一代写入口存的 {access, refresh, expires}，没有 type）照读；经凭据库读作 OAuth
- *   PCP-7  没有记录 / 密文解不开 → undefined（不抛）
- *   PCP-8  clearOAuth：记录没了、API key 不动、对外视图 oauthConnected 归 0
- *   PCP-9  saveApiKey → 加密落库，listProviders 读到新 key
- *   PCP-10 对外视图（经 IPC 给渲染进程的那份）只有 oauthConnected 一位，从不带凭据
- *
- *   ADR-1  内置行 id 是 uuid、name 是 xai：凭据库按 'xai' 找到它的 OAuth；按 uuid 找不到
- *   ADR-2  一条自定义行叫 "xai"：拿不到内置行的 OAuth；logout('xai') 只清内置那一行
- *   ADR-3  logout 之后 API key 接手（checkAuth 从 oauth 变 api_key）
- *   ADR-4  modelRefOf：内置 uuid 行 → {provider:'xai'}，自定义行 → {provider: 行 id}
+ * 读取来自共享已提交快照（同步、现读），写入 await 共享事务确认；加密仍是 utils/crypto 的
+ * `$SHUVIX_ENC$v1$` 格式。PCP/ADR 原断言全部保留。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
 
-const state = vi.hoisted(() => ({ db: null as unknown as import('node:sqlite').DatabaseSync }))
-
-vi.mock('../../../logger', () => ({
-  createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {}, debug: () => {} })
-}))
-// 只换连接：DAO 的 SQL 原样跑在 node:sqlite 上
-vi.mock('../../../dao/database', () => {
-  class BaseDao {
-    protected get db(): DatabaseSync {
-      return state.db
-    }
-    protected stmt(sql: string): ReturnType<DatabaseSync['prepare']> {
-      return state.db.prepare(sql)
-    }
-  }
-  return { BaseDao, databaseManager: { getDb: () => state.db } }
-})
-// 加密密钥文件放进一个只属于本文件的临时目录（绝不碰 ~/.shuvix）
 vi.mock('../../../utils/paths', async () => {
   const { mkdtempSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
@@ -48,11 +16,15 @@ vi.mock('../../../utils/paths', async () => {
   return { getUserConfigDir: () => dir }
 })
 
+import {
+  ProviderService,
+  ProviderSqliteRepository,
+  type ProviderCredentialPortView,
+  type ProviderSecretCodec
+} from '@shuvix/app-storage'
 import { createDbCredentialStore, createModelRegistry } from '@shuvix/agent-runtime'
 import { migrations } from '../../../dao/migrations'
-import { ProviderDao } from '../../../dao/providerDao'
 import { decrypt, encrypt } from '../../../utils/crypto'
-import { createProviderCredentialPort } from '../providerCredentialPort'
 
 type Db = Parameters<(typeof migrations)[number]['up']>[0]
 
@@ -60,7 +32,65 @@ const XAI_UUID = '0193a7c2-0000-7000-8000-0000000000a1'
 const CUSTOM_UUID = '0193a7c2-0000-7000-8000-0000000000c1'
 const ENC_PREFIX = '$SHUVIX_ENC$v1$'
 
-let dao: ProviderDao
+const state = vi.hoisted(() => ({ db: null as unknown as DatabaseSync }))
+
+class NodeSqliteDb implements SqliteDatabase {
+  constructor(private readonly raw: DatabaseSync) {}
+  async exec(sql: string): Promise<void> {
+    this.raw.exec(sql)
+  }
+  async run(sql: string, ...params: SqliteValue[]): Promise<void> {
+    this.raw.prepare(sql).run(...(params as SQLInputValue[]))
+  }
+  async runCounted(sql: string, ...params: SqliteValue[]): Promise<number> {
+    return Number(this.raw.prepare(sql).run(...(params as SQLInputValue[])).changes)
+  }
+  async get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> {
+    return this.raw.prepare(sql).get(...(params as SQLInputValue[])) as T | undefined
+  }
+  async all<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T[]> {
+    return this.raw.prepare(sql).all(...(params as SQLInputValue[])) as T[]
+  }
+  async close(): Promise<void> {
+    if (this.raw.isOpen) this.raw.close()
+  }
+  async transaction<T>(callback: (transaction: SqliteExecutor) => Promise<T>): Promise<T> {
+    this.raw.exec('BEGIN IMMEDIATE')
+    try {
+      const result = await callback(this as unknown as SqliteExecutor)
+      this.raw.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.raw.exec('ROLLBACK')
+      throw error
+    }
+  }
+}
+
+const desktopCodec: ProviderSecretCodec = {
+  encrypt: (plaintext) => encrypt(plaintext),
+  decrypt: (ciphertext) => {
+    try {
+      return decrypt(ciphertext) || undefined
+    } catch {
+      return undefined
+    }
+  }
+}
+
+function createService(): ProviderService {
+  return new ProviderService({
+    repository: new ProviderSqliteRepository(new NodeSqliteDb(state.db)),
+    codec: desktopCodec,
+    seedBuiltins: false
+  })
+}
+
+async function prepareService(): Promise<ProviderService> {
+  const service = createService()
+  await service.initialize()
+  return service
+}
 
 function insertProvider(row: {
   id: string
@@ -128,7 +158,6 @@ function rawApiKeyColumn(id: string): string {
 beforeEach(() => {
   state.db = new DatabaseSync(':memory:')
   for (const m of migrations) m.up(state.db as unknown as Db)
-  dao = new ProviderDao()
 })
 
 afterEach(() => {
@@ -136,7 +165,7 @@ afterEach(() => {
 })
 
 describe('listProviders / listModels', () => {
-  it('PCP-1 every row incl. disabled, booleans, decrypted key, no oauth column, findAll order', () => {
+  it('PCP-1 every row incl. disabled, booleans, decrypted key, no oauth column, findAll order', async () => {
     insertProvider({ id: 'openai', name: 'openai', isBuiltin: 1, isEnabled: 0, sortOrder: 1 })
     insertProvider({
       id: XAI_UUID,
@@ -156,11 +185,13 @@ describe('listProviders / listModels', () => {
       metadata: '{"customHeaders":{"X-Key":"v"}}',
       sortOrder: 5
     })
-    dao.saveOAuthJson(XAI_UUID, '{"type":"oauth","access":"a","refresh":"r","expires":1}')
+    const service = await prepareService()
+    const port = service.credentialPort() as ProviderCredentialPortView
+    await port.saveOAuth(XAI_UUID, '{"type":"oauth","access":"a","refresh":"r","expires":1}')
 
-    const rows = createProviderCredentialPort(dao).listProviders()
+    const rows = service.credentialPort().listProviders()
 
-    expect(rows.map((r) => r.id)).toEqual(dao.findAll().map((p) => p.id))
+    expect(rows.map((r) => r.id)).toEqual(service.listAll().map((p) => p.id))
     expect(rows.map((r) => r.id)).toEqual([CUSTOM_UUID, XAI_UUID, 'openai'])
     expect(rows).toEqual([
       {
@@ -203,9 +234,8 @@ describe('listProviders / listModels', () => {
     }
   })
 
-  it('PCP-2 a key that cannot be decrypted reads as "" and the other rows still list', () => {
+  it('PCP-2 a key that cannot be decrypted reads as "" and the other rows still list', async () => {
     insertProvider({ id: 'xai', name: 'xai', isBuiltin: 1, apiKey: 'sk-good' })
-    // 前缀对、密文坏（换过密钥文件 / 手改）：decrypt 会抛
     insertProvider({
       id: 'openai',
       name: 'openai',
@@ -213,19 +243,21 @@ describe('listProviders / listModels', () => {
       rawApiKey: `${ENC_PREFIX}00:00:00`
     })
 
-    const rows = createProviderCredentialPort(dao).listProviders()
+    const service = await prepareService()
+    const rows = service.credentialPort().listProviders()
 
     expect(rows.find((r) => r.id === 'openai')?.apiKey).toBe('')
     expect(rows.find((r) => r.id === 'xai')?.apiKey).toBe('sk-good')
   })
 
-  it('PCP-3 every model row of every provider incl. disabled; NULL capabilities → ""', () => {
+  it('PCP-3 every model row of every provider incl. disabled; NULL capabilities → ""', async () => {
     insertProvider({ id: 'xai', name: 'xai', isBuiltin: 1 })
     insertProvider({ id: CUSTOM_UUID, name: 'P', isBuiltin: 0 })
     insertModel('m1', 'xai', 'grok-4.5', { capabilities: '{"reasoning":true}', sortOrder: 0 })
     insertModel('m2', CUSTOM_UUID, 'llama', { isEnabled: 0, capabilities: null, sortOrder: 1 })
 
-    const models = createProviderCredentialPort(dao).listModels()
+    const service = await prepareService()
+    const models = service.credentialPort().listModels()
 
     expect(models).toEqual([
       {
@@ -244,8 +276,9 @@ describe('OAuth records', () => {
     insertProvider({ id: XAI_UUID, name: 'xai', isBuiltin: 1, apiKey: 'sk-xai' })
   })
 
-  it('PCP-4 saveOAuth → readOAuth returns the exact JSON text, extras included', () => {
-    const port = createProviderCredentialPort(dao)
+  it('PCP-4 saveOAuth → readOAuth returns the exact JSON text, extras included', async () => {
+    const service = await prepareService()
+    const port = service.credentialPort()
     const json = JSON.stringify({
       type: 'oauth',
       access: 'acc-1',
@@ -255,16 +288,17 @@ describe('OAuth records', () => {
       enterprise: { url: 'https://corp.example', seats: 3 }
     })
 
-    port.saveOAuth(XAI_UUID, json)
+    await port.saveOAuth(XAI_UUID, json)
 
     expect(port.readOAuth(XAI_UUID)).toBe(json)
   })
 
-  it('PCP-5 at rest: the column is $SHUVIX_ENC$v1$ ciphertext without the tokens; decrypt = JSON', () => {
-    const port = createProviderCredentialPort(dao)
+  it('PCP-5 at rest: the column is $SHUVIX_ENC$v1$ ciphertext without the tokens; decrypt = JSON', async () => {
+    const service = await prepareService()
+    const port = service.credentialPort()
     const json = '{"type":"oauth","access":"secret-access","refresh":"secret-refresh","expires":5}'
 
-    port.saveOAuth(XAI_UUID, json)
+    await port.saveOAuth(XAI_UUID, json)
 
     const column = rawOAuthColumn(XAI_UUID)
     expect(column.startsWith(ENC_PREFIX)).toBe(true)
@@ -274,10 +308,10 @@ describe('OAuth records', () => {
   })
 
   it('PCP-6 a pre-1.0 record (no type) is read as is and the credential store reads it as OAuth', async () => {
-    // 上一代写入口存的正是这个形状：encrypt(JSON.stringify({access, refresh, expires}))
     const legacy = JSON.stringify({ access: 'old-acc', refresh: 'old-ref', expires: 1234 })
     state.db.prepare('UPDATE providers SET oauth = ? WHERE id = ?').run(encrypt(legacy), XAI_UUID)
-    const port = createProviderCredentialPort(dao)
+    const service = await prepareService()
+    const port = service.credentialPort()
 
     expect(port.readOAuth(XAI_UUID)).toBe(legacy)
     const credential = await createDbCredentialStore(port).read('xai')
@@ -289,46 +323,54 @@ describe('OAuth records', () => {
     })
   })
 
-  it('PCP-7 no record, or a record that cannot be decrypted → undefined (never throws)', () => {
-    const port = createProviderCredentialPort(dao)
+  it('PCP-7 no record, or a record that cannot be decrypted → undefined (never throws)', async () => {
+    const service = await prepareService()
+    const port = service.credentialPort()
     expect(port.readOAuth(XAI_UUID)).toBeUndefined()
     expect(port.readOAuth('no-such-row')).toBeUndefined()
 
     state.db
       .prepare('UPDATE providers SET oauth = ? WHERE id = ?')
       .run(`${ENC_PREFIX}00:00:00`, XAI_UUID)
-    expect(() => port.readOAuth(XAI_UUID)).not.toThrow()
-    expect(port.readOAuth(XAI_UUID)).toBeUndefined()
+    const reloaded = await prepareService()
+    expect(() => reloaded.credentialPort().readOAuth(XAI_UUID)).not.toThrow()
+    expect(reloaded.credentialPort().readOAuth(XAI_UUID)).toBeUndefined()
   })
 
-  it('PCP-8 clearOAuth removes the record only: the key stays, oauthConnected goes back to 0', () => {
-    const port = createProviderCredentialPort(dao)
-    port.saveOAuth(XAI_UUID, '{"type":"oauth","access":"a","refresh":"r","expires":1}')
-    expect(dao.findById(XAI_UUID)?.oauthConnected).toBe(1)
+  it('PCP-8 clearOAuth removes the record only: the key stays, oauthConnected goes back to 0', async () => {
+    const service = await prepareService()
+    const port = service.credentialPort()
+    await port.saveOAuth(XAI_UUID, '{"type":"oauth","access":"a","refresh":"r","expires":1}')
+    expect(service.getById(XAI_UUID)?.oauthConnected).toBe(1)
 
-    port.clearOAuth(XAI_UUID)
+    await port.clearOAuth(XAI_UUID)
 
     expect(port.readOAuth(XAI_UUID)).toBeUndefined()
     expect(rawOAuthColumn(XAI_UUID)).toBe('')
     expect(port.listProviders()[0].apiKey).toBe('sk-xai')
-    expect(dao.findById(XAI_UUID)?.oauthConnected).toBe(0)
+    expect(service.getById(XAI_UUID)?.oauthConnected).toBe(0)
   })
 
-  it('PCP-9 saveApiKey stores the key encrypted and listProviders reads it back', () => {
-    const port = createProviderCredentialPort(dao)
+  it('PCP-9 saveApiKey stores the key encrypted and listProviders reads it back', async () => {
+    const service = await prepareService()
+    const port = service.credentialPort()
 
-    port.saveApiKey?.(XAI_UUID, 'sk-new')
+    await port.saveApiKey?.(XAI_UUID, 'sk-new')
 
     expect(rawApiKeyColumn(XAI_UUID).startsWith(ENC_PREFIX)).toBe(true)
     expect(rawApiKeyColumn(XAI_UUID)).not.toContain('sk-new')
     expect(port.listProviders()[0].apiKey).toBe('sk-new')
   })
 
-  it('PCP-10 the renderer-facing view carries oauthConnected only, never the credential', () => {
-    const port = createProviderCredentialPort(dao)
-    port.saveOAuth(XAI_UUID, '{"type":"oauth","access":"acc-x","refresh":"ref-x","expires":1}')
+  it('PCP-10 the renderer-facing view carries oauthConnected only, never the credential', async () => {
+    const service = await prepareService()
+    const port = service.credentialPort()
+    await port.saveOAuth(
+      XAI_UUID,
+      '{"type":"oauth","access":"acc-x","refresh":"ref-x","expires":1}'
+    )
 
-    for (const view of [dao.findAll()[0], dao.findById(XAI_UUID)]) {
+    for (const view of [service.listAll()[0], service.getById(XAI_UUID)]) {
       expect(view?.oauthConnected).toBe(1)
       const text = JSON.stringify(view)
       expect(text).not.toContain('acc-x')
@@ -344,13 +386,13 @@ describe('addressing through the port and the credential store', () => {
 
   beforeEach(() => {
     insertProvider({ id: XAI_UUID, name: 'xai', isBuiltin: 1, apiKey: 'sk-builtin' })
-    // name 有 UNIQUE 约束 —— 大小写不同即可撞上同一个 slug 的「字面」
     insertProvider({ id: CUSTOM_UUID, name: 'XAI', isBuiltin: 0, apiKey: 'sk-custom' })
   })
 
   it('ADR-1 a builtin row with a uuid id is addressed by its slug, never by the uuid', async () => {
-    const port = createProviderCredentialPort(dao)
-    port.saveOAuth(
+    const service = await prepareService()
+    const port = service.credentialPort()
+    await port.saveOAuth(
       XAI_UUID,
       JSON.stringify({ type: 'oauth', access: 'acc', refresh: 'ref', expires: future() })
     )
@@ -363,8 +405,9 @@ describe('addressing through the port and the credential store', () => {
   })
 
   it('ADR-2 a custom row whose name spells the slug never gets the builtin OAuth; logout clears only the builtin', async () => {
-    const port = createProviderCredentialPort(dao)
-    port.saveOAuth(
+    const service = await prepareService()
+    const port = service.credentialPort()
+    await port.saveOAuth(
       XAI_UUID,
       JSON.stringify({ type: 'oauth', access: 'acc', refresh: 'ref', expires: future() })
     )
@@ -373,8 +416,7 @@ describe('addressing through the port and the credential store', () => {
     const custom = await registry.models.getAuth(CUSTOM_UUID)
     expect(custom?.auth.apiKey).toBe('sk-custom')
 
-    // 自定义行身上也放一条记录（手改过库）：logout('xai') 不该碰它
-    port.saveOAuth(CUSTOM_UUID, '{"type":"oauth","access":"c","refresh":"c","expires":1}')
+    await port.saveOAuth(CUSTOM_UUID, '{"type":"oauth","access":"c","refresh":"c","expires":1}')
     await registry.models.logout('xai')
 
     expect(port.readOAuth(XAI_UUID)).toBeUndefined()
@@ -382,8 +424,9 @@ describe('addressing through the port and the credential store', () => {
   })
 
   it('ADR-3 after logout the API key takes over again', async () => {
-    const port = createProviderCredentialPort(dao)
-    port.saveOAuth(
+    const service = await prepareService()
+    const port = service.credentialPort()
+    await port.saveOAuth(
       XAI_UUID,
       JSON.stringify({ type: 'oauth', access: 'acc', refresh: 'ref', expires: future() })
     )
@@ -396,8 +439,9 @@ describe('addressing through the port and the credential store', () => {
     expect((await registry.models.getAuth('xai'))?.auth.apiKey).toBe('sk-builtin')
   })
 
-  it('ADR-4 modelRefOf: builtin uuid row → slug, custom row → its row id, unknown row → undefined', () => {
-    const registry = createModelRegistry({ port: createProviderCredentialPort(dao) })
+  it('ADR-4 modelRefOf: builtin uuid row → slug, custom row → its row id, unknown row → undefined', async () => {
+    const service = await prepareService()
+    const registry = createModelRegistry({ port: service.credentialPort() })
 
     expect(registry.modelRefOf(XAI_UUID, 'grok-4.5')).toEqual({ provider: 'xai', id: 'grok-4.5' })
     expect(registry.modelRefOf(CUSTOM_UUID, 'llama')).toEqual({

@@ -28,38 +28,10 @@ import {
   type ProviderCredentialPort,
   type ProviderRow
 } from './port'
+import { parseOAuthCredentialJson } from '@shuvix/chat-protocol/providerIdentity'
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/**
- * Stored OAuth JSON → credential. Requires non-empty `access` and `refresh`; a missing
- * `expires` reads as 0 (already expired → refreshed on first use). Records written before the
- * pi 1.0 migration carry no `type` and read as OAuth; every other field is preserved.
- * Anything unreadable (corrupt JSON, changed encryption key) is "not logged in".
- */
 function parseOAuth(json: string | undefined): OAuthCredential | undefined {
-  if (!json) return undefined
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(json)
-  } catch {
-    return undefined
-  }
-  if (!isRecord(parsed)) return undefined
-  if (parsed.type !== undefined && parsed.type !== 'oauth') return undefined
-  const { access, refresh, expires } = parsed
-  if (typeof access !== 'string' || !access || typeof refresh !== 'string' || !refresh) {
-    return undefined
-  }
-  return {
-    ...parsed,
-    type: 'oauth',
-    access,
-    refresh,
-    expires: typeof expires === 'number' && Number.isFinite(expires) ? expires : 0
-  }
+  return parseOAuthCredentialJson(json) as OAuthCredential | undefined
 }
 
 function abortReason(signal: AbortSignal): unknown {
@@ -92,8 +64,100 @@ function raceWithAbort<T>(operation: Promise<T>, signal: AbortSignal | undefined
   })
 }
 
-export function createDbCredentialStore(port: ProviderCredentialPort): CredentialStore {
+interface PortCredentialLifecycle {
+  chains: Map<string, Promise<void>>
+  epochs: Map<string, number>
+  refreshChains: Map<string, Promise<void>>
+}
+
+/**
+ * Shared lifecycle per host credential port identity. Every CredentialStore created over
+ * the same port (e.g. an old and a rebuilt model registry) shares actual-write ordering and
+ * OAuth generation invalidation, without holding the lock during network refresh calls.
+ */
+const portLifecycles = new WeakMap<object, PortCredentialLifecycle>()
+
+function lifecycleOf(port: ProviderCredentialPort): PortCredentialLifecycle {
+  const key = port as unknown as object
+  let lifecycle = portLifecycles.get(key)
+  if (!lifecycle) {
+    lifecycle = { chains: new Map(), epochs: new Map(), refreshChains: new Map() }
+    portLifecycles.set(key, lifecycle)
+  }
+  return lifecycle
+}
+
+export interface CoordinatedCredentialStore extends CredentialStore {
+  /**
+   * Login-write path with an explicit admission boundary. Cancelling while queued prevents
+   * the write entirely; once `onAdmitted` fires the task ignores further signal aborts and
+   * resolves/rejects with the real write outcome. Generic `modify` keeps its pinned
+   * refresh/rotation cancellation semantics.
+   */
+  modifyCoordinated(
+    providerId: string,
+    fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+    options?: {
+      signal?: AbortSignal
+      onAdmitted?: () => void
+    }
+  ): Promise<Credential | undefined>
+}
+
+export function createDbCredentialStore(port: ProviderCredentialPort): CoordinatedCredentialStore {
   const chains = new Map<string, Promise<unknown>>()
+  const lifecycle = lifecycleOf(port)
+
+  const trackChain = <T>(providerId: string, queued: Promise<T>): void => {
+    const tail = queued.catch(() => {})
+    chains.set(providerId, tail)
+    void tail.then(() => {
+      if (chains.get(providerId) === tail) chains.delete(providerId)
+    })
+  }
+
+  const trackSharedWrite = <T>(providerId: string, task: () => Promise<T>): Promise<T> => {
+    const previous = lifecycle.chains.get(providerId) ?? Promise.resolve()
+    const run = previous.catch(() => undefined).then(task)
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    lifecycle.chains.set(providerId, tail)
+    void tail.then(() => {
+      if (lifecycle.chains.get(providerId) === tail) lifecycle.chains.delete(providerId)
+    })
+    return run
+  }
+
+  const trackRefresh = <T>(providerId: string, task: () => Promise<T>): Promise<T> => {
+    const previous = lifecycle.refreshChains.get(providerId) ?? Promise.resolve()
+    const run = previous.catch(() => undefined).then(task)
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    lifecycle.refreshChains.set(providerId, tail)
+    void tail.then(() => {
+      if (lifecycle.refreshChains.get(providerId) === tail) {
+        lifecycle.refreshChains.delete(providerId)
+      }
+    })
+    return run
+  }
+
+  const currentCredential = (providerId: string): Credential | undefined => {
+    try {
+      return credentialOf(requireRow(providerId))
+    } catch {
+      return undefined
+    }
+  }
+
+  const epochOf = (providerId: string): number => lifecycle.epochs.get(providerId) ?? 0
+  const bumpEpoch = (providerId: string): void => {
+    lifecycle.epochs.set(providerId, epochOf(providerId) + 1)
+  }
 
   /** Serialize per provider id; the chain is never released before the active task settles. */
   const enqueue = <T>(
@@ -108,11 +172,7 @@ export function createDbCredentialStore(port: ProviderCredentialPort): Credentia
       signal?.throwIfAborted()
       return task()
     })()
-    const tail = queued.catch(() => {})
-    chains.set(providerId, tail)
-    void tail.then(() => {
-      if (chains.get(providerId) === tail) chains.delete(providerId)
-    })
+    trackChain(providerId, queued)
     return raceWithAbort(queued, signal)
   }
 
@@ -131,6 +191,72 @@ export function createDbCredentialStore(port: ProviderCredentialPort): Credentia
     if (oauth) return oauth
     const key = row.apiKey?.trim()
     return key ? { type: 'api_key', key } : undefined
+  }
+
+  const persistNext = async (
+    providerId: string,
+    row: ProviderRow,
+    next: Credential
+  ): Promise<Credential | undefined> => {
+    if (next.type === 'oauth') {
+      const json = JSON.stringify(next)
+      let before: string | undefined
+      try {
+        before = port.readOAuth(row.id)
+      } catch {
+        before = undefined
+      }
+      await port.saveOAuth(row.id, json)
+      if (before !== json) bumpEpoch(providerId)
+    } else {
+      if (!port.saveApiKey) {
+        throw new Error('This credential store cannot write API keys')
+      }
+      await port.saveApiKey(row.id, next.key ?? '')
+    }
+    // What a subsequent read() returns (OAuth still wins over a freshly written key, A4).
+    // A read failure after the confirmed write must not report the write itself as failed.
+    try {
+      return credentialOf(requireRow(providerId))
+    } catch {
+      return next
+    }
+  }
+
+  const runModifyTask = async (
+    providerId: string,
+    fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+    signal?: AbortSignal
+  ): Promise<Credential | undefined> => {
+    requireRow(providerId)
+    const epoch = epochOf(providerId)
+    return await trackRefresh(providerId, async () => {
+      if (signal?.aborted) throw abortReason(signal)
+      if (epochOf(providerId) !== epoch) {
+        // Another store already confirmed a newer OAuth generation while this refresh was
+        // waiting. Return the confirmed current credential instead of another network round.
+        return currentCredential(providerId)
+      }
+      const next = await fn(currentCredential(providerId))
+      // Deliberately no abort check here: a credential `fn` produced (a rotated refresh
+      // token above all) is persisted even when the caller gave up meanwhile — dropping it
+      // would leave only an invalidated token behind and force a re-login.
+      if (next === undefined) return currentCredential(providerId)
+      if (next.type === 'oauth') {
+        return await trackSharedWrite(providerId, async () => {
+          if (epochOf(providerId) !== epoch) {
+            // A confirmed OAuth state change (logout, new sign-in, another rotation) superseded
+            // this refresh. Fulfil the CredentialStore contract by returning the current
+            // post-write credential, never the discarded token.
+            return currentCredential(providerId)
+          }
+          return await persistNext(providerId, requireRow(providerId), next)
+        })
+      }
+      return await trackSharedWrite(providerId, async () =>
+        persistNext(providerId, requireRow(providerId), next)
+      )
+    })
   }
 
   return {
@@ -155,35 +281,66 @@ export function createDbCredentialStore(port: ProviderCredentialPort): Credentia
     },
 
     modify(providerId, fn, options) {
-      return enqueue(
-        providerId,
-        async () => {
+      return enqueue(providerId, () => runModifyTask(providerId, fn, options?.signal), options)
+    },
+
+    modifyCoordinated(providerId, fn, options) {
+      const signal = options?.signal
+      const previous = chains.get(providerId) ?? Promise.resolve()
+      let admitted = false
+      const queued = (async () => {
+        await previous.catch(() => {})
+        if (signal?.aborted) throw abortReason(signal)
+        return await trackSharedWrite(providerId, async () => {
+          if (signal?.aborted) throw abortReason(signal)
+          admitted = true
+          options?.onAdmitted?.()
           const row = requireRow(providerId)
           const next = await fn(credentialOf(row))
-          // Deliberately no abort check here: a credential `fn` produced (a rotated refresh
-          // token above all) is persisted even when the caller gave up meanwhile — dropping it
-          // would leave only an invalidated token behind and force a re-login.
           if (next === undefined) return credentialOf(requireRow(providerId))
-          if (next.type === 'oauth') {
-            port.saveOAuth(row.id, JSON.stringify(next))
-          } else {
-            if (!port.saveApiKey) {
-              throw new Error('This credential store cannot write API keys')
-            }
-            port.saveApiKey(row.id, next.key ?? '')
+          return await persistNext(providerId, row, next)
+        })
+      })()
+      trackChain(providerId, queued)
+      if (!signal) return queued
+      return new Promise<Credential | undefined>((resolve, reject) => {
+        let settled = false
+        const cleanup = (): void => {
+          signal.removeEventListener('abort', onAbort)
+        }
+        const onAbort = (): void => {
+          if (settled || admitted) return
+          settled = true
+          cleanup()
+          reject(abortReason(signal))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        if (signal.aborted && !admitted) onAbort()
+        queued.then(
+          (value) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve(value)
+          },
+          (error: unknown) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            reject(error)
           }
-          // What a subsequent read() returns (OAuth still wins over a freshly written key, A4).
-          return credentialOf(requireRow(providerId))
-        },
-        options
-      )
+        )
+      })
     },
 
     delete(providerId, options) {
       return enqueue(
         providerId,
         async () => {
-          port.clearOAuth(requireRow(providerId).id)
+          await trackSharedWrite(providerId, async () => {
+            await port.clearOAuth(requireRow(providerId).id)
+            bumpEpoch(providerId)
+          })
         },
         options
       )

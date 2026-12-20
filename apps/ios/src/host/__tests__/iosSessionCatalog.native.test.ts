@@ -273,6 +273,24 @@ async function seedSetting(db: IosSqliteDatabase, key: string, value: string): P
 async function seedDefaultModel(db: IosSqliteDatabase): Promise<void> {
   await seedSetting(db, 'general.defaultProvider', 'faux')
   await seedSetting(db, 'general.defaultModel', 'faux-1')
+  await seedSetting(db, 'provider.iosLegacyMigration.v1', 'done')
+  await db.run(
+    `INSERT INTO providers (id, name, displayName, apiKey, baseUrl, apiProtocol, metadata, isBuiltin, isEnabled, sortOrder, createdAt, updatedAt, oauth)
+     VALUES (?, ?, ?, '', '', 'openai-completions', '{}', 0, 1, 0, 1, 1, '')`,
+    'faux',
+    'faux',
+    'Faux'
+  )
+  for (const [index, modelId] of ['faux-1', 'faux-2'].entries()) {
+    await db.run(
+      `INSERT INTO provider_models (id, providerId, modelId, isEnabled, sortOrder, capabilities)
+       VALUES (?, ?, ?, 1, ?, '{}')`,
+      `faux:${modelId}`,
+      'faux',
+      modelId,
+      index
+    )
+  }
 }
 
 function sqlSessions(): Array<Record<string, any>> {

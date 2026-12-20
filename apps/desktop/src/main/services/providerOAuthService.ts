@@ -24,9 +24,9 @@
 import { randomUUID } from 'crypto'
 import type { AuthEvent, AuthPrompt, Models } from '@earendil-works/pi-ai'
 import { piProviderIdOf, type ProviderCredentialPort } from '@shuvix/agent-runtime'
+import { parseOAuthCredentialJson } from '@shuvix/chat-protocol/providerIdentity'
 import { getModelRegistry, providerCredentialPort } from './models'
 import { settingsDao } from '../dao/settingsDao'
-import { appEventBus } from '../utils/appEventBus'
 import { createLogger } from '../logger'
 
 const log = createLogger('ProviderOAuth')
@@ -107,7 +107,9 @@ function persistentDeviceId(): string {
 const defaultDeps: ProviderOAuthDeps = {
   models: () => getModelRegistry().models,
   port: () => providerCredentialPort,
-  publishChanged: () => appEventBus.publish({ type: 'providers.changed' }),
+  // Credential writes now go through the shared ProviderService, which is the sole owner of
+  // `providers.changed`. Kept as a callback so unit tests can still observe login/logout calls.
+  publishChanged: () => {},
   deviceId: persistentDeviceId
 }
 
@@ -121,18 +123,24 @@ interface PendingPrompt {
 
 /** 存着的 OAuth 记录里的到期时间（毫秒）；读不出来按 0（已过期，下次用时刷新） */
 function expiresOf(json: string | undefined): number {
-  if (!json) return 0
-  try {
-    const parsed: unknown = JSON.parse(json)
-    const expires = (parsed as { expires?: unknown } | null)?.expires
-    return typeof expires === 'number' && Number.isFinite(expires) ? expires : 0
-  } catch {
-    return 0
-  }
+  return parseOAuthCredentialJson(json)?.expires ?? 0
 }
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+function safeOAuthErrorText(err: unknown, secrets: readonly string[]): string {
+  let message = errorText(err)
+  for (const secret of secrets) {
+    if (secret) message = message.split(secret).join('[redacted]')
+  }
+  message = message
+    .replace(/([?&](?:key|api_key|token|access_token|refresh_token)=)[^&\s]+/gi, '$1[redacted]')
+    .replace(/(Bearer\s+)[^\s]+/gi, '$1[redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]{4,}\b/g, '[redacted]')
+    .replace(/[A-Za-z0-9._~+/-]{32,}/g, '[redacted]')
+  return message || 'OAuth failed'
 }
 
 export class ProviderOAuthService {
@@ -155,6 +163,29 @@ export class ProviderOAuthService {
    * 单看 name 也不会撞；但那是两条隔了几层的前提，而这里一旦误判，后果是把 xAI 的订阅令牌
    * 交给一个 baseUrl 由用户自填的 provider。多一个条件就不必依赖那两条前提。
    */
+  private secretsOfRow(providerRowId: string, slug?: string): string[] {
+    const rows = this.deps.port().listProviders()
+    const ids = new Set([providerRowId, ...(slug ? [slug] : [])])
+    const secrets: string[] = []
+    for (const row of rows) {
+      if (!ids.has(row.id) && piProviderIdOf(row) !== slug) continue
+      if (row.apiKey) secrets.push(row.apiKey)
+      const oauth = this.deps.port().readOAuth(row.id)
+      if (oauth) {
+        secrets.push(oauth)
+        try {
+          const parsed = JSON.parse(oauth) as Record<string, unknown>
+          for (const key of ['access', 'refresh', 'id_token', 'token']) {
+            if (typeof parsed[key] === 'string') secrets.push(parsed[key] as string)
+          }
+        } catch {
+          // keep raw redaction
+        }
+      }
+    }
+    return secrets
+  }
+
   private builtinSlugOf(providerRowId: string): string | undefined {
     const row = this.deps
       .port()
@@ -185,7 +216,9 @@ export class ProviderOAuthService {
     try {
       connected = (await this.deps.models().checkAuth(slug))?.type === 'oauth'
     } catch (err) {
-      log.warn(`${slug} 读取登录状态失败: ${errorText(err)}`)
+      log.warn(
+        `${slug} 读取登录状态失败: ${safeOAuthErrorText(err, this.secretsOfRow(providerRowId, slug))}`
+      )
     }
     return {
       supported: true,
@@ -232,7 +265,7 @@ export class ProviderOAuthService {
       this.deps.publishChanged()
       return { success: true }
     } catch (err) {
-      const message = errorText(err)
+      const message = safeOAuthErrorText(err, this.secretsOfRow(providerRowId, slug))
       if (controller.signal.aborted) {
         log.info(`${slug} 订阅登录已取消`)
         return { success: false, error: message, cancelled: true }
@@ -321,10 +354,14 @@ export class ProviderOAuthService {
   async logout(providerRowId: string): Promise<void> {
     this.cancelLogin(providerRowId)
     const slug = this.builtinSlugOf(providerRowId)
-    if (slug) {
-      await this.deps.models().logout(slug)
-    } else {
-      this.deps.port().clearOAuth(providerRowId)
+    try {
+      if (slug) {
+        await this.deps.models().logout(slug)
+      } else {
+        await this.deps.port().clearOAuth(providerRowId)
+      }
+    } catch (err) {
+      throw new Error(safeOAuthErrorText(err, this.secretsOfRow(providerRowId, slug)))
     }
     this.deps.publishChanged()
     log.info(`${slug ?? providerRowId} 已退出订阅登录`)

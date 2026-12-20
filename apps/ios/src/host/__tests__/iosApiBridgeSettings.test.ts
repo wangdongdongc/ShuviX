@@ -444,11 +444,41 @@ describe('createIosWindowApi · 中央 SettingsStore 独占设置', () => {
     mocks.settingsRows.set('general.language', 'en')
     mocks.settingsRows.set('general.defaultProvider', 'new-provider')
     mocks.settingsRows.set('general.defaultModel', 'new-model')
-    seedState({
-      'general.language': 'zh',
-      'general.defaultProvider': 'legacy-provider',
-      'general.defaultModel': 'legacy-model'
-    })
+    seedState(
+      {
+        'general.language': 'zh',
+        'general.defaultProvider': 'legacy-provider',
+        'general.defaultModel': 'legacy-model'
+      },
+      {
+        providers: [
+          {
+            id: 'new-provider',
+            name: 'New Provider',
+            displayName: 'New Provider',
+            apiKey: '',
+            baseUrl: '',
+            apiProtocol: 'openai-completions',
+            metadata: '{}',
+            isBuiltin: 0,
+            isEnabled: 1,
+            sortOrder: 0,
+            createdAt: 1,
+            updatedAt: 1
+          }
+        ],
+        models: [
+          {
+            id: 'new-provider:new-model',
+            providerId: 'new-provider',
+            modelId: 'new-model',
+            isEnabled: 1,
+            sortOrder: 0,
+            capabilities: '{}'
+          }
+        ]
+      }
+    )
 
     const api = await createApi()
     const tools = await api.tools.list()

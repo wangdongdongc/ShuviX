@@ -148,6 +148,8 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
     }
 
     override open func capacitorDidLoad() {
+        // Sensitive bridge payloads (legacy state, Keychain/provider secrets) must never be logged.
+        CAPLog.enableLogging = false
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
         bridge?.registerPluginInstance(ShuviXNetPlugin())
         bridge?.registerPluginInstance(ShuviXFsPlugin())
@@ -826,6 +828,7 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setVerticalRail", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAppearance", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getRedactionKey", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getProviderSecretsKey", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "appReady", returnType: CAPPluginReturnPromise)
     ]
 
@@ -891,6 +894,59 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
         if addStatus == errSecDuplicateItem {
             // Another concurrent host call won the create race: return the persisted key, never overwrite it.
             getRedactionKey(call)
+            return
+        }
+        call.resolve(["keyBase64": data.base64EncodedString()])
+    }
+
+    /// Separate device-only 32-byte key (Keychain, after first unlock) for provider API keys/OAuth
+    /// ciphertext stored in the v44 provider tables. Never falls back to a plaintext key.
+    @objc func getProviderSecretsKey(_ call: CAPPluginCall) {
+        let service = "dev.shuvix.ios.provider-secrets"
+        let account = "master-key"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let readStatus = SecItemCopyMatching(query as CFDictionary, &item)
+        if readStatus == errSecSuccess {
+            guard let data = item as? Data, data.count == 32 else {
+                call.reject("The Keychain provider secret key has an invalid format")
+                return
+            }
+            call.resolve(["keyBase64": data.base64EncodedString()])
+            return
+        }
+        if readStatus != errSecItemNotFound {
+            call.reject("Cannot read the provider secret key from Keychain: \(readStatus)")
+            return
+        }
+
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let randomStatus = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard randomStatus == errSecSuccess else {
+            call.reject("Cannot generate the provider secret key: \(randomStatus)")
+            return
+        }
+        let data = Data(bytes)
+        let attributes: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+        guard addStatus == errSecSuccess || addStatus == errSecDuplicateItem else {
+            call.reject("Cannot save the provider secret key in Keychain: \(addStatus)")
+            return
+        }
+        if addStatus == errSecDuplicateItem {
+            getProviderSecretsKey(call)
             return
         }
         call.resolve(["keyBase64": data.base64EncodedString()])

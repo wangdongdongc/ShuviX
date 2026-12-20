@@ -368,10 +368,15 @@ describe('iOS project · native SQLite 隔离与 CRUD', () => {
     expect((await api.project.list()).map((project) => project.id)).toEqual(['db-project'])
     expect(await api.project.getById('legacy-project')).toBeNull()
     expect(await api.project.getById('json-project')).toBeNull()
-    expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
+    const stateAfterProviderCleanup = mocks.files.get(STATE_FILE)!
+    const parsedBefore = JSON.parse(stateBefore!) as Record<string, unknown>
+    delete parsedBefore.providers
+    delete parsedBefore.models
+    delete parsedBefore.oauthRecords
+    expect(JSON.parse(stateAfterProviderCleanup)).toEqual(parsedBefore)
 
     const created = await api.project.create({ path: '/new' })
-    expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
+    expect(mocks.files.get(STATE_FILE)).toBe(stateAfterProviderCleanup)
     expect(mocks.files.get(PROJECTS_FILE)).toBe(projectsJsonBefore)
 
     const persistedSession = await api.session.create({ title: 'persist' })

@@ -1,86 +1,43 @@
 /**
- * providerService —— 启动时从 pi-ai 同步内置提供商的模型行（`syncAllBuiltinModels` / `syncBuiltinModels`）。
+ * Desktop providerService facade over the shared ProviderService — real pi-ai catalog, real
+ * in-memory SQLite v44 tables, fake network only. Preserves PS-1..PS-6 behavior assertions:
  *
- * 只提供分类模型的内置提供商（TypeSafe）在 pi 的聊天目录里没有模型（`getBuiltinModels('typesafe')`
- * 为空），于是同步不为它写任何模型行：「不出现在会话的模型选择里」靠的就是它没有模型行。
- *
- * pi-ai 用真的（读真目录）；providerDao 换成内存假实现 —— 每个 `BUILTIN_PROVIDERS` 一条内置行
- * （id = name），记下每次 upsertModels / patchCapabilities。不用 node:sqlite：真 DAO 的
- * `upsertModels` 要 `db.transaction`，DatabaseSync 没有。
- *
- *   PS-1 全量同步：typesafe 一次 upsert / patch 都没有、日志不提它；假 DAO 本身管用（openai 恰按
- *        pi 目录的 id 写入）
- *   PS-2 单独同步 typesafe → {total:0, added:0}
- *
- * 手动同步（`syncModelsFromProvider`）：订阅登录的内置提供商取 pi 目录、不发请求；其余照旧拉
- * /models。providerDao 的假实现补上 `pick`，`resolveRequestApiKey` 换成可控的 vi.fn，事件总线
- * 记下发布的事件；`fetchProviderModels` 用真的，只把全局 `fetch` 打桩 —— 订阅场景里桩答
- * `{data: []}`（ChatGPT 登录令牌在 /v1/models 上拿到的就是这个），回归成「去拉 /models」会响亮地失败。
- *
- *   PS-3 openai 订阅登录：按 pi 目录同步（顺序照目录）、不发请求，已有的目录外模型保留，
- *        added 只算新的，发布 providers.changed
- *   PS-4 xai / kimi-coding 订阅登录：同样走目录（kimi-coding 的协议 anthropic-messages 远程路径
- *        根本不支持）
- *   PS-5 未订阅的内置 openai / 自定义提供商（即便 oauthConnected=1，规则只看内置）：照旧拉
- *        /models —— URL、Bearer、去重排序后写入
- *   PS-6 未订阅时远程答空列表仍然报错，不写不发
+ *   PS-1 syncAll builtin rows; typesafe writes nothing; openai gets pi ids
+ *   PS-2 typesafe single sync → {total:0, added:0}, nothing written
+ *   PS-3 builtin openai OAuth sync uses pi catalog, keeps out-of-catalog rows, publishes once
+ *   PS-4 xai / kimi-coding OAuth sync uses catalog without fetching
+ *   PS-5 non-OAuth builtin/custom fetches /models, dedupes/sorts, writes models and publishes
+ *   PS-6 empty remote list rejects, writes/publishes nothing
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import { BUILTIN_PROVIDERS } from '@shuvix/chat-protocol/providerCatalog'
-import type { Provider, ProviderModel } from '../../types'
+import { ProviderSqliteRepository, type ProviderSecretCodec } from '@shuvix/app-storage'
 
 const hoisted = vi.hoisted(() => ({
-  rows: [] as unknown[],
-  /** providerId → 模型行 */
-  models: new Map<string, ProviderModel[]>(),
-  upserts: [] as Array<[string, string[]]>,
-  patches: [] as Array<[string, unknown]>,
   infoLines: [] as string[],
-  /** 模型层解析出的请求凭据（默认解析不出） */
-  resolveKey: vi.fn<(providerId: string) => Promise<string | undefined>>(),
-  /** appEventBus.publish 收到的事件 */
   published: [] as unknown[]
 }))
 
-vi.mock('../../dao/providerDao', () => ({
-  providerDao: {
-    findAll: () => hoisted.rows,
-    pick: (id: string, fields: string[]) => {
-      const row = (hoisted.rows as Array<Record<string, unknown>>).find((r) => r.id === id)
-      if (!row) return undefined
-      return Object.fromEntries(fields.map((f) => [f, row[f]]))
-    },
-    findModelsByProvider: (providerId: string) => hoisted.models.get(providerId) ?? [],
-    upsertModels: (providerId: string, modelIds: string[]) => {
-      hoisted.upserts.push([providerId, [...modelIds]])
-      const list = hoisted.models.get(providerId) ?? []
-      modelIds.forEach((modelId, idx) => {
-        if (list.some((m) => m.modelId === modelId)) return
-        list.push({
-          id: `${providerId}:${modelId}`,
-          providerId,
-          modelId,
-          isEnabled: 0,
-          sortOrder: idx,
-          capabilities: ''
-        })
-      })
-      hoisted.models.set(providerId, list)
-    },
-    patchCapabilities: (id: string, patch: unknown) => {
-      hoisted.patches.push([id, patch])
+vi.mock('electron', () => ({ app: { getPath: () => '/nonexistent/shuvix-unit' } }))
+vi.mock('../../dao/database', () => ({
+  databaseManager: {
+    getSharedBusinessExecutor: () => {
+      throw new Error('tests inject a node:sqlite repository')
     }
   }
 }))
-vi.mock('../litellmService', () => ({
-  litellmService: { isReady: () => false, getModelCapabilities: () => undefined }
-}))
-vi.mock('../models', () => ({
-  resolveRequestApiKey: (providerId: string) => hoisted.resolveKey(providerId)
+vi.mock('../../utils/crypto', () => ({
+  encrypt: (value: string) => value,
+  decrypt: (value: string) => value
 }))
 vi.mock('../../utils/appEventBus', () => ({
   appEventBus: { publish: (event: unknown) => void hoisted.published.push(event) }
+}))
+vi.mock('../litellmService', () => ({
+  litellmService: { isReady: () => false, getModelCapabilities: () => undefined }
 }))
 vi.mock('../../logger', () => ({
   createLogger: () => ({
@@ -93,162 +50,251 @@ vi.mock('../../logger', () => ({
 
 import { ProviderService } from '../providerService'
 
-function builtinRow(name: string, displayName: string): Provider {
-  return {
-    id: name,
-    name,
-    displayName,
-    apiKey: '',
-    baseUrl: '',
-    apiProtocol: 'openai-completions',
-    metadata: '',
-    isBuiltin: 1,
-    isEnabled: 0,
-    sortOrder: 0,
-    createdAt: 0,
-    updatedAt: 0,
-    oauthConnected: 0
+const codec: ProviderSecretCodec = {
+  encrypt: (value) => value,
+  decrypt: (value) => value || undefined
+}
+
+class NodeSqliteDb implements SqliteDatabase {
+  constructor(private readonly raw: DatabaseSync) {}
+  async exec(sql: string): Promise<void> {
+    this.raw.exec(sql)
+  }
+  async run(sql: string, ...params: SqliteValue[]): Promise<void> {
+    this.raw.prepare(sql).run(...(params as SQLInputValue[]))
+  }
+  async runCounted(sql: string, ...params: SqliteValue[]): Promise<number> {
+    return Number(this.raw.prepare(sql).run(...(params as SQLInputValue[])).changes)
+  }
+  async get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> {
+    return this.raw.prepare(sql).get(...(params as SQLInputValue[])) as T | undefined
+  }
+  async all<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T[]> {
+    return this.raw.prepare(sql).all(...(params as SQLInputValue[])) as T[]
+  }
+  async close(): Promise<void> {
+    if (this.raw.isOpen) this.raw.close()
+  }
+  async transaction<T>(callback: (transaction: SqliteExecutor) => Promise<T>): Promise<T> {
+    this.raw.exec('BEGIN IMMEDIATE')
+    try {
+      const result = await callback(this as unknown as SqliteExecutor)
+      this.raw.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.raw.exec('ROLLBACK')
+      throw error
+    }
   }
 }
 
-beforeEach(() => {
-  hoisted.rows = BUILTIN_PROVIDERS.map((entry) => builtinRow(entry.name, entry.displayName))
-  hoisted.models.clear()
-  hoisted.upserts.length = 0
-  hoisted.patches.length = 0
-  hoisted.infoLines.length = 0
-  hoisted.published.length = 0
-  hoisted.resolveKey.mockReset()
-  hoisted.resolveKey.mockResolvedValue(undefined)
-})
+const SCHEMA = `CREATE TABLE providers (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, displayName TEXT NOT NULL DEFAULT '',
+  apiKey TEXT DEFAULT '', baseUrl TEXT DEFAULT '', apiProtocol TEXT NOT NULL DEFAULT 'openai-completions',
+  isBuiltin INTEGER NOT NULL DEFAULT 1, isEnabled INTEGER NOT NULL DEFAULT 1, sortOrder INTEGER NOT NULL DEFAULT 0,
+  createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, metadata TEXT NOT NULL DEFAULT '{}', oauth TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE provider_models (
+  id TEXT PRIMARY KEY, providerId TEXT NOT NULL, modelId TEXT NOT NULL, isEnabled INTEGER DEFAULT 0,
+  sortOrder INTEGER DEFAULT 0, capabilities TEXT DEFAULT '{}'
+);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-})
+let db: DatabaseSync
 
-/** 用 row 替换同 id 的行，没有就追加 */
-function setRow(row: Provider): void {
-  const rows = hoisted.rows as Provider[]
-  const idx = rows.findIndex((r) => r.id === row.id)
-  if (idx >= 0) rows[idx] = row
-  else rows.push(row)
+function insertProvider(row: {
+  id: string
+  name: string
+  displayName?: string
+  apiKey?: string
+  baseUrl?: string
+  apiProtocol?: string
+  metadata?: string
+  oauth?: string
+  isBuiltin?: number
+  isEnabled?: number
+  sortOrder?: number
+}): void {
+  db.prepare(
+    `INSERT INTO providers (id, name, displayName, apiKey, baseUrl, apiProtocol, metadata, oauth, isBuiltin, isEnabled, sortOrder, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`
+  ).run(
+    row.id,
+    row.name,
+    row.displayName ?? '',
+    row.apiKey ?? '',
+    row.baseUrl ?? '',
+    row.apiProtocol ?? 'openai-completions',
+    row.metadata ?? '{}',
+    row.oauth ?? '',
+    row.isBuiltin ?? 1,
+    row.isEnabled ?? 0,
+    row.sortOrder ?? 0
+  )
 }
 
-/** 全局 fetch 打桩：每次都答 200 + body */
-function stubFetch(body: unknown): ReturnType<typeof vi.fn> {
-  const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status: 200 }))
-  vi.stubGlobal('fetch', fetchMock)
-  return fetchMock
+function seedBuiltins(): void {
+  BUILTIN_PROVIDERS.forEach((entry, index) => {
+    insertProvider({
+      id: entry.name,
+      name: entry.name,
+      displayName: entry.displayName,
+      baseUrl: entry.baseUrl,
+      sortOrder: index
+    })
+  })
+}
+
+function insertModel(
+  id: string,
+  providerId: string,
+  modelId: string,
+  options: { isEnabled?: number; sortOrder?: number; capabilities?: string } = {}
+): void {
+  db.prepare(
+    'INSERT INTO provider_models (id, providerId, modelId, isEnabled, sortOrder, capabilities) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(
+    id,
+    providerId,
+    modelId,
+    options.isEnabled ?? 0,
+    options.sortOrder ?? 0,
+    options.capabilities ?? '{}'
+  )
+}
+
+function modelIds(providerId: string): string[] {
+  return (
+    db
+      .prepare('SELECT modelId FROM provider_models WHERE providerId = ? ORDER BY sortOrder ASC')
+      .all(providerId) as Array<{ modelId: string }>
+  ).map((row) => row.modelId)
+}
+
+function makeService(
+  options: {
+    modelsAuth?: {
+      getAuth: (providerId: string) => Promise<{ auth?: { apiKey?: string } } | undefined>
+    }
+  } = {}
+): ProviderService {
+  return new ProviderService({
+    repository: new ProviderSqliteRepository(new NodeSqliteDb(db)),
+    codec,
+    capabilityResolver: null,
+    getBuiltinModels: (slug) => getBuiltinModels(slug as Parameters<typeof getBuiltinModels>[0]),
+    modelsAuth: options.modelsAuth ?? { getAuth: async () => undefined },
+    notifyChanged: () => hoisted.published.push({ type: 'providers.changed' })
+  })
 }
 
 function catalogIds(slug: string): string[] {
-  return getBuiltinModels(slug as Parameters<typeof getBuiltinModels>[0]).map((m) => m.id)
+  return getBuiltinModels(slug as Parameters<typeof getBuiltinModels>[0]).map((model) => model.id)
 }
 
-function defaultApiOf(slug: string): string {
-  const entry = BUILTIN_PROVIDERS.find((p) => p.name === slug)
-  if (!entry) throw new Error(`no builtin provider ${slug}`)
-  return entry.defaultApi
-}
+beforeEach(() => {
+  db = new DatabaseSync(':memory:')
+  db.exec(SCHEMA)
+  seedBuiltins()
+  hoisted.infoLines.length = 0
+  hoisted.published.length = 0
+  vi.restoreAllMocks()
+})
+
+afterEach(() => {
+  db.close()
+  vi.unstubAllGlobals()
+})
 
 describe('syncAllBuiltinModels', () => {
-  it('PS-1 writes no model rows for typesafe and never logs it; openai gets exactly pi’s ids', () => {
-    new ProviderService().syncAllBuiltinModels()
+  it('PS-1 writes no model rows for typesafe and never logs it; openai gets exactly pi’s ids', async () => {
+    const service = makeService()
+    await service.initialize()
+    await service.syncAllBuiltinModels()
 
-    expect(hoisted.upserts.filter(([providerId]) => providerId === 'typesafe')).toEqual([])
-    expect(hoisted.patches.filter(([id]) => String(id).startsWith('typesafe:'))).toEqual([])
-    expect(hoisted.models.get('typesafe')).toBeUndefined()
-
-    // the fake DAO works: openai is upserted once with exactly the catalog ids
-    const openaiIds = getBuiltinModels('openai').map((m) => m.id)
-    expect(openaiIds.length).toBeGreaterThan(0)
-    expect(hoisted.upserts.filter(([providerId]) => providerId === 'openai')).toEqual([
-      ['openai', openaiIds]
-    ])
-
-    expect(hoisted.infoLines.length).toBeGreaterThan(0)
+    expect(modelIds('typesafe')).toEqual([])
     expect(hoisted.infoLines.filter((line) => /typesafe/i.test(line))).toEqual([])
+    expect(modelIds('openai')).toEqual(catalogIds('openai'))
+    expect(hoisted.infoLines.length).toBeGreaterThan(0)
   })
 })
 
 describe('syncBuiltinModels', () => {
-  it('PS-2 typesafe → {total:0, added:0}, nothing written', () => {
-    expect(new ProviderService().syncBuiltinModels('typesafe', 'typesafe')).toEqual({
+  it('PS-2 typesafe → {total:0, added:0}, nothing written', async () => {
+    const service = makeService()
+    await service.initialize()
+    await expect(service.syncBuiltinModels('typesafe', 'typesafe')).resolves.toEqual({
       total: 0,
       added: 0
     })
-    expect(hoisted.upserts).toEqual([])
-    expect(hoisted.patches).toEqual([])
+    expect(db.prepare('SELECT COUNT(*) AS count FROM provider_models').get()).toEqual({ count: 0 })
   })
 })
 
 describe('syncModelsFromProvider', () => {
   it('PS-3 openai signed in with a subscription syncs from pi’s catalog and never fetches', async () => {
-    setRow({
-      ...builtinRow('openai', 'OpenAI'),
-      oauthConnected: 1,
-      apiKey: '',
-      apiProtocol: 'openai-responses',
-      baseUrl: 'https://api.openai.com/v1'
-    })
-    hoisted.resolveKey.mockResolvedValue('oauth-access-token')
-    const fetchMock = stubFetch({ data: [] })
-
+    db.prepare(
+      `UPDATE providers SET oauth = ?, apiProtocol = ?, baseUrl = ? WHERE id = 'openai'`
+    ).run(
+      '{"type":"oauth","access":"a","refresh":"r","expires":1}',
+      'openai-responses',
+      'https://api.openai.com/v1'
+    )
     const ids = catalogIds('openai')
-    const n = ids.length
-    expect(n).toBeGreaterThan(1)
-    const seeded = (modelId: string, idx: number): ProviderModel => ({
-      id: `openai:${modelId}`,
-      providerId: 'openai',
-      modelId,
-      isEnabled: 1,
-      sortOrder: idx,
-      capabilities: ''
-    })
-    hoisted.models.set('openai', [seeded(ids[0], 0), seeded('legacy-model', 1)])
+    expect(ids.length).toBeGreaterThan(1)
+    insertModel('openai:first', 'openai', ids[0], { isEnabled: 1, sortOrder: 0 })
+    insertModel('openai:legacy', 'openai', 'legacy-model', { isEnabled: 1, sortOrder: 1 })
+    const modelsAuth = { getAuth: vi.fn(async () => ({ auth: { apiKey: 'oauth-access-token' } })) }
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
 
-    await expect(new ProviderService().syncModelsFromProvider('openai')).resolves.toEqual({
+    const service = makeService({ modelsAuth })
+    await service.initialize()
+    await expect(service.syncModelsFromProvider('openai')).resolves.toEqual({
       providerId: 'openai',
-      total: n,
-      added: n - 1
+      total: ids.length,
+      added: ids.length - 1
     })
 
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(hoisted.upserts).toEqual([['openai', ids]])
-    const modelIds = (hoisted.models.get('openai') ?? []).map((m) => m.modelId)
-    expect(modelIds).toContain('legacy-model')
-    for (const id of ids) expect(modelIds).toContain(id)
     expect(hoisted.published).toContainEqual({ type: 'providers.changed' })
-
-    // every catalog row got its capabilities; the out-of-catalog row was left alone
-    const patchedIds = hoisted.patches.map(([id]) => id)
-    for (const id of ids) expect(patchedIds).toContain(`openai:${id}`)
-    expect(patchedIds).not.toContain('openai:legacy-model')
+    const rows = db
+      .prepare('SELECT modelId, capabilities, isEnabled FROM provider_models WHERE providerId = ?')
+      .all('openai') as Array<{ modelId: string; capabilities: string; isEnabled: number }>
+    expect(rows.map((row) => row.modelId)).toEqual(expect.arrayContaining([...ids, 'legacy-model']))
+    for (const id of ids) {
+      const row = rows.find((candidate) => candidate.modelId === id)
+      expect(row?.capabilities).toContain('reasoning')
+    }
+    expect(rows.find((row) => row.modelId === 'legacy-model')).toMatchObject({ capabilities: '{}' })
   })
 
   it.each(['xai', 'kimi-coding'])(
     'PS-4 %s signed in with a subscription syncs from pi’s catalog and never fetches',
     async (slug) => {
-      const entry = BUILTIN_PROVIDERS.find((p) => p.name === slug)
+      const entry = BUILTIN_PROVIDERS.find((provider) => provider.name === slug)
       expect(entry).toBeDefined()
-      setRow({
-        ...builtinRow(slug, entry!.displayName),
-        oauthConnected: 1,
-        apiProtocol: defaultApiOf(slug) as Provider['apiProtocol']
-      })
-      hoisted.resolveKey.mockResolvedValue('oauth-access-token')
-      const fetchMock = stubFetch({ data: [] })
-
+      db.prepare('UPDATE providers SET oauth = ?, apiProtocol = ?, isEnabled = 1 WHERE id = ?').run(
+        '{"type":"oauth","access":"a","refresh":"r","expires":1}',
+        entry!.defaultApi,
+        slug
+      )
       const ids = catalogIds(slug)
       expect(ids.length).toBeGreaterThan(0)
+      const fetchMock = vi.fn(
+        async () => new Response(JSON.stringify({ data: [] }), { status: 200 })
+      )
+      vi.stubGlobal('fetch', fetchMock)
 
-      await expect(new ProviderService().syncModelsFromProvider(slug)).resolves.toEqual({
+      const service = makeService()
+      await service.initialize()
+      await expect(service.syncModelsFromProvider(slug)).resolves.toEqual({
         providerId: slug,
         total: ids.length,
         added: ids.length
       })
       expect(fetchMock).not.toHaveBeenCalled()
-      expect(hoisted.upserts).toEqual([[slug, ids]])
+      expect(modelIds(slug)).toEqual(ids)
       expect(hoisted.published).toContainEqual({ type: 'providers.changed' })
     }
   )
@@ -257,11 +303,15 @@ describe('syncModelsFromProvider', () => {
     {
       label: 'builtin openai without a subscription',
       row: {
-        ...builtinRow('openai', 'OpenAI'),
-        oauthConnected: 0,
+        id: 'openai',
+        name: 'openai',
+        displayName: 'OpenAI',
+        isBuiltin: 1,
+        isEnabled: 1,
+        apiKey: 'sk-test',
         baseUrl: '',
         apiProtocol: 'openai-completions'
-      } as Provider,
+      },
       key: 'sk-test' as string | undefined,
       url: 'https://api.openai.com/v1/models',
       auth: 'Bearer sk-test'
@@ -269,25 +319,41 @@ describe('syncModelsFromProvider', () => {
     {
       label: 'custom provider (oauthConnected=1 does not count: the rule is builtin-only)',
       row: {
-        ...builtinRow('custom-1', 'My Relay'),
         id: 'custom-1',
         name: 'My Relay',
+        displayName: '',
         isBuiltin: 0,
-        oauthConnected: 1,
-        baseUrl: 'https://relay.example/v1/',
+        isEnabled: 1,
         apiKey: 'sk-relay',
-        apiProtocol: 'openai-completions'
-      } as Provider,
+        baseUrl: 'https://relay.example/v1/',
+        apiProtocol: 'openai-completions',
+        oauth: '{"type":"oauth","access":"a","refresh":"r","expires":1}'
+      },
       key: undefined as string | undefined,
       url: 'https://relay.example/v1/models',
       auth: 'Bearer sk-relay'
     }
   ])('PS-5 $label still fetches /models', async ({ row, key, url, auth }) => {
-    setRow(row)
-    hoisted.resolveKey.mockResolvedValue(key)
-    const fetchMock = stubFetch({ data: [{ id: 'm-b' }, { id: 'm-a' }, { id: 'm-a' }] })
+    if (row.id === 'custom-1') {
+      insertProvider({ ...row, sortOrder: 50 })
+    } else {
+      db.prepare(
+        `UPDATE providers SET isEnabled = 1, apiKey = ?, baseUrl = ?, apiProtocol = ? WHERE id = 'openai'`
+      ).run(row.apiKey, row.baseUrl, row.apiProtocol)
+    }
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ data: [{ id: 'm-b' }, { id: 'm-a' }, { id: 'm-a' }] }), {
+          status: 200
+        })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const service = makeService({
+      modelsAuth: { getAuth: async () => (key ? { auth: { apiKey: key } } : undefined) }
+    })
+    await service.initialize()
 
-    await expect(new ProviderService().syncModelsFromProvider(row.id)).resolves.toEqual({
+    await expect(service.syncModelsFromProvider(row.id)).resolves.toEqual({
       providerId: row.id,
       total: 2,
       added: 2
@@ -297,20 +363,22 @@ describe('syncModelsFromProvider', () => {
     const [calledUrl, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(calledUrl).toBe(url)
     expect((init.headers as Record<string, string>).Authorization).toBe(auth)
-    expect(hoisted.upserts).toEqual([[row.id, ['m-a', 'm-b']]])
+    expect(modelIds(row.id)).toEqual(['m-a', 'm-b'])
     expect(hoisted.published).toContainEqual({ type: 'providers.changed' })
   })
 
   it('PS-6 without a subscription an empty remote list still throws; nothing written or published', async () => {
-    setRow({ ...builtinRow('openai', 'OpenAI'), oauthConnected: 0 })
-    hoisted.resolveKey.mockResolvedValue('sk-test')
-    const fetchMock = stubFetch({ data: [] })
+    db.prepare(`UPDATE providers SET isEnabled = 1, apiKey = 'sk-test' WHERE id = 'openai'`).run()
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const service = makeService({
+      modelsAuth: { getAuth: async () => ({ auth: { apiKey: 'sk-test' } }) }
+    })
+    await service.initialize()
 
-    await expect(new ProviderService().syncModelsFromProvider('openai')).rejects.toThrow(
-      /模型列表为空/
-    )
+    await expect(service.syncModelsFromProvider('openai')).rejects.toThrow(/模型列表为空/)
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(hoisted.upserts).toEqual([])
+    expect(modelIds('openai')).toEqual([])
     expect(hoisted.published).toEqual([])
   })
 })

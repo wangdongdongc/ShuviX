@@ -5,9 +5,12 @@ import { getDataDir } from '../utils/paths'
 import { runMigrations } from './migrations'
 import { BetterSqliteExecutor, GatedSqliteDatabase } from './sharedSqlite'
 import { DesktopSettingsStore } from './desktopSettingsStore'
-import { SettingsDao as SharedSettingsDao, migrateAppDatabase } from '@shuvix/app-storage'
+import {
+  SettingsDao as SharedSettingsDao,
+  migrateAppDatabase,
+  seedBuiltinProviders
+} from '@shuvix/app-storage'
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite'
-import { BUILTIN_PROVIDERS } from '@shuvix/chat-protocol/providerCatalog'
 
 /**
  * 数据库连接管理
@@ -46,38 +49,15 @@ class DatabaseManager {
     // contract as iOS; new shared consumers wait on desktopSchemaReady before writing.
     this.sharedSchema = (async () => {
       const version = await migrateAppDatabase(schemaExecutor)
-      this.seedProviders()
+      // One shared seed transaction at the readiness ladder's existing point; desktop
+      // ProviderService loads/reads the result without a second seed pass.
+      await seedBuiltinProviders(schemaExecutor)
       return version
     })()
     this.sharedSchema.catch((error) => {
       this.businessError = error
     })
     mark('database: ready')
-  }
-
-  /**
-   * 种子数据：预置内置提供商
-   * 模型列表由 providerService.syncAllBuiltinModels() 在启动时从 pi-ai 注册表同步
-   */
-  private seedProviders(): void {
-    const now = Date.now()
-
-    // 内置提供商目录来自 @shuvix/chat-protocol（与扩展共用单一来源）。
-    // name 与 id 均为 pi-ai 的 provider slug；apiProtocol 对内置 provider 无实际作用（INSERT 用 DB 默认值）；
-    // baseUrl 留空 '' 时模型解析不覆盖，pi-ai 使用其 canonical URL。
-    const exists = this.db.prepare('SELECT 1 FROM providers WHERE name = ?')
-    const insert = this.db.prepare(
-      'INSERT INTO providers (id, name, displayName, baseUrl, isBuiltin, isEnabled, sortOrder, createdAt, updatedAt) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?)'
-    )
-
-    const seedAll = this.db.transaction(() => {
-      BUILTIN_PROVIDERS.forEach(({ name, displayName, baseUrl }, i) => {
-        if (!exists.get(name)) {
-          insert.run(name, name, displayName, baseUrl, i, now, now)
-        }
-      })
-    })
-    seedAll()
   }
 
   private assertBusinessReady(): void {

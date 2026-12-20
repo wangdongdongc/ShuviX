@@ -108,3 +108,75 @@ export {
   type ProjectUpdateResult,
   type ToolSettings
 } from './projectTypes'
+
+export {
+  PROVIDER_LEGACY_MIGRATION_KEY,
+  PROVIDER_MODEL_SQL_COLUMNS,
+  PROVIDER_SQL_COLUMNS,
+  ProviderLegacyMigrationConflictError,
+  ProviderLegacyMigrationError,
+  ProviderSecretUnavailableError,
+  ProviderStateConflictError,
+  ProviderSyncConflictError,
+  ProviderValidationError,
+  ProviderWriteNotAppliedError,
+  availableModelsOf,
+  buildBuiltinSeedRow,
+  builtinModelCapabilities,
+  isCustomApiProtocol,
+  isValidOAuthCredentialJson,
+  missingBuiltinSeedRows,
+  providerBaseConfigFingerprint,
+  providerConfigFingerprint,
+  providerConfigIdentityFingerprint,
+  providerCredentialStateFingerprint,
+  providerDiscoveryProtocol,
+  providerModelsFingerprint,
+  piProviderIdOf,
+  providerRandomId,
+  snapshotEntryOf,
+  sortModels,
+  sortProviders,
+  type BuiltinCatalogModel,
+  type ProviderCapabilityResolver,
+  type ProviderModelPatch,
+  type ProviderModelRow,
+  type ProviderRepository,
+  type ProviderSecretCodec,
+  type ProviderSnapshotEntry,
+  type ProviderStoragePatch,
+  type ProviderStoreTx,
+  type ProviderTableSnapshot,
+  type StoredProviderRow
+} from './providerCatalogCore'
+export {
+  ProviderSqliteRepository,
+  decodeProviderModelRow,
+  decodeStoredProviderRow
+} from './providerSqliteRepository'
+export {
+  planLegacyProviderImport,
+  type ImportedModelDraft,
+  type ImportedProviderDraft,
+  type LegacyProviderImportInput,
+  type LegacyProviderImportPlan
+} from './providerLegacyImport'
+export {
+  ProviderService,
+  seedBuiltinProviders,
+  type ProviderAddInput,
+  type ProviderConfigUpdate,
+  type ProviderMutableResult,
+  type ProviderServiceOptions,
+  type ProviderSyncResult,
+  type ProviderCredentialPortView,
+  type ProviderCredentialRowView,
+  type ProviderCredentialModelView
+} from './providerService'
+export {
+  LiteLLMResolver,
+  inferLiteLLMSlugFromBaseUrl,
+  liteLLMEntryCapabilities,
+  type LiteLLMModelEntry
+} from './providerLiteLLM'
+export { resolveDefaultModelSelection, type DefaultModelResolution } from './providerDefaults'

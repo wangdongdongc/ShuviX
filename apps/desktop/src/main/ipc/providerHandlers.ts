@@ -25,46 +25,56 @@ import type {
  */
 export function registerProviderHandlers(): void {
   /** 获取所有提供商（含禁用的，用于设置面板） */
-  defineHandler('provider:listAll', () => {
-    return providerService.listAll()
+  defineHandler('provider:listAll', async () => {
+    const providers = providerService.listAll()
+    await providerService.retryPendingSideEffects()
+    return providers
   })
 
   /** 获取所有已启用的提供商 */
-  defineHandler('provider:listEnabled', () => {
-    return providerService.listEnabled()
+  defineHandler('provider:listEnabled', async () => {
+    const providers = providerService.listEnabled()
+    await providerService.retryPendingSideEffects()
+    return providers
   })
 
   /** 获取单个提供商 */
-  defineHandler('provider:getById', (_ctx, id: string) => {
-    return providerService.getById(id)
+  defineHandler('provider:getById', async (_ctx, id: string) => {
+    const provider = providerService.getById(id)
+    await providerService.retryPendingSideEffects()
+    return provider
   })
 
   /** 更新提供商配置（name、apiKey、baseUrl、apiProtocol、metadata） */
-  defineHandler('provider:updateConfig', (_ctx, params: ProviderUpdateConfigParams) => {
-    providerService.updateConfig(params.id, {
+  defineHandler('provider:updateConfig', async (_ctx, params: ProviderUpdateConfigParams) => {
+    const result = await providerService.updateConfig(params.id, {
       name: params.name,
       apiKey: params.apiKey,
       baseUrl: params.baseUrl,
       apiProtocol: params.apiProtocol,
       metadata: params.metadata
     })
-    return { success: true }
+    return { success: result.success }
   })
 
   /** 切换提供商启用状态 */
-  defineHandler('provider:toggleEnabled', (_ctx, params: ProviderToggleEnabledParams) => {
-    providerService.toggleEnabled(params.id, params.isEnabled)
-    return { success: true }
+  defineHandler('provider:toggleEnabled', async (_ctx, params: ProviderToggleEnabledParams) => {
+    const result = await providerService.toggleEnabled(params.id, params.isEnabled)
+    return { success: result.success }
   })
 
   /** 获取某个提供商的所有模型（含禁用的，用于设置面板） */
-  defineHandler('provider:listModels', (_ctx, providerId: string) => {
-    return providerService.listModels(providerId)
+  defineHandler('provider:listModels', async (_ctx, providerId: string) => {
+    const models = providerService.listModels(providerId)
+    await providerService.retryPendingSideEffects()
+    return models
   })
 
   /** 获取所有可用模型（已启用提供商 + 已启用模型，用于对话选择器） */
-  defineHandler('provider:listAvailableModels', () => {
-    return providerService.listAvailableModels()
+  defineHandler('provider:listAvailableModels', async () => {
+    const models = providerService.listAvailableModels()
+    await providerService.retryPendingSideEffects()
+    return models
   })
 
   /** 可选的命令分类模型（已启用提供商目录里的「分类」类模型，见 commandClassifier） */
@@ -73,10 +83,13 @@ export function registerProviderHandlers(): void {
   })
 
   /** 切换模型启用状态 */
-  defineHandler('provider:toggleModelEnabled', (_ctx, params: ProviderToggleModelEnabledParams) => {
-    providerService.toggleModelEnabled(params.id, params.isEnabled)
-    return { success: true }
-  })
+  defineHandler(
+    'provider:toggleModelEnabled',
+    async (_ctx, params: ProviderToggleModelEnabledParams) => {
+      const result = await providerService.toggleModelEnabled(params.id, params.isEnabled)
+      return { success: result.success }
+    }
+  )
 
   /** 从提供商 API 同步模型列表（支持 OpenAI 兼容协议） */
   defineHandler('provider:syncModels', async (_ctx, params: ProviderSyncModelsParams) => {
@@ -84,34 +97,34 @@ export function registerProviderHandlers(): void {
   })
 
   /** 添加自定义提供商 */
-  defineHandler('provider:add', (_ctx, params: ProviderAddParams) => {
+  defineHandler('provider:add', async (_ctx, params: ProviderAddParams) => {
     return providerService.addCustomProvider(params)
   })
 
   /** 删除自定义提供商 */
-  defineHandler('provider:delete', (_ctx, params: ProviderDeleteParams) => {
-    const ok = providerService.deleteProvider(params.id)
+  defineHandler('provider:delete', async (_ctx, params: ProviderDeleteParams) => {
+    const ok = await providerService.deleteProvider(params.id)
     return { success: ok }
   })
 
   /** 手动添加模型 */
-  defineHandler('provider:addModel', (_ctx, params: ProviderAddModelParams) => {
-    providerService.addModel(params.providerId, params.modelId)
-    return { success: true }
+  defineHandler('provider:addModel', async (_ctx, params: ProviderAddModelParams) => {
+    const result = await providerService.addModel(params.providerId, params.modelId)
+    return { success: result.success }
   })
 
   /** 删除模型 */
-  defineHandler('provider:deleteModel', (_ctx, id: string) => {
-    providerService.deleteModel(id)
-    return { success: true }
+  defineHandler('provider:deleteModel', async (_ctx, id: string) => {
+    const ok = await providerService.deleteModel(id)
+    return { success: ok }
   })
 
   /** 更新模型能力信息 */
   defineHandler(
     'provider:updateModelCapabilities',
-    (_ctx, params: ProviderUpdateModelCapabilitiesParams) => {
-      providerService.patchCapabilities(params.id, params.capabilities)
-      return { success: true }
+    async (_ctx, params: ProviderUpdateModelCapabilitiesParams) => {
+      const ok = await providerService.patchCapabilities(params.id, params.capabilities)
+      return { success: ok }
     }
   )
 

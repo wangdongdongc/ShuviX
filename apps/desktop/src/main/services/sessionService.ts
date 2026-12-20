@@ -29,6 +29,7 @@ import {
 } from './sessionStorage'
 import { httpLogDao } from '../dao/httpLogDao'
 import { providerDao } from '../dao/providerDao'
+import { resolveDefaultModelSelection } from '@shuvix/app-storage'
 import { projectDao } from '../dao/projectDao'
 import {
   ProjectMembershipBlockedError,
@@ -1451,8 +1452,19 @@ export class SessionService {
       ownsModel && own.thinkingLevel
         ? undefined
         : this.profileRunDefaults(lookupProfile(), !ownsModel)
-    const provider = own.provider ?? declared?.model?.provider ?? this.getDefaultProvider()
-    const model = own.model ?? declared?.model?.model ?? this.getDefaultModel()
+    let provider = own.provider ?? declared?.model?.provider ?? ''
+    let model = own.model ?? declared?.model?.model ?? ''
+    if (!provider || !model) {
+      const enabledProviders = providerDao.findEnabled()
+      const defaultSelection = resolveDefaultModelSelection({
+        configuredProvider: settingsDao.findByKey('general.defaultProvider'),
+        configuredModel: settingsDao.findByKey('general.defaultModel'),
+        providers: enabledProviders,
+        models: enabledProviders.flatMap((p) => providerDao.findEnabledModels(p.id))
+      })
+      if (!provider) provider = defaultSelection.providerId
+      if (!model) model = defaultSelection.modelId
+    }
     const modelRow = providerDao.findModelsByProvider(provider).find((m) => m.modelId === model)
     const capabilities: ModelCapabilities = modelRow?.capabilities
       ? JSON.parse(modelRow.capabilities)
@@ -1760,31 +1772,6 @@ export class SessionService {
   }
 
   // ─── private ──────────────────────────────────
-
-  /**
-   * 获取默认提供商 ID。
-   * 用户配置存在且依然处于启用状态时返回该值；否则返回空字符串（不做自动回退）。
-   * 这样用户在设置中把默认显式选为「无」时，新会话也不会被静默配上某个模型。
-   */
-  private getDefaultProvider(): string {
-    const configured = settingsDao.findByKey('general.defaultProvider')
-    if (!configured) return ''
-    const enabled = providerDao.findEnabled()
-    return enabled.some((p) => p.id === configured) ? configured : ''
-  }
-
-  /**
-   * 获取默认模型 ID。
-   * 仅当 provider 已确定且配置模型仍处于启用列表中时返回该值；否则返回空字符串。
-   */
-  private getDefaultModel(): string {
-    const providerId = this.getDefaultProvider()
-    if (!providerId) return ''
-    const configured = settingsDao.findByKey('general.defaultModel')
-    if (!configured) return ''
-    const models = providerDao.findEnabledModels(providerId)
-    return models.some((m) => m.modelId === configured) ? configured : ''
-  }
 
   /**
    * 获取默认思考等级（设置 → 通用 → 默认模型）。没配过 / 写坏了 → DEFAULT_THINKING_LEVEL。

@@ -19,6 +19,7 @@ import { attachIpcAdapter, webContentsOf, windowOf } from './ipc/ipcAdapter'
 import { registerAppEventBridge } from './services/appEvents'
 import { litellmService } from './services/litellmService'
 import { providerService } from './services/providerService'
+import { initializeDesktopProviders } from './services/providerStartup'
 import { initI18n, t } from './i18n'
 import { desktopSettingsReady, settingsDao } from './dao/settingsDao'
 import { desktopProjectsReady, installProjectSessionDeletion } from './services/projectService'
@@ -171,8 +172,6 @@ import { applyNativeThemeSource } from './ipc/settingsHandlers'
 import { createLogger } from './logger'
 import { mark, measure, measureAsync, step } from './perf'
 import { logLaunchTiming } from './utils/stallWatchdog/launchTiming'
-import { installMasterKeyProtector } from './utils/crypto'
-import { safeStorageProtector } from './utils/keyProtector'
 import { simulateStartupStall } from './utils/stallWatchdog/simulate'
 import { liveSingletonLockHolder } from './utils/stallWatchdog/singletonLock'
 import {
@@ -1035,14 +1034,15 @@ app.whenReady().then(async () => {
     installProjectSessionDeletion((sessionId, scope) => sessionService.delete(sessionId, scope))
   )
   await measureAsync('desktopSettingsReady', () => desktopSettingsReady)
+  // Shared ProviderService loads the committed provider/model snapshot before any business
+  // access; the startup helper installs the system protector first so v2 credentials decrypt.
+  await measureAsync('desktopProvidersReady', () =>
+    initializeDesktopProviders({ service: providerService })
+  )
   await measureAsync('desktopProjectsReady', () => desktopProjectsReady())
   // 必须与 electron-builder.yml 的 appId 一致，否则 Windows 任务栏中
   // 运行中的窗口无法与固定（pinned）的快捷方式归为一组，会显示成两个图标
   electronApp.setAppUserModelId('com.shuvix.app')
-
-  // 本地密文的 v2 密钥由系统钥匙环保护（utils/crypto.ts）；safeStorage 要在 ready 之后才能用，
-  // 所以尽早装上 —— 在那之前写入的密文用 v1，同样能解
-  step('master key protector', () => installMasterKeyProtector(safeStorageProtector))
 
   // shuvix-media:// + shuvix-preview://
   step('registerCustomProtocolHandlers', () => registerCustomProtocolHandlers())
@@ -1208,13 +1208,11 @@ app.whenReady().then(async () => {
   step('updateService.init', () => updateService.init())
 
   // 从 pi-ai 注册表同步内置提供商的模型列表 + 能力信息（同步操作，无需网络）
-  measure('syncBuiltinModels', () => providerService.syncAllBuiltinModels())
+  await measureAsync('syncBuiltinModels', () => providerService.syncAllBuiltinModels())
 
   // 启动时异步拉取 LiteLLM 模型数据，完成后为自定义提供商补充模型能力信息
   measureAsync('litellmService.init', () => litellmService.init())
-    .then(() => {
-      providerService.fillAllMissingCapabilities()
-    })
+    .then(() => providerService.fillAllMissingCapabilities())
     .catch(() => {})
 
   // MCP Client 惰性启动：不在这里连 —— 哪条会话用到哪台，创建 Agent 装配工具时才连（见 agents/agentHost）

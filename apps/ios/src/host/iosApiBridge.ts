@@ -14,8 +14,8 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import type { AuthEvent, AuthPrompt } from '@earendil-works/pi-ai'
+import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
-import type { SettingsStore } from '@shuvix/app-storage'
 import {
   AgentCreationError,
   buildMultimodalUserInput,
@@ -65,9 +65,9 @@ import zhLocale from '@shuvix/chat-protocol/i18n/locales/zh.json'
 import type { ChatEvent } from '@shuvix/chat-protocol/events'
 import { IOS_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
 import { KNOWLEDGE_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
-import { BUILTIN_PROVIDERS } from '@shuvix/chat-protocol/providerCatalog'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
+import { parseOAuthCredentialJson } from '@shuvix/chat-protocol/providerIdentity'
 import {
   DEFAULT_RUNTIME_ENV_SETTING_KEY,
   DEFAULT_UNIKERNEL_CONFIG,
@@ -125,7 +125,9 @@ import {
 } from './iosBuiltinRegistries'
 import {
   ProjectMembershipBlockedError,
+  ProviderService as SharedProviderService,
   ProjectService as SharedProjectService,
+  resolveDefaultModelSelection,
   SessionProjectConflictError,
   pendingDeletionFromPlan,
   SessionProjectMembershipNotAllowedError,
@@ -133,11 +135,15 @@ import {
   type PendingSessionDeletion,
   type ProjectHostPorts,
   type Session,
+  type BuiltinCatalogModel,
   type SessionDeletionPlan,
-  type SessionSettings
+  type SessionSettings,
+  type SettingsStore
 } from '@shuvix/app-storage'
 import { readHostText, writeHostText } from './iosNativeFs'
 import { createIosProjectService, iosProjectKnownFields } from './iosProjects'
+import { createIosProviderService } from './iosProviders'
+import { getIosLiteLLMResolver } from './iosLiteLLM'
 import { createIosSessionCatalog, type IosSessionCatalog } from './iosSessions'
 import { createIosSettingsStore } from './iosSettings'
 import { createIosSessionStorage } from './iosSessionStorage'
@@ -404,9 +410,6 @@ function compileInvokeHandlers(
 }
 
 interface PersistedIosData {
-  providers: ProviderInfo[]
-  models: ProviderModelInfo[]
-  oauthRecords: Record<string, string>
   unreadSessionIds: string[]
   aclEntries: AclEntry[]
   pendingSessionDeletions: PendingSessionDeletion[]
@@ -470,45 +473,18 @@ function encodeUtf8(text: string): Uint8Array {
   return new TextEncoder().encode(text)
 }
 
-function seedBuiltinProviders(existing: ProviderInfo[]): ProviderInfo[] {
-  const now = Date.now()
-  const byId = new Map(existing.map((p) => [p.id, p]))
-  const merged: ProviderInfo[] = []
-  BUILTIN_PROVIDERS.forEach((bp, idx) => {
-    const prev = byId.get(bp.name)
-    if (prev) {
-      merged.push({
-        ...prev,
-        displayName: bp.displayName,
-        isBuiltin: 1,
-        sortOrder: idx
-      })
-      byId.delete(bp.name)
-    } else {
-      merged.push({
-        id: bp.name,
-        name: bp.name,
-        displayName: bp.displayName,
-        apiKey: '',
-        baseUrl: bp.baseUrl,
-        apiProtocol: (bp.defaultApi as ApiProtocol) || 'openai-completions',
-        metadata: '{}',
-        isBuiltin: 1,
-        isEnabled: 0,
-        sortOrder: idx,
-        createdAt: now,
-        updatedAt: now
-      })
-    }
-  })
-  // Preserve custom providers
-  let order = merged.length
-  for (const custom of byId.values()) {
-    if (custom.isBuiltin === 0) {
-      merged.push({ ...custom, sortOrder: order++ })
-    }
-  }
-  return merged
+function safeIosProviderError(error: unknown): string {
+  const name = error instanceof Error ? error.name : ''
+  const allowed = new Set([
+    'Error',
+    'ProviderValidationError',
+    'ProviderWriteNotAppliedError',
+    'ProviderStateConflictError',
+    'ProviderSyncConflictError',
+    'ProviderLegacyMigrationError',
+    'ProviderModelFetchError'
+  ])
+  return allowed.has(name) ? name : 'ProviderError'
 }
 
 const IOS_LOCALE_TABLES: Record<string, Record<string, unknown>> = {
@@ -571,15 +547,15 @@ interface StateChange<T> {
 
 class IosAppHost {
   private data: PersistedIosData = {
-    providers: seedBuiltinProviders([]),
-    models: [],
-    oauthRecords: {},
     unreadSessionIds: [],
     aclEntries: [],
     pendingSessionDeletions: []
   }
 
   private settings!: SettingsStore
+  private providerService!: SharedProviderService
+  private providerLegacyCleanupPending = false
+  private providerLegacyCarrier: Record<string, unknown> | null = null
   private projectService!: SharedProjectService
   private sessionCatalog!: IosSessionCatalog
   private registry!: ModelRegistry
@@ -656,7 +632,12 @@ class IosAppHost {
     ]
   }
 
-  private grantAclPath(sessionId: string, path: string, access: 'read' | 'write'): AclEntry | null {
+  private applyAclGrant(
+    draft: PersistedIosData,
+    sessionId: string,
+    path: string,
+    access: 'read' | 'write'
+  ): AclEntry | null {
     if (
       this.sessionCatalog.isSealed(sessionId) ||
       !this.sessionCatalog.has(sessionId) ||
@@ -665,7 +646,7 @@ class IosAppHost {
       return null
     }
     const now = Date.now()
-    const existing = this.data.aclEntries.find(
+    const existing = draft.aclEntries.find(
       (row) =>
         row.sessionId === sessionId &&
         row.kind === 'path' &&
@@ -676,7 +657,7 @@ class IosAppHost {
       existing.access = widerPathAccess(existing.access, access)
       existing.updatedAt = now
     } else {
-      this.data.aclEntries.push({
+      draft.aclEntries.push({
         id: makeId('acl'),
         sessionId,
         kind: 'path',
@@ -688,9 +669,39 @@ class IosAppHost {
         updatedAt: now
       })
     }
-    const entry = existing ?? this.data.aclEntries[this.data.aclEntries.length - 1]
-    this.emitAppEvent({ type: 'session.configChanged', sessionId })
+    const entry = existing ?? draft.aclEntries[draft.aclEntries.length - 1]
     return { ...entry }
+  }
+
+  /**
+   * Queue an ACL grant on the serialized state slot. The entry is published to confirmed
+   * memory, authorization checks and events only after its state snapshot write succeeds.
+   */
+  private async grantAclConfirmed(
+    sessionId: string,
+    path: string,
+    access: 'read' | 'write'
+  ): Promise<AclEntry | null> {
+    if (
+      this.sessionCatalog.isSealed(sessionId) ||
+      !this.sessionCatalog.has(sessionId) ||
+      !path.startsWith('/')
+    ) {
+      return null
+    }
+    try {
+      return await this.runStateTransaction((draft) => {
+        const entry = this.applyAclGrant(draft, sessionId, path, access)
+        if (!entry) return { result: null, changed: false }
+        return {
+          result: entry,
+          changed: true,
+          commit: () => this.emitAppEvent({ type: 'session.configChanged', sessionId })
+        }
+      })
+    } catch {
+      return null
+    }
   }
 
   private async realPath(path: string): Promise<string> {
@@ -742,8 +753,7 @@ class IosAppHost {
       language: () => this.settings.get('general.language') || 'zh',
       aclEntries: () => this.aclFor(sessionId, workspaceDir),
       persistGrant: (mode, path) => {
-        this.grantAclPath(sessionId, path, mode)
-        void this.persist()
+        void this.grantAclConfirmed(sessionId, path, mode)
       },
       requestUserInput: (request) => this.requestUserInput(sessionId, request),
       isDirectory: async (path) => {
@@ -764,7 +774,7 @@ class IosAppHost {
   }
 
   private policyProviderName(piProviderId: string): string {
-    for (const row of this.data.providers) {
+    for (const row of this.providerService.listAll()) {
       const id = piProviderIdOf({
         id: row.id,
         name: row.name,
@@ -811,7 +821,7 @@ class IosAppHost {
       }
       const snapshot = this.serializeState(next)
       try {
-        await writeHostText(STATE_FILE, snapshot)
+        await this.writeStateSnapshot(snapshot)
         this.persistError = undefined
         const currentPending = this.data.pendingSessionDeletions
         this.data = {
@@ -856,7 +866,7 @@ class IosAppHost {
       }
       const snapshot = this.serializeState(next)
       try {
-        await writeHostText(STATE_FILE, snapshot)
+        await this.writeStateSnapshot(snapshot)
         this.persistError = undefined
         this.data = {
           ...this.data,
@@ -1029,34 +1039,73 @@ class IosAppHost {
     this.settings = await createIosSettingsStore(DEFAULT_SETTINGS)
 
     const raw = await readHostText(STATE_FILE)
-    if (raw) {
+    let legacyProviderInput: unknown = {}
+    if (raw !== null) {
+      let parsedUnknown: unknown
       try {
-        const parsed = JSON.parse(raw) as Partial<PersistedIosData>
-        const pending = Array.isArray(parsed.pendingSessionDeletions)
-          ? parsed.pendingSessionDeletions.filter(
-              (record): record is PendingSessionDeletion =>
-                Boolean(record) &&
-                typeof record === 'object' &&
-                Array.isArray(record.sessionIds) &&
-                record.sessionIds.every((id) => typeof id === 'string')
-            )
-          : []
-        this.data = {
-          providers: seedBuiltinProviders(Array.isArray(parsed.providers) ? parsed.providers : []),
-          models: Array.isArray(parsed.models) ? parsed.models : [],
-          oauthRecords:
-            parsed.oauthRecords && typeof parsed.oauthRecords === 'object'
-              ? { ...parsed.oauthRecords }
-              : {},
-          unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : [],
-          aclEntries: Array.isArray(parsed.aclEntries) ? parsed.aclEntries : [],
-          pendingSessionDeletions: pending
-        }
-        // ios-state.json.sessions is legacy data: never read, migrate or write back.
+        parsedUnknown = JSON.parse(raw)
       } catch {
-        this.data.providers = seedBuiltinProviders([])
+        throw new Error('Invalid iOS state storage')
       }
+      if (!parsedUnknown || typeof parsedUnknown !== 'object' || Array.isArray(parsedUnknown)) {
+        throw new Error('Invalid iOS state storage')
+      }
+      const parsed = parsedUnknown as Record<string, unknown>
+      legacyProviderInput = {
+        providers: parsed.providers,
+        models: parsed.models,
+        oauthRecords: parsed.oauthRecords
+      }
+      const carrier: Record<string, unknown> = {}
+      for (const key of ['providers', 'models', 'oauthRecords'] as const) {
+        if (Object.prototype.hasOwnProperty.call(parsed, key)) carrier[key] = parsed[key]
+      }
+      this.providerLegacyCarrier = Object.keys(carrier).length > 0 ? carrier : null
+      const pendingRecords = Array.isArray(parsed.pendingSessionDeletions)
+        ? parsed.pendingSessionDeletions.filter(
+            (record): record is PendingSessionDeletion =>
+              Boolean(record) &&
+              typeof record === 'object' &&
+              Array.isArray((record as Record<string, unknown>).sessionIds) &&
+              ((record as Record<string, unknown>).sessionIds as unknown[]).every(
+                (id) => typeof id === 'string'
+              )
+          )
+        : []
+      this.data = {
+        unreadSessionIds: Array.isArray(parsed.unreadSessionIds)
+          ? (parsed.unreadSessionIds as string[])
+          : [],
+        aclEntries: Array.isArray(parsed.aclEntries) ? (parsed.aclEntries as AclEntry[]) : [],
+        pendingSessionDeletions: pendingRecords
+      }
+      // ios-state.json.sessions is legacy data: never read, migrate or write back.
     }
+
+    this.providerService = await createIosProviderService({
+      legacyImport: legacyProviderInput,
+      notifyChanged: () => this.emitAppEvent({ type: 'providers.changed' }),
+      refreshRegistry: async () => {
+        if (this.registry) await this.registry.refresh()
+      },
+      getBuiltinModels: (slug) =>
+        getBuiltinModels(
+          slug as Parameters<typeof getBuiltinModels>[0]
+        ) as unknown as BuiltinCatalogModel[],
+      modelsAuth: {
+        getAuth: async (piId) => {
+          const result = await this.registry.models.getAuth(piId)
+          return result
+        }
+      },
+      capabilityResolver: getIosLiteLLMResolver(),
+      onDiagnostic: (event) =>
+        iosAppLog.append(
+          'warn',
+          'provider',
+          `${event.operation}${event.providerId ? `[${event.providerId}]` : ''}: ${event.message}`
+        )
+    })
 
     this.projectService = await createIosProjectService(this.projectPorts())
     this.sessionCatalog = await createIosSessionCatalog({
@@ -1085,22 +1134,10 @@ class IosAppHost {
       this.knownStorages.add(s.id)
     }
 
-    const credPort = this.makeCredentialPort()
+    const credPort = this.providerService.credentialPort()
     this.registry = createModelRegistry({ port: credPort })
-
-    // Pre-populate built-in model catalogs for enabled providers that have no cached model rows yet
-    let seededModels = false
-    for (const p of this.data.providers) {
-      if (p.isBuiltin === 1 && !this.data.models.some((m) => m.providerId === p.id)) {
-        if (this.seedModelsFromRegistry(p.id, p.name)) {
-          seededModels = true
-        }
-      }
-    }
-    if (seededModels) {
-      await this.registry.refresh()
-      void this.persist()
-    }
+    await this.providerService.syncAllBuiltinModels()
+    await this.providerService.fillAllMissingCapabilities()
 
     const redaction = await createIosRedactionHost((message) =>
       iosAppLog.append('error', 'redaction', message)
@@ -1258,6 +1295,7 @@ class IosAppHost {
       authorize: () => true
     })
 
+    await this.attemptLegacyProviderCleanupAtInit()
     await this.recoverPendingDeletions()
 
     // Forward Alpine sandbox lifecycle status into UI runtimeEnv store
@@ -1270,6 +1308,7 @@ class IosAppHost {
     if (typeof window !== 'undefined') {
       window.addEventListener('shuvixBackground', () => {
         iosAppLog.append('info', 'lifecycle', 'app entered background, flushing state & syncing VM')
+        this.retryProviderMaintenance()
         void this.persist()
         void iosUnkernelExecDriver.sync()
       })
@@ -1283,6 +1322,124 @@ class IosAppHost {
           void iosUnkernelExecDriver.stop()
         }
       })
+    }
+  }
+
+  private async stripLegacyProviderStateKeysNow(): Promise<void> {
+    if (this.providerService?.hasCredentialDecryptFailures()) {
+      throw new Error('Provider credential snapshot has unreadable rows')
+    }
+    const raw = await readHostText(STATE_FILE)
+    if (raw === null) {
+      this.providerLegacyCarrier = null
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      throw new Error('Invalid iOS state storage during provider cleanup')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid iOS state storage during provider cleanup')
+    }
+    const record = parsed as Record<string, unknown>
+    let changed = false
+    for (const key of ['providers', 'models', 'oauthRecords']) {
+      if (Object.prototype.hasOwnProperty.call(record, key)) {
+        delete record[key]
+        changed = true
+      }
+    }
+    if (!changed) {
+      this.providerLegacyCarrier = null
+      return
+    }
+    await writeHostText(STATE_FILE, JSON.stringify(record, null, 2))
+    this.providerLegacyCarrier = null
+  }
+
+  private async writeStateSnapshot(snapshot: string): Promise<void> {
+    let text = snapshot
+    if (this.providerLegacyCleanupPending && this.providerLegacyCarrier) {
+      const parsed = JSON.parse(snapshot) as Record<string, unknown>
+      for (const [key, value] of Object.entries(this.providerLegacyCarrier)) {
+        parsed[key] = value
+      }
+      text = JSON.stringify(parsed, null, 2)
+    }
+    await writeHostText(STATE_FILE, text)
+  }
+
+  private cloneStateData(data: PersistedIosData): PersistedIosData {
+    return JSON.parse(JSON.stringify(data)) as PersistedIosData
+  }
+
+  private async attemptLegacyProviderCleanupAtInit(): Promise<void> {
+    if (!this.providerLegacyCarrier) {
+      this.providerLegacyCleanupPending = false
+      return
+    }
+    if (this.providerService.hasCredentialDecryptFailures()) {
+      this.providerLegacyCleanupPending = true
+      iosAppLog.append(
+        'warn',
+        'provider',
+        'legacy provider state cleanup deferred: unreadable credential rows'
+      )
+      return
+    }
+    const run = this.writeQueue.then(async () => {
+      try {
+        await this.stripLegacyProviderStateKeysNow()
+        this.providerLegacyCleanupPending = false
+      } catch (error) {
+        this.providerLegacyCleanupPending = true
+        iosAppLog.append(
+          'error',
+          'provider',
+          `legacy provider state cleanup failed: ${safeIosProviderError(error)}`
+        )
+      }
+    })
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    await run
+  }
+
+  private scheduleLegacyProviderCleanupRetry(): Promise<void> {
+    if (!this.providerLegacyCleanupPending) return Promise.resolve()
+    const run = this.writeQueue.then(async () => {
+      try {
+        await this.stripLegacyProviderStateKeysNow()
+        this.providerLegacyCleanupPending = false
+      } catch (error) {
+        this.providerLegacyCleanupPending = true
+        iosAppLog.append(
+          'error',
+          'provider',
+          `legacy provider state cleanup retry failed: ${safeIosProviderError(error)}`
+        )
+      }
+    })
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  private retryProviderMaintenance(): void {
+    void this.scheduleLegacyProviderCleanupRetry()
+    if (this.providerService) void this.providerService.retryPendingSideEffects()
+  }
+
+  private async settleProviderSideEffects(): Promise<void> {
+    await this.scheduleLegacyProviderCleanupRetry()
+    if (this.providerService?.hasPendingSideEffects()) {
+      await this.providerService.retryPendingSideEffects()
     }
   }
 
@@ -1330,7 +1487,7 @@ class IosAppHost {
     const run = this.writeQueue.then(async () => {
       const snapshot = this.serializeState()
       try {
-        await writeHostText(STATE_FILE, snapshot)
+        await this.writeStateSnapshot(snapshot)
         this.persistError = undefined
       } catch (err) {
         this.persistError = err
@@ -1365,21 +1522,23 @@ class IosAppHost {
   }
 
   /**
-   * Apply a state change, capture its snapshot and write it in one serialized metadata slot.
-   * A failed slot rolls back only its own change before the next queued write captures state,
-   * so unrelated successful writes never persist another transaction's unconfirmed change.
+   * Run a state change against a draft inside the serialized metadata slot. The draft is only
+   * published to confirmed memory, authorization reads and events after the state file write
+   * succeeds; a failed or pending slot never leaks into other reads or queued writes.
    */
-  private runStateTransaction<T>(apply: () => StateChange<T>): Promise<T> {
+  private runStateTransaction<T>(apply: (draft: PersistedIosData) => StateChange<T>): Promise<T> {
     const run = this.writeQueue.then(async () => {
-      const change = apply()
+      const draft = this.cloneStateData(this.data)
+      const change = apply(draft)
       if (!change.changed) {
         change.commit?.()
         return change.result
       }
-      const snapshot = this.serializeState()
+      const snapshot = this.serializeState(draft)
       try {
-        await writeHostText(STATE_FILE, snapshot)
+        await this.writeStateSnapshot(snapshot)
         this.persistError = undefined
+        this.data = draft
         change.commit?.()
         return change.result
       } catch (err) {
@@ -1423,50 +1582,10 @@ class IosAppHost {
     this.emit('app:event', event)
   }
 
-  private makeCredentialPort(): ProviderCredentialPort {
-    return {
-      listProviders: (): readonly ProviderRow[] =>
-        this.data.providers.map((p) => ({
-          id: p.id,
-          name: p.name,
-          displayName: p.displayName,
-          isBuiltin: p.isBuiltin === 1,
-          isEnabled: p.isEnabled === 1,
-          apiKey: p.apiKey,
-          baseUrl: p.baseUrl,
-          apiProtocol: p.apiProtocol,
-          metadata: p.metadata || '{}'
-        })),
-      listModels: (): readonly ProviderModelRow[] =>
-        this.data.models.map((m) => ({
-          providerId: m.providerId,
-          modelId: m.modelId,
-          isEnabled: m.isEnabled === 1,
-          capabilities: m.capabilities || '{}'
-        })),
-      readOAuth: (providerRowId: string) => this.data.oauthRecords[providerRowId],
-      saveOAuth: (providerRowId: string, recordJson: string) => {
-        this.data.oauthRecords[providerRowId] = recordJson
-        void this.persist()
-      },
-      clearOAuth: (providerRowId: string) => {
-        delete this.data.oauthRecords[providerRowId]
-        void this.persist()
-      }
-    }
-  }
-
-  private providerView(p: ProviderInfo): ProviderInfo {
-    return {
-      ...p,
-      oauthConnected: this.data.oauthRecords[p.id] ? 1 : 0
-    }
-  }
-
   private oauthSlugOf(providerRowId: string): string | undefined {
-    const p = this.data.providers.find((row) => row.id === providerRowId)
-    if (!p || p.isBuiltin !== 1) return undefined
-    return OAUTH_PROVIDER_SLUGS.has(p.name) ? p.name : undefined
+    const provider = this.providerService.getById(providerRowId)
+    if (!provider || provider.isBuiltin !== 1) return undefined
+    return OAUTH_PROVIDER_SLUGS.has(provider.name) ? provider.name : undefined
   }
 
   private oauthDeviceId(): string {
@@ -1475,8 +1594,6 @@ class IosAppHost {
       this.oauthDeviceIdCache = existing
       return existing
     }
-    // Reuse a failed write's id within this host and retry on a later flow instead of minting
-    // another one. The SettingsStore may still roll back its ordinary optimistic snapshot.
     const next = this.oauthDeviceIdCache ?? makeId('ios-dev')
     this.oauthDeviceIdCache = next
     void this.settings.set(OAUTH_DEVICE_ID_KEY, next).catch((error) => {
@@ -1486,85 +1603,37 @@ class IosAppHost {
   }
 
   private oauthExpiresOf(json: string | undefined): number | null {
-    if (!json) return null
-    try {
-      const parsed = JSON.parse(json) as { expires?: unknown } | null
-      return typeof parsed?.expires === 'number' && Number.isFinite(parsed.expires)
-        ? parsed.expires
-        : null
-    } catch {
-      return null
-    }
-  }
-
-  private seedModelsFromRegistry(providerId: string, piProviderId: string): boolean {
-    const piModels = this.registry.models.getModels(piProviderId)
-    if (!piModels || piModels.length === 0) return false
-    const existingIds = new Set(
-      this.data.models.filter((m) => m.providerId === providerId).map((m) => m.modelId)
-    )
-    let added = false
-    let order = existingIds.size
-    for (const m of piModels) {
-      if (existingIds.has(m.id)) continue
-      const caps: ModelCapabilities = {
-        vision: Array.isArray(m.input) ? m.input.includes('image') : false,
-        reasoning: Boolean(m.reasoning),
-        functionCalling: true,
-        maxInputTokens: m.contextWindow || undefined,
-        maxOutputTokens: m.maxTokens || undefined
-      }
-      this.data.models.push({
-        id: `${providerId}:${m.id}`,
-        providerId,
-        modelId: m.id,
-        isEnabled: 1,
-        sortOrder: order++,
-        capabilities: JSON.stringify(caps)
-      })
-      added = true
-    }
-    return added
+    return parseOAuthCredentialJson(json)?.expires ?? null
   }
 
   private resolveDefaultModel(): { provider: string; model: string } {
-    const defP = this.settings.get('general.defaultProvider') || ''
-    const defM = this.settings.get('general.defaultModel') || ''
-    if (defP && defM) return { provider: defP, model: defM }
-    const avail = this.listAvailableModels()
-    if (avail.length > 0) {
-      return { provider: avail[0]!.providerId, model: avail[0]!.modelId }
-    }
-    return { provider: '', model: '' }
+    const providers = this.providerService.listAll()
+    const models = providers.flatMap((provider) => this.providerService.listModels(provider.id))
+    const selection = resolveDefaultModelSelection({
+      configuredProvider: this.settings.get('general.defaultProvider') || '',
+      configuredModel: this.settings.get('general.defaultModel') || '',
+      providers,
+      models
+    })
+    return { provider: selection.providerId, model: selection.modelId }
   }
 
   private capabilitiesOf(providerId: string, modelId: string): ModelCapabilities {
-    const row = this.data.models.find((m) => m.providerId === providerId && m.modelId === modelId)
+    const row = this.providerService
+      .listModels(providerId)
+      .find((model) => model.modelId === modelId)
     if (row?.capabilities) {
       try {
         return JSON.parse(row.capabilities) as ModelCapabilities
       } catch {
-        // ignore
+        // ignore corrupt capabilities
       }
     }
     return {}
   }
 
   private listAvailableModels(): AvailableModel[] {
-    const enabledProviders = new Map(
-      this.data.providers.filter((p) => p.isEnabled === 1).map((p) => [p.id, p])
-    )
-    const out: AvailableModel[] = []
-    for (const m of this.data.models) {
-      if (m.isEnabled !== 1) continue
-      const p = enabledProviders.get(m.providerId)
-      if (!p) continue
-      out.push({
-        ...m,
-        providerName: p.displayName || p.name
-      })
-    }
-    return out
+    return this.providerService.listAvailableModels() as AvailableModel[]
   }
 
   private resolveRuntimeEnvId(id?: string | null): string {
@@ -1847,209 +1916,97 @@ class IosAppHost {
       },
 
       provider: {
-        listAll: () => this.data.providers.map((p) => this.providerView(p)),
-        listEnabled: () =>
-          this.data.providers.filter((p) => p.isEnabled === 1).map((p) => this.providerView(p)),
-        getById: (id) => {
-          const found = this.data.providers.find((p) => p.id === id)
-          return found ? this.providerView(found) : undefined
+        listAll: async () => {
+          await this.settleProviderSideEffects()
+          return this.providerService.listAll()
+        },
+        listEnabled: async () => {
+          await this.settleProviderSideEffects()
+          return this.providerService.listEnabled()
+        },
+        getById: async (id) => {
+          await this.settleProviderSideEffects()
+          return this.providerService.getById(id)
         },
         updateConfig: async (params) => {
-          const target = this.data.providers.find((p) => p.id === params.id)
-          if (!target) return { success: false }
-          if (typeof params.apiKey === 'string') target.apiKey = params.apiKey
-          if (typeof params.baseUrl === 'string') {
-            target.baseUrl = params.baseUrl
-          }
-          if (typeof params.apiProtocol === 'string') {
-            target.apiProtocol = params.apiProtocol as ApiProtocol
-          }
-          if (typeof params.name === 'string' && target.isBuiltin === 0) {
-            target.name = params.name
-            target.displayName = params.name
-          }
-          if (typeof params.metadata === 'string') target.metadata = params.metadata
-          if (target.apiKey.trim() && target.isEnabled === 0) {
-            target.isEnabled = 1
-          }
-          target.updatedAt = Date.now()
-          if (target.isBuiltin === 1) {
-            this.seedModelsFromRegistry(target.id, target.name)
-          }
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
-          return { success: true }
+          const result = await this.providerService.updateProviderConfig(params.id, {
+            name: params.name,
+            apiKey: params.apiKey,
+            baseUrl: params.baseUrl,
+            apiProtocol: params.apiProtocol,
+            metadata: params.metadata
+          })
+          await this.scheduleLegacyProviderCleanupRetry()
+          return { success: result.success }
         },
         toggleEnabled: async (params) => {
-          const target = this.data.providers.find((p) => p.id === params.id)
-          if (!target) return { success: false }
-          target.isEnabled = params.isEnabled ? 1 : 0
-          target.updatedAt = Date.now()
-          if (target.isEnabled === 1 && target.isBuiltin === 1) {
-            this.seedModelsFromRegistry(target.id, target.name)
-          }
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
-          return { success: true }
+          const result = await this.providerService.setProviderEnabled(params.id, params.isEnabled)
+          await this.scheduleLegacyProviderCleanupRetry()
+          return { success: result.success }
         },
         listModels: async (providerId) => {
-          const provider = this.data.providers.find((p) => p.id === providerId)
-          if (
-            provider &&
-            provider.isBuiltin === 1 &&
-            !this.data.models.some((m) => m.providerId === providerId)
-          ) {
-            if (this.seedModelsFromRegistry(provider.id, provider.name)) {
-              await this.registry.refresh()
-              await this.persist()
-            }
-          }
-          return this.data.models
-            .filter((m) => m.providerId === providerId)
-            .sort((a, b) => a.sortOrder - b.sortOrder)
+          await this.settleProviderSideEffects()
+          return this.providerService.listModels(providerId)
         },
-        listAvailableModels: () => this.listAvailableModels(),
+        listAvailableModels: async () => {
+          await this.settleProviderSideEffects()
+          return this.listAvailableModels()
+        },
+        // Classifier model selection is intentionally not offered on iOS in 1A (security slice).
         listClassifierModels: () => [],
         toggleModelEnabled: async (params) => {
-          const m = this.data.models.find((row) => row.id === params.id)
-          if (m) {
-            m.isEnabled = params.isEnabled ? 1 : 0
-            await this.registry.refresh()
-            await this.persist()
-            this.emitAppEvent({ type: 'providers.changed' })
-          }
-          return { success: true }
+          const result = await this.providerService.setProviderModelEnabled(
+            params.id,
+            params.isEnabled
+          )
+          await this.scheduleLegacyProviderCleanupRetry()
+          return { success: result.success }
         },
         syncModels: async (params) => {
-          const providerId = params.providerId
-          const provider = this.data.providers.find((p) => p.id === providerId)
-          if (!provider) return { providerId, added: 0, total: 0 }
-          let added = 0
-          if (provider.isBuiltin === 1) {
-            const before = this.data.models.filter((m) => m.providerId === providerId).length
-            this.seedModelsFromRegistry(provider.id, provider.name)
-            added = this.data.models.filter((m) => m.providerId === providerId).length - before
-          } else if (provider.baseUrl) {
-            try {
-              const url = `${provider.baseUrl.replace(/\/+$/, '')}/models`
-              const headers: Record<string, string> = {}
-              if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`
-              const resp = await fetch(url, { headers })
-              if (resp.ok) {
-                const json = (await resp.json()) as { data?: Array<{ id?: string }> }
-                const existingIds = new Set(
-                  this.data.models.filter((m) => m.providerId === providerId).map((m) => m.modelId)
-                )
-                let order = existingIds.size
-                for (const item of json.data ?? []) {
-                  if (!item.id || existingIds.has(item.id)) continue
-                  this.data.models.push({
-                    id: `${providerId}:${item.id}`,
-                    providerId,
-                    modelId: item.id,
-                    isEnabled: 1,
-                    sortOrder: order++,
-                    capabilities: JSON.stringify({ functionCalling: true })
-                  })
-                  added++
-                }
-              }
-            } catch {
-              // remote endpoint may not expose /models; user can add models manually
-            }
-          }
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
-          const total = this.data.models.filter((m) => m.providerId === providerId).length
-          return { providerId, added, total }
+          await this.settleProviderSideEffects()
+          const result = await this.providerService.syncModelsFromProvider(params.providerId)
+          await this.scheduleLegacyProviderCleanupRetry()
+          return result
         },
         add: async (params) => {
-          const now = Date.now()
-          const id = makeId('prov')
-          const name = params.name.trim() || 'Custom Provider'
-          const provider: ProviderInfo = {
-            id,
-            name,
-            displayName: name,
-            apiKey: params.apiKey ?? '',
-            baseUrl: params.baseUrl ?? '',
-            apiProtocol: (params.apiProtocol as ApiProtocol) || 'openai-completions',
-            metadata: params.metadata ?? '{}',
-            isBuiltin: 0,
-            isEnabled: 1,
-            sortOrder: this.data.providers.length,
-            createdAt: now,
-            updatedAt: now
-          }
-          this.data.providers.push(provider)
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
+          const provider = await this.providerService.addProvider({
+            name: params.name,
+            baseUrl: params.baseUrl,
+            apiKey: params.apiKey,
+            apiProtocol: params.apiProtocol,
+            metadata: params.metadata
+          })
+          await this.scheduleLegacyProviderCleanupRetry()
           return provider
         },
         delete: async (params) => {
-          this.data.providers = this.data.providers.filter(
-            (p) => p.id !== params.id || p.isBuiltin === 1
-          )
-          this.data.models = this.data.models.filter((m) => m.providerId !== params.id)
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
-          return { success: true }
+          const ok = await this.providerService.deleteProvider(params.id)
+          await this.scheduleLegacyProviderCleanupRetry()
+          return { success: ok }
         },
         addModel: async (params) => {
-          const modelId = params.modelId.trim()
-          if (!params.providerId || !modelId) {
-            return { success: false, error: 'Missing providerId or modelId' }
-          }
-          const existing = this.data.models.find(
-            (m) => m.providerId === params.providerId && m.modelId === modelId
+          const result = await this.providerService.addProviderModel(
+            params.providerId,
+            params.modelId
           )
-          if (existing) {
-            return { success: true, model: existing }
-          }
-          const row: ProviderModelInfo = {
-            id: `${params.providerId}:${modelId}`,
-            providerId: params.providerId,
-            modelId,
-            isEnabled: 1,
-            sortOrder: this.data.models.filter((m) => m.providerId === params.providerId).length,
-            capabilities: JSON.stringify({ functionCalling: true })
-          }
-          this.data.models.push(row)
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
-          return { success: true, model: row }
+          await this.scheduleLegacyProviderCleanupRetry()
+          return { success: result.success }
         },
         deleteModel: async (id) => {
-          this.data.models = this.data.models.filter((m) => m.id !== id)
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
-          return { success: true }
+          const ok = await this.providerService.deleteProviderModel(id)
+          await this.scheduleLegacyProviderCleanupRetry()
+          return { success: ok }
         },
         updateModelCapabilities: async (params) => {
-          const m = this.data.models.find((row) => row.id === params.id)
-          if (m) {
-            const prev = (() => {
-              try {
-                return JSON.parse(m.capabilities || '{}') as Record<string, unknown>
-              } catch {
-                return {}
-              }
-            })()
-            m.capabilities = JSON.stringify({ ...prev, ...params.capabilities })
-            await this.registry.refresh()
-            await this.persist()
-            this.emitAppEvent({ type: 'providers.changed' })
-          }
-          return { success: true }
+          const ok = await this.providerService.patchProviderModelCapabilities(
+            params.id,
+            params.capabilities
+          )
+          await this.scheduleLegacyProviderCleanupRetry()
+          return { success: ok }
         },
         oauthStatus: async (id) => {
+          await this.settleProviderSideEffects()
           const slug = this.oauthSlugOf(id)
           if (!slug) {
             return { supported: false, connected: false, expiresAt: null, pending: false }
@@ -2060,11 +2017,12 @@ class IosAppHost {
           } catch {
             connected = false
           }
+          const oauth = this.providerService.readOAuthCredential(id)
           return {
             supported: true,
             slug,
             connected,
-            expiresAt: connected ? this.oauthExpiresOf(this.data.oauthRecords[id]) : null,
+            expiresAt: connected ? this.oauthExpiresOf(oauth) : null,
             pending: this.oauthLogins.has(slug)
           }
         },
@@ -2163,21 +2121,16 @@ class IosAppHost {
               },
               { getDeviceId: () => this.oauthDeviceId(), agentName: 'ShuviX' }
             )
-            const target = this.data.providers.find((row) => row.id === id)
-            if (target) {
-              target.isEnabled = 1
-              this.seedModelsFromRegistry(target.id, target.name)
-            }
-            await this.registry.refresh()
-            await this.persist()
-            this.emitAppEvent({ type: 'providers.changed' })
+            // Credential persistence (shared provider store) is the sole change/event owner;
+            // do not auto-enable the provider, seed models, or persist ios-state provider keys.
+            await this.scheduleLegacyProviderCleanupRetry()
             return { success: true }
           } catch (err) {
-            const message = err instanceof Error ? err.message : String(err)
             if (controller.signal.aborted) {
-              return { success: false, error: message, cancelled: true }
+              return { success: false, error: 'OAuth login cancelled', cancelled: true }
             }
-            return { success: false, error: message }
+            iosAppLog.append('warn', 'provider', `OAuth login failed: ${safeIosProviderError(err)}`)
+            return { success: false, error: 'OAuth login failed' }
           } finally {
             this.oauthLogins.delete(slug)
             this.oauthPrompts.get(slug)?.close(new Error('Login finished'))
@@ -2194,13 +2147,21 @@ class IosAppHost {
         },
         oauthLogout: async (id) => {
           const slug = this.oauthSlugOf(id)
-          if (slug) {
-            await this.registry.models.logout(slug).catch(() => undefined)
+          try {
+            if (slug) {
+              await this.registry.models.logout(slug)
+            } else {
+              await this.providerService.clearOAuthCredential(id)
+            }
+          } catch (err) {
+            iosAppLog.append(
+              'warn',
+              'provider',
+              `OAuth logout failed: ${safeIosProviderError(err)}`
+            )
+            throw new Error('OAuth logout failed')
           }
-          delete this.data.oauthRecords[id]
-          await this.registry.refresh()
-          await this.persist()
-          this.emitAppEvent({ type: 'providers.changed' })
+          await this.scheduleLegacyProviderCleanupRetry()
           return { success: true }
         },
         oauthAnswer: (params) => {
@@ -2333,30 +2294,67 @@ class IosAppHost {
           if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
             return { success: false }
           }
-          this.data.unreadSessionIds = this.data.unreadSessionIds.filter((x) => x !== sessionId)
-          await this.persist()
-          return { success: true }
-        },
-        markAllRead: async () => {
-          this.data.unreadSessionIds = []
-          await this.persist()
-          return { success: true }
-        },
-        markUnread: async (sessionId) => {
-          if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
+          try {
+            const ok = await this.runStateTransaction((draft) => {
+              if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
+                return { result: false, changed: false }
+              }
+              if (!draft.unreadSessionIds.includes(sessionId)) {
+                return { result: true, changed: false }
+              }
+              draft.unreadSessionIds = draft.unreadSessionIds.filter((x) => x !== sessionId)
+              return { result: true, changed: true }
+            })
+            return { success: ok }
+          } catch {
             return { success: false }
           }
-          if (sessionId && !this.data.unreadSessionIds.includes(sessionId)) {
-            this.data.unreadSessionIds.push(sessionId)
-            await this.persist()
+        },
+        markAllRead: async () => {
+          try {
+            const ok = await this.runStateTransaction((draft) => {
+              if (draft.unreadSessionIds.length === 0) {
+                return { result: true, changed: false }
+              }
+              draft.unreadSessionIds = []
+              return { result: true, changed: true }
+            })
+            return { success: ok }
+          } catch {
+            return { success: false }
           }
-          return { success: true }
+        },
+        markUnread: async (sessionId) => {
+          if (
+            !sessionId ||
+            this.sessionCatalog.isSealed(sessionId) ||
+            !this.sessionCatalog.has(sessionId)
+          ) {
+            return { success: false }
+          }
+          try {
+            const ok = await this.runStateTransaction((draft) => {
+              if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
+                return { result: false, changed: false }
+              }
+              if (draft.unreadSessionIds.includes(sessionId)) {
+                return { result: true, changed: false }
+              }
+              draft.unreadSessionIds.push(sessionId)
+              return { result: true, changed: true }
+            })
+            return { success: ok }
+          } catch {
+            return { success: false }
+          }
         },
         listAcl: (sessionId) => this.aclFor(sessionId),
         grantAcl: async (params) => {
           if (
             (params.access !== 'read' && params.access !== 'write') ||
-            !params.target.startsWith('/')
+            !params.target.startsWith('/') ||
+            this.sessionCatalog.isSealed(params.id) ||
+            !this.sessionCatalog.has(params.id)
           ) {
             return { success: false, entry: null }
           }
@@ -2370,8 +2368,7 @@ class IosAppHost {
               `Cannot resolve ACL target ${target}; storing the requested path: ${String(error)}`
             )
           }
-          const entry = this.grantAclPath(params.id, target, params.access)
-          if (entry) await this.persist()
+          const entry = await this.grantAclConfirmed(params.id, target, params.access)
           return { success: entry !== null, entry }
         },
         setAclAccess: async (params) => {
@@ -2382,31 +2379,59 @@ class IosAppHost {
           ) {
             return { success: false }
           }
-          const entry = this.data.aclEntries.find(
-            (row) => row.sessionId === params.id && row.id === params.entryId
-          )
-          if (!entry || entry.source !== 'user' || !canChangeAclAccess(entry)) {
+          try {
+            const changed = await this.runStateTransaction((draft) => {
+              if (this.sessionCatalog.isSealed(params.id) || !this.sessionCatalog.has(params.id)) {
+                return { result: false, changed: false }
+              }
+              const entry = draft.aclEntries.find(
+                (row) => row.sessionId === params.id && row.id === params.entryId
+              )
+              if (!entry || entry.source !== 'user' || !canChangeAclAccess(entry)) {
+                return { result: false, changed: false }
+              }
+              entry.access = params.access
+              entry.updatedAt = Date.now()
+              return {
+                result: true,
+                changed: true,
+                commit: () =>
+                  this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+              }
+            })
+            return { success: changed }
+          } catch {
             return { success: false }
           }
-          entry.access = params.access
-          entry.updatedAt = Date.now()
-          await this.persist()
-          this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
-          return { success: true }
         },
         removeAclEntry: async (params) => {
           if (this.sessionCatalog.isSealed(params.id) || !this.sessionCatalog.has(params.id)) {
             return { success: false }
           }
-          const index = this.data.aclEntries.findIndex(
-            (row) => row.sessionId === params.id && row.id === params.entryId
-          )
-          const entry = index >= 0 ? this.data.aclEntries[index] : undefined
-          if (!entry || !canRemoveAclEntry(entry)) return { success: false }
-          this.data.aclEntries.splice(index, 1)
-          await this.persist()
-          this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
-          return { success: true }
+          try {
+            const changed = await this.runStateTransaction((draft) => {
+              if (this.sessionCatalog.isSealed(params.id) || !this.sessionCatalog.has(params.id)) {
+                return { result: false, changed: false }
+              }
+              const index = draft.aclEntries.findIndex(
+                (row) => row.sessionId === params.id && row.id === params.entryId
+              )
+              const entry = index >= 0 ? draft.aclEntries[index] : undefined
+              if (!entry || !canRemoveAclEntry(entry)) {
+                return { result: false, changed: false }
+              }
+              draft.aclEntries.splice(index, 1)
+              return {
+                result: true,
+                changed: true,
+                commit: () =>
+                  this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+              }
+            })
+            return { success: changed }
+          } catch {
+            return { success: false }
+          }
         }
       },
 

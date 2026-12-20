@@ -23,7 +23,8 @@ export {
   type BuildProvidersInput,
   type BuiltProvider
 } from './models/catalog'
-export { createDbCredentialStore } from './models/credentialStore'
+export { createDbCredentialStore, type CoordinatedCredentialStore } from './models/credentialStore'
+export { createAesGcmStringCodec, type StringSecretCodec } from './models/providerSecretCodec'
 export {
   withNetwork,
   DEFAULT_REQUEST_TIMEOUT_MS,

@@ -209,6 +209,12 @@ describe('iOS 中央设置生产依赖图', () => {
         resolve(appStorageRoot, 'projectDao.ts'),
         resolve(appStorageRoot, 'projectService.ts'),
         resolve(appStorageRoot, 'projectTypes.ts'),
+        resolve(appStorageRoot, 'providerCatalogCore.ts'),
+        resolve(appStorageRoot, 'providerDefaults.ts'),
+        resolve(appStorageRoot, 'providerLegacyImport.ts'),
+        resolve(appStorageRoot, 'providerLiteLLM.ts'),
+        resolve(appStorageRoot, 'providerService.ts'),
+        resolve(appStorageRoot, 'providerSqliteRepository.ts'),
         resolve(appStorageRoot, 'sessionCatalog.ts'),
         resolve(appStorageRoot, 'sessionCatalogDao.ts'),
         resolve(appStorageRoot, 'sessionCatalogService.ts')

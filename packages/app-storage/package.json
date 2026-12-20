@@ -12,6 +12,9 @@
   "scripts": {
     "generate:schema": "node --experimental-strip-types scripts/generate-baseline.mjs"
   },
+  "dependencies": {
+    "uuid": "^13.0.0"
+  },
   "devDependencies": {
     "@earendil-works/chord": "1.6.1"
   }

@@ -202,6 +202,47 @@ function seedSettings(extra: Record<string, string> = {}): void {
       ...extra
     })
   )
+  mocks.files.set(
+    'ios-providers.json',
+    JSON.stringify({
+      providers: [
+        {
+          id: 'faux',
+          name: 'faux',
+          displayName: 'Faux',
+          apiKey: '',
+          baseUrl: '',
+          apiProtocol: 'openai-completions',
+          metadata: '{}',
+          isBuiltin: 0,
+          isEnabled: 1,
+          sortOrder: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          oauth: ''
+        }
+      ],
+      models: [
+        {
+          id: 'faux:faux-1',
+          providerId: 'faux',
+          modelId: 'faux-1',
+          isEnabled: 1,
+          sortOrder: 0,
+          capabilities: '{}'
+        },
+        {
+          id: 'faux:faux-2',
+          providerId: 'faux',
+          modelId: 'faux-2',
+          isEnabled: 1,
+          sortOrder: 1,
+          capabilities: '{}'
+        }
+      ],
+      settings: { 'provider.iosLegacyMigration.v1': 'done' }
+    })
+  )
 }
 
 function rewriteSessionsFile(rows: unknown): void {

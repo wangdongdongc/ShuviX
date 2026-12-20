@@ -45,11 +45,12 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} })
 }))
 vi.mock('../../utils/paths', () => ({ getUserConfigDir: () => holder.configDir }))
-vi.mock('../../dao/providerDao', () => ({
-  providerDao: {
-    findEnabled: vi.fn(() => []),
-    findEnabledModels: vi.fn(() => []),
-    findAll: vi.fn(() => [])
+vi.mock('../providerService', () => ({
+  providerService: {
+    listEnabled: vi.fn(() => []),
+    listEnabledModels: vi.fn(() => []),
+    listAll: vi.fn(() => []),
+    importProviderConfigs: vi.fn(async () => [])
   }
 }))
 vi.mock('../../utils/appEventBus', () => ({ appEventBus: { publish: vi.fn() } }))

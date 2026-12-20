@@ -4,6 +4,7 @@ const config: CapacitorConfig = {
   appId: 'dev.shuvix.ios',
   appName: 'ShuviX',
   webDir: 'dist',
+  loggingBehavior: 'none',
   ios: {
     contentInset: 'never',
     limitsNavigationsToAppBoundDomains: false

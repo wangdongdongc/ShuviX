@@ -308,11 +308,19 @@ describe('databaseManager · shared business executor 门禁', () => {
       })
 
       const originalPrepare = Database.prototype.prepare
+      let seedObserved = false
       vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (
         this: Database.Database,
         sql: string
       ) {
-        if (sql === 'SELECT 1 FROM providers WHERE name = ?') events.push('seed')
+        if (
+          !seedObserved &&
+          sql.startsWith('SELECT id, name, displayName') &&
+          sql.includes('FROM providers')
+        ) {
+          seedObserved = true
+          events.push('seed')
+        }
         return originalPrepare.call(this, sql)
       })
     })
@@ -387,7 +395,9 @@ describe('databaseManager · shared business executor 门禁', () => {
     expect(callback).not.toHaveBeenCalled()
     expect(captureThrow(() => manager.getDb())).toBe(failure)
     expect(
-      prepare.mock.calls.some(([sql]) => sql === 'SELECT 1 FROM providers WHERE name = ?')
+      prepare.mock.calls.some(
+        ([sql]) => sql.startsWith('SELECT id, name, displayName') && sql.includes('FROM providers')
+      )
     ).toBe(false)
 
     const observer = independentConnection()

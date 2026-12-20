@@ -1,4 +1,5 @@
 import Capacitor
+import Network
 import WebKit
 import XCTest
 @testable import App
@@ -27,6 +28,10 @@ final class ShuviXReloadTests: XCTestCase {
 
     private let pollInterval: UInt64 = 75_000_000
     private let pollTimeout: TimeInterval = 25
+
+    func testCapacitorNativeLoggingDisabled() {
+        XCTAssertFalse(CAPLog.enableLogging)
+    }
 
     func testReloadPreservesDurableSettingsAndNewHostCanWrite() async throws {
         guard let controller = existingSceneController() else {
@@ -1083,6 +1088,705 @@ final class ShuviXReloadTests: XCTestCase {
         try? FileManager.default.removeItem(at: markerURL)
     }
 
+    private func twoPhaseProviderMarkerURL() throws -> URL {
+        let documents = try FileManager.default.url(
+            for: .documentDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        return documents.appendingPathComponent("shuvix-test-two-phase-provider-marker.json")
+    }
+
+    func testReloadPreservesProviderModelAndStripsLegacyProviderState() async throws {
+        guard let controller = existingSceneController() else {
+            throw ReloadFailure.missingSceneController
+        }
+        guard let webView = controller.webView else {
+            throw ReloadFailure.missingWebView
+        }
+        try await waitForHostReady(webView)
+
+        let unique = UUID().uuidString
+        let providerName = "Reload Provider \(unique)"
+        let editedName = "Reload Provider Edited \(unique)"
+        let modelId = "reload-model-\(unique)"
+        let oldKey = "fake-reload-provider-key-\(unique)"
+        let newKey = "fake-reload-provider-key-new-\(unique)"
+        let keepValue = "keep-state-\(unique)"
+        var providerId: String?
+        do {
+            let created = try await createProviderWithModel(
+                name: providerName,
+                baseUrl: "http://127.0.0.1:9/v1",
+                apiKey: oldKey,
+                modelId: modelId,
+                webView: webView
+            )
+            providerId = created.providerId
+            try await setSetting(key: "general.defaultProvider", value: created.providerId, webView: webView)
+            try await setSetting(key: "general.defaultModel", value: modelId, webView: webView)
+            try injectLegacyProviderState(
+                apiKey: oldKey,
+                modelId: modelId,
+                keepValue: keepValue
+            )
+
+            guard let oldMarker = try await webView.evaluateJavaScript(
+                "window.__reloadProbe = crypto.randomUUID(); window.__reloadProbe"
+            ) as? String, !oldMarker.isEmpty else {
+                throw ReloadFailure.unexpectedResponse(
+                    "Could not install the old-document reload marker"
+                )
+            }
+            controller.webView?.reload()
+            try await waitForReloadedHost(webView, oldMarker: oldMarker)
+
+            let loadedValue = try await getProvider(id: created.providerId, webView: webView)
+            let loaded = try XCTUnwrap(loadedValue)
+            XCTAssertEqual(loaded["apiKey"] as? String, oldKey)
+            XCTAssertEqual(loaded["name"] as? String, providerName)
+            let models = try await listProviderModels(providerId: created.providerId, webView: webView)
+            XCTAssertTrue(models.contains { ($0["modelId"] as? String) == modelId })
+            let defaults = try await newSessionDefaults(webView: webView)
+            XCTAssertEqual(defaults["provider"] as? String, created.providerId)
+            XCTAssertEqual(defaults["model"] as? String, modelId)
+            try assertNativeLegacyProviderStateStripped(
+                keepValue: keepValue,
+                secretSentinels: [oldKey]
+            )
+            try assertAppDatabaseContains(created.providerId)
+            try assertPlaintextAbsentInAppData(oldKey)
+
+            try await updateProviderConfig(
+                id: created.providerId,
+                fields: ["apiKey": newKey, "name": editedName],
+                webView: webView
+            )
+            let updatedValue = try await getProvider(id: created.providerId, webView: webView)
+            let updated = try XCTUnwrap(updatedValue)
+            XCTAssertEqual(updated["apiKey"] as? String, newKey)
+            XCTAssertEqual(updated["name"] as? String, editedName)
+            try assertPlaintextAbsentInAppData(newKey)
+            let updatedModels = try await listProviderModels(
+                providerId: created.providerId,
+                webView: webView
+            )
+            XCTAssertTrue(updatedModels.contains { ($0["modelId"] as? String) == modelId })
+
+            try await deleteProvider(id: created.providerId, webView: webView)
+            providerId = nil
+        } catch {
+            if let id = providerId {
+                _ = try? await deleteProvider(id: id, webView: webView)
+            }
+            throw error
+        }
+    }
+
+    func testTwoProcessProviderPhase1Seed() async throws {
+        guard let controller = existingSceneController() else {
+            throw ReloadFailure.missingSceneController
+        }
+        guard let webView = controller.webView else {
+            throw ReloadFailure.missingWebView
+        }
+        try await waitForHostReady(webView)
+
+        let unique = UUID().uuidString
+        let port = try reserveLocalPort()
+        let providerName = "TwoPhase Provider \(unique)"
+        let modelId = "two-phase-model-\(unique)"
+        let apiKey = "fake-two-phase-provider-key-\(unique)"
+        let keepValue = "two-phase-keep-\(unique)"
+        let markerURL = try twoPhaseProviderMarkerURL()
+        var providerId: String?
+        var sessionId: String?
+        var markerWritten = false
+        do {
+            let created = try await createProviderWithModel(
+                name: providerName,
+                baseUrl: "http://127.0.0.1:\(port)/v1",
+                apiKey: apiKey,
+                modelId: modelId,
+                webView: webView
+            )
+            providerId = created.providerId
+            try await setSetting(key: "general.defaultProvider", value: created.providerId, webView: webView)
+            try await setSetting(key: "general.defaultModel", value: modelId, webView: webView)
+            let session = try await createSession(
+                params: ["title": "TwoPhase Provider Session \(unique)"],
+                webView: webView
+            )
+            let sid = try requiredString(session, key: "id", context: "session.create provider")
+            sessionId = sid
+            let modelSet = try await setSessionModel(
+                id: sid,
+                provider: created.providerId,
+                model: modelId,
+                webView: webView
+            )
+            XCTAssertTrue(modelSet)
+            let thinkingSet = try await setSessionThinkingLevel(
+                id: sid,
+                level: "high",
+                webView: webView
+            )
+            XCTAssertTrue(thinkingSet)
+            let models = try await listProviderModels(
+                providerId: created.providerId,
+                webView: webView
+            )
+            let modelRow = try XCTUnwrap(
+                models.first { ($0["modelId"] as? String) == modelId },
+                "provider.listModels did not include \(modelId)"
+            )
+            let modelRowId = try requiredString(modelRow, key: "id", context: "provider listModels")
+            try injectLegacyProviderState(
+                apiKey: apiKey,
+                modelId: modelId,
+                keepValue: keepValue
+            )
+            let marker: [String: Any] = [
+                "pid": Int(ProcessInfo.processInfo.processIdentifier),
+                "providerId": created.providerId,
+                "providerName": providerName,
+                "sessionId": sid,
+                "modelId": modelId,
+                "modelRowId": modelRowId,
+                "apiKey": apiKey,
+                "port": Int(port),
+                "keepValue": keepValue
+            ]
+            let data = try JSONSerialization.data(
+                withJSONObject: marker,
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try FileManager.default.createDirectory(
+                at: markerURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: markerURL, options: [.atomic])
+            markerWritten = true
+            // Deliberately keep the provider/model/session and legacy provider state for phase 2.
+        } catch {
+            if let sid = sessionId {
+                _ = try? await deleteSession(id: sid, webView: webView)
+            }
+            if let id = providerId {
+                _ = try? await deleteProvider(id: id, webView: webView)
+            }
+            if !markerWritten {
+                try? FileManager.default.removeItem(at: markerURL)
+            }
+            throw error
+        }
+    }
+
+    func testTwoProcessProviderPhase2ReadUpdateAndAuth() async throws {
+        guard let controller = existingSceneController() else {
+            throw ReloadFailure.missingSceneController
+        }
+        guard let webView = controller.webView else {
+            throw ReloadFailure.missingWebView
+        }
+        let markerURL = try twoPhaseProviderMarkerURL()
+        guard FileManager.default.fileExists(atPath: markerURL.path) else {
+            throw ReloadFailure.unexpectedResponse(
+                "Provider phase 1 marker missing at \(markerURL.path): run testTwoProcessProviderPhase1Seed first"
+            )
+        }
+        let parsed = try JSONSerialization.jsonObject(with: Data(contentsOf: markerURL))
+        guard let marker = parsed as? [String: Any] else {
+            throw ReloadFailure.unexpectedResponse(
+                "Provider phase 1 marker is not a JSON object: \(String(describing: parsed))"
+            )
+        }
+        let providerId = try requiredString(marker, key: "providerId", context: "provider phase1 marker")
+        let providerName = try requiredString(marker, key: "providerName", context: "provider phase1 marker")
+        let sessionId = try requiredString(marker, key: "sessionId", context: "provider phase1 marker")
+        let modelId = try requiredString(marker, key: "modelId", context: "provider phase1 marker")
+        let modelRowId = try requiredString(marker, key: "modelRowId", context: "provider phase1 marker")
+        let oldKey = try requiredString(marker, key: "apiKey", context: "provider phase1 marker")
+        let keepValue = try requiredString(marker, key: "keepValue", context: "provider phase1 marker")
+        let markerPid = Int(numberValue(marker["pid"]))
+        let portValue = Int(numberValue(marker["port"]))
+        guard let port = UInt16(exactly: portValue) else {
+            throw ReloadFailure.unexpectedResponse("Provider phase 1 marker has invalid port: \(portValue)")
+        }
+
+        try await waitForHostReady(webView)
+        XCTAssertNotEqual(Int(ProcessInfo.processInfo.processIdentifier), markerPid)
+        try assertNativeLegacyProviderStateStripped(
+            keepValue: keepValue,
+            secretSentinels: [oldKey]
+        )
+        let loadedValue = try await getProvider(id: providerId, webView: webView)
+        let loaded = try XCTUnwrap(loadedValue)
+        XCTAssertEqual(loaded["apiKey"] as? String, oldKey)
+        XCTAssertEqual(loaded["name"] as? String, providerName)
+        XCTAssertEqual(numberValue(loaded["isEnabled"]), 1)
+        let models = try await listProviderModels(providerId: providerId, webView: webView)
+        let modelRow = try XCTUnwrap(models.first { ($0["modelId"] as? String) == modelId })
+        XCTAssertEqual(modelRow["id"] as? String, modelRowId)
+        XCTAssertEqual(numberValue(modelRow["isEnabled"]), 1)
+        let defaultsBeforeDisable = try await newSessionDefaults(webView: webView)
+        XCTAssertEqual(defaultsBeforeDisable["provider"] as? String, providerId)
+        XCTAssertEqual(defaultsBeforeDisable["model"] as? String, modelId)
+        let sessionValue = try await getSession(id: sessionId, webView: webView)
+        let session = try XCTUnwrap(sessionValue)
+        try assertSessionModelConfiguration(
+            session,
+            provider: providerId,
+            modelId: modelId,
+            thinkingLevel: "high"
+        )
+        try assertAppDatabaseContains(providerId)
+        try assertPlaintextAbsentInAppData(oldKey)
+
+        // Lock the session while enabled, then disable both provider and model. Existing lock stays usable.
+        let lockedInfoValue = try await getAgentInfo(id: sessionId, ensure: true, webView: webView)
+        let lockedInfo = try XCTUnwrap(lockedInfoValue)
+        try assertAgentInfoModel(lockedInfo, modelId: modelId)
+        let modelDisabled = try await toggleProviderModelEnabled(
+            id: modelRowId,
+            isEnabled: false,
+            webView: webView
+        )
+        XCTAssertTrue(modelDisabled)
+        let providerDisabled = try await toggleProviderEnabled(
+            id: providerId,
+            isEnabled: false,
+            webView: webView
+        )
+        XCTAssertTrue(providerDisabled)
+        let defaults = try await newSessionDefaults(webView: webView)
+        XCTAssertEqual(defaults["provider"] as? String, "")
+        XCTAssertEqual(defaults["model"] as? String, "")
+
+        let server = LocalAuthCaptureServer(port: port)
+        try server.start()
+        defer { server.stop() }
+        var cleaned = false
+        do {
+            // Preserve the /models old→new key assertions.
+            _ = try await syncProviderModels(providerId: providerId, webView: webView)
+            let firstModelsRequest = try await server.waitForNextRequest()
+            XCTAssertEqual(firstModelsRequest.path, "/v1/models")
+            XCTAssertEqual(firstModelsRequest.authorization, "Bearer \(oldKey)")
+
+            // The session's locked model stayed usable though provider/model are disabled.
+            let firstPrompt = try await promptSession(
+                id: sessionId,
+                text: "first offline prompt \(UUID().uuidString)",
+                webView: webView
+            )
+            XCTAssertEqual((firstPrompt["success"] as? NSNumber)?.boolValue, true, "\(firstPrompt)")
+            let firstChatRequest = try await server.waitForNextRequest()
+            XCTAssertEqual(firstChatRequest.path, "/v1/chat/completions")
+            XCTAssertEqual(firstChatRequest.authorization, "Bearer \(oldKey)")
+
+            let newKey = "fake-two-phase-provider-key-new-\(UUID().uuidString)"
+            try await updateProviderConfig(
+                id: providerId,
+                fields: ["apiKey": newKey],
+                webView: webView
+            )
+            let updatedValue = try await getProvider(id: providerId, webView: webView)
+            XCTAssertEqual(updatedValue?["apiKey"] as? String, newKey)
+
+            let secondPrompt = try await promptSession(
+                id: sessionId,
+                text: "second offline prompt \(UUID().uuidString)",
+                webView: webView
+            )
+            XCTAssertEqual((secondPrompt["success"] as? NSNumber)?.boolValue, true, "\(secondPrompt)")
+            let secondChatRequest = try await server.waitForNextRequest()
+            XCTAssertEqual(secondChatRequest.path, "/v1/chat/completions")
+            XCTAssertEqual(secondChatRequest.authorization, "Bearer \(newKey)")
+
+            _ = try await syncProviderModels(providerId: providerId, webView: webView)
+            let secondModelsRequest = try await server.waitForNextRequest()
+            XCTAssertEqual(secondModelsRequest.path, "/v1/models")
+            XCTAssertEqual(secondModelsRequest.authorization, "Bearer \(newKey)")
+            try assertPlaintextAbsentInAppData(newKey)
+
+            try await deleteSession(id: sessionId, webView: webView)
+            try await deleteProvider(id: providerId, webView: webView)
+            cleaned = true
+            try? FileManager.default.removeItem(at: markerURL)
+        } catch {
+            if !cleaned {
+                _ = try? await deleteSession(id: sessionId, webView: webView)
+                _ = try? await deleteProvider(id: providerId, webView: webView)
+            }
+            throw error
+        }
+    }
+
+    private func getProvider(id: String, webView: WKWebView) async throws -> [String: Any]? {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.provider.getById(id);",
+            arguments: ["id": id],
+            contentWorld: .page
+        )
+        if result == nil || result is NSNull { return nil }
+        guard let provider = result as? [String: Any] else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.getById returned unexpected value: \(String(describing: result))"
+            )
+        }
+        return provider
+    }
+
+    private func listProviderModels(
+        providerId: String,
+        webView: WKWebView
+    ) async throws -> [[String: Any]] {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.provider.listModels(providerId);",
+            arguments: ["providerId": providerId],
+            contentWorld: .page
+        )
+        guard let rows = result as? [Any] else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.listModels did not return an array: \(String(describing: result))"
+            )
+        }
+        let models = rows.compactMap { $0 as? [String: Any] }
+        guard models.count == rows.count else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.listModels contained a non-object entry: \(String(describing: result))"
+            )
+        }
+        return models
+    }
+
+    private func createProviderWithModel(
+        name: String,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        webView: WKWebView
+    ) async throws -> (providerId: String, modelId: String) {
+        let result = try await webView.callAsyncJavaScript(
+            """
+            const provider = await window.api.provider.add({
+                name: name,
+                baseUrl: baseUrl,
+                apiKey: apiKey,
+                apiProtocol: 'openai-completions'
+            });
+            const added = await window.api.provider.addModel({
+                providerId: provider.id,
+                modelId: modelId
+            });
+            if (!added || added.success !== true) {
+                throw new Error('provider.addModel failed: ' + JSON.stringify(added));
+            }
+            return { providerId: provider.id, modelId: modelId };
+            """,
+            arguments: [
+                "name": name,
+                "baseUrl": baseUrl,
+                "apiKey": apiKey,
+                "modelId": modelId
+            ],
+            contentWorld: .page
+        )
+        guard let response = result as? [String: Any] else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider setup did not return an object: \(String(describing: result))"
+            )
+        }
+        return (
+            providerId: try requiredString(response, key: "providerId", context: "provider.add"),
+            modelId: try requiredString(response, key: "modelId", context: "provider.addModel")
+        )
+    }
+
+    private func updateProviderConfig(
+        id: String,
+        fields: [String: Any],
+        webView: WKWebView
+    ) async throws {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.provider.updateConfig(Object.assign({ id: id }, fields));",
+            arguments: ["id": id, "fields": fields],
+            contentWorld: .page
+        )
+        guard let response = result as? [String: Any],
+              (response["success"] as? NSNumber)?.boolValue == true else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.updateConfig did not return { success: true }: \(String(describing: result))"
+            )
+        }
+    }
+
+    private func deleteProvider(id: String, webView: WKWebView) async throws {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.provider.delete({ id: id });",
+            arguments: ["id": id],
+            contentWorld: .page
+        )
+        guard let response = result as? [String: Any],
+              (response["success"] as? NSNumber)?.boolValue == true else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.delete did not return { success: true }: \(String(describing: result))"
+            )
+        }
+    }
+
+    private func toggleProviderEnabled(
+        id: String,
+        isEnabled: Bool,
+        webView: WKWebView
+    ) async throws -> Bool {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.provider.toggleEnabled({ id: id, isEnabled: isEnabled });",
+            arguments: ["id": id, "isEnabled": isEnabled],
+            contentWorld: .page
+        )
+        guard let response = result as? [String: Any],
+              let success = response["success"] as? NSNumber else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.toggleEnabled did not return { success: bool }: \(String(describing: result))"
+            )
+        }
+        return success.boolValue
+    }
+
+    private func toggleProviderModelEnabled(
+        id: String,
+        isEnabled: Bool,
+        webView: WKWebView
+    ) async throws -> Bool {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.provider.toggleModelEnabled({ id: id, isEnabled: isEnabled });",
+            arguments: ["id": id, "isEnabled": isEnabled],
+            contentWorld: .page
+        )
+        guard let response = result as? [String: Any],
+              let success = response["success"] as? NSNumber else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.toggleModelEnabled did not return { success: bool }: \(String(describing: result))"
+            )
+        }
+        return success.boolValue
+    }
+
+    private func promptSession(
+        id: String,
+        text: String,
+        webView: WKWebView
+    ) async throws -> [String: Any] {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.agent.prompt({ sessionId: id, text: text });",
+            arguments: ["id": id, "text": text],
+            contentWorld: .page
+        )
+        guard let response = result as? [String: Any] else {
+            throw ReloadFailure.unexpectedResponse(
+                "agent.prompt did not return an object: \(String(describing: result))"
+            )
+        }
+        return response
+    }
+
+    private func newSessionDefaults(webView: WKWebView) async throws -> [String: Any] {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.agent.newSessionDefaults({});",
+            arguments: [:],
+            contentWorld: .page
+        )
+        guard let defaults = result as? [String: Any] else {
+            throw ReloadFailure.unexpectedResponse(
+                "agent.newSessionDefaults did not return an object: \(String(describing: result))"
+            )
+        }
+        return defaults
+    }
+
+    private func syncProviderModels(
+        providerId: String,
+        webView: WKWebView
+    ) async throws -> [String: Any] {
+        let result = try await webView.callAsyncJavaScript(
+            "return await window.api.provider.syncModels({ providerId: providerId });",
+            arguments: ["providerId": providerId],
+            contentWorld: .page
+        )
+        guard let response = result as? [String: Any] else {
+            throw ReloadFailure.unexpectedResponse(
+                "provider.syncModels did not return an object: \(String(describing: result))"
+            )
+        }
+        return response
+    }
+
+    private func injectLegacyProviderState(
+        apiKey: String,
+        modelId: String,
+        keepValue: String
+    ) throws {
+        var object = try readNativeStateObject() ?? [:]
+        let legacyProviderId = "legacy-provider-\(UUID().uuidString)"
+        object["providers"] = [[
+            "id": legacyProviderId,
+            "name": "Legacy Provider \(UUID().uuidString)",
+            "displayName": "Legacy Provider",
+            "apiKey": apiKey,
+            "baseUrl": "http://127.0.0.1:9",
+            "apiProtocol": "openai-completions",
+            "metadata": "{}",
+            "isBuiltin": 0,
+            "isEnabled": 1,
+            "sortOrder": 999,
+            "createdAt": 1000,
+            "updatedAt": 1000
+        ]]
+        object["models"] = [[
+            "id": "legacy-model-\(UUID().uuidString)",
+            "providerId": legacyProviderId,
+            "modelId": modelId,
+            "isEnabled": 1,
+            "sortOrder": 0,
+            "capabilities": "{}"
+        ]]
+        object["oauthRecords"] = [
+            legacyProviderId: "{\"access\":\"legacy-oauth-access-\(UUID().uuidString)\",\"refresh\":\"legacy-oauth-refresh\",\"expires\":1234}"
+        ]
+        object["providerLegacyKeep"] = keepValue
+        try writeNativeStateObject(object)
+    }
+
+    private func assertNativeLegacyProviderStateStripped(
+        keepValue: String,
+        secretSentinels: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let state = try readNativeStateObject()
+        XCTAssertNil(state?["providers"], "legacy providers key must be stripped", file: file, line: line)
+        XCTAssertNil(state?["models"], "legacy models key must be stripped", file: file, line: line)
+        XCTAssertNil(state?["oauthRecords"], "legacy oauthRecords key must be stripped", file: file, line: line)
+        XCTAssertEqual(state?["providerLegacyKeep"] as? String, keepValue, file: file, line: line)
+        let stateURL = try nativeStateFileURL()
+        let raw = try String(contentsOf: stateURL, encoding: .utf8)
+        for sentinel in secretSentinels {
+            XCTAssertFalse(raw.contains(sentinel), "ios-state.json must not persist provider secrets", file: file, line: line)
+        }
+        let documents = try FileManager.default.url(
+            for: .documentDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let previewURL = documents
+            .appendingPathComponent("shuvix", isDirectory: true)
+            .appendingPathComponent("ios-providers.json")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: previewURL.path),
+            "native app must not use preview ios-providers.json",
+            file: file,
+            line: line
+        )
+    }
+
+    private func appDatabaseURL() throws -> URL {
+        let documents = try FileManager.default.url(
+            for: .documentDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        return documents
+            .appendingPathComponent("shuvix", isDirectory: true)
+            .appendingPathComponent("shuvix.db")
+    }
+
+    private func assertAppDatabaseContains(
+        _ value: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let dbURL = try appDatabaseURL()
+        try assertSQLiteDatabase(at: dbURL, file: file, line: line)
+        let needle = Data(value.utf8)
+        var found = false
+        let candidates = [dbURL, URL(fileURLWithPath: dbURL.path + "-wal")]
+        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
+            if data.range(of: needle) != nil {
+                found = true
+                break
+            }
+        }
+        XCTAssertTrue(found, "shuvix.db SQLite files must contain \(value)", file: file, line: line)
+    }
+
+    private func assertPlaintextAbsentInAppData(
+        _ sentinel: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let documents = try FileManager.default.url(
+            for: .documentDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let root = documents.appendingPathComponent("shuvix", isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey]
+        ) else { return }
+        let needle = Data(sentinel.utf8)
+        for case let url as URL in enumerator {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
+            guard values.isRegularFile == true else { continue }
+            let data = try Data(contentsOf: url)
+            XCTAssertNil(
+                data.range(of: needle),
+                "provider credential plaintext leaked into app data file \(url.lastPathComponent)",
+                file: file,
+                line: line
+            )
+        }
+    }
+
+    private func reserveLocalPort() throws -> UInt16 {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { Darwin.close(fd) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr = in_addr(s_addr: 0)
+        let bindResult = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                Darwin.bind(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var bound = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &bound) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                Darwin.getsockname(fd, sockaddrPointer, &length)
+            }
+        }
+        guard nameResult == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return UInt16(bigEndian: bound.sin_port)
+    }
+
     private func assertNativeSessionStateBoundary() throws {
         let documents = try FileManager.default.url(
             for: .documentDirectory,
@@ -1814,5 +2518,175 @@ final class ShuviXReloadTests: XCTestCase {
         } catch {
             return "diagnostics unavailable: \(error.localizedDescription)"
         }
+    }
+}
+
+private enum LocalAuthServerError: Error, CustomStringConvertible {
+    case invalidPort(UInt16)
+    case startTimeout
+    case nextRequestTimeout
+
+    var description: String {
+        switch self {
+        case .invalidPort(let port):
+            return "Invalid local test HTTP port: \(port)"
+        case .startTimeout:
+            return "Timed out starting local test HTTP server"
+        case .nextRequestTimeout:
+            return "Timed out waiting for local provider HTTP request"
+        }
+    }
+}
+
+private struct LocalAuthCapturedRequest {
+    let path: String
+    let authorization: String
+}
+
+private final class LocalAuthCaptureServer {
+    private let port: UInt16
+    private let queue = DispatchQueue(label: "shuvix-test-local-auth-server")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var requests: [LocalAuthCapturedRequest] = []
+
+    init(port: UInt16) {
+        self.port = port
+    }
+
+    func start() throws {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw LocalAuthServerError.invalidPort(port)
+        }
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        let listener = try NWListener(using: parameters, on: nwPort)
+        let ready = DispatchSemaphore(value: 0)
+        var startError: Error?
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                ready.signal()
+            case .failed(let error):
+                startError = error
+                ready.signal()
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        listener.start(queue: queue)
+        if ready.wait(timeout: .now() + 5) == .timedOut {
+            listener.cancel()
+            throw LocalAuthServerError.startTimeout
+        }
+        if let startError {
+            listener.cancel()
+            throw startError
+        }
+        self.listener = listener
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receiveRequest(connection: connection, buffer: Data())
+    }
+
+    private func receiveRequest(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            var next = buffer
+            if let data {
+                next.append(data)
+            }
+            let delimiter = Data("\r\n\r\n".utf8)
+            guard let headerRange = next.range(of: delimiter) else {
+                if isComplete || error != nil {
+                    connection.cancel()
+                    return
+                }
+                self.receiveRequest(connection: connection, buffer: next)
+                return
+            }
+            let headerData = next.subdata(in: 0..<headerRange.lowerBound)
+            let headersText = String(data: headerData, encoding: .utf8) ?? ""
+            let lines = headersText.components(separatedBy: "\r\n")
+            var contentLength = 0
+            for line in lines where line.lowercased().hasPrefix("content-length:") {
+                let value = line
+                    .components(separatedBy: ":")
+                    .dropFirst()
+                    .joined(separator: ":")
+                    .trimmingCharacters(in: .whitespaces)
+                contentLength = Int(value) ?? 0
+            }
+            let bodyBytes = next.count - headerRange.upperBound
+            if bodyBytes < contentLength && !isComplete && error == nil {
+                self.receiveRequest(connection: connection, buffer: next)
+                return
+            }
+            let requestLine = lines.first ?? ""
+            let parts = requestLine.components(separatedBy: " ")
+            let path = parts.count >= 2 ? parts[1] : "/"
+            let authorization = lines.first { $0.lowercased().hasPrefix("authorization:") }?
+                .components(separatedBy: ":")
+                .dropFirst()
+                .joined(separator: ":")
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            self.record(path: path, authorization: authorization)
+            self.respond(connection: connection, path: path)
+        }
+    }
+
+    private func respond(connection: NWConnection, path: String) {
+        let response: String
+        if path.contains("/chat/completions") {
+            let chunks = [
+                #"data: {"id":"chatcmpl-local","object":"chat.completion.chunk","created":1,"model":"local-test","choices":[{"index":0,"delta":{"role":"assistant","content":"offline-ok"},"finish_reason":null}]}"#,
+                #"data: {"id":"chatcmpl-local","object":"chat.completion.chunk","created":1,"model":"local-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
+                "data: [DONE]"
+            ]
+            let body = chunks.joined(separator: "\n\n") + "\n\n"
+            response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                "Cache-Control: no-cache\r\nConnection: close\r\n\r\n\(body)"
+        } else {
+            let body = "{\"data\":[{\"id\":\"server-model\"}]}"
+            response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        }
+        connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func record(path: String, authorization: String) {
+        lock.lock()
+        requests.append(LocalAuthCapturedRequest(path: path, authorization: authorization))
+        lock.unlock()
+    }
+
+    func waitForNextRequest(timeout: TimeInterval = 15) async throws -> LocalAuthCapturedRequest {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            if !requests.isEmpty {
+                let value = requests.removeFirst()
+                lock.unlock()
+                return value
+            }
+            lock.unlock()
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw LocalAuthServerError.nextRequestTimeout
     }
 }

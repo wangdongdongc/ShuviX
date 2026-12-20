@@ -19,7 +19,7 @@ export interface Provider {
   /**
    * 是否已完成订阅登录（0/1）—— DB 里是 `oauth` 列（加密的凭据 JSON），但**凭据本身
    * 永远不进入这个视图**：这个类型会原样经 IPC 发到渲染进程，refresh token 一旦到了
-   * 那边就等于泄漏。读凭据走 `providerDao.readOAuthJson()`（模型层的凭据端口），只有主进程调得到。
+   * 那边就等于泄漏。模型层凭据经 `services/models/providerCredentialPort`（共享 ProviderService）读取，只有主进程调得到。
    */
   oauthConnected: number
 }

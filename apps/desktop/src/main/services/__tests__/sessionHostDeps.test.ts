@@ -65,8 +65,11 @@ const holder = vi.hoisted(() => ({
 
 const mocks = vi.hoisted(() => ({
   findByKey: vi.fn<(key: string) => string | undefined>(),
-  findEnabled: vi.fn<() => Array<{ id: string }>>(),
-  findEnabledModels: vi.fn<(providerId: string) => Array<{ modelId: string }>>(),
+  findEnabled: vi.fn<() => Array<{ id: string; isEnabled: number }>>(),
+  findEnabledModels:
+    vi.fn<
+      (providerId: string) => Array<{ providerId: string; modelId: string; isEnabled: number }>
+    >(),
   getProfile: vi.fn<(name: string) => unknown>(),
   filterAvailableTools: vi.fn<(tools: string[]) => string[]>(),
   settingsGet: vi.fn<(key: string) => string | undefined>(),
@@ -544,14 +547,16 @@ describe('D10-16 model', () => {
           ? 'md'
           : undefined
     )
-    mocks.findEnabled.mockReturnValue([{ id: 'row-d' }])
-    mocks.findEnabledModels.mockImplementation((id) => (id === 'row-d' ? [{ modelId: 'md' }] : []))
+    mocks.findEnabled.mockReturnValue([{ id: 'row-d', isEnabled: 1 }])
+    mocks.findEnabledModels.mockImplementation((id) =>
+      id === 'row-d' ? [{ providerId: 'row-d', modelId: 'md', isEnabled: 1 }] : []
+    )
     expect((await deps.resolveAgentConfig('s')).model).toEqual({ provider: 'row-d', modelId: 'md' })
   })
 
   it.each([
-    ['默认 provider 已停用', [], [{ modelId: 'md' }]],
-    ['默认模型不在启用列表里', [{ id: 'row-d' }], []]
+    ['默认 provider 已停用', [], [{ providerId: 'row-d', modelId: 'md', isEnabled: 1 }]],
+    ['默认模型不在启用列表里', [{ id: 'row-d', isEnabled: 1 }], []]
   ])('D10-16 %s → model 不给（运行时拒绝创建）', async (_label, enabled, models) => {
     sessionRecords.insert(row('s'))
     mocks.findByKey.mockImplementation((key) =>

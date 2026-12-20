@@ -8,14 +8,11 @@
  * 只依赖 dao / utils / logger（eslint-plugin-boundaries 的 main-service-module 约束）；
  * 订阅登录的编排在平铺的 providerOAuthService，它从这里拿 `models`。
  */
-export {
-  createProviderCredentialPort,
-  providerCredentialPort,
-  type ProviderCredentialDao
-} from './providerCredentialPort'
+export { createProviderCredentialPort, providerCredentialPort } from './providerCredentialPort'
 export {
   createDesktopModelRegistry,
   getModelRegistry,
+  refreshDesktopModelRegistryIfBuilt,
   resetModelRegistry,
   resolveModelSelection,
   resolveRequestApiKey,
