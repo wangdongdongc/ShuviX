@@ -222,21 +222,26 @@ const FAUX_SELECTION = { provider: 'faux', modelId: 'faux-1' }
 const TIMEOUT = 25000
 
 function insert(id: string, patch: Partial<Session> = {}, ephemeral = false): string {
-  sessionRecords.insert(
-    {
-      id,
-      title: id,
-      projectId: null,
-      parentId: null,
-      storageKind: 'durable-sqlite-1',
-      settings: { enabledTools: [], model: FAUX_SELECTION },
-      createdAt: 1,
-      updatedAt: 1,
-      lastActiveAt: 1,
-      ...patch
-    },
-    ephemeral ? { ephemeral: true } : undefined
-  )
+  const row: Session = {
+    id,
+    title: id,
+    projectId: null,
+    parentId: null,
+    storageKind: 'durable-sqlite-1',
+    settings: { enabledTools: [], model: FAUX_SELECTION },
+    createdAt: 1,
+    updatedAt: 1,
+    lastActiveAt: 1,
+    ...patch
+  }
+  if (!ephemeral && row.projectId) {
+    ;(holder.db as DatabaseSync)
+      .prepare(
+        "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES (?, ?, ?, '', '{}', 0, 1, 1)"
+      )
+      .run(row.projectId, row.projectId, `/work/${row.projectId}`)
+  }
+  sessionRecords.insert(row, ephemeral ? { ephemeral: true } : undefined)
   return id
 }
 

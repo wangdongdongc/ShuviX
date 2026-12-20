@@ -15,11 +15,15 @@
  *     目录相同就不动 —— 项目提示词、项目库不同时已有的过时提醒会出现，重建由用户决定（那会丢提示词缓存）。
  */
 import { isAbsolute, relative, resolve, sep } from 'path'
-import { isBotSessionSettings, workProjectOf } from '@shuvix/chat-protocol/botSession'
 import { isChromeTabSessionSettings } from '@shuvix/chat-protocol/chromeTabSession'
 import { isHiddenProjectId } from '@shuvix/chat-protocol/hiddenProjects'
 import { projectDao } from '../dao/projectDao'
-import { ProjectMembershipBlockedError } from '@shuvix/app-storage'
+import {
+  ProjectMembershipBlockedError,
+  SessionProjectConflictError,
+  SessionProjectMembershipNotAllowedError,
+  isSessionProjectMembershipAllowed
+} from '@shuvix/app-storage'
 import { createLogger } from '../logger'
 import {
   broadcastSessionConfigChanged,
@@ -146,7 +150,7 @@ function judge(id: string, callerId: string, project: MoveProject): Judged {
       `It is a sub-session of "${parent?.title ?? ''}" (${row.parentId}). Move that session and this one comes along.`
     )
   }
-  if (isBotSessionSettings(row.settings) || workProjectOf(row.settings)) {
+  if (!isSessionProjectMembershipAllowed(row.settings)) {
     return refused(id, title, 'It belongs to a bot; a bot session stays with its bot.')
   }
   if (sessionRecords.isEphemeral(id) || isChromeTabSessionSettings(row.settings)) {
@@ -242,12 +246,12 @@ export function planSessionMove(
 /** 搬一棵树：改归属 → 笔记本路径 → 目录变了就重建系统提示词 */
 async function moveTree(candidate: MoveCandidate, project: MoveProject): Promise<MovedSession> {
   const ids = [candidate.id, ...candidate.children]
-  const fromProjects = ids.map((id) => sessionRecords.pick(id, ['projectId'])?.projectId)
+  const fromProjects = ids.map((id) => sessionRecords.pick(id, ['projectId'])?.projectId ?? null)
   const releaseMembership = projectService.admitMembership([project.id], {
     sources: fromProjects
   })
   try {
-    return await moveTreeAdmitted(candidate, project, ids)
+    return await moveTreeAdmitted(candidate, project, ids, fromProjects)
   } finally {
     releaseMembership()
   }
@@ -256,17 +260,24 @@ async function moveTree(candidate: MoveCandidate, project: MoveProject): Promise
 async function moveTreeAdmitted(
   candidate: MoveCandidate,
   project: MoveProject,
-  ids: string[]
+  ids: string[],
+  fromProjects: Array<string | null>
 ): Promise<MovedSession> {
   const directoryChanged = !samePath(candidate.fromProject.path, project.path)
   const notebookPath = sessionRecords.pickSettings(candidate.id, ['notebookPath'])?.notebookPath
-  for (const id of ids) sessionRecords.updateProjectId(id, project.id)
-  if (notebookPath) {
-    const rebased = rebaseNotebookPath(notebookPath, candidate.fromProject.path, project.path)
-    if (rebased !== notebookPath) {
-      sessionRecords.updateSettings(candidate.id, { notebookPath: rebased })
-    }
-  }
+  const rebased = notebookPath
+    ? rebaseNotebookPath(notebookPath, candidate.fromProject.path, project.path)
+    : undefined
+  sessionRecords.moveProjectRows(
+    ids.map((id, index) => ({
+      id,
+      expectedProjectId: fromProjects[index] ?? null,
+      ...(id === candidate.id && rebased !== undefined && rebased !== notebookPath
+        ? { settingsPatch: { notebookPath: rebased } }
+        : {})
+    })),
+    project.id
+  )
   let promptNotRebuilt = 0
   if (directoryChanged) {
     for (const id of ids) {
@@ -317,7 +328,13 @@ export async function applySessionMove(
       try {
         outcome.moved.push(await moveTree(judged.candidate, plan.project))
       } catch (err) {
-        if (!(err instanceof ProjectMembershipBlockedError)) throw err
+        if (
+          !(err instanceof ProjectMembershipBlockedError) &&
+          !(err instanceof SessionProjectConflictError) &&
+          !(err instanceof SessionProjectMembershipNotAllowedError)
+        ) {
+          throw err
+        }
         outcome.refused.push({
           id: judged.candidate.id,
           title: judged.candidate.title,

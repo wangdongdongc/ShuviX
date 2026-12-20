@@ -123,14 +123,22 @@ import {
   listIosKnowledgeMentions,
   readIosBuiltinNote
 } from './iosBuiltinRegistries'
-import { workProjectOf } from '@shuvix/chat-protocol/botSession'
 import {
   ProjectMembershipBlockedError,
   ProjectService as SharedProjectService,
-  type ProjectHostPorts
+  SessionProjectConflictError,
+  pendingDeletionFromPlan,
+  SessionProjectMembershipNotAllowedError,
+  isSessionInDeletionScope,
+  type PendingSessionDeletion,
+  type ProjectHostPorts,
+  type Session,
+  type SessionDeletionPlan,
+  type SessionSettings
 } from '@shuvix/app-storage'
 import { readHostText, writeHostText } from './iosNativeFs'
 import { createIosProjectService, iosProjectKnownFields } from './iosProjects'
+import { createIosSessionCatalog, type IosSessionCatalog } from './iosSessions'
 import { createIosSettingsStore } from './iosSettings'
 import { createIosSessionStorage } from './iosSessionStorage'
 import { installIosNativeFetch } from './iosStreamFetch'
@@ -399,10 +407,12 @@ interface PersistedIosData {
   providers: ProviderInfo[]
   models: ProviderModelInfo[]
   oauthRecords: Record<string, string>
-  sessions: Session[]
   unreadSessionIds: string[]
   aclEntries: AclEntry[]
+  pendingSessionDeletions: PendingSessionDeletion[]
 }
+
+type IosSessionInfo = Session & { workingDirectory?: string | null }
 
 const DEFAULT_SETTINGS: Record<string, string> = {
   'general.language': 'zh',
@@ -564,13 +574,14 @@ class IosAppHost {
     providers: seedBuiltinProviders([]),
     models: [],
     oauthRecords: {},
-    sessions: [],
     unreadSessionIds: [],
-    aclEntries: []
+    aclEntries: [],
+    pendingSessionDeletions: []
   }
 
   private settings!: SettingsStore
   private projectService!: SharedProjectService
+  private sessionCatalog!: IosSessionCatalog
   private registry!: ModelRegistry
   private sessionHost!: SessionHost
   private viewServer!: ViewServer
@@ -593,26 +604,23 @@ class IosAppHost {
   private persistDirty = false
   private persistError: unknown
   private writeQueue: Promise<void> = Promise.resolve()
-  private membershipWriteTail: Promise<void> = Promise.resolve()
   private runningSessions = new Set<string>()
-  private readonly pendingBotWorkingDirectories = new Map<string, string | undefined>()
+  private readonly pendingDeleteErrors = new Map<string, string>()
 
   /** Session workspace: project root for members, otherwise the session's path snapshot. */
   private workspaceDirForSession(sessionId: string): string {
-    const session = this.data.sessions.find((row) => row.id === sessionId)
+    const session = this.sessionCatalog?.getById(sessionId)
     if (!session) return SANDBOX_CWD
     if (session.projectId) {
       const project = this.projectService.getById(session.projectId)
       if (project?.path) return project.path
     }
-    if (this.pendingBotWorkingDirectories.has(sessionId)) {
-      return this.pendingBotWorkingDirectories.get(sessionId) || SANDBOX_CWD
-    }
     return session.settings?.workingDirectory || SANDBOX_CWD
   }
 
   private aclFor(sessionId: string, workspaceOverride?: string): AclEntry[] {
-    const session = this.data.sessions.find((row) => row.id === sessionId)
+    if (this.sessionCatalog.isSealed(sessionId)) return []
+    const session = this.sessionCatalog.getById(sessionId)
     if (!session) return []
     const now = session.createdAt
     const workspaceDir = workspaceOverride ?? this.workspaceDirForSession(sessionId)
@@ -649,7 +657,11 @@ class IosAppHost {
   }
 
   private grantAclPath(sessionId: string, path: string, access: 'read' | 'write'): AclEntry | null {
-    if (!this.data.sessions.some((row) => row.id === sessionId) || !path.startsWith('/')) {
+    if (
+      this.sessionCatalog.isSealed(sessionId) ||
+      !this.sessionCatalog.has(sessionId) ||
+      !path.startsWith('/')
+    ) {
       return null
     }
     const now = Date.now()
@@ -763,75 +775,215 @@ class IosAppHost {
     return piProviderId
   }
 
-  private async deleteSession(id: string, scope?: { projectId: string }): Promise<void> {
-    // Match desktop lifecycle semantics: deleting a root also destroys every descendant's
-    // runtime, transcript storage, view state and metadata. With a project scope only current
-    // members of that project may be removed/cascaded.
-    if (scope) {
-      const root = this.data.sessions.find((session) => session.id === id)
-      if (!root || root.projectId !== scope.projectId) return
+  private pendingDeletionKey(record: PendingSessionDeletion): string {
+    return `${record.scopeProjectId ?? ''}\u0000${record.sessionIds.join(',')}`
+  }
+
+  private releaseSealed(ids: readonly string[]): void {
+    const keep = new Set<string>()
+    for (const record of this.data.pendingSessionDeletions) {
+      for (const sid of record.sessionIds) keep.add(sid)
     }
-    const children = new Map<string, string[]>()
-    for (const session of this.data.sessions) {
-      if (!session.parentId) continue
-      if (scope && session.projectId !== scope.projectId) continue
-      const siblings = children.get(session.parentId) ?? []
-      siblings.push(session.id)
-      children.set(session.parentId, siblings)
-    }
-    const ordered: string[] = []
-    const visiting = new Set<string>()
-    const visited = new Set<string>()
-    const visit = (sessionId: string): void => {
-      if (visited.has(sessionId) || visiting.has(sessionId)) return
-      visiting.add(sessionId)
-      for (const child of children.get(sessionId) ?? []) visit(child)
-      visiting.delete(sessionId)
-      visited.add(sessionId)
-      ordered.push(sessionId)
-    }
-    visit(id)
-    for (const sessionId of ordered) {
+    this.sessionCatalog.unseal(ids.filter((sid) => !keep.has(sid)))
+  }
+
+  private pendingDeletionCoversAny(sessionId: string): boolean {
+    return this.data.pendingSessionDeletions.some((record) => record.sessionIds.includes(sessionId))
+  }
+
+  private findPendingDeletionForDelete(
+    id: string,
+    scope?: { projectId: string }
+  ): PendingSessionDeletion | undefined {
+    return this.data.pendingSessionDeletions.find((record) => {
+      if (!record.sessionIds.includes(id)) return false
+      if (!scope) return true
+      return record.scopeProjectId === scope.projectId
+    })
+  }
+
+  private async recordPendingDeletion(record: PendingSessionDeletion): Promise<void> {
+    const run = this.writeQueue.then(async () => {
+      const key = this.pendingDeletionKey(record)
+      const next: PersistedIosData = {
+        ...this.data,
+        pendingSessionDeletions: [...this.data.pendingSessionDeletions, record]
+      }
+      const snapshot = this.serializeState(next)
+      try {
+        await writeHostText(STATE_FILE, snapshot)
+        this.persistError = undefined
+        const currentPending = this.data.pendingSessionDeletions
+        this.data = {
+          ...this.data,
+          pendingSessionDeletions: currentPending.some(
+            (candidate) => this.pendingDeletionKey(candidate) === key
+          )
+            ? currentPending
+            : [...currentPending, record]
+        }
+      } catch (err) {
+        this.persistError = err
+        iosAppLog.append(
+          'error',
+          'persist',
+          `failed to write ${STATE_FILE}: ${err instanceof Error ? err.message : String(err)}`
+        )
+        throw err
+      }
+    })
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    await run
+  }
+
+  private async finalizeDeletedSessionState(
+    auxIds: readonly string[],
+    record: PendingSessionDeletion
+  ): Promise<void> {
+    const run = this.writeQueue.then(async () => {
+      const removed = new Set(auxIds)
+      const key = this.pendingDeletionKey(record)
+      const next: PersistedIosData = {
+        ...this.data,
+        unreadSessionIds: this.data.unreadSessionIds.filter((id) => !removed.has(id)),
+        aclEntries: this.data.aclEntries.filter((entry) => !removed.has(entry.sessionId)),
+        pendingSessionDeletions: this.data.pendingSessionDeletions.filter(
+          (candidate) => this.pendingDeletionKey(candidate) !== key
+        )
+      }
+      const snapshot = this.serializeState(next)
+      try {
+        await writeHostText(STATE_FILE, snapshot)
+        this.persistError = undefined
+        this.data = {
+          ...this.data,
+          unreadSessionIds: this.data.unreadSessionIds.filter((id) => !removed.has(id)),
+          aclEntries: this.data.aclEntries.filter((entry) => !removed.has(entry.sessionId)),
+          pendingSessionDeletions: this.data.pendingSessionDeletions.filter(
+            (candidate) => this.pendingDeletionKey(candidate) !== key
+          )
+        }
+      } catch (err) {
+        this.persistError = err
+        iosAppLog.append(
+          'error',
+          'persist',
+          `failed to write ${STATE_FILE}: ${err instanceof Error ? err.message : String(err)}`
+        )
+        throw err
+      }
+    })
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    await run
+  }
+
+  private async runPreparedDeletion(
+    plan: SessionDeletionPlan,
+    record: PendingSessionDeletion
+  ): Promise<void> {
+    const eligibleIds = plan.sessionIds.filter((sessionId) => {
+      const row = this.sessionCatalog.getById(sessionId)
+      if (!row) return true
+      return isSessionInDeletionScope(row, record.scopeProjectId ?? null)
+    })
+    for (const sessionId of eligibleIds) {
       await this.viewServer.deleteSession(sessionId)
       await this.sessionHost.delete(sessionId)
     }
-    await this.runStateTransaction(() => {
-      const deleted = new Set(ordered)
-      const removedSessions = this.data.sessions
-        .map((row, index) => ({ row, index }))
-        .filter(({ row }) => deleted.has(row.id))
-      const removedUnread = this.data.unreadSessionIds
-        .map((id, index) => ({ id, index }))
-        .filter(({ id }) => deleted.has(id))
-      const removedAcl = this.data.aclEntries.filter((row) => deleted.has(row.sessionId))
-      this.data.sessions = this.data.sessions.filter((row) => !deleted.has(row.id))
-      this.data.unreadSessionIds = this.data.unreadSessionIds.filter((x) => !deleted.has(x))
-      this.data.aclEntries = this.data.aclEntries.filter((row) => !deleted.has(row.sessionId))
-      return {
-        result: undefined,
-        changed: true,
-        rollback: () => {
-          // Metadata stayed on disk; restore only the rows this transaction removed.
-          const sessions = [...this.data.sessions]
-          for (const { row, index } of [...removedSessions].sort((a, b) => a.index - b.index)) {
-            if (sessions.some((existing) => existing.id === row.id)) continue
-            sessions.splice(Math.min(index, sessions.length), 0, row)
+    await this.sessionCatalog.deletePreparedDeletion(plan)
+    await this.finalizeDeletedSessionState(eligibleIds, record)
+    this.releaseSealed(record.sessionIds)
+    this.pendingDeleteErrors.delete(this.pendingDeletionKey(record))
+  }
+
+  private async deleteSession(id: string, scope?: { projectId: string }): Promise<void> {
+    const existingPending = this.findPendingDeletionForDelete(id, scope)
+    if (existingPending) {
+      const plan: SessionDeletionPlan = {
+        rootSessionId: existingPending.sessionIds.at(-1) ?? id,
+        scopeProjectId: existingPending.scopeProjectId ?? null,
+        sessionIds: [...existingPending.sessionIds]
+      }
+      await this.runPreparedDeletion(plan, existingPending)
+      return
+    }
+    if (this.sessionCatalog.isSealed(id)) {
+      throw new Error(`Session ${id} deletion is already in progress`)
+    }
+    const plan = await this.sessionCatalog.prepareDeletion(id, {
+      scopeProjectId: scope?.projectId ?? null,
+      fence: {
+        seal: (nextPlan) => {
+          if (nextPlan.sessionIds.some((sessionId) => this.sessionCatalog.isSealed(sessionId))) {
+            throw new Error('Session tree deletion is already in progress')
           }
-          this.data.sessions = sessions
-          const unread = [...this.data.unreadSessionIds]
-          for (const { id, index } of [...removedUnread].sort((a, b) => a.index - b.index)) {
-            if (unread.includes(id)) continue
-            unread.splice(Math.min(index, unread.length), 0, id)
-          }
-          this.data.unreadSessionIds = unread
-          const acl = [...this.data.aclEntries]
-          for (const row of removedAcl) {
-            if (!acl.some((existing) => existing.id === row.id)) acl.push(row)
-          }
-          this.data.aclEntries = acl
+          this.sessionCatalog.seal(nextPlan.sessionIds)
         }
       }
     })
+    if (!plan) return
+    const pendingRecord = pendingDeletionFromPlan(plan, Date.now())
+    try {
+      await this.recordPendingDeletion(pendingRecord)
+    } catch (error) {
+      this.releaseSealed(plan.sessionIds)
+      throw error
+    }
+    try {
+      await this.runPreparedDeletion(plan, pendingRecord)
+    } catch (error) {
+      const key = this.pendingDeletionKey(pendingRecord)
+      this.pendingDeleteErrors.set(key, error instanceof Error ? error.message : String(error))
+      iosAppLog.append(
+        'error',
+        'session-delete',
+        `pending deletion failed (${key}): ${error instanceof Error ? error.message : String(error)}`
+      )
+      throw error
+    }
+  }
+
+  private async recoverPendingDeletions(): Promise<void> {
+    for (const record of [...this.data.pendingSessionDeletions]) {
+      this.sessionCatalog.seal(record.sessionIds)
+    }
+    for (const record of [...this.data.pendingSessionDeletions]) {
+      try {
+        const plan: SessionDeletionPlan = {
+          rootSessionId: record.sessionIds.at(-1) ?? '',
+          scopeProjectId: record.scopeProjectId ?? null,
+          sessionIds: [...record.sessionIds]
+        }
+        await this.runPreparedDeletion(plan, record)
+      } catch (error) {
+        const key = this.pendingDeletionKey(record)
+        this.pendingDeleteErrors.set(key, error instanceof Error ? error.message : String(error))
+        iosAppLog.append(
+          'error',
+          'session-delete',
+          `pending deletion recovery failed (${key}): ${error instanceof Error ? error.message : String(error)}`
+        )
+      }
+    }
+  }
+
+  private listSessionMembers(projectId: string): Array<{ id: string; parentId: string | null }> {
+    const members = this.sessionCatalog.listMembers(projectId)
+    const ids = new Set(members.map((member) => member.id))
+    for (const record of this.data.pendingSessionDeletions) {
+      if (record.scopeProjectId !== projectId) continue
+      const rootId = record.sessionIds.at(-1)
+      if (!rootId || ids.has(rootId)) continue
+      ids.add(rootId)
+      members.push({ id: rootId, parentId: null })
+    }
+    return members
   }
 
   private projectPorts(): ProjectHostPorts {
@@ -862,45 +1014,11 @@ class IosAppHost {
       },
       knownFields: iosProjectKnownFields,
       sessions: {
-        listMembers: async (projectId) =>
-          this.data.sessions
-            .filter((session) => session.projectId === projectId)
-            .map((session) => ({ id: session.id, parentId: session.parentId })),
+        listMembers: async (projectId) => this.listSessionMembers(projectId),
         deleteSession: (sessionId, scope) => this.deleteSession(sessionId, scope)
       },
       updateBotWorkingDirectory: (projectId, path) =>
-        this.runStateTransaction(() => {
-          const updated: Array<{ session: Session; previous: string | undefined }> = []
-          for (const session of this.data.sessions) {
-            if (
-              workProjectOf(session.settings) === projectId &&
-              session.settings.workingDirectory !== path
-            ) {
-              updated.push({ session, previous: session.settings.workingDirectory })
-              this.pendingBotWorkingDirectories.set(session.id, session.settings.workingDirectory)
-              session.settings = { ...session.settings, workingDirectory: path }
-            }
-          }
-          const changed = updated.length > 0
-          return {
-            result: changed,
-            changed,
-            rollback: () => {
-              for (const { session, previous } of updated) {
-                this.pendingBotWorkingDirectories.delete(session.id)
-                if (session.settings.workingDirectory !== path) continue
-                const next = { ...session.settings }
-                if (previous === undefined) delete next.workingDirectory
-                else next.workingDirectory = previous
-                session.settings = next
-              }
-            },
-            commit: () => {
-              for (const { session } of updated)
-                this.pendingBotWorkingDirectories.delete(session.id)
-            }
-          }
-        }),
+        this.sessionCatalog.updateWorkProjectDirectory(projectId, path),
       publish: () => this.emitAppEvent({ type: 'project.changed' })
     }
   }
@@ -909,12 +1027,20 @@ class IosAppHost {
     installIosNativeFetch()
 
     this.settings = await createIosSettingsStore(DEFAULT_SETTINGS)
-    this.projectService = await createIosProjectService(this.projectPorts())
 
     const raw = await readHostText(STATE_FILE)
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as Partial<PersistedIosData>
+        const pending = Array.isArray(parsed.pendingSessionDeletions)
+          ? parsed.pendingSessionDeletions.filter(
+              (record): record is PendingSessionDeletion =>
+                Boolean(record) &&
+                typeof record === 'object' &&
+                Array.isArray(record.sessionIds) &&
+                record.sessionIds.every((id) => typeof id === 'string')
+            )
+          : []
         this.data = {
           providers: seedBuiltinProviders(Array.isArray(parsed.providers) ? parsed.providers : []),
           models: Array.isArray(parsed.models) ? parsed.models : [],
@@ -922,27 +1048,24 @@ class IosAppHost {
             parsed.oauthRecords && typeof parsed.oauthRecords === 'object'
               ? { ...parsed.oauthRecords }
               : {},
-          sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
           unreadSessionIds: Array.isArray(parsed.unreadSessionIds) ? parsed.unreadSessionIds : [],
-          aclEntries: Array.isArray(parsed.aclEntries) ? parsed.aclEntries : []
+          aclEntries: Array.isArray(parsed.aclEntries) ? parsed.aclEntries : [],
+          pendingSessionDeletions: pending
         }
-        // 迁移旧版以 projectId=null 创建的内置/注册表笔记本会话，归入对应隐藏载体项目，避免混入「聊天」列表
-        let migratedHiddenNotes = false
-        for (const s of this.data.sessions) {
-          if (s.projectId) continue
-          const np = (s.settings as { notebookPath?: string } | undefined)?.notebookPath
-          const hiddenPid = typeof np === 'string' ? builtinNoteProjectId(np) : null
-          if (hiddenPid) {
-            s.projectId = hiddenPid
-            migratedHiddenNotes = true
-          }
-        }
-        if (migratedHiddenNotes) {
-          await this.persist()
-        }
+        // ios-state.json.sessions is legacy data: never read, migrate or write back.
       } catch {
         this.data.providers = seedBuiltinProviders([])
       }
+    }
+
+    this.projectService = await createIosProjectService(this.projectPorts())
+    this.sessionCatalog = await createIosSessionCatalog({
+      membership: {
+        admitMembership: (targets, options) => this.projectService.admitMembership(targets, options)
+      }
+    })
+    for (const record of this.data.pendingSessionDeletions) {
+      this.sessionCatalog.seal(record.sessionIds)
     }
 
     // 运行环境设置由共享 SettingsStore 提供；旧 ios-state.settings 不读取也不迁移。
@@ -958,7 +1081,7 @@ class IosAppHost {
       await this.settings.remove('general.defaultRuntimeEnv')
     }
 
-    for (const s of this.data.sessions) {
+    for (const s of this.sessionCatalog.list()) {
       this.knownStorages.add(s.id)
     }
 
@@ -1007,7 +1130,7 @@ class IosAppHost {
 
     const sessionStorage = createIosSessionStorage(this.knownStorages)
 
-    this.sessionHost = createSessionHost({
+    const rawSessionHost = createSessionHost({
       models: this.registry.models,
       modelCatalog,
       toolHost,
@@ -1019,18 +1142,18 @@ class IosAppHost {
           request.model
         ),
       resolveAgentConfig: (sessionId): AgentConfig => {
-        const session = this.data.sessions.find((s) => s.id === sessionId)
+        const session = this.sessionCatalog.getById(sessionId)
         const project = session?.projectId
           ? this.projectService.getById(session.projectId)
           : undefined
         const workspaceDir = this.workspaceDirForSession(sessionId)
         const def = this.resolveDefaultModel()
-        const provider = session?.provider || def.provider
-        const modelId = session?.model || def.model
+        const provider = session?.settings.model?.provider || def.provider
+        const modelId = session?.settings.model?.modelId || def.model
         const thinkingLevel =
-          (session?.modelMetadata?.thinkingLevel as ThinkingLevel | undefined) ??
-          ((this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
-            'off')
+          (session?.settings.thinkingLevel as ThinkingLevel | undefined) ||
+          (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
+          'off'
         return {
           profile: {
             name: project?.settings.defaultAgent ?? 'work',
@@ -1065,8 +1188,16 @@ class IosAppHost {
           }
         )
       }),
-      openStorage: sessionStorage.openStorage,
-      storageExists: sessionStorage.storageExists,
+      openStorage: (sessionId) => {
+        if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
+          throw new Error(`Session ${sessionId} is not available`)
+        }
+        return sessionStorage.openStorage(sessionId)
+      },
+      storageExists: (sessionId) =>
+        this.sessionCatalog.has(sessionId) && !this.sessionCatalog.isSealed(sessionId)
+          ? sessionStorage.storageExists(sessionId)
+          : false,
       deleteStorage: sessionStorage.deleteStorage,
       isPinned: (sid) => this.viewServer?.hasSubscribers(sid) ?? false,
       eventSink: {
@@ -1093,17 +1224,8 @@ class IosAppHost {
         }
       },
       onRunStateChange: (sid, state) => {
-        if (state !== 'idle') {
-          this.runningSessions.add(sid)
-        } else {
-          this.runningSessions.delete(sid)
-        }
-        const s = this.data.sessions.find((row) => row.id === sid)
-        if (s) {
-          s.lastActiveAt = Date.now()
-          s.updatedAt = Date.now()
-          void this.persist()
-        }
+        if (state !== 'idle') this.runningSessions.add(sid)
+        else this.runningSessions.delete(sid)
         this.emit('agent:event', {
           type: 'run_state_changed',
           sessionId: sid,
@@ -1115,6 +1237,8 @@ class IosAppHost {
       },
       today: () => localDate()
     })
+
+    this.sessionHost = this.wrapSessionHost(rawSessionHost)
 
     this.viewServer = createViewServer({
       host: {
@@ -1133,6 +1257,8 @@ class IosAppHost {
       },
       authorize: () => true
     })
+
+    await this.recoverPendingDeletions()
 
     // Forward Alpine sandbox lifecycle status into UI runtimeEnv store
     iosUnkernelExecDriver.onStatusChange((st) => {
@@ -1160,18 +1286,49 @@ class IosAppHost {
     }
   }
 
-  private enqueueMembershipWrite<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.membershipWriteTail.then(operation)
-    this.membershipWriteTail = run.then(
-      () => undefined,
-      () => undefined
-    )
-    return run
+  private serializeState(data: PersistedIosData = this.data): string {
+    const snapshot: Record<string, unknown> = { ...data }
+    if (data.pendingSessionDeletions.length === 0) delete snapshot.pendingSessionDeletions
+    return JSON.stringify(snapshot, null, 2)
+  }
+
+  private wrapSessionHost(host: SessionHost): SessionHost {
+    const open = host.open.bind(host)
+    const peek = host.peek.bind(host)
+    const get = host.get.bind(host)
+    const openSessionIds = host.openSessionIds.bind(host)
+    host.open = async (sessionId: string) => {
+      if (this.sessionCatalog.isSealed(sessionId)) {
+        throw new Error(`Session ${sessionId} is being deleted`)
+      }
+      if (!this.sessionCatalog.has(sessionId)) {
+        throw new Error(`Session ${sessionId} does not exist`)
+      }
+      return await open(sessionId)
+    }
+    host.peek = async (sessionId: string) => {
+      if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
+        return undefined
+      }
+      return await peek(sessionId)
+    }
+    host.get = (sessionId: string) => {
+      if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
+        return undefined
+      }
+      return get(sessionId)
+    }
+    host.openSessionIds = () =>
+      openSessionIds().filter(
+        (sessionId) =>
+          this.sessionCatalog.has(sessionId) && !this.sessionCatalog.isSealed(sessionId)
+      )
+    return host
   }
 
   private writeStateNow(): Promise<void> {
     const run = this.writeQueue.then(async () => {
-      const snapshot = JSON.stringify(this.data, null, 2)
+      const snapshot = this.serializeState()
       try {
         await writeHostText(STATE_FILE, snapshot)
         this.persistError = undefined
@@ -1219,7 +1376,7 @@ class IosAppHost {
         change.commit?.()
         return change.result
       }
-      const snapshot = JSON.stringify(this.data, null, 2)
+      const snapshot = this.serializeState()
       try {
         await writeHostText(STATE_FILE, snapshot)
         this.persistError = undefined
@@ -1415,117 +1572,74 @@ class IosAppHost {
     return IOS_SANDBOX_ENV_ID
   }
 
-  private toSessionInfo(s: Session): SessionInfo {
+  private toSessionInfo(s: Session): IosSessionInfo {
     const runtimeEnvId = this.resolveRuntimeEnvId(s.settings?.runtimeEnvId)
-    let settings =
+    const settings =
       s.settings?.runtimeEnvId === runtimeEnvId ? s.settings : { ...s.settings, runtimeEnvId }
-    if (this.pendingBotWorkingDirectories.has(s.id)) {
-      settings = { ...settings }
-      const previous = this.pendingBotWorkingDirectories.get(s.id)
-      if (previous === undefined) delete settings.workingDirectory
-      else settings.workingDirectory = previous
-    }
     return {
       ...s,
       settings,
-      // Project members always resolve their working directory live from the project root, so a
-      // project path change is reflected immediately (matching desktop workingDirectoryOf). Bot
-      // workProject references and temp sessions keep their own snapshot.
+      // Project members resolve their working directory live from the project root; bot
+      // workProject references and temp sessions keep their own committed snapshot.
       workingDirectory: this.workspaceDirForSession(s.id)
     }
   }
 
-  private openOrReuseBuiltinNote(
+  private async openOrReuseBuiltinNote(
     notebookPath: string,
     title: string,
     projectId: string | null = builtinNoteProjectId(notebookPath)
-  ): Promise<SessionInfo> {
-    const existing = this.data.sessions.find(
-      (s) => (s.settings as { notebookPath?: string } | undefined)?.notebookPath === notebookPath
-    )
-    if (existing && (existing.projectId || projectId === null)) {
-      existing.lastActiveAt = Date.now()
-      return this.persist().then(() => this.toSessionInfo(existing))
-    }
-    if (!existing && projectId === null) {
-      const session = this.buildBuiltinNoteSession(notebookPath, title, null)
-      this.data.sessions.unshift(session)
-      return this.persist().then(() => this.toSessionInfo(session))
-    }
-    return this.enqueueMembershipWrite(async () => {
-      const releaseMembership = this.projectService.admitMembership([projectId], {
-        trustedVirtualCarriers: projectId ? [projectId] : []
-      })
-      try {
-        const session = await this.runStateTransaction(() => {
-          const current = this.data.sessions.find(
-            (s) =>
-              (s.settings as { notebookPath?: string } | undefined)?.notebookPath === notebookPath
-          )
-          if (current) {
-            const previousProjectId = current.projectId
-            const previousLastActiveAt = current.lastActiveAt
-            const nextLastActiveAt = Date.now()
-            const assigning = !current.projectId && projectId !== null
-            if (assigning) current.projectId = projectId
-            current.lastActiveAt = nextLastActiveAt
-            return {
-              result: current,
-              changed: true,
-              rollback: () => {
-                if (assigning && current.projectId === projectId) {
-                  current.projectId = previousProjectId
-                }
-                if (current.lastActiveAt === nextLastActiveAt) {
-                  current.lastActiveAt = previousLastActiveAt
-                }
-              }
-            }
-          }
-          const created = this.buildBuiltinNoteSession(notebookPath, title, projectId)
-          this.data.sessions.unshift(created)
-          return {
-            result: created,
-            changed: true,
-            rollback: () => {
-              const index = this.data.sessions.findIndex((row) => row.id === created.id)
-              if (index >= 0) this.data.sessions.splice(index, 1)
-            }
-          }
-        })
-        return this.toSessionInfo(session)
-      } finally {
-        releaseMembership()
-      }
+  ): Promise<IosSessionInfo> {
+    const fallbackTitle = title || notebookPath.split('/').pop() || 'Note'
+    const session = await this.sessionCatalog.openOrReuseNote({
+      id: makeId('note'),
+      notebookPath,
+      title: fallbackTitle,
+      projectId
     })
+    return this.toSessionInfo(session)
   }
 
-  private buildBuiltinNoteSession(
-    notebookPath: string,
-    title: string,
-    projectId: string | null
-  ): Session {
-    const now = Date.now()
-    const def = this.resolveDefaultModel()
+  private sessionEntryCallbacks(sessionId: string): {
+    onAdmitted: (info: { entryId?: number }) => void
+    onPlaced: (info: { entryId: number }) => void
+  } {
+    let recorded = false
+    const record = (entryId?: number): void => {
+      if (recorded || entryId === undefined) return
+      recorded = true
+      void this.sessionCatalog.touchActive(sessionId).catch((error) => {
+        iosAppLog.append(
+          'warn',
+          'session-activity',
+          `lastActiveAt update failed session=${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+        )
+      })
+    }
     return {
-      id: makeId('note'),
-      title: title || notebookPath.split('/').pop() || 'Note',
-      projectId,
-      parentId: null,
-      provider: def.provider,
-      model: def.model,
-      systemPrompt: '',
-      modelMetadata: {
-        thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
-      },
-      settings: {
-        enabledTools: [],
-        runtimeEnvId: IOS_SANDBOX_ENV_ID,
-        notebookPath
-      } as SessionSettings,
-      createdAt: now,
-      updatedAt: now,
-      lastActiveAt: now
+      onAdmitted: (info) => record(info.entryId),
+      onPlaced: (info) => record(info.entryId)
+    }
+  }
+
+  private async applyAutoTitle(sessionId: string, maskedText: string): Promise<void> {
+    const title = maskedText.trim().slice(0, 32)
+    if (!title) return
+    try {
+      const changed = await this.sessionCatalog.autoTitleIfDefault(sessionId, title)
+      if (changed) {
+        this.emit('agent:event', {
+          type: 'session_title_updated',
+          sessionId,
+          title
+        })
+      }
+    } catch (error) {
+      iosAppLog.append(
+        'warn',
+        'session-title',
+        `auto title failed session=${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+      )
     }
   }
 
@@ -2115,159 +2229,90 @@ class IosAppHost {
       },
 
       session: {
-        list: () =>
-          this.data.sessions
-            .slice()
-            .sort((a, b) => (b.lastActiveAt || b.updatedAt) - (a.lastActiveAt || a.updatedAt))
-            .map((s) => this.toSessionInfo(s)),
+        list: () => this.sessionCatalog.list().map((s) => this.toSessionInfo(s)),
         getById: (id) => {
-          const s = this.data.sessions.find((row) => row.id === id)
+          const s = this.sessionCatalog.getById(id)
           return s ? this.toSessionInfo(s) : null
         },
-        create: (params) => {
-          const projectId = params?.projectId ?? null
-          if (projectId === null) {
-            const now = Date.now()
-            const def = this.resolveDefaultModel()
-            const session: Session = {
-              id: makeId('sess'),
-              title: params?.title?.trim() || 'New Chat',
-              projectId: null,
-              parentId: params?.parentId ?? null,
-              provider: def.provider,
-              model: def.model,
-              systemPrompt: '',
-              modelMetadata: {
-                thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
-              },
-              settings: {
-                enabledTools: [],
-                runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId)
-              },
-              createdAt: now,
-              updatedAt: now,
-              lastActiveAt: now
-            }
-            this.data.sessions.unshift(session)
-            return this.persist().then(() => this.toSessionInfo(session))
+        create: async (params) => {
+          if (params?.parentId !== undefined && params.parentId !== null) {
+            throw new Error('Sub-sessions are not supported by the iOS runtime yet')
           }
-          return this.enqueueMembershipWrite(async () => {
-            const releaseMembership = this.projectService.admitMembership([projectId])
-            try {
-              const session = await this.runStateTransaction(() => {
-                const now = Date.now()
-                const def = this.resolveDefaultModel()
-                const project = this.projectService.getById(projectId)
-                const created: Session = {
-                  id: makeId('sess'),
-                  title: params?.title?.trim() || 'New Chat',
-                  projectId,
-                  parentId: params?.parentId ?? null,
-                  provider: def.provider,
-                  model: def.model,
-                  systemPrompt: '',
-                  modelMetadata: {
-                    thinkingLevel: this.settings.get('general.defaultThinkingLevel') || 'off'
-                  },
-                  settings: {
-                    enabledTools: project?.settings.enabledTools ?? [],
-                    runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId),
-                    ...(project?.path ? { workingDirectory: project.path } : {})
-                  },
-                  createdAt: now,
-                  updatedAt: now,
-                  lastActiveAt: now
-                }
-                this.data.sessions.unshift(created)
-                return {
-                  result: created,
-                  changed: true,
-                  rollback: () => {
-                    const index = this.data.sessions.findIndex((row) => row.id === created.id)
-                    if (index >= 0) this.data.sessions.splice(index, 1)
-                  }
-                }
-              })
-              return this.toSessionInfo(session)
-            } finally {
-              releaseMembership()
-            }
+          if (params?.bot?.trim()) {
+            throw new Error('Bot sessions are not supported by the iOS runtime yet')
+          }
+          if (params?.workProject?.trim()) {
+            throw new Error('Bot work projects are not supported by the iOS runtime yet')
+          }
+          if (params?.notebookPath?.trim()) {
+            throw new Error('Notebook sessions are only opened through their note entry')
+          }
+          const projectId = params?.projectId ?? null
+          const project = projectId ? this.projectService.getById(projectId) : undefined
+          const rawTitle = typeof params?.title === 'string' ? params.title.trim() : ''
+          const settings: SessionSettings = {
+            enabledTools: project?.settings.enabledTools ?? [],
+            runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId)
+          }
+          const session = await this.sessionCatalog.createSession({
+            id: makeId('sess'),
+            ...(rawTitle ? { title: rawTitle } : {}),
+            defaultTitle: 'New Chat',
+            projectId,
+            parentId: null,
+            settings
           })
+          return this.toSessionInfo(session)
         },
         updateTitle: async (params) => {
-          const s = this.data.sessions.find((row) => row.id === params.id)
-          if (s) {
-            s.title = params.title
-            s.updatedAt = Date.now()
-            await this.persist()
-          }
-          return { success: true }
+          const changed = await this.sessionCatalog.rename(params.id, params.title, 'user')
+          return { success: changed }
         },
-        updateProject: (params) =>
-          this.enqueueMembershipWrite(async () => {
-            const initial = this.data.sessions.find((row) => row.id === params.id)
-            if (!initial) return { success: true }
-            let releaseMembership: () => void
-            try {
-              releaseMembership = this.projectService.admitMembership([params.projectId ?? null], {
-                sources: [initial.projectId]
-              })
-            } catch (error) {
-              if (error instanceof ProjectMembershipBlockedError) return { success: false }
-              throw error
-            }
-            try {
-              let applied: boolean
-              try {
-                applied = await this.runStateTransaction(() => {
-                  const s = this.data.sessions.find((row) => row.id === params.id)
-                  if (!s) return { result: false, changed: false }
-                  const previousProjectId = s.projectId
-                  const previousUpdatedAt = s.updatedAt
-                  const nextProjectId = params.projectId ?? null
-                  const nextUpdatedAt = Date.now()
-                  s.projectId = nextProjectId
-                  s.updatedAt = nextUpdatedAt
-                  return {
-                    result: true,
-                    changed: true,
-                    rollback: () => {
-                      if (s.projectId === nextProjectId) s.projectId = previousProjectId
-                      if (s.updatedAt === nextUpdatedAt) s.updatedAt = previousUpdatedAt
-                    }
-                  }
-                })
-              } catch {
-                return { success: false }
-              }
-              if (!applied) return { success: false }
-              this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
-              return { success: true }
-            } finally {
-              releaseMembership()
-            }
-          }),
-        updateEnabledTools: async (params) => {
-          const s = this.data.sessions.find((row) => row.id === params.id)
-          if (s) {
-            s.settings = { ...s.settings, enabledTools: params.enabledTools }
-            s.updatedAt = Date.now()
-            await this.persist()
+        updateProject: async (params) => {
+          try {
+            const target = params.projectId ?? null
+            this.projectService.admitMembership([target])()
+            const changed = await this.sessionCatalog.changeProject(
+              params.id,
+              params.projectId ?? null
+            )
+            if (!changed) return { success: false }
             this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+            return { success: true }
+          } catch (error) {
+            if (
+              !(error instanceof ProjectMembershipBlockedError) &&
+              !(error instanceof SessionProjectConflictError) &&
+              !(error instanceof SessionProjectMembershipNotAllowedError)
+            ) {
+              iosAppLog.append(
+                'warn',
+                'session',
+                `session updateProject failed id=${params.id}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`
+              )
+            }
+            return { success: false }
           }
+        },
+        updateEnabledTools: async (params) => {
+          if (!Array.isArray(params.enabledTools) || params.enabledTools.length > 0) {
+            return { success: false }
+          }
+          const changed = await this.sessionCatalog.updateSettings(params.id, {
+            enabledTools: []
+          })
+          if (!changed) return { success: false }
+          this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
           return { success: true }
         },
         updateRuntimeEnv: async (params) => {
-          const s = this.data.sessions.find((row) => row.id === params.id)
-          if (s) {
-            s.settings = {
-              ...s.settings,
-              runtimeEnvId: this.resolveRuntimeEnvId(params.runtimeEnvId)
-            }
-            s.updatedAt = Date.now()
-            await this.persist()
-            this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
-          }
+          const changed = await this.sessionCatalog.updateSettings(params.id, {
+            runtimeEnvId: this.resolveRuntimeEnvId(params.runtimeEnvId)
+          })
+          if (!changed) return { success: false }
+          this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
           return { success: true }
         },
         delete: async (id) => {
@@ -2278,12 +2323,16 @@ class IosAppHost {
           const out: Record<string, SessionUnread> = {}
           const now = Date.now()
           for (const id of this.data.unreadSessionIds) {
-            const s = this.data.sessions.find((row) => row.id === id)
+            if (this.sessionCatalog.isSealed(id) || !this.sessionCatalog.has(id)) continue
+            const s = this.sessionCatalog.getById(id)
             out[id] = { since: s?.lastActiveAt ?? now, failed: false, manual: true }
           }
           return out
         },
         markRead: async (sessionId) => {
+          if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
+            return { success: false }
+          }
           this.data.unreadSessionIds = this.data.unreadSessionIds.filter((x) => x !== sessionId)
           await this.persist()
           return { success: true }
@@ -2294,6 +2343,9 @@ class IosAppHost {
           return { success: true }
         },
         markUnread: async (sessionId) => {
+          if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) {
+            return { success: false }
+          }
           if (sessionId && !this.data.unreadSessionIds.includes(sessionId)) {
             this.data.unreadSessionIds.push(sessionId)
             await this.persist()
@@ -2323,7 +2375,13 @@ class IosAppHost {
           return { success: entry !== null, entry }
         },
         setAclAccess: async (params) => {
-          if (params.access !== 'read' && params.access !== 'write') return { success: false }
+          if (
+            (params.access !== 'read' && params.access !== 'write') ||
+            this.sessionCatalog.isSealed(params.id) ||
+            !this.sessionCatalog.has(params.id)
+          ) {
+            return { success: false }
+          }
           const entry = this.data.aclEntries.find(
             (row) => row.sessionId === params.id && row.id === params.entryId
           )
@@ -2337,6 +2395,9 @@ class IosAppHost {
           return { success: true }
         },
         removeAclEntry: async (params) => {
+          if (this.sessionCatalog.isSealed(params.id) || !this.sessionCatalog.has(params.id)) {
+            return { success: false }
+          }
           const index = this.data.aclEntries.findIndex(
             (row) => row.sessionId === params.id && row.id === params.entryId
           )
@@ -2364,20 +2425,25 @@ class IosAppHost {
           }
         },
         init: (params) => {
-          const s = this.data.sessions.find((row) => row.id === params.sessionId)
+          const s = this.sessionCatalog.getById(params.sessionId)
           const def = this.resolveDefaultModel()
-          const provider = s?.provider || def.provider
-          const model = s?.model || def.model
+          const provider = s?.settings.model?.provider || def.provider
+          const model = s?.settings.model?.modelId || def.model
+          const thinkingLevel =
+            s?.settings.thinkingLevel ||
+            (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
+            'off'
           const opened = this.sessionHost.get(params.sessionId)
+          const available = Boolean(s) && !this.sessionCatalog.isSealed(params.sessionId)
           return {
-            success: true,
-            created: Boolean(opened?.lock),
+            success: available,
+            created: available ? Boolean(opened?.lock) : false,
             provider,
             model,
             capabilities: this.capabilitiesOf(provider, model),
-            modelMetadata: s?.modelMetadata ?? { thinkingLevel: 'off' },
+            modelMetadata: { thinkingLevel },
             workingDirectory: this.workspaceDirForSession(params.sessionId),
-            enabledTools: s?.settings?.enabledTools ?? []
+            enabledTools: s?.settings.enabledTools ?? []
           }
         },
         prompt: async (params) => {
@@ -2388,28 +2454,17 @@ class IosAppHost {
             secrets !== undefined && secrets.length > 0 && ds.redaction
               ? (await ds.redaction.maskComposerTexts([text], secrets))[0]
               : text
+          const activity = this.sessionEntryCallbacks(params.sessionId)
+          let autoTitleTask: Promise<void> | undefined
           const res = await ds.submitUser(buildMultimodalUserInput(text, params.images), {
             ...(secrets === undefined ? {} : { composer: { secrets } }),
-            onAdmitted: () => {
-              const s = this.data.sessions.find((row) => row.id === params.sessionId)
-              if (
-                !s ||
-                (s.title && s.title !== 'New Chat' && s.title !== '新对话') ||
-                !admittedText.trim()
-              ) {
-                return
-              }
-              s.title = admittedText.trim().slice(0, 32)
-              s.updatedAt = Date.now()
-              s.lastActiveAt = Date.now()
-              void this.persist()
-              this.emit('agent:event', {
-                type: 'session_title_updated',
-                sessionId: params.sessionId,
-                title: s.title
-              })
-            }
+            onAdmitted: (info) => {
+              activity.onAdmitted(info)
+              autoTitleTask ??= this.applyAutoTitle(params.sessionId, admittedText)
+            },
+            onPlaced: (info) => activity.onPlaced(info)
           })
+          if (autoTitleTask) await autoTitleTask
           if ('error' in res && res.error) {
             return { success: false, error: res.error, code: res.code }
           }
@@ -2418,8 +2473,11 @@ class IosAppHost {
         steer: async (params) => {
           const ds = await this.sessionHost.open(params.sessionId)
           const secrets = cleanUserSecrets(params.secrets)
+          const activity = this.sessionEntryCallbacks(params.sessionId)
           const res = await ds.steer(buildMultimodalUserInput(params.text, params.images), {
-            ...(secrets === undefined ? {} : { composer: { secrets } })
+            ...(secrets === undefined ? {} : { composer: { secrets } }),
+            onAdmitted: activity.onAdmitted,
+            onPlaced: activity.onPlaced
           })
           if ('error' in res && res.error) return { success: false, error: res.error }
           return { success: true }
@@ -2427,8 +2485,11 @@ class IosAppHost {
         followUp: async (params) => {
           const ds = await this.sessionHost.open(params.sessionId)
           const secrets = cleanUserSecrets(params.secrets)
+          const activity = this.sessionEntryCallbacks(params.sessionId)
           const res = await ds.followUp(buildMultimodalUserInput(params.text, params.images), {
-            ...(secrets === undefined ? {} : { composer: { secrets } })
+            ...(secrets === undefined ? {} : { composer: { secrets } }),
+            onAdmitted: activity.onAdmitted,
+            onPlaced: activity.onPlaced
           })
           if ('error' in res && res.error) return { success: false, error: res.error }
           return { success: true }
@@ -2451,25 +2512,31 @@ class IosAppHost {
           return res as Awaited<ReturnType<ShuviXAPI['agent']['continue']>>
         },
         setModel: async (params) => {
-          const s = this.data.sessions.find((row) => row.id === params.sessionId)
-          const prevProvider = s?.provider
-          const prevModel = s?.model
-          if (s) {
-            s.provider = params.provider
-            s.model = params.model
-            s.updatedAt = Date.now()
-            await this.persist()
-          }
+          const begun = await this.sessionCatalog.beginModelUpdate(params.sessionId, {
+            provider: params.provider,
+            modelId: params.model
+          })
+          if (!begun.applied) return { success: false }
           const ds = this.sessionHost.get(params.sessionId)
           if (ds?.lock) {
             const outcome = await ds.reconfigureAgent().catch(() => ({ applied: false }))
-            if (!outcome.applied && s && prevProvider !== undefined && prevModel !== undefined) {
-              s.provider = prevProvider
-              s.model = prevModel
-              await this.persist()
+            if (!outcome.applied) {
+              try {
+                await this.sessionCatalog.revertModelUpdate(params.sessionId, begun.token)
+              } catch (error) {
+                iosAppLog.append(
+                  'error',
+                  'session-model',
+                  `model rollback failed session=${params.sessionId}: ${
+                    error instanceof Error ? error.message : String(error)
+                  }`
+                )
+                throw error
+              }
               return { success: false }
             }
           }
+          this.sessionCatalog.settleModelSuccess(params.sessionId, begun.token)
           this.emitAppEvent({ type: 'session.configChanged', sessionId: params.sessionId })
           return {
             success: true,
@@ -2478,12 +2545,10 @@ class IosAppHost {
         },
         setThinkingLevel: async (params) => {
           const level = params.level as ThinkingLevel
-          const s = this.data.sessions.find((row) => row.id === params.sessionId)
-          if (s) {
-            s.modelMetadata = { ...s.modelMetadata, thinkingLevel: level }
-            s.updatedAt = Date.now()
-            await this.persist()
-          }
+          const applied = await this.sessionCatalog.updateSettings(params.sessionId, {
+            thinkingLevel: level
+          })
+          if (!applied) return { success: false }
           const ds = this.sessionHost.get(params.sessionId)
           if (ds?.lock) {
             await ds.setThinkingLevel(level).catch(() => undefined)
@@ -2507,6 +2572,9 @@ class IosAppHost {
         contextStatus: (sessionId) =>
           getSessionContextStatus(this.sessionHost, sessionId, this.catalogTools().length),
         getInfo: async (sessionId, options) => {
+          if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
+            return null
+          }
           const session = options?.ensure
             ? await this.sessionHost.open(sessionId)
             : (this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId)))
@@ -2600,7 +2668,7 @@ class IosAppHost {
             if (!ds || ds.closed) continue
             try {
               const snap = await ds.monitorSnapshot()
-              const sess = this.data.sessions.find((row) => row.id === sid)
+              const sess = this.sessionCatalog.getById(sid)
               for (const r of snap) {
                 rows.push({
                   ...r,
@@ -2633,6 +2701,9 @@ class IosAppHost {
         listCompactedUserIndex: (params) =>
           listCompactedUserIndex(this.sessionHost, params.sessionId, params.compactionId),
         clear: async (sessionId) => {
+          if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
+            return { success: false }
+          }
           await this.sessionHost
             .get(sessionId)
             ?.destroyAgent()
@@ -2863,16 +2934,14 @@ class IosAppHost {
           const session = sessionId
             ? (this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId)))
             : undefined
-          const row = sessionId
-            ? this.data.sessions.find((candidate) => candidate.id === sessionId)
-            : undefined
+          const row = sessionId ? this.sessionCatalog.getById(sessionId) : undefined
           const provider =
             session?.lock?.model.provider ??
-            row?.provider ??
+            row?.settings.model?.provider ??
             (typeof params.provider === 'string' ? params.provider : undefined)
           const model =
             session?.lock?.model.modelId ??
-            row?.model ??
+            row?.settings.model?.modelId ??
             (typeof params.model === 'string' ? params.model : undefined)
           if (!provider || !model) return texts.map(() => [])
 

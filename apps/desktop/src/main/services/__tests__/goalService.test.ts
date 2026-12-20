@@ -268,6 +268,9 @@ function goalIdOf(text: string): string {
 beforeEach(() => {
   const db = new DatabaseSync(':memory:')
   for (const m of migrations) m.up(db as unknown as Db)
+  db.prepare(
+    "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES ('proj-1', 'proj-1', '/work/proj-1', '', '{}', 0, 1, 1)"
+  ).run()
   holder.db = db
   holder.root = mkdtempSync(join(tmpdir(), 'shuvix-goal-unit-'))
   sessionRecords.clearEphemeralForTests()

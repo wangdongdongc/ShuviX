@@ -7,6 +7,7 @@ import { describe, expect, it, beforeEach, vi } from 'vitest'
 import type { SandboxStatus } from '../../runtime/iosUnkernelExecDriver'
 import {
   PROJECTS_FILE,
+  SESSIONS_FILE,
   STATE_FILE,
   captureProjectSnapshot,
   isSettled,
@@ -18,11 +19,11 @@ import {
   projectPathInFile,
   readProjectsFile,
   readStateFile,
-  stateSession,
-  stateSessionProjectId,
-  stateSessionProjectIdCount,
-  stateSessionWorkingDirectory,
-  stateSessions,
+  readSessionsFile,
+  sessionsStateSession,
+  sessionsStateSessionProjectId,
+  sessionsStateSessionProjectIdCount,
+  sessionsStateSessionWorkingDirectory,
   subscribeProjectChanges,
   publicSettingsParams,
   unsupportedProjectParams,
@@ -176,6 +177,15 @@ beforeEach(() => {
   vi.resetModules()
   mocks.reset()
 })
+
+const parsedSessionsText = (text: string): Array<Record<string, any>> => {
+  try {
+    const parsed = JSON.parse(text) as unknown
+    return Array.isArray(parsed) ? (parsed as Array<Record<string, any>>) : []
+  } catch {
+    return []
+  }
+}
 
 describe('iOS project · preview JSON 表面与默认值', () => {
   it('PV-01 空库返回空列表/null，knownFields 仅 systemPrompt；app.capabilities 为 iOS 能力矩阵', async () => {
@@ -554,11 +564,15 @@ describe('iOS project · 状态文件隔离', () => {
     expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
 
     await api.session.create({ title: 'trigger persist' })
+    await api.session.markUnread('existing-session')
     const persisted = readStateFile(mocks.files)
     expect(persisted).not.toHaveProperty('projects')
-    expect((persisted.sessions as Array<{ id: string }>).map((session) => session.id)).toContain(
-      'existing-session'
+    expect(readSessionsFile(mocks.files).map((session) => session.id)).toEqual(
+      expect.arrayContaining(['existing-session'])
     )
+    expect(
+      readSessionsFile(mocks.files).some((session) => session.title === 'trigger persist')
+    ).toBe(true)
     expect(JSON.stringify(persisted)).not.toContain('legacy-project')
     expect(JSON.stringify(persisted)).not.toContain('legacy/path')
     expect(mocks.files.get(STATE_FILE)).not.toBe(stateBefore)
@@ -985,7 +999,7 @@ describe('iOS project · 路径更新与 bot 快照', () => {
     const off = api.events.subscribe((event) => {
       if (event.type !== 'project.changed') return
       events.push(event)
-      callbackStates.push(mocks.files.get(STATE_FILE) ?? '')
+      callbackStates.push(mocks.files.get(SESSIONS_FILE) ?? '')
     })
     mocks.write.mockClear()
 
@@ -995,15 +1009,19 @@ describe('iOS project · 路径更新与 bot 快照', () => {
 
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
     expect(callbackStates).toHaveLength(1)
-    const stateDuringEvent = JSON.parse(callbackStates[0]!) as {
-      sessions: Array<{ id: string; settings: { workingDirectory?: string } }>
-    }
-    const duringById = new Map(stateDuringEvent.sessions.map((session) => [session.id, session]))
-    expect(duringById.get('bot')?.settings.workingDirectory).toBe('/new/root')
-    expect(duringById.get('bot-child')?.settings.workingDirectory).toBe('/new/root')
+    const stateDuringEvent = parsedSessionsText(callbackStates[0]!)
+    const duringById = new Map(stateDuringEvent.map((session) => [session.id, session]))
+    expect(
+      (duringById.get('bot')?.settings as { workingDirectory?: string }).workingDirectory
+    ).toBe('/new/root')
+    expect(
+      (duringById.get('bot-child')?.settings as { workingDirectory?: string }).workingDirectory
+    ).toBe('/new/root')
 
     const stateWrites = mocks.write.mock.calls.filter(([path]) => path === STATE_FILE)
-    expect(stateWrites).toHaveLength(1)
+    expect(stateWrites).toHaveLength(0)
+    const sessionWrites = mocks.write.mock.calls.filter(([path]) => path === SESSIONS_FILE)
+    expect(sessionWrites).toHaveLength(1)
     const state = readStateFile(mocks.files)
     const byId = new Map(
       (state.sessions as Array<{ id: string; settings: { workingDirectory?: string } }>).map(
@@ -1090,11 +1108,11 @@ describe('iOS project · 路径更新与 bot 快照', () => {
     )
     const api = await createApi()
     const { events, off } = subscribeProjectChanges(api)
-    const stateBefore = mocks.files.get(STATE_FILE)
-    const failure = new Error('ios-state write failed')
+    const stateBefore = mocks.files.get(SESSIONS_FILE)
+    const failure = new Error('preview session write failed')
     let failStateOnce = true
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failStateOnce) {
+      if (path === SESSIONS_FILE && failStateOnce) {
         failStateOnce = false
         throw failure
       }
@@ -1114,7 +1132,7 @@ describe('iOS project · 路径更新与 bot 快照', () => {
       expect(info?.workingDirectory, id).toBe('/old/root')
       expect(info?.settings.workingDirectory, id).toBe('/old/root')
     }
-    expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
+    expect(mocks.files.get(SESSIONS_FILE)).toBe(stateBefore)
     const state = readStateFile(mocks.files)
     const byId = new Map(
       (state.sessions as Array<{ id: string; settings: { workingDirectory?: string } }>).map(
@@ -1381,6 +1399,7 @@ describe('iOS project · 重建恢复（preview）', () => {
     await firstApi.project.update({ id: 'p-a', systemPrompt: 'alpha prompt v2' })
     const created = await firstApi.project.create({ path: '/work/new', name: 'New' })
     await firstApi.project.update({ id: created.id, archived: true })
+    await firstApi.session.markUnread('member-1')
     expect(readStateFile(mocks.files)).not.toHaveProperty('projects')
 
     vi.resetModules()
@@ -1604,13 +1623,16 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
 
     await expect(api.project.delete({ id: 'p1' })).rejects.toBe(failure)
     expect(events).toEqual([])
-    // 磁盘状态与内存一致：第 1 根已消失、第 2 根仍在
+    // 第 1 根的 SQL 行已删但最终 JSON 清理失败：pending 记录与未读保留待恢复，第 2 根仍在
     const disk = readStateFile(mocks.files)
     expect((disk.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
       'root2',
       'p2-member'
     ])
-    expect(disk.unreadSessionIds).toEqual(['root2', 'p2-member'])
+    expect(disk.unreadSessionIds).toEqual(['root1', 'root2', 'p2-member'])
+    expect(readStateFile(mocks.files).pendingSessionDeletions).toEqual([
+      expect.objectContaining({ sessionIds: ['root1'], scopeProjectId: 'p1' })
+    ])
     expect(await api.session.getById('root1')).toBeNull()
     expect((await api.session.getById('root2'))?.id).toBe('root2')
     expect((await api.project.getById('p1'))?.id).toBe('p1')
@@ -1635,6 +1657,8 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
       'p2-member'
     ])
     expect((after.unreadSessionIds as string[]).includes('root2')).toBe(false)
+    expect((after.unreadSessionIds as string[]).includes('root1')).toBe(false)
+    expect(after.pendingSessionDeletions).toBeUndefined()
     expect(await reloaded.project.getById('p1')).toBeNull()
     expect(readProjectsFile(mocks.files).map((project) => project.id)).toEqual(['p2'])
     retry.off()
@@ -2045,7 +2069,7 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
     const { ProjectMembershipBlockedError } = await import('@shuvix/app-storage')
     expect(await reloaded.project.getById('p1')).toBeNull()
     expect(readProjectsFile(mocks.files).map((project) => project.id)).toEqual(['p2'])
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'p1')).toBe(0)
+    expect(sessionsStateSessionProjectIdCount(mocks.files, 'p1')).toBe(0)
 
     await expect(reloaded.session.create({ projectId: 'p1' })).rejects.toBeInstanceOf(
       ProjectMembershipBlockedError
@@ -2054,7 +2078,7 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
       reloaded.session.updateProject({ id: 'p2-member', projectId: 'p1' })
     ).resolves.toEqual({ success: false })
     expect((await reloaded.session.getById('p2-member'))?.projectId).toBe('p2')
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'p1')).toBe(0)
+    expect(sessionsStateSessionProjectIdCount(mocks.files, 'p1')).toBe(0)
 
     // 无项目 / p2 创建、改名、unread、ACL、enabledTools 成功
     const noProject = await reloaded.session.create({ title: 'reload-no-project' })
@@ -2077,9 +2101,9 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
         (entry) => entry.target === '/granted/reload'
       )
     ).toBe(true)
-    expect(
-      stateSessions(mocks.files.get(STATE_FILE)).filter((session) => session.projectId === 'p1')
-    ).toEqual([])
+    expect(readSessionsFile(mocks.files).filter((session) => session.projectId === 'p1')).toEqual(
+      []
+    )
   })
 
   it('ADM-IOS-PV-04 legacy 孤儿迁出成功；目标不存在/删除中失败；delete 挂起期间来源 p1 迁出失败', async () => {
@@ -2114,12 +2138,12 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
       api.session.updateProject({ id: 'orphan-null', projectId: null })
     ).resolves.toEqual({ success: true })
     expect((await api.session.getById('orphan-null'))?.projectId).toBeNull()
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'orphan-null')).toBeNull()
+    expect(sessionsStateSessionProjectId(mocks.files, 'orphan-null')).toBeNull()
     await expect(api.session.updateProject({ id: 'orphan-p2', projectId: 'p2' })).resolves.toEqual({
       success: true
     })
     expect((await api.session.getById('orphan-p2'))?.projectId).toBe('p2')
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'orphan-p2')).toBe('p2')
+    expect(sessionsStateSessionProjectId(mocks.files, 'orphan-p2')).toBe('p2')
 
     // ② 目标不存在返回 false，原归属不变
     await expect(
@@ -2176,7 +2200,7 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
     await expect(api.session.create({ projectId: KNOWLEDGE_PROJECT_ID })).rejects.toBeInstanceOf(
       ProjectMembershipBlockedError
     )
-    const beforeCount = stateSessions(mocks.files.get(STATE_FILE)).length
+    const beforeCount = readSessionsFile(mocks.files).length
     // 空 / 纯空白 projectId 不得落盘
     for (const bad of ['', '   ']) {
       await expect(
@@ -2185,11 +2209,9 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
       ).rejects.toBeInstanceOf(ProjectMembershipBlockedError)
     }
     expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some(
-        (session) => session.title === 'EMPTY-PROJECT-ID'
-      )
+      readSessionsFile(mocks.files).some((session) => session.title === 'EMPTY-PROJECT-ID')
     ).toBe(false)
-    expect(stateSessions(mocks.files.get(STATE_FILE)).length).toBe(beforeCount)
+    expect(readSessionsFile(mocks.files).length).toBe(beforeCount)
     const lookalikes = [
       KNOWLEDGE_BUILTIN_PROJECT_ID,
       REGISTRY_NOTE_PROJECT_IDS.bot,
@@ -2206,7 +2228,7 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
       ).resolves.toEqual({ success: false })
     }
     expect((await api.session.getById('temp'))?.projectId).toBeNull()
-    expect(stateSessions(mocks.files.get(STATE_FILE)).length).toBe(beforeCount)
+    expect(readSessionsFile(mocks.files).length).toBe(beforeCount)
     expect(events.filter((event) => event.type === 'session.configChanged')).toEqual([])
     expect(projectEvents(events)).toEqual([])
 
@@ -2214,8 +2236,10 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
     const firstNote = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
     const secondNote = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
     expect(secondNote.id).toBe(firstNote.id)
-    const notes = stateSessions(mocks.files.get(STATE_FILE)).filter(
-      (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/guide.md'
+    const notes = readSessionsFile(mocks.files).filter(
+      (session) =>
+        (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
+        'ios-builtin://knowledge/guide.md'
     )
     expect(notes).toHaveLength(1)
     expect(notes[0]!.id).toBe(firstNote.id)
@@ -2226,8 +2250,10 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
     const firstBotNote = await api.bot.openNote({ fileName: 'helper.md', title: 'Helper' })
     const secondBotNote = await api.bot.openNote({ fileName: 'helper.md', title: 'Helper' })
     expect(secondBotNote.id).toBe(firstBotNote.id)
-    const botNotes = stateSessions(mocks.files.get(STATE_FILE)).filter(
-      (session) => session.settings?.notebookPath === 'ios-builtin://bot/helper'
+    const botNotes = readSessionsFile(mocks.files).filter(
+      (session) =>
+        (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
+        'ios-builtin://bot/helper'
     )
     expect(botNotes).toHaveLength(1)
     expect(botNotes[0]!.id).toBe(firstBotNote.id)
@@ -2260,8 +2286,10 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
       title: 'Hidden Guide'
     })
     expect(hiddenFirst.id).toBe('old-hidden')
-    const notesNow = stateSessions(mocks.files.get(STATE_FILE)).filter((session) =>
-      String(session.settings?.notebookPath ?? '').startsWith('ios-builtin://knowledge/')
+    const notesNow = readSessionsFile(mocks.files).filter((session) =>
+      String(
+        (session.settings as { notebookPath?: string } | undefined)?.notebookPath ?? ''
+      ).startsWith('ios-builtin://knowledge/')
     )
     expect(notesNow.map((session) => session.id).sort()).toEqual(['old-hidden', 'old-null'])
 
@@ -2274,8 +2302,10 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
       title: 'Hidden Guide'
     })
     expect(hiddenAgain.id).toBe('old-hidden')
-    const notesAfter = stateSessions(mocks.files.get(STATE_FILE)).filter((session) =>
-      String(session.settings?.notebookPath ?? '').startsWith('ios-builtin://knowledge/')
+    const notesAfter = readSessionsFile(mocks.files).filter((session) =>
+      String(
+        (session.settings as { notebookPath?: string } | undefined)?.notebookPath ?? ''
+      ).startsWith('ios-builtin://knowledge/')
     )
     expect(notesAfter.map((session) => session.id).sort()).toEqual(['old-hidden', 'old-null'])
   })
@@ -2303,7 +2333,11 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     let failedWrites = 0
     let fail = true
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && fail && stateSession(text, 'S')?.projectId === 'Q') {
+      if (
+        path === SESSIONS_FILE &&
+        fail &&
+        parsedSessionsText(text).find((session) => session.id === 'S')?.projectId === 'Q'
+      ) {
         failedWrites += 1
         throw failure
       }
@@ -2315,7 +2349,7 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     })
     expect(failedWrites).toBe(1)
     expect((await api.session.getById('S'))?.projectId).toBe('P')
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'S')).toBe('P')
+    expect(sessionsStateSessionProjectId(mocks.files, 'S')).toBe('P')
     expect(configChangedFor(events, 'S')).toEqual([])
     expect(projectEvents(events)).toEqual([])
 
@@ -2324,7 +2358,7 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
       success: true
     })
     expect((await api.session.getById('S'))?.projectId).toBe('Q')
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'S')).toBe('Q')
+    expect(sessionsStateSessionProjectId(mocks.files, 'S')).toBe('Q')
     expect(configChangedFor(events, 'S')).toHaveLength(1)
     expect(projectEvents(events)).toEqual([])
     off()
@@ -2355,7 +2389,11 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     let gated = false
     let failedWrites = 0
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && !gated && stateSession(text, 'S')?.projectId === 'Q') {
+      if (
+        path === SESSIONS_FILE &&
+        !gated &&
+        parsedSessionsText(text).find((session) => session.id === 'S')?.projectId === 'Q'
+      ) {
         gated = true
         writeStarted.resolve()
         await releaseWrite.promise
@@ -2385,8 +2423,8 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     expect((await api.project.getById('Q'))?.id).toBe('Q')
     expect(configChangedFor(events, 'S')).toEqual([])
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
-    expect(stateSession(mocks.files.get(STATE_FILE), 'S')).toBeUndefined()
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'P')).toBe(0)
+    expect(sessionsStateSession(mocks.files, 'S')).toBeUndefined()
+    expect(sessionsStateSessionProjectIdCount(mocks.files, 'P')).toBe(0)
     off()
 
     vi.resetModules()
@@ -2394,7 +2432,7 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     expect(await reloaded.project.getById('P')).toBeNull()
     expect(await reloaded.session.getById('S')).toBeNull()
     expect((await reloaded.project.getById('Q'))?.id).toBe('Q')
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'P')).toBe(0)
+    expect(sessionsStateSessionProjectIdCount(mocks.files, 'P')).toBe(0)
   })
 
   it('B-PV-03 等待期间无关改名/unread/ACL/无项目新建保留；同会话排队的较新成功归属不被旧 rollback 覆盖', async () => {
@@ -2419,10 +2457,16 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     const releaseWrite = deferred<void>()
     let gated = false
     let failOnce = true
+    let gatedWriteText: string | undefined
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failOnce && stateSession(text, 'S')?.projectId === 'Q') {
+      if (
+        path === SESSIONS_FILE &&
+        failOnce &&
+        parsedSessionsText(text).find((session) => session.id === 'S')?.projectId === 'Q'
+      ) {
         if (!gated) {
           gated = true
+          gatedWriteText = text
           writeStarted.resolve()
           await releaseWrite.promise
         }
@@ -2434,6 +2478,12 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
 
     const first = api.session.updateProject({ id: 'S', projectId: 'Q' })
     await writeStarted.promise
+    // Pending writes are not exposed publicly while the first write is held.
+    expect((await api.session.getById('S'))?.projectId).toBe('P')
+    expect((await api.session.getById('U'))?.title).toBe('U')
+    expect((await api.session.list()).some((session) => session.title === 'NO-PROJECT')).toBe(false)
+    expect(gatedWriteText).not.toContain('U renamed')
+    expect(gatedWriteText).not.toContain('NO-PROJECT')
     const rename = api.session.updateTitle({ id: 'U', title: 'U renamed' })
     const unread = api.session.markUnread('U')
     const acl = api.session.grantAcl({
@@ -2442,25 +2492,36 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
       access: 'read'
     })
     const created = api.session.create({ title: 'NO-PROJECT' })
-    await vi.waitFor(async () => {
-      expect((await api.session.getById('U'))?.title).toBe('U renamed')
-      expect(Object.keys(await api.session.unread())).toContain('U')
-      expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
-        true
-      )
-      expect((await api.session.list()).some((session) => session.title === 'NO-PROJECT')).toBe(
-        true
-      )
-    })
     const second = api.session.updateProject({ id: 'S', projectId: 'Q' })
+
+    // Unread/ACL are independent JSON metadata and must be visible/persisted before release;
+    // same-slot rename/create stay committed-only until the catalog write can proceed.
+    await expect(unread).resolves.toEqual({ success: true })
+    await expect(acl).resolves.toMatchObject({ success: true })
+    expect(Object.keys(await api.session.unread())).toContain('U')
+    expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
+      true
+    )
+    const stateWhileGated = readStateFile(mocks.files)
+    expect(stateWhileGated.unreadSessionIds).toContain('U')
+    expect(
+      (stateWhileGated.aclEntries as Array<{ sessionId: string; target: string }>).some(
+        (entry) => entry.sessionId === 'U' && entry.target === '/granted/u2'
+      )
+    ).toBe(true)
+    expect(await isSettled(rename)).toBe(false)
+    expect(await isSettled(created)).toBe(false)
+    expect(await isSettled(second)).toBe(false)
 
     releaseWrite.resolve()
     const [firstResult, secondResult] = await Promise.all([first, second])
-    await Promise.allSettled([rename, unread, acl, created])
+    await expect(rename).resolves.toEqual({ success: true })
+    await expect(created).resolves.toMatchObject({ title: 'NO-PROJECT' })
+    await Promise.all([unread, acl])
     expect(firstResult).toEqual({ success: false })
     expect(secondResult).toEqual({ success: true })
     expect((await api.session.getById('S'))?.projectId).toBe('Q')
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'S')).toBe('Q')
+    expect(sessionsStateSessionProjectId(mocks.files, 'S')).toBe('Q')
     expect((await api.session.getById('U'))?.title).toBe('U renamed')
     expect(Object.keys(await api.session.unread())).toContain('U')
     expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
@@ -2494,9 +2555,9 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     let failedWrites = 0
     let failCreate = true
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failCreate) {
+      if (path === SESSIONS_FILE && failCreate) {
         if (
-          stateSessions(text).some(
+          parsedSessionsText(text).some(
             (session) => session.title === 'B-create' && session.projectId === 'P'
           )
         ) {
@@ -2511,9 +2572,9 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     await expect(api.session.create({ title: 'B-create', projectId: 'P' })).rejects.toBe(failure)
     expect(failedWrites).toBe(1)
     expect((await api.session.list()).some((session) => session.title === 'B-create')).toBe(false)
-    expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some((session) => session.title === 'B-create')
-    ).toBe(false)
+    expect(readSessionsFile(mocks.files).some((session) => session.title === 'B-create')).toBe(
+      false
+    )
     expect(events.filter((event) => event.type === 'session.configChanged')).toEqual([])
 
     await expect(api.session.create({ title: 'B-create', projectId: 'P' })).resolves.toMatchObject({
@@ -2521,7 +2582,7 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
       projectId: 'P'
     })
     expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some(
+      readSessionsFile(mocks.files).some(
         (session) => session.title === 'B-create' && session.projectId === 'P'
       )
     ).toBe(true)
@@ -2531,9 +2592,9 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     let gated = false
     mocks.write.mockImplementation(async (path: string, text: string) => {
       if (
-        path === STATE_FILE &&
+        path === SESSIONS_FILE &&
         !gated &&
-        stateSessions(text).some(
+        parsedSessionsText(text).some(
           (session) => session.title === 'B-gated' && session.projectId === 'P'
         )
       ) {
@@ -2546,14 +2607,10 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     const creating = api.session.create({ title: 'B-gated', projectId: 'P' })
     await started.promise
     expect(await isSettled(creating)).toBe(false)
-    expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some((session) => session.title === 'B-gated')
-    ).toBe(false)
+    expect(readSessionsFile(mocks.files).some((session) => session.title === 'B-gated')).toBe(false)
     gate.resolve()
     await expect(creating).resolves.toMatchObject({ title: 'B-gated', projectId: 'P' })
-    expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some((session) => session.title === 'B-gated')
-    ).toBe(true)
+    expect(readSessionsFile(mocks.files).some((session) => session.title === 'B-gated')).toBe(true)
     off()
   })
 
@@ -2569,15 +2626,15 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
       success: true
     })
     expect((await api.session.getById(note.id))?.projectId).toBeNull()
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), note.id)).toBeNull()
+    expect(sessionsStateSessionProjectId(mocks.files, note.id)).toBeNull()
     events.length = 0
 
     const failure = new Error('note reuse write failed')
     let failedWrites = 0
     let failReuse = true
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failReuse) {
-        const current = stateSession(text, note.id)
+      if (path === SESSIONS_FILE && failReuse) {
+        const current = parsedSessionsText(text).find((session) => session.id === note.id)
         if (current?.projectId === KNOWLEDGE_BUILTIN_PROJECT_ID) {
           failReuse = false
           failedWrites += 1
@@ -2590,10 +2647,12 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     await expect(api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })).rejects.toBe(failure)
     expect(failedWrites).toBe(1)
     expect((await api.session.getById(note.id))?.projectId).toBeNull()
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), note.id)).toBeNull()
+    expect(sessionsStateSessionProjectId(mocks.files, note.id)).toBeNull()
     expect(
-      stateSessions(mocks.files.get(STATE_FILE)).filter(
-        (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/guide.md'
+      readSessionsFile(mocks.files).filter(
+        (session) =>
+          (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
+          'ios-builtin://knowledge/guide.md'
       )
     ).toHaveLength(1)
     expect(configChangedFor(events, note.id)).toEqual([])
@@ -2602,21 +2661,23 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     const reused = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
     expect(reused.id).toBe(note.id)
     expect((await api.session.getById(note.id))?.projectId).toBe(KNOWLEDGE_BUILTIN_PROJECT_ID)
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), note.id)).toBe(
-      KNOWLEDGE_BUILTIN_PROJECT_ID
-    )
+    expect(sessionsStateSessionProjectId(mocks.files, note.id)).toBe(KNOWLEDGE_BUILTIN_PROJECT_ID)
     expect(
-      stateSessions(mocks.files.get(STATE_FILE)).filter(
-        (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/guide.md'
+      readSessionsFile(mocks.files).filter(
+        (session) =>
+          (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
+          'ios-builtin://knowledge/guide.md'
       )
     ).toHaveLength(1)
 
     const createFailure = new Error('new note write failed')
     let failNew = true
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failNew) {
-        const created = stateSessions(text).find(
-          (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/fail-new.md'
+      if (path === SESSIONS_FILE && failNew) {
+        const created = parsedSessionsText(text).find(
+          (session) =>
+            (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
+            'ios-builtin://knowledge/fail-new.md'
         )
         if (created) {
           failNew = false
@@ -2634,15 +2695,19 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
       )
     ).toBe(false)
     expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some(
-        (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/fail-new.md'
+      readSessionsFile(mocks.files).some(
+        (session) =>
+          (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
+          'ios-builtin://knowledge/fail-new.md'
       )
     ).toBe(false)
     const createdAfterRetry = await api.knowledge.openNote({ path: 'fail-new.md' })
     expect(createdAfterRetry.id).toBeTruthy()
     expect(
-      stateSessions(mocks.files.get(STATE_FILE)).filter(
-        (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/fail-new.md'
+      readSessionsFile(mocks.files).filter(
+        (session) =>
+          (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
+          'ios-builtin://knowledge/fail-new.md'
       )
     ).toHaveLength(1)
     off()
@@ -2689,8 +2754,8 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     const gate = deferred<void>()
     let gated = false
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && !gated) {
-        const bot = stateSession(text, 'bot')
+      if (path === SESSIONS_FILE && !gated) {
+        const bot = parsedSessionsText(text).find((session) => session.id === 'bot')
         if (bot?.settings?.workingDirectory === '/new/root') {
           gated = true
           started.resolve()
@@ -2719,7 +2784,7 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     expect((await api.session.getById('member'))?.workingDirectory).toBe('/old/root')
     expect((await api.session.getById('other-bot'))?.workingDirectory).toBe('/other')
     expect((await api.session.getById('temp'))?.workingDirectory).toBe('/tmp/own')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/old/root')
+    expect(sessionsStateSessionWorkingDirectory(mocks.files, 'bot')).toBe('/old/root')
     expect(events).toEqual([])
 
     gate.resolve()
@@ -2731,7 +2796,7 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
       expect(info?.workingDirectory, id).toBe('/old/root')
       expect(info?.settings.workingDirectory, id).toBe('/old/root')
     }
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/old/root')
+    expect(sessionsStateSessionWorkingDirectory(mocks.files, 'bot')).toBe('/old/root')
     expect(projectEvents(events)).toEqual([])
     expect(events.filter((event) => event.type === 'session.configChanged')).toEqual([])
     off()
@@ -2745,14 +2810,14 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     const off = api.events.subscribe((event) => {
       if (event.type !== 'project.changed') return
       projectEventsList.push(event)
-      callbackStates.push(mocks.files.get(STATE_FILE) ?? '')
+      callbackStates.push(mocks.files.get(SESSIONS_FILE) ?? '')
     })
     const started = deferred<void>()
     const gate = deferred<void>()
     let gated = false
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && !gated) {
-        const bot = stateSession(text, 'bot')
+      if (path === SESSIONS_FILE && !gated) {
+        const bot = parsedSessionsText(text).find((session) => session.id === 'bot')
         if (bot?.settings?.workingDirectory === '/new/root') {
           gated = true
           started.resolve()
@@ -2785,10 +2850,16 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     expect((await api.session.getById('member'))?.workingDirectory).toBe('/new/root')
     expect((await api.session.getById('other-bot'))?.workingDirectory).toBe('/other')
     expect((await api.session.getById('temp'))?.workingDirectory).toBe('/tmp/own')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/new/root')
+    expect(sessionsStateSessionWorkingDirectory(mocks.files, 'bot')).toBe('/new/root')
     expect(projectEvents(projectEventsList)).toEqual([{ type: 'project.changed' }])
     expect(callbackStates).toHaveLength(1)
-    expect(stateSessionWorkingDirectory(callbackStates[0], 'bot')).toBe('/new/root')
+    expect(
+      (
+        parsedSessionsText(callbackStates[0]!).find((session) => session.id === 'bot')?.settings as
+          | { workingDirectory?: string }
+          | undefined
+      )?.workingDirectory
+    ).toBe('/new/root')
     off()
   })
 
@@ -2803,8 +2874,9 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     let failState = true
     let failCompensation = true
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failState) {
-        if (stateSession(text, 'bot')?.settings?.workingDirectory === '/new/root') {
+      if (path === SESSIONS_FILE && failState) {
+        const bot = parsedSessionsText(text).find((session) => session.id === 'bot')
+        if (bot?.settings?.workingDirectory === '/new/root') {
           failState = false
           throw stateFailure
         }
@@ -2827,7 +2899,7 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     expect((err as { committedPath?: string }).committedPath).toBe('/new/root')
     expect(((err as { cause?: Error }).cause as Error).message).toBe('state snapshot write failed')
     expect(projectPathInFile(mocks.files, 'p1')).toBe('/new/root')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/old/root')
+    expect(sessionsStateSessionWorkingDirectory(mocks.files, 'bot')).toBe('/old/root')
     const botAfterFailure = await api.session.getById('bot')
     expect(botAfterFailure?.workingDirectory).toBe('/old/root')
     expect(botAfterFailure?.settings.workingDirectory).toBe('/old/root')
@@ -2846,7 +2918,7 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     const offReloaded = reloaded.events.subscribe((event) => {
       if (event.type !== 'project.changed') return
       reloadedEvents.push(event)
-      callbackStates.push(mocks.files.get(STATE_FILE) ?? '')
+      callbackStates.push(mocks.files.get(SESSIONS_FILE) ?? '')
     })
     await expect(reloaded.project.update({ id: 'p1', path: '/new/root' })).resolves.toEqual({
       success: true
@@ -2854,10 +2926,16 @@ describe('iOS project · 路径更新挂起与复合失败（C1/C2 preview）', 
     const repairedBot = await reloaded.session.getById('bot')
     expect(repairedBot?.workingDirectory).toBe('/new/root')
     expect(repairedBot?.settings.workingDirectory).toBe('/new/root')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/new/root')
+    expect(sessionsStateSessionWorkingDirectory(mocks.files, 'bot')).toBe('/new/root')
     expect(projectEvents(reloadedEvents)).toEqual([{ type: 'project.changed' }])
     expect(callbackStates).toHaveLength(1)
-    expect(stateSessionWorkingDirectory(callbackStates[0], 'bot')).toBe('/new/root')
+    expect(
+      (
+        parsedSessionsText(callbackStates[0]!).find((session) => session.id === 'bot')?.settings as
+          | { workingDirectory?: string }
+          | undefined
+      )?.workingDirectory
+    ).toBe('/new/root')
 
     await expect(reloaded.project.update({ id: 'p1', path: '/new/root' })).resolves.toEqual({
       success: true
@@ -2921,9 +2999,9 @@ describe('iOS project · 并发元数据写事务边界（final closure）', () 
     const failure = new Error('second metadata write failed')
     let failedWrites = 0
     mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE) {
-        const hasA = stateSessions(text).some((session) => session.id === 'A')
-        if (!hasA && failedWrites === 0) {
+      if (path === SESSIONS_FILE) {
+        const hasA = parsedSessionsText(text).some((session) => session.id === 'A')
+        if (!hasA) {
           failedWrites += 1
           throw failure
         }
@@ -2942,10 +3020,7 @@ describe('iOS project · 并发元数据写事务边界（final closure）', () 
     await expect(deletingB).resolves.toEqual({ success: true })
     expect(await api.session.getById('B')).toBeNull()
     expect((await api.session.getById('A'))?.projectId).toBe('P')
-    expect(stateSessions(mocks.files.get(STATE_FILE)).map((session) => session.id)).toEqual([
-      'A',
-      'U'
-    ])
+    expect(readSessionsFile(mocks.files).map((session) => session.id)).toEqual(['A', 'U'])
     expect(projectEvents(events)).toEqual([])
 
     // 等待期间无关改写：A 的未确认删除失败回滚不得覆盖这些变化
@@ -2964,8 +3039,8 @@ describe('iOS project · 并发元数据写事务边界（final closure）', () 
     expect(failedWrites).toBe(1)
     expect((await api.session.getById('A'))?.projectId).toBe('P')
     expect((await api.project.getById('P'))?.id).toBe('P')
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'A')).toBe('P')
-    expect(stateSession(mocks.files.get(STATE_FILE), 'B')).toBeUndefined()
+    expect(sessionsStateSessionProjectId(mocks.files, 'A')).toBe('P')
+    expect(sessionsStateSession(mocks.files, 'B')).toBeUndefined()
     expect((await api.session.getById('U'))?.title).toBe('U renamed')
     expect(Object.keys(await api.session.unread())).not.toContain('U')
     expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
@@ -2986,12 +3061,12 @@ describe('iOS project · 并发元数据写事务边界（final closure）', () 
     expect(
       (await reloaded.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')
     ).toBe(true)
-    expect(stateSessions(mocks.files.get(STATE_FILE)).map((session) => session.id)).toEqual([
-      'A',
-      'U'
-    ])
+    expect(readSessionsFile(mocks.files).map((session) => session.id)).toEqual(['A', 'U'])
 
     // 重试删除项目成功：恰 1 次 project.changed，A 与 P 清理，U 保留
+    mocks.write.mockImplementation(async (path: string, text: string) => {
+      mocks.files.set(path, text)
+    })
     const retryEvents: AppEvent[] = []
     const offRetry = reloaded.events.subscribe((event) => retryEvents.push(event))
     await expect(reloaded.project.delete({ id: 'P' })).resolves.toEqual({ success: true })
@@ -3003,8 +3078,8 @@ describe('iOS project · 并发元数据写事务边界（final closure）', () 
     expect(
       (await reloaded.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')
     ).toBe(true)
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'P')).toBe(0)
-    expect(stateSessions(mocks.files.get(STATE_FILE)).map((session) => session.id)).toEqual(['U'])
+    expect(sessionsStateSessionProjectIdCount(mocks.files, 'P')).toBe(0)
+    expect(readSessionsFile(mocks.files).map((session) => session.id)).toEqual(['U'])
     offRetry()
   })
 })

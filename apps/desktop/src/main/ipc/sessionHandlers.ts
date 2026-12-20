@@ -57,8 +57,7 @@ export function registerSessionHandlers(): void {
 
   /** 更新会话标题 */
   defineHandler('session:updateTitle', (_ctx, params: SessionUpdateTitleParams) => {
-    sessionService.updateTitle(params.id, params.title)
-    return { success: true }
+    return { success: sessionService.updateTitle(params.id, params.title) }
   })
 
   /** 更新会话模型配置（provider/model） */

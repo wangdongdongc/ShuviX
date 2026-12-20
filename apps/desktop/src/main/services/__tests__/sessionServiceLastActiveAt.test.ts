@@ -168,7 +168,7 @@ describe('lastActiveAt', () => {
 
   it('updateTitle / updateEnabledTools / updateKnowledgeBases 不 touchActive', async () => {
     sessionService.updateTitle('s1', 'Renamed')
-    expect(mocks.daoUpdateTitle).toHaveBeenCalledWith('s1', 'Renamed')
+    expect(mocks.daoUpdateTitle).toHaveBeenCalledWith('s1', 'Renamed', 'user')
     expect(await sessionService.updateEnabledTools('s1', ['mcp:a'])).toBe(true)
     expect(sessionService.updateKnowledgeBases('s1', ['notes'])).toBe(true)
     expect(mocks.daoTouchActive).not.toHaveBeenCalled()

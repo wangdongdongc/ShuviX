@@ -582,6 +582,8 @@ describe('S9 / S10 / S11 边角', () => {
 
     sessionService.updateProjectId(kept.id, 'p2')
     expect(mocks.broadcastListChanged).toHaveBeenCalledTimes(1)
-    expect(mocks.daoUpdateProjectId).toHaveBeenCalledWith(kept.id, 'p2')
+    expect(mocks.daoUpdateProjectId).toHaveBeenCalledWith(kept.id, 'p2', {
+      expectedProjectId: null
+    })
   })
 })

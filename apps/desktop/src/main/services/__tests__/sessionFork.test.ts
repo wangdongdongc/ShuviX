@@ -271,6 +271,9 @@ const STORAGE = { storage: 'fork' }
 beforeEach(() => {
   const db = new DatabaseSync(':memory:')
   for (const m of migrations) m.up(db as unknown as Db)
+  db.prepare(
+    "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES (?, ?, ?, '', '{}', 0, 1, 1)"
+  ).run(PROJECT, PROJECT, `/work/${PROJECT}`)
   holder.db = db
   holder.root = mkdtempSync(join(tmpdir(), 'shuvix-fork-unit-'))
   sessionRecords.clearEphemeralForTests()
@@ -315,6 +318,12 @@ function seedRow(patch: Partial<Session> = {}, options: { ephemeral?: boolean } 
     updatedAt: 1,
     lastActiveAt: 1,
     ...patch
+  }
+  if (!options.ephemeral && session.projectId) {
+    const db = holder.db as DatabaseSync
+    db.prepare(
+      "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES (?, ?, ?, '', '{}', 0, 1, 1)"
+    ).run(session.projectId, session.projectId, `/work/${session.projectId}`)
   }
   sessionRecords.insert(session, options)
   return session
@@ -849,6 +858,11 @@ describe('SF-11..13 the fork row', () => {
   })
 
   it('SF-13 sub-session source → same parent, the agentProfile pin is kept, the parent lists the fork as its child', async () => {
+    ;(holder.db as DatabaseSync)
+      .prepare(
+        "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES (?, ?, ?, '', '{}', 0, 1, 1)"
+      )
+      .run(PROJECT, PROJECT, `/work/${PROJECT}`)
     sessionRecords.insert({
       id: 'P',
       title: 'Parent',

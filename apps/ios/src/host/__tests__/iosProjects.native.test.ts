@@ -27,7 +27,11 @@ import {
   writeProjectsFile,
   writeStateFile
 } from './support/iosProjectFixtures'
-import { deferred, NodeSqliteRpcHarness } from './support/iosSqliteHarness'
+import {
+  deferred,
+  migratePreviewFixtureSessions,
+  NodeSqliteRpcHarness
+} from './support/iosSqliteHarness'
 
 const mocks = vi.hoisted(() => {
   const files = new Map<string, string>()
@@ -175,6 +179,8 @@ function installNodeBackend(current: NodeSqliteRpcHarness): void {
 }
 
 async function createApi(): Promise<ShuviXAPI> {
+  const db = await openAppDatabase()
+  await migratePreviewFixtureSessions(mocks.files, db)
   const { createIosWindowApi } = await import('../iosApiBridge')
   return (await createIosWindowApi()) as unknown as ShuviXAPI
 }
@@ -216,6 +222,40 @@ async function seedSessionRow(
     1000,
     1000
   )
+}
+
+function sqlSessions(): Array<Record<string, any>> {
+  return harness
+    .readRows(
+      'shuvix.db',
+      'SELECT id, title, projectId, parentId, storageKind, settings, createdAt, updatedAt, lastActiveAt FROM sessions ORDER BY id'
+    )
+    .map((row) => ({
+      ...row,
+      settings: (() => {
+        try {
+          return JSON.parse(String(row.settings ?? '{}'))
+        } catch {
+          return {}
+        }
+      })()
+    }))
+}
+
+function sqlSession(id: string): Record<string, any> | undefined {
+  return sqlSessions().find((session) => session.id === id)
+}
+
+function sqlSessionProjectId(id: string): string | null | undefined {
+  return sqlSession(id)?.projectId as string | null | undefined
+}
+
+function sqlSessionProjectIdCount(projectId: string): number {
+  return sqlSessions().filter((session) => session.projectId === projectId).length
+}
+
+function sqlSessionWorkingDirectory(id: string): string | undefined {
+  return sqlSession(id)?.settings?.workingDirectory as string | undefined
 }
 
 function projectRows(): Array<Record<string, unknown>> {
@@ -334,7 +374,8 @@ describe('iOS project · native SQLite 隔离与 CRUD', () => {
     expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
     expect(mocks.files.get(PROJECTS_FILE)).toBe(projectsJsonBefore)
 
-    await api.session.create({ title: 'persist' })
+    const persistedSession = await api.session.create({ title: 'persist' })
+    await api.session.markUnread(persistedSession.id)
     const persisted = readStateFile(mocks.files)
     expect(persisted).not.toHaveProperty('projects')
     expect(JSON.stringify(persisted)).not.toContain('legacy-project')
@@ -602,71 +643,31 @@ describe('iOS project · native 删除事务', () => {
     })()
   }
 
-  it('NAT-04 项目删除只经宿主生命周期清理成员：SQL sessions 残留引用 p1 时 DAO 拒绝并保留项目/全部行；从不发出 DELETE FROM sessions', async () => {
+  it('NAT-04 项目删除经宿主生命周期清理全部 SQL 成员并保留 bot/其他项目；恰一次 project.changed', async () => {
     await seedNativeDeleteFixture(true)
     const api = await createApi()
     const { events, off } = subscribeProjectChanges(api)
 
-    await expect(api.project.delete({ id: 'p1' })).rejects.toThrow(
-      'Project still has member sessions: p1'
-    )
+    await expect(api.project.delete({ id: 'p1' })).resolves.toEqual({ success: true })
 
-    expect(events).toEqual([])
-    expect(
-      projectRows()
-        .map((row) => row.id)
-        .sort()
-    ).toEqual(['p1', 'p2'])
+    expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
+    expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     expect(sessionRows()).toEqual([
+      { id: 'bot', projectId: null },
+      { id: 'm2', projectId: 'p2' },
       { id: 'sql-bot', projectId: null },
-      { id: 'sql-p1', projectId: 'p1' },
       { id: 'sql-p2', projectId: 'p2' }
     ])
-    expect(observedSql().filter((sql) => /DELETE\s+FROM\s+sessions/i.test(sql))).toEqual([])
-    // 宿主生命周期清理了当前成员 m1（元数据 + 转写），bot / 其他项目保留
-    expect(mocks.sessionDeletes).toEqual(['m1'])
+    expect(mocks.sessionDeletes).toEqual(expect.arrayContaining(['m1', 'sql-p1']))
     expect(existsSync(harness.file('sessions/m1.sqlite'))).toBe(false)
     expect(existsSync(harness.file('sessions/m2.sqlite'))).toBe(true)
     expect(existsSync(harness.file('sessions/bot.sqlite'))).toBe(true)
     const state = readStateFile(mocks.files)
-    expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'm2',
-      'bot'
-    ])
     expect(state.unreadSessionIds).toEqual(['m2', 'bot'])
     expect(
       (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
     ).toEqual(['m2', 'bot'])
-
-    // 对应 SQL 行不再引用项目后，重试只删项目并恰发一次事件
-    const connection = await harness.open({ path: 'shuvix.db', foreignKeys: true })
-    await harness.run({
-      connectionId: connection.connectionId,
-      sql: 'UPDATE sessions SET projectId = NULL WHERE id = ?',
-      values: ['sql-p1']
-    })
-    await harness.close({ connectionId: connection.connectionId })
-    mocks.sessionDeletes.length = 0
-    mocks.rpc.exec.mockClear()
-    mocks.rpc.run.mockClear()
-    mocks.rpc.query.mockClear()
-    const snapshots: Array<Promise<Project | null>> = []
-    const retry = subscribeProjectChanges(api, () => {
-      snapshots.push(api.project.getById('p1'))
-    })
-    await expect(api.project.delete({ id: 'p1' })).resolves.toEqual({ success: true })
-    expect(mocks.sessionDeletes).toEqual([])
-    expect(projectRows().map((row) => row.id)).toEqual(['p2'])
-    expect(sessionRows()).toEqual([
-      { id: 'sql-bot', projectId: null },
-      { id: 'sql-p1', projectId: null },
-      { id: 'sql-p2', projectId: 'p2' }
-    ])
-    expect(observedSql().filter((sql) => /DELETE\s+FROM\s+sessions/i.test(sql))).toEqual([])
-    expect(retry.events).toEqual([{ type: 'project.changed' }])
-    expect(await snapshots[0]).toBeNull()
-    expect((await api.project.list()).map((project) => project.id)).toEqual(['p2'])
-    retry.off()
+    expect(sqlSessions().map((session) => session.id)).toEqual(['bot', 'm2', 'sql-bot', 'sql-p2'])
     off()
   })
 
@@ -722,18 +723,15 @@ describe('iOS project · native 删除事务', () => {
         .sort()
     ).toEqual(['p1', 'p2'])
     expect(sessionRows()).toEqual([
+      { id: 'bot', projectId: null },
       { id: 'sql-bot', projectId: null },
       { id: 'sql-p2', projectId: 'p2' }
     ])
-    expect(observedSql().filter((sql) => /DELETE\s+FROM\s+sessions/i.test(sql))).toEqual([])
     // 成员生命周期清理已完成且元数据落盘；重试只删项目，不再调用成员删除
     expect(mocks.sessionDeletes).toEqual(['m1'])
     expect(existsSync(harness.file('sessions/m1.sqlite'))).toBe(false)
     expect(existsSync(harness.file('sessions/bot.sqlite'))).toBe(true)
-    const failedState = readStateFile(mocks.files)
-    expect((failedState.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'bot'
-    ])
+    expect(sqlSessions().map((session) => session.id)).toEqual(['bot', 'sql-bot', 'sql-p2'])
 
     mocks.sessionDeletes.length = 0
     mocks.rpc.exec.mockClear()
@@ -745,12 +743,12 @@ describe('iOS project · native 删除事务', () => {
     expect((await api.project.list()).map((project) => project.id)).toEqual(['p2'])
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     expect(sessionRows()).toEqual([
+      { id: 'bot', projectId: null },
       { id: 'sql-bot', projectId: null },
       { id: 'sql-p2', projectId: 'p2' }
     ])
-    expect(observedSql().filter((sql) => /DELETE\s+FROM\s+sessions/i.test(sql))).toEqual([])
     const state = readStateFile(mocks.files)
-    expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual(['bot'])
+    expect(sqlSessions().map((session) => session.id)).toEqual(['bot', 'sql-bot', 'sql-p2'])
     off()
   })
 })
@@ -789,10 +787,7 @@ it('DEL-03b 跨项目父子/非成员保护：p1 根的 p2 child 不被级联，
   expect(existsSync(harness.file('sessions/X2.sqlite'))).toBe(true)
   expect(existsSync(harness.file('sessions/M2.sqlite'))).toBe(true)
   const state = readStateFile(mocks.files)
-  expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-    'X2',
-    'M2'
-  ])
+  expect(sqlSessions().map((session) => session.id)).toEqual(['M2', 'X2'])
   expect(state.unreadSessionIds).toEqual(['X2', 'M2'])
   expect(
     (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
@@ -831,11 +826,13 @@ describe('iOS project · native 路径与 bot 快照', () => {
     )
     const api = await createApi()
     const events: Array<{ type: string }> = []
-    const callbackStates: string[] = []
+    const callbackDirs: Array<string | undefined> = []
     const off = api.events.subscribe((event) => {
       if (event.type !== 'project.changed') return
       events.push(event)
-      callbackStates.push(mocks.files.get(STATE_FILE) ?? '')
+      void api.session
+        .getById('bot')
+        .then((info) => callbackDirs.push(info?.settings.workingDirectory))
     })
     mocks.write.mockClear()
 
@@ -844,24 +841,10 @@ describe('iOS project · native 路径与 bot 快照', () => {
     })
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
     expect(projectRows().find((row) => row.id === 'p-a')?.path).toBe('/new/root')
-    expect(mocks.write.mock.calls.filter(([path]) => path === STATE_FILE)).toHaveLength(1)
-    expect(callbackStates).toHaveLength(1)
-    const during = JSON.parse(callbackStates[0]!) as {
-      sessions: Array<{ id: string; settings: { workingDirectory?: string } }>
-    }
-    expect(during.sessions.find((session) => session.id === 'bot')?.settings.workingDirectory).toBe(
-      '/new/root'
-    )
-    expect(
-      during.sessions.find((session) => session.id === 'bot-child')?.settings.workingDirectory
-    ).toBe('/new/root')
+    expect(mocks.write.mock.calls.filter(([path]) => path === STATE_FILE)).toHaveLength(0)
+    await vi.waitFor(() => expect(callbackDirs).toEqual(['/new/root']))
 
-    const state = readStateFile(mocks.files)
-    const byId = new Map(
-      (state.sessions as Array<{ id: string; settings: { workingDirectory?: string } }>).map(
-        (session) => [session.id, session]
-      )
-    )
+    const byId = new Map(sqlSessions().map((session) => [session.id, session]))
     expect(byId.get('bot')?.settings.workingDirectory).toBe('/new/root')
     expect(byId.get('bot-child')?.settings.workingDirectory).toBe('/new/root')
     expect(byId.get('member')?.settings.workingDirectory).toBe('/old/root')
@@ -922,11 +905,11 @@ describe('iOS project · native 路径失败与快照回滚', () => {
   }
 
   function botDirs(): Map<string, string | undefined> {
-    const state = readStateFile(mocks.files)
     return new Map(
-      (state.sessions as Array<{ id: string; settings: { workingDirectory?: string } }>).map(
-        (session) => [session.id, session.settings.workingDirectory]
-      )
+      sqlSessions().map((session) => [
+        session.id as string,
+        session.settings.workingDirectory as string | undefined
+      ])
     )
   }
 
@@ -934,14 +917,18 @@ describe('iOS project · native 路径失败与快照回滚', () => {
     await seedPathFixture()
     const api = await createApi()
     const { events, off } = subscribeProjectChanges(api)
-    const failure = new Error('ios-state write failed')
+    const failure = new Error('session snapshot write failed')
     let failOnce = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failOnce) {
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        failOnce &&
+        options.sql.startsWith('UPDATE sessions SET settings = json_set') &&
+        options.values.includes('/new/root')
+      ) {
         failOnce = false
         throw failure
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
 
     await expect(api.project.update({ id: 'p1', path: '/new/root' })).rejects.toBe(failure)
@@ -956,9 +943,9 @@ describe('iOS project · native 路径失败与快照回滚', () => {
     expect(botDirs().get('bot')).toBe('/old/root')
     expect(botDirs().get('bot-child')).toBe('/old/root')
 
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      mocks.files.set(path, text)
-    })
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) =>
+      harness.run(options as never)
+    )
     await expect(api.project.update({ id: 'p1', path: '/new/root' })).resolves.toEqual({
       success: true
     })
@@ -1083,6 +1070,7 @@ describe('iOS project · 重建恢复（native）', () => {
     await firstApi.project.update({ id: 'p-a', systemPrompt: 'alpha prompt v2' })
     const created = await firstApi.project.create({ path: '/work/new', name: 'New' })
     await firstApi.project.update({ id: created.id, archived: true })
+    await firstApi.session.markUnread('member-1')
     expect(readStateFile(mocks.files)).not.toHaveProperty('projects')
 
     await closeAppDatabase()
@@ -1121,10 +1109,10 @@ describe('iOS project · 重建恢复（native）', () => {
 
     const persistedState = readStateFile(mocks.files)
     expect(persistedState).not.toHaveProperty('projects')
-    const botRows = persistedState.sessions as Array<{
-      id: string
-      settings: { workingDirectory?: string }
-    }>
+    const botRows = sqlSessions().map((session) => ({
+      id: session.id as string,
+      settings: { workingDirectory: session.settings.workingDirectory as string | undefined }
+    }))
     expect(botRows.find((session) => session.id === 'bot-1')?.settings.workingDirectory).toBe(
       '/work/alpha2'
     )
@@ -1264,10 +1252,7 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     expect(existsSync(harness.file('sessions/p2-member.sqlite'))).toBe(true)
     expect(existsSync(harness.file('sessions/bot.sqlite'))).toBe(true)
     const state = readStateFile(mocks.files)
-    expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'p2-member',
-      'bot'
-    ])
+    expect(sqlSessions().map((session) => session.id)).toEqual(['bot', 'p2-member'])
     expect(state.unreadSessionIds).toEqual(['p2-member', 'bot'])
     expect(
       (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
@@ -1316,11 +1301,11 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     await expect(api.project.delete({ id: 'p1' })).rejects.toBe(failure)
     expect(events).toEqual([])
     const disk = readStateFile(mocks.files)
-    expect((disk.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'root2',
-      'p2-member'
+    expect(sqlSessions().map((session) => session.id)).toEqual(['p2-member', 'root2'])
+    expect(disk.unreadSessionIds).toEqual(['root1', 'root2', 'p2-member'])
+    expect(disk.pendingSessionDeletions).toEqual([
+      expect.objectContaining({ sessionIds: ['root1'], scopeProjectId: 'p1' })
     ])
-    expect(disk.unreadSessionIds).toEqual(['root2', 'p2-member'])
     expect(await api.session.getById('root1')).toBeNull()
     expect((await api.session.getById('root2'))?.id).toBe('root2')
     expect((await api.project.getById('p1'))?.id).toBe('p1')
@@ -1349,9 +1334,8 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     expect(mocks.sessionDeletes).toEqual(['root2'])
     expect(retry.events).toEqual([{ type: 'project.changed' }])
     const after = readStateFile(mocks.files)
-    expect((after.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'p2-member'
-    ])
+    expect(sqlSessions().map((session) => session.id)).toEqual(['p2-member'])
+    expect(after.pendingSessionDeletions).toBeUndefined()
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     retry.off()
   })
@@ -1429,10 +1413,7 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     expect((await api.session.getById('p2-member'))?.projectId).toBe('p2')
     expect(existsSync(harness.file('sessions/root.sqlite'))).toBe(true)
     expect(existsSync(harness.file('sessions/child.sqlite'))).toBe(false)
-    const stateDuring = readStateFile(mocks.files)
-    expect((stateDuring.sessions as Array<{ id: string }>).map((session) => session.id)).toContain(
-      'root'
-    )
+    expect(sqlSessions().map((session) => session.id)).toContain('root')
     expect(events).toEqual([])
 
     gate.resolve(undefined)
@@ -1443,9 +1424,11 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     expect(existsSync(harness.file('sessions/p2-member.sqlite'))).toBe(true)
     expect(existsSync(harness.file('sessions/bot.sqlite'))).toBe(true)
     const state = readStateFile(mocks.files)
-    expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
+    expect(sqlSessions().map((session) => session.id)).toEqual([
+      'bot',
       'p2-member',
-      'bot'
+      'sql-bot',
+      'sql-p2'
     ])
     expect(state.unreadSessionIds).toEqual(['p2-member', 'bot'])
     expect(
@@ -1453,6 +1436,8 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     ).toEqual(['p2-member', 'bot'])
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     expect(sessionRows()).toEqual([
+      { id: 'bot', projectId: null },
+      { id: 'p2-member', projectId: 'p2' },
       { id: 'sql-bot', projectId: null },
       { id: 'sql-p2', projectId: 'p2' }
     ])
@@ -1509,9 +1494,11 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     expect(mocks.sessionDeletes).toEqual(['m1'])
     expect(existsSync(harness.file('sessions/m1.sqlite'))).toBe(false)
     const stateDuring = readStateFile(mocks.files)
-    expect((stateDuring.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
+    expect(sqlSessions().map((session) => session.id)).toEqual([
+      'bot',
       'p2-member',
-      'bot'
+      'sql-bot',
+      'sql-p2'
     ])
     expect(stateDuring.unreadSessionIds).toEqual(['p2-member', 'bot'])
     expect(
@@ -1544,7 +1531,12 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     await expect(deleting).resolves.toEqual({ success: true })
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
-    expect(observedSql().filter((sql) => /DELETE\s+FROM\s+sessions/i.test(sql))).toEqual([])
+    expect(sqlSessions().map((session) => session.id)).toEqual([
+      'bot',
+      'p2-member',
+      'sql-bot',
+      'sql-p2'
+    ])
     off()
 
     await closeAppDatabase()
@@ -1615,11 +1607,7 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
       )
     ).toBe(true)
     const state = readStateFile(mocks.files)
-    expect(
-      (state.sessions as Array<{ projectId?: string | null }>).filter(
-        (session) => session.projectId === 'p1'
-      )
-    ).toEqual([])
+    expect(sqlSessions().filter((session) => session.projectId === 'p1')).toEqual([])
     expect(await api.session.getById('root')).toBeNull()
     expect(await api.project.getById('p1')).toBeNull()
   })
@@ -1662,7 +1650,7 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
     const { ProjectMembershipBlockedError } = await import('@shuvix/app-storage')
     expect(await reloaded.project.getById('p1')).toBeNull()
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'p1')).toBe(0)
+    expect(sqlSessionProjectIdCount('p1')).toBe(0)
     await expect(reloaded.session.create({ projectId: 'p1' })).rejects.toBeInstanceOf(
       ProjectMembershipBlockedError
     )
@@ -1670,7 +1658,7 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
       reloaded.session.updateProject({ id: 'p2-member', projectId: 'p1' })
     ).resolves.toEqual({ success: false })
     expect((await reloaded.session.getById('p2-member'))?.projectId).toBe('p2')
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'p1')).toBe(0)
+    expect(sqlSessionProjectIdCount('p1')).toBe(0)
 
     await expect(reloaded.session.create({ title: 'nat-no-project' })).resolves.toMatchObject({
       title: 'nat-no-project',
@@ -1690,9 +1678,7 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
       reloaded.session.updateEnabledTools({ id: 'p2-member', enabledTools: [] })
     ).resolves.toEqual({ success: true })
     expect((await reloaded.session.getById('p2-member'))?.title).toBe('NAT P2 renamed')
-    expect(
-      stateSessions(mocks.files.get(STATE_FILE)).filter((session) => session.projectId === 'p1')
-    ).toEqual([])
+    expect(sqlSessions().filter((session) => session.projectId === 'p1')).toEqual([])
   })
 
   it('ADM-IOS-NAT-04 legacy 孤儿迁出成功；目标不存在/删除中失败；delete 挂起期间来源 p1 迁出失败', async () => {
@@ -1720,11 +1706,11 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
     await expect(
       api.session.updateProject({ id: 'orphan-null', projectId: null })
     ).resolves.toEqual({ success: true })
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'orphan-null')).toBeNull()
+    expect(sqlSessionProjectId('orphan-null')).toBeNull()
     await expect(api.session.updateProject({ id: 'orphan-p2', projectId: 'p2' })).resolves.toEqual({
       success: true
     })
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'orphan-p2')).toBe('p2')
+    expect(sqlSessionProjectId('orphan-p2')).toBe('p2')
     await expect(
       api.session.updateProject({ id: 'p2-member', projectId: 'missing-project' })
     ).resolves.toEqual({ success: false })
@@ -1753,7 +1739,7 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
     gate.resolve()
     await expect(deleting).resolves.toEqual({ success: true })
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'p1')).toBe(0)
+    expect(sqlSessionProjectIdCount('p1')).toBe(0)
   })
 
   it('ADM-IOS-NAT-05 公开 hidden 创建/移入拒绝；内部 openNote 无 carrier 行创建并复用同一会话', async () => {
@@ -1770,7 +1756,7 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
     await expect(api.session.create({ projectId: KNOWLEDGE_PROJECT_ID })).rejects.toBeInstanceOf(
       ProjectMembershipBlockedError
     )
-    const beforeCount = stateSessions(mocks.files.get(STATE_FILE)).length
+    const beforeCount = sqlSessions().length
     // 空 / 纯空白 projectId 不得落盘
     for (const bad of ['', '   ']) {
       await expect(
@@ -1778,12 +1764,8 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
         JSON.stringify(bad)
       ).rejects.toBeInstanceOf(ProjectMembershipBlockedError)
     }
-    expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some(
-        (session) => session.title === 'EMPTY-PROJECT-ID'
-      )
-    ).toBe(false)
-    expect(stateSessions(mocks.files.get(STATE_FILE)).length).toBe(beforeCount)
+    expect(sqlSessions().some((session) => session.title === 'EMPTY-PROJECT-ID')).toBe(false)
+    expect(sqlSessions().length).toBe(beforeCount)
     for (const target of [
       KNOWLEDGE_BUILTIN_PROJECT_ID,
       '__bots',
@@ -1797,12 +1779,12 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
       ).resolves.toEqual({ success: false })
     }
     expect((await api.session.getById('temp'))?.projectId).toBeNull()
-    expect(stateSessions(mocks.files.get(STATE_FILE)).length).toBe(beforeCount)
+    expect(sqlSessions().length).toBe(beforeCount)
 
     const first = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
     const second = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
     expect(second.id).toBe(first.id)
-    const notes = stateSessions(mocks.files.get(STATE_FILE)).filter(
+    const notes = sqlSessions().filter(
       (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/guide.md'
     )
     expect(notes).toHaveLength(1)
@@ -1831,7 +1813,7 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
     const api = await createApi()
     expect((await api.knowledge.openNote({ path: 'old-guide.md' })).id).toBe('old-null')
     expect((await api.knowledge.openNote({ path: 'hidden-guide.md' })).id).toBe('old-hidden')
-    const notesBefore = stateSessions(mocks.files.get(STATE_FILE)).filter((session) =>
+    const notesBefore = sqlSessions().filter((session) =>
       String(session.settings?.notebookPath ?? '').startsWith('ios-builtin://knowledge/')
     )
     expect(notesBefore.map((session) => session.id).sort()).toEqual(['old-hidden', 'old-null'])
@@ -1839,7 +1821,7 @@ describe('iOS project · 目标存在性与重开（native final closure）', ()
     const reloaded = await reopenNativeHost()
     expect((await reloaded.knowledge.openNote({ path: 'old-guide.md' })).id).toBe('old-null')
     expect((await reloaded.knowledge.openNote({ path: 'hidden-guide.md' })).id).toBe('old-hidden')
-    const notesAfter = stateSessions(mocks.files.get(STATE_FILE)).filter((session) =>
+    const notesAfter = sqlSessions().filter((session) =>
       String(session.settings?.notebookPath ?? '').startsWith('ios-builtin://knowledge/')
     )
     expect(notesAfter.map((session) => session.id).sort()).toEqual(['old-hidden', 'old-null'])
@@ -1909,20 +1891,24 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     // ① T -> Q 首次写失败：false、仍在 P、无 configChanged；重试成功恰一次 configChanged
     let failT = true
     let tFailures = 0
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failT && stateSession(text, 'T')?.projectId === 'Q') {
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        failT &&
+        options.sql.startsWith('UPDATE sessions SET projectId') &&
+        options.values.includes('T')
+      ) {
         failT = false
         tFailures += 1
         throw new Error('T state write failed')
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     await expect(api.session.updateProject({ id: 'T', projectId: 'Q' })).resolves.toEqual({
       success: false
     })
     expect(tFailures).toBe(1)
     expect((await api.session.getById('T'))?.projectId).toBe('P')
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'T')).toBe('P')
+    expect(sqlSessionProjectId('T')).toBe('P')
     expect(configChangedFor(events, 'T')).toEqual([])
     expect(projectEvents(events)).toEqual([])
 
@@ -1930,7 +1916,7 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
       success: true
     })
     expect((await api.session.getById('T'))?.projectId).toBe('Q')
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'T')).toBe('Q')
+    expect(sqlSessionProjectId('T')).toBe('Q')
     expect(configChangedFor(events, 'T')).toHaveLength(1)
     expect(projectEvents(events)).toEqual([])
 
@@ -1939,15 +1925,19 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     const releaseWrite = deferred<void>()
     let gated = false
     let sFailures = 0
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && !gated && stateSession(text, 'S')?.projectId === 'Q') {
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        !gated &&
+        options.sql.startsWith('UPDATE sessions SET projectId') &&
+        options.values.includes('S')
+      ) {
         gated = true
         writeStarted.resolve()
         await releaseWrite.promise
         sFailures += 1
         throw new Error('S state write failed')
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     const updatingS = api.session.updateProject({ id: 'S', projectId: 'Q' })
     await writeStarted.promise
@@ -1960,20 +1950,33 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     const readU = api.session.markRead('U')
     const aclU = api.session.grantAcl({ id: 'U', target: '/granted/u2', access: 'read' })
     const newNoProject = api.session.create({ title: 'NAT-NEW' })
-    await vi.waitFor(async () => {
-      expect((await api.session.getById('U'))?.title).toBe('U renamed')
-      expect(Object.keys(await api.session.unread())).not.toContain('U')
-      expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
-        true
+    // Unread/ACL live in independent JSON state, so they are visible and persisted while the
+    // catalog write is still gated; same-slot rename/create stay pending until committed.
+    await expect(readU).resolves.toEqual({ success: true })
+    await expect(aclU).resolves.toMatchObject({ success: true })
+    expect(Object.keys(await api.session.unread())).not.toContain('U')
+    expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
+      true
+    )
+    const stateWhileGated = readStateFile(mocks.files)
+    expect(stateWhileGated.unreadSessionIds).not.toContain('U')
+    expect(
+      (stateWhileGated.aclEntries as Array<{ sessionId: string; target: string }>).some(
+        (entry) => entry.sessionId === 'U' && entry.target === '/granted/u2'
       )
-      expect((await api.session.list()).some((session) => session.title === 'NAT-NEW')).toBe(true)
-    })
+    ).toBe(true)
+    expect((await api.session.getById('U'))?.title).toBe('U')
+    expect((await api.session.list()).some((session) => session.title === 'NAT-NEW')).toBe(false)
+    expect(await isSettled(renameU)).toBe(false)
+    expect(await isSettled(newNoProject)).toBe(false)
     expect(await isSettled(updatingS)).toBe(false)
 
     releaseWrite.resolve()
     await expect(updatingS).resolves.toEqual({ success: false })
     await expect(deletingP).resolves.toEqual({ success: true })
-    await Promise.allSettled([renameU, readU, aclU, newNoProject])
+    await expect(renameU).resolves.toEqual({ success: true })
+    await expect(newNoProject).resolves.toMatchObject({ title: 'NAT-NEW' })
+    await Promise.all([readU, aclU])
     expect(sFailures).toBe(1)
     expect(mocks.sessionDeletes).toEqual(['S'])
     expect(configChangedFor(events, 'S')).toEqual([])
@@ -2018,26 +2021,22 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     const off = api.events.subscribe((event) => events.push(event))
 
     let failCreate = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failCreate) {
-        if (
-          stateSessions(text).some(
-            (session) => session.title === 'NAT-CREATE' && session.projectId === 'P'
-          )
-        ) {
-          failCreate = false
-          throw new Error('create state write failed')
-        }
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        failCreate &&
+        options.sql.startsWith('INSERT INTO sessions') &&
+        options.values.includes('NAT-CREATE')
+      ) {
+        failCreate = false
+        throw new Error('create state write failed')
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     await expect(api.session.create({ title: 'NAT-CREATE', projectId: 'P' })).rejects.toThrow(
       'create state write failed'
     )
     expect((await api.session.list()).some((session) => session.title === 'NAT-CREATE')).toBe(false)
-    expect(
-      stateSessions(mocks.files.get(STATE_FILE)).some((session) => session.title === 'NAT-CREATE')
-    ).toBe(false)
+    expect(sqlSessions().some((session) => session.title === 'NAT-CREATE')).toBe(false)
     await expect(
       api.session.create({ title: 'NAT-CREATE', projectId: 'P' })
     ).resolves.toMatchObject({ title: 'NAT-CREATE', projectId: 'P' })
@@ -2048,22 +2047,24 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     })
     events.length = 0
     let failReuse = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failReuse) {
-        if (stateSession(text, note.id)?.projectId === KNOWLEDGE_BUILTIN_PROJECT_ID) {
-          failReuse = false
-          throw new Error('note reuse write failed')
-        }
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        failReuse &&
+        options.sql.startsWith('UPDATE sessions SET projectId') &&
+        options.values.includes(note.id)
+      ) {
+        failReuse = false
+        throw new Error('note reuse write failed')
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     await expect(api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })).rejects.toThrow(
       'note reuse write failed'
     )
     expect((await api.session.getById(note.id))?.projectId).toBeNull()
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), note.id)).toBeNull()
+    expect(sqlSessionProjectId(note.id)).toBeNull()
     expect(
-      stateSessions(mocks.files.get(STATE_FILE)).filter(
+      sqlSessions().filter(
         (session) => session.settings?.notebookPath === 'ios-builtin://knowledge/guide.md'
       )
     ).toHaveLength(1)
@@ -2108,20 +2109,22 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     const nokeyBefore = await api.session.getById('bot-nokey')
     expect(nokeyBefore?.settings).not.toHaveProperty('workingDirectory')
     const nokeyOldResolved = nokeyBefore!.workingDirectory
-    const failure = new Error('state bot write failed')
+    const failure = new Error('session bot write failed')
     const started = deferred<void>()
     const gate = deferred<void>()
     let gated = false
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && !gated) {
-        if (stateSession(text, 'bot')?.settings?.workingDirectory === '/new/root') {
-          gated = true
-          started.resolve()
-          await gate.promise
-          throw failure
-        }
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        !gated &&
+        options.sql.startsWith('UPDATE sessions SET settings = json_set') &&
+        options.values.includes('/new/root')
+      ) {
+        gated = true
+        started.resolve()
+        await gate.promise
+        throw failure
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     const updating = api.project.update({ id: 'p1', path: '/new/root' })
     await started.promise
@@ -2141,7 +2144,7 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     expect((await api.session.getById('member'))?.workingDirectory).toBe('/old/root')
     expect((await api.session.getById('other-bot'))?.workingDirectory).toBe('/other')
     expect((await api.session.getById('temp'))?.workingDirectory).toBe('/tmp/own')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/old/root')
+    expect(sqlSessionWorkingDirectory('bot')).toBe('/old/root')
     expect(events).toEqual([])
 
     gate.resolve()
@@ -2158,7 +2161,7 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     const nokeyAfter = await api.session.getById('bot-nokey')
     expect(nokeyAfter?.workingDirectory).toBe(nokeyOldResolved)
     expect(nokeyAfter?.settings).not.toHaveProperty('workingDirectory')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/old/root')
+    expect(sqlSessionWorkingDirectory('bot')).toBe('/old/root')
     expect(events).toEqual([])
     off()
   })
@@ -2184,11 +2187,13 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     )
     const api = await createApi()
     const projectEventsList: AppEvent[] = []
-    const callbackStates: string[] = []
+    const callbackDirs: Array<string | undefined> = []
     const off = api.events.subscribe((event) => {
       if (event.type !== 'project.changed') return
       projectEventsList.push(event)
-      callbackStates.push(mocks.files.get(STATE_FILE) ?? '')
+      void api.session
+        .getById('bot')
+        .then((info) => callbackDirs.push(info?.settings.workingDirectory))
     })
     const nokeyBefore = await api.session.getById('bot-nokey')
     expect(nokeyBefore?.settings).not.toHaveProperty('workingDirectory')
@@ -2196,15 +2201,17 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     const started = deferred<void>()
     const gate = deferred<void>()
     let gated = false
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && !gated) {
-        if (stateSession(text, 'bot')?.settings?.workingDirectory === '/new/root') {
-          gated = true
-          started.resolve()
-          await gate.promise
-        }
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        !gated &&
+        options.sql.startsWith('UPDATE sessions SET settings = json_set') &&
+        options.values.includes('/new/root')
+      ) {
+        gated = true
+        started.resolve()
+        await gate.promise
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     const updating = api.project.update({ id: 'p1', path: '/new/root' })
     await started.promise
@@ -2232,11 +2239,10 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     expect(nokeyAfter?.settings.workingDirectory).toBe('/new/root')
     expect((await api.session.getById('member'))?.workingDirectory).toBe('/new/root')
     expect((await api.session.getById('temp'))?.workingDirectory).toBe('/tmp/own')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/new/root')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot-nokey')).toBe('/new/root')
+    expect(sqlSessionWorkingDirectory('bot')).toBe('/new/root')
+    expect(sqlSessionWorkingDirectory('bot-nokey')).toBe('/new/root')
     expect(projectEvents(projectEventsList)).toEqual([{ type: 'project.changed' }])
-    expect(callbackStates).toHaveLength(1)
-    expect(stateSessionWorkingDirectory(callbackStates[0], 'bot')).toBe('/new/root')
+    await vi.waitFor(() => expect(callbackDirs).toEqual(['/new/root']))
     off()
   })
 
@@ -2261,7 +2267,16 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     const off = api.events.subscribe((event) => events.push(event))
     const runImpl = mocks.rpc.run.getMockImplementation()!
     let failCompensation = true
+    let failState = true
     mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        failState &&
+        options.sql.startsWith('UPDATE sessions SET settings = json_set') &&
+        options.values.includes('/new')
+      ) {
+        failState = false
+        throw new Error('state snapshot write failed')
+      }
       if (
         failCompensation &&
         options.sql.startsWith('UPDATE projects') &&
@@ -2272,16 +2287,6 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
       }
       return await runImpl(options as never)
     })
-    let failState = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failState) {
-        if (stateSession(text, 'bot')?.settings?.workingDirectory === '/new') {
-          failState = false
-          throw new Error('state snapshot write failed')
-        }
-      }
-      mocks.files.set(path, text)
-    })
     const err: unknown = await api.project
       .update({ id: 'p1', path: '/new' })
       .catch((error) => error)
@@ -2291,7 +2296,7 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
     expect(harness.readRows('shuvix.db', "SELECT path FROM projects WHERE id = 'p1'")).toEqual([
       { path: '/new' }
     ])
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/old')
+    expect(sqlSessionWorkingDirectory('bot')).toBe('/old')
     const botAfterFailure = await api.session.getById('bot')
     expect(botAfterFailure?.workingDirectory).toBe('/old')
     expect(botAfterFailure?.settings.workingDirectory).toBe('/old')
@@ -2312,33 +2317,35 @@ describe('iOS project · 路径挂起与复合失败（C1/C2 native）', () => {
 
     // 再失败仍明确报 ProjectUpdateCommitError、0 事件、bot 仍旧
     let failStateAgain = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && failStateAgain) {
-        if (stateSession(text, 'bot')?.settings?.workingDirectory === '/new') {
-          failStateAgain = false
-          throw new Error('state snapshot still failing')
-        }
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        failStateAgain &&
+        options.sql.startsWith('UPDATE sessions SET settings = json_set') &&
+        options.values.includes('/new')
+      ) {
+        failStateAgain = false
+        throw new Error('state snapshot still failing')
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     const stillFailing: unknown = await reloaded.project
       .update({ id: 'p1', path: '/new' })
       .catch((error) => error)
     expect(stillFailing).toMatchObject({ name: 'ProjectUpdateCommitError' })
     expect(String((stillFailing as Error).message)).toContain('/new')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/old')
+    expect(sqlSessionWorkingDirectory('bot')).toBe('/old')
     expect(projectEvents(reloadedEvents)).toEqual([])
 
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      mocks.files.set(path, text)
-    })
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) =>
+      harness.run(options as never)
+    )
     await expect(reloaded.project.update({ id: 'p1', path: '/new' })).resolves.toEqual({
       success: true
     })
     const repairedBot = await reloaded.session.getById('bot')
     expect(repairedBot?.workingDirectory).toBe('/new')
     expect(repairedBot?.settings.workingDirectory).toBe('/new')
-    expect(stateSessionWorkingDirectory(mocks.files.get(STATE_FILE), 'bot')).toBe('/new')
+    expect(sqlSessionWorkingDirectory('bot')).toBe('/new')
     expect(projectEvents(reloadedEvents)).toEqual([{ type: 'project.changed' }])
 
     await expect(reloaded.project.update({ id: 'p1', path: '/new' })).resolves.toEqual({
@@ -2395,15 +2402,12 @@ describe('iOS project · 并发元数据写事务边界（native final closure�
     }
     const failure = new Error('second metadata write failed')
     let failedWrites = 0
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE) {
-        const hasA = stateSessions(text).some((session) => session.id === 'A')
-        if (!hasA && failedWrites === 0) {
-          failedWrites += 1
-          throw failure
-        }
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (options.sql.startsWith('DELETE FROM sessions') && options.values.includes('A')) {
+        failedWrites += 1
+        throw failure
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
 
     const deletingProject = api.project.delete({ id: 'P' })
@@ -2416,10 +2420,7 @@ describe('iOS project · 并发元数据写事务边界（native final closure�
     await expect(deletingB).resolves.toEqual({ success: true })
     expect(await api.session.getById('B')).toBeNull()
     expect((await api.session.getById('A'))?.projectId).toBe('P')
-    expect(stateSessions(mocks.files.get(STATE_FILE)).map((session) => session.id)).toEqual([
-      'A',
-      'U'
-    ])
+    expect(sqlSessions().map((session) => session.id)).toEqual(['A', 'U'])
     expect(projectEvents(events)).toEqual([])
 
     await expect(api.session.updateTitle({ id: 'U', title: 'U renamed' })).resolves.toEqual({
@@ -2441,8 +2442,8 @@ describe('iOS project · 并发元数据写事务边界（native final closure�
         .map((row) => row.id)
         .sort()
     ).toEqual(['P', 'Q'])
-    expect(stateSessionProjectId(mocks.files.get(STATE_FILE), 'A')).toBe('P')
-    expect(stateSession(mocks.files.get(STATE_FILE), 'B')).toBeUndefined()
+    expect(sqlSessionProjectId('A')).toBe('P')
+    expect(sqlSession('B')).toBeUndefined()
     expect((await api.session.getById('U'))?.title).toBe('U renamed')
     expect(Object.keys(await api.session.unread())).not.toContain('U')
     expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
@@ -2465,11 +2466,11 @@ describe('iOS project · 并发元数据写事务边界（native final closure�
     expect(
       (await reloaded.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')
     ).toBe(true)
-    expect(stateSessions(mocks.files.get(STATE_FILE)).map((session) => session.id)).toEqual([
-      'A',
-      'U'
-    ])
+    expect(sqlSessions().map((session) => session.id)).toEqual(['A', 'U'])
 
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) =>
+      harness.run(options as never)
+    )
     const retryEvents: AppEvent[] = []
     const offRetry = reloaded.events.subscribe((event) => retryEvents.push(event))
     await expect(reloaded.project.delete({ id: 'P' })).resolves.toEqual({ success: true })
@@ -2482,8 +2483,8 @@ describe('iOS project · 并发元数据写事务边界（native final closure�
     expect(
       (await reloaded.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')
     ).toBe(true)
-    expect(stateSessionProjectIdCount(mocks.files.get(STATE_FILE), 'P')).toBe(0)
-    expect(stateSessions(mocks.files.get(STATE_FILE)).map((session) => session.id)).toEqual(['U'])
+    expect(sqlSessionProjectIdCount('P')).toBe(0)
+    expect(sqlSessions().map((session) => session.id)).toEqual(['U'])
     offRetry()
   })
 })

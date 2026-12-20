@@ -3,6 +3,7 @@ import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
 
 export const STATE_FILE = 'ios-state.json'
 export const PROJECTS_FILE = 'ios-projects.json'
+export const SESSIONS_FILE = 'ios-sessions.json'
 export const IOS_SANDBOX_ENV_ID = 'ios-alpine'
 
 export function makeProject(overrides: Partial<Project> = {}): Project {
@@ -34,10 +35,7 @@ export function makeSession(
     title: id,
     projectId: null,
     parentId: null,
-    provider: 'test-provider',
-    model: 'test-model',
-    systemPrompt: '',
-    modelMetadata: { thinkingLevel: 'off' },
+    storageKind: 'durable-sqlite-1',
     settings: {
       enabledTools: [],
       runtimeEnvId: IOS_SANDBOX_ENV_ID,
@@ -82,13 +80,45 @@ export function makeState(overrides: Record<string, unknown> = {}): Record<strin
 }
 
 export function writeStateFile(files: Map<string, string>, state: Record<string, unknown>): void {
-  files.set(STATE_FILE, JSON.stringify(state))
+  const { sessions, ...rest } = state
+  files.set(STATE_FILE, JSON.stringify(rest))
+  if (Array.isArray(sessions)) {
+    files.set(SESSIONS_FILE, JSON.stringify(sessions, null, 2))
+  }
+}
+
+export function readSessionsFile(files: Map<string, string>): Array<Record<string, unknown>> {
+  const raw = files.get(SESSIONS_FILE)
+  if (raw === undefined) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : []
+  } catch {
+    return []
+  }
+}
+
+export function writeSessionsFile(
+  files: Map<string, string>,
+  sessions: Array<Record<string, unknown>>
+): void {
+  files.set(SESSIONS_FILE, JSON.stringify(sessions, null, 2))
+}
+
+export function sessionsStateSession(
+  files: Map<string, string>,
+  id: string
+): Record<string, unknown> | undefined {
+  return readSessionsFile(files).find((session) => session.id === id)
 }
 
 export function readStateFile(files: Map<string, string>): Record<string, unknown> {
   const raw = files.get(STATE_FILE)
   if (raw === undefined) throw new Error(`Missing ${STATE_FILE}`)
-  return JSON.parse(raw) as Record<string, unknown>
+  const parsed = JSON.parse(raw) as Record<string, unknown>
+  // Test-only projection: session rows now live in the independent preview repository file.
+  if (files.has(SESSIONS_FILE)) parsed.sessions = readSessionsFile(files)
+  return parsed
 }
 
 export function writeProjectsFile(files: Map<string, string>, projects: Project[]): void {
@@ -159,6 +189,30 @@ export function parseStateText(text: string | undefined): Record<string, unknown
   } catch {
     return undefined
   }
+}
+
+export function sessionsStateSessionProjectId(
+  files: Map<string, string>,
+  id: string
+): string | null | undefined {
+  return sessionsStateSession(files, id)?.projectId as string | null | undefined
+}
+
+export function sessionsStateSessionWorkingDirectory(
+  files: Map<string, string>,
+  id: string
+): string | undefined {
+  const settings = sessionsStateSession(files, id)?.settings as
+    | { workingDirectory?: string }
+    | undefined
+  return settings?.workingDirectory
+}
+
+export function sessionsStateSessionProjectIdCount(
+  files: Map<string, string>,
+  projectId: string
+): number {
+  return readSessionsFile(files).filter((session) => session.projectId === projectId).length
 }
 
 export function stateSessions(text: string | undefined): StateSessionRow[] {

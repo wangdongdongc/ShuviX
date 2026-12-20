@@ -1085,10 +1085,7 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
       title: id,
       projectId: null,
       parentId: null,
-      provider: 'faux',
-      model: 'faux-1',
-      systemPrompt: '',
-      modelMetadata: { thinkingLevel: 'off' },
+      storageKind: 'durable-sqlite-1',
       settings: {
         enabledTools: [],
         runtimeEnvId: 'ios-alpine',
@@ -1099,14 +1096,26 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
       lastActiveAt: now,
       ...extra
     })
-    state.sessions = [
-      session('member', { projectId: 'p1' }, { workingDirectory: '/work/proj' }),
-      session('temp', {}, { workingDirectory: '/tmp/own' }),
-      session('bot', {}, { bot: 'helper', workProject: 'p1', workingDirectory: '/old/snapshot' }),
-      session('snap', {}, { workingDirectory: '/old/snapshot' })
-    ]
+    delete state.sessions
     state.aclEntries = []
     mocks.files.set(STATE_FILE, JSON.stringify(state))
+    mocks.files.set(
+      'ios-sessions.json',
+      JSON.stringify(
+        [
+          session('member', { projectId: 'p1' }, { workingDirectory: '/work/proj' }),
+          session('temp', {}, { workingDirectory: '/tmp/own' }),
+          session(
+            'bot',
+            {},
+            { bot: 'helper', workProject: 'p1', workingDirectory: '/old/snapshot' }
+          ),
+          session('snap', {}, { workingDirectory: '/old/snapshot' })
+        ],
+        null,
+        2
+      )
+    )
   }
 
   async function toolFor(sessionId: string, name: string): Promise<ToolRegistration> {
@@ -1126,12 +1135,13 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     >
     projects[0].settings = { enabledTools: ['bash'], knowledgeBases: ['kb'] }
     mocks.files.set('ios-projects.json', JSON.stringify(projects))
-    const state = JSON.parse(mocks.files.get(STATE_FILE)!) as {
-      sessions: Array<{ id: string; settings: Record<string, unknown> }>
-    }
-    const member = state.sessions.find((session) => session.id === 'member')!
+    const sessions = JSON.parse(mocks.files.get('ios-sessions.json')!) as Array<{
+      id: string
+      settings: Record<string, unknown>
+    }>
+    const member = sessions.find((session) => session.id === 'member')!
     member.settings = { ...member.settings, enabledTools: ['bash'] }
-    mocks.files.set(STATE_FILE, JSON.stringify(state))
+    mocks.files.set('ios-sessions.json', JSON.stringify(sessions))
 
     const api = await createApi()
     const info = await api.agent.getInfo('member', { ensure: true })
@@ -1231,11 +1241,12 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     await execute(tempBash, { command: 'pwd', description: 'temp' }, 'temp-bash')
     expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/tmp/own')
 
-    const beforeState = JSON.parse(mocks.files.get(STATE_FILE)!) as {
-      sessions: Array<{ id: string; settings: Record<string, unknown> }>
-    }
+    const beforeState = JSON.parse(mocks.files.get('ios-sessions.json')!) as Array<{
+      id: string
+      settings: Record<string, unknown>
+    }>
     const memberBefore = JSON.stringify(
-      beforeState.sessions.find((session) => session.id === 'member')?.settings
+      beforeState.find((session) => session.id === 'member')?.settings
     )
 
     // 路径更新：同一会话立即生效（含已构建工具对象与安全上下文）
@@ -1300,11 +1311,12 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/old/snapshot/snap.md')
 
     // 成员会话 storage / 元数据行不被路径更新重写
-    const afterState = JSON.parse(mocks.files.get(STATE_FILE)!) as {
-      sessions: Array<{ id: string; settings: Record<string, unknown> }>
-    }
-    expect(
-      JSON.stringify(afterState.sessions.find((session) => session.id === 'member')?.settings)
-    ).toBe(memberBefore)
+    const afterState = JSON.parse(mocks.files.get('ios-sessions.json')!) as Array<{
+      id: string
+      settings: Record<string, unknown>
+    }>
+    expect(JSON.stringify(afterState.find((session) => session.id === 'member')?.settings)).toBe(
+      memberBefore
+    )
   })
 })

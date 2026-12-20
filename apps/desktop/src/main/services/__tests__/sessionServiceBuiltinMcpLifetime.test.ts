@@ -37,7 +37,21 @@ vi.mock('../../dao/sessionDao', () => ({
     pickSettings: vi.fn(),
     updateSettings: mocks.daoUpdateSettings,
     insert: vi.fn(),
-    findById: vi.fn(),
+    findById: (id: string) => {
+      const row = sessions.get(id)
+      return row
+        ? {
+            id: row.id,
+            title: row.id,
+            projectId: row.projectId,
+            parentId: row.parentId,
+            settings: row.settings,
+            createdAt: 1,
+            updatedAt: 1,
+            lastActiveAt: 1
+          }
+        : undefined
+    },
     deleteById: mocks.daoDeleteById,
     findChildren: mocks.daoFindChildren,
     updateProjectId: vi.fn(),

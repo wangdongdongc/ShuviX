@@ -208,7 +208,10 @@ describe('iOS 中央设置生产依赖图', () => {
         resolve(appStorageRoot, 'schemaBaseline.ts'),
         resolve(appStorageRoot, 'projectDao.ts'),
         resolve(appStorageRoot, 'projectService.ts'),
-        resolve(appStorageRoot, 'projectTypes.ts')
+        resolve(appStorageRoot, 'projectTypes.ts'),
+        resolve(appStorageRoot, 'sessionCatalog.ts'),
+        resolve(appStorageRoot, 'sessionCatalogDao.ts'),
+        resolve(appStorageRoot, 'sessionCatalogService.ts')
       ])
     )
   })

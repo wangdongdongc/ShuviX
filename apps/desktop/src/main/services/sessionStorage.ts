@@ -38,6 +38,7 @@ import { getSessionsDir } from '../utils/paths'
 import { installSqliteWarningFilter } from '../utils/nodeWarnings'
 import { createLogger } from '../logger'
 import { sessionRecords } from './sessionRecords'
+import type { SessionSettings } from '../dao/types/session'
 
 const log = createLogger('SessionStorage')
 
@@ -273,5 +274,7 @@ export async function recordSessionThinkingLevel(
   sessionId: string,
   thinkingLevel: string
 ): Promise<void> {
-  sessionRecords.updateSettings(sessionId, { thinkingLevel })
+  sessionRecords.updateSettings(sessionId, {
+    thinkingLevel: thinkingLevel as SessionSettings['thinkingLevel']
+  })
 }

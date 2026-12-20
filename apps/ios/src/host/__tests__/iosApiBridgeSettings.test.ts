@@ -455,8 +455,9 @@ describe('createIosWindowApi · 中央 SettingsStore 独占设置', () => {
     const created = await api.session.create({ title: 'uses central settings' })
 
     expect(tools.find((tool) => tool.name === 'ask')?.label).toBe('Ask User')
-    expect(created.provider).toBe('new-provider')
-    expect(created.model).toBe('new-model')
+    const init = await api.agent.init({ sessionId: created.id })
+    expect(init.provider).toBe('new-provider')
+    expect(init.model).toBe('new-model')
   })
 })
 

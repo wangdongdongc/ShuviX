@@ -183,41 +183,14 @@ declare global {
     thinkingLevel?: string
   }
 
-  /** 会话级配置 */
-  interface SessionSettings {
-    /** 扩展能力勾选（mcp:/skill:）；只在创建 Agent 时读一次，运行时存在期间只读 */
-    enabledTools?: string[]
-    /** 子会话被父级钉下的档案名（session 工具 agent_profile）；根会话的档案由形态推导，不读它 */
-    agentProfile?: string
-    /** bot 会话引用的工作项目 id（只引用，不表示项目成员） */
-    workProject?: string
-    /** 项目工作目录快照（项目删除后 bot 会话退回此目录） */
-    workingDirectory?: string
-    /** 绑定的运行环境 ID（缺省或 'host' 表示宿主机本机） */
-    runtimeEnvId?: string
-  }
+  /** 会话级配置（canonical shared shape; no legacy provider/model row fields） */
+  type SessionSettings = import('@shuvix/app-storage').SessionSettings
 
-  /** 会话类型（对应 DB 表 sessions） */
-  interface Session {
-    id: string
-    title: string
-    /** 所属项目 ID（null 表示临时会话） */
-    projectId: string | null
-    /** 父会话 ID（null = 顶层会话）；非空即子会话，侧栏渲染在父会话下面 */
-    parentId: string | null
-    provider: string
-    model: string
-    systemPrompt: string
-    modelMetadata: SessionModelMetadata
-    /** 会话级配置（路径授权、扩展能力勾选等） */
-    settings: SessionSettings
-    createdAt: number
-    updatedAt: number
-    lastActiveAt: number
-  }
+  /** 会话类型（corresponds to `sessions` table） */
+  type Session = import('@shuvix/app-storage').Session
 
   /** 会话完整信息（含计算属性） */
-  interface SessionInfo extends Session {
+  type SessionInfo = Session & {
     /** 项目工作目录（由后端填充） */
     workingDirectory?: string | null
   }

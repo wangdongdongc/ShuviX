@@ -393,7 +393,7 @@ describe('D10-40 删除次序', () => {
       const deleteById = sessionRecords.deleteById.bind(sessionRecords)
       const rowSpy = vi.spyOn(sessionRecords, 'deleteById').mockImplementation((id) => {
         mocks.calls.push(`row:${id}`)
-        deleteById(id)
+        return deleteById(id)
       })
       const deleteGate = gate()
       const remove = fakeHost.delete.bind(fakeHost)

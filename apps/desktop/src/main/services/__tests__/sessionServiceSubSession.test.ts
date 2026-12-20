@@ -79,6 +79,17 @@ vi.mock('../../dao/sessionDao', () => ({
   sessionDao: {
     insert: mocks.daoInsert,
     deleteById: mocks.daoDeleteById,
+    findById: (id: string) => ({
+      id,
+      title: id,
+      projectId: null,
+      parentId: null,
+      storageKind: 'durable-sqlite-1',
+      settings: {},
+      createdAt: 1,
+      updatedAt: 1,
+      lastActiveAt: 1
+    }),
     pick: mocks.daoPick,
     findChildren: mocks.daoFindChildren,
     updateProjectId: vi.fn(),

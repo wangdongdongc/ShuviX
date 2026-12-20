@@ -268,6 +268,9 @@ const deps = buildSessionHostDeps({}, sessionOfForDeps)
 beforeEach(() => {
   const db = new DatabaseSync(':memory:')
   for (const m of migrations) m.up(db as unknown as Db)
+  db.prepare(
+    "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES ('p1', 'p1', '/proj', '', '{}', 0, 1, 1)"
+  ).run()
   holder.db = db
   holder.sessionsDir = mkdtempSync(join(tmpdir(), 'shuvix-host-deps-'))
   holder.projects.clear()
@@ -586,7 +589,7 @@ describe('D10-17 thinkingLevel（PIN-03）', () => {
         settings: {
           enabledTools: [],
           model: { provider: 'row-1', modelId: 'm1' },
-          ...(stored ? { thinkingLevel: stored } : {})
+          ...(stored ? { thinkingLevel: stored as Session['settings']['thinkingLevel'] } : {})
         }
       })
     )
@@ -641,7 +644,7 @@ describe('D10-17b / D10-17c 设置里的默认思考等级', () => {
           settings: {
             enabledTools: [],
             model: { provider: 'row-1', modelId: 'm1' },
-            ...(stored ? { thinkingLevel: stored } : {})
+            ...(stored ? { thinkingLevel: stored as Session['settings']['thinkingLevel'] } : {})
           }
         })
       )

@@ -33,13 +33,15 @@ vi.mock('../../dao/sessionDao', () => ({
   sessionDao: {
     insert: mocks.daoInsert,
     deleteById: mocks.daoDeleteById,
+    findById: () => undefined,
     updateProjectId: mocks.daoUpdateProjectId,
     updateTitle: mocks.daoUpdateTitle,
     updateSettings: mocks.daoUpdateSettings,
     touchActive: vi.fn(),
     // 删除先递归删子会话（本组用例都是无子会话的顶层会话）
     findChildren: () => [],
-    pick: () => undefined,
+    pick: (_id: string, cols: string[]) =>
+      cols.includes('projectId') ? { projectId: null, settings: {} } : undefined,
     // 删除先读它借用的工作目录（会话 fork 共用的临时工作区），再判断临时工作区还有没有人用
     pickSettings: () => undefined,
     existsWithWorkingDirectory: () => false,

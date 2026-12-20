@@ -280,6 +280,9 @@ let kit: FauxKit
 beforeEach(() => {
   const db = new DatabaseSync(':memory:')
   for (const m of migrations) m.up(db as unknown as Db)
+  db.prepare(
+    "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES (?, ?, ?, '', '{}', 0, 1, 1)"
+  ).run(PROJECT, PROJECT, `/work/${PROJECT}`)
   holder.db = db
   holder.sessionsDir = mkdtempSync(join(tmpdir(), 'shuvix-fork-'))
   holder.toolResults = mkdtempSync(join(tmpdir(), 'shuvix-fork-tr-'))

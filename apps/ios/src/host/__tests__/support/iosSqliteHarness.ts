@@ -193,3 +193,43 @@ export class NodeSqliteRpcHarness implements NativeSqliteRpc {
     await rm(this.root, { recursive: true, force: true })
   }
 }
+
+/** Test-only bridge: move legacy state-file session fixtures into the native SQLite catalog. */
+export async function migratePreviewFixtureSessions(
+  files: Map<string, string>,
+  db: { run: (sql: string, ...params: Array<string | number | null>) => Promise<void> }
+): Promise<void> {
+  const raw = files.get('ios-sessions.json')
+  if (!raw) return
+  let rows: unknown
+  try {
+    rows = JSON.parse(raw)
+  } catch {
+    files.delete('ios-sessions.json')
+    return
+  }
+  if (!Array.isArray(rows)) {
+    files.delete('ios-sessions.json')
+    return
+  }
+  for (const candidate of rows) {
+    const row = candidate as Record<string, unknown>
+    if (!row || typeof row.id !== 'string') continue
+    const settings =
+      typeof row.settings === 'string' ? row.settings : JSON.stringify(row.settings ?? {})
+    const now = Date.now()
+    await db.run(
+      'INSERT OR IGNORE INTO sessions (id, title, projectId, parentId, storageKind, settings, createdAt, updatedAt, lastActiveAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      row.id,
+      typeof row.title === 'string' ? row.title : row.id,
+      typeof row.projectId === 'string' ? row.projectId : null,
+      typeof row.parentId === 'string' ? row.parentId : null,
+      typeof row.storageKind === 'string' ? row.storageKind : 'durable-sqlite-1',
+      settings,
+      Number.isFinite(Number(row.createdAt)) ? Number(row.createdAt) : now,
+      Number.isFinite(Number(row.updatedAt)) ? Number(row.updatedAt) : now,
+      Number.isFinite(Number(row.lastActiveAt)) ? Number(row.lastActiveAt) : now
+    )
+  }
+  files.delete('ios-sessions.json')
+}

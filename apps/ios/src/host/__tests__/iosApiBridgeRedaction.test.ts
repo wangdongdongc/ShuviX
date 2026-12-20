@@ -284,11 +284,16 @@ function queueAnswer(text = 'ok'): void {
 function persistedRaw(): string {
   const raw = mocks.files.get(STATE_FILE)
   expect(raw).toBeTruthy()
-  return raw!
+  return `${raw!}\n${mocks.files.get('ios-sessions.json') ?? ''}`
 }
 
 function persistedState(): PersistedState {
-  return JSON.parse(persistedRaw()) as PersistedState
+  const state = JSON.parse(mocks.files.get(STATE_FILE) ?? '{}') as PersistedState
+  const sessionsRaw = mocks.files.get('ios-sessions.json')
+  return {
+    ...state,
+    sessions: sessionsRaw ? (JSON.parse(sessionsRaw) as PersistedState['sessions']) : []
+  }
 }
 
 async function createApiWithSession(): Promise<{
@@ -337,8 +342,8 @@ describe('iosApiBridge · prompt/steer/followUp composer 转发', () => {
         expect(call.kind).toBe(kind)
         if (secrets === undefined) {
           expect(call.options).not.toHaveProperty('composer')
-          if (kind === 'prompt') expect(call.options).toHaveProperty('onAdmitted')
-          else expect(call.options).toEqual({})
+          expect(call.options).toHaveProperty('onAdmitted')
+          expect(call.options).toHaveProperty('onPlaced')
         } else expect(call.options).toMatchObject({ composer: { secrets: [] } })
         await api.agent.abort(id)
       }

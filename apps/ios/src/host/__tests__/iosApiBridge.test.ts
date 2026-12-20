@@ -22,6 +22,7 @@ import type { SandboxStatus } from '../../runtime/iosUnkernelExecDriver'
 const IOS_SANDBOX_ENV_ID = 'ios-alpine'
 const STATE_FILE = 'ios-state.json'
 const SETTINGS_FILE = 'ios-settings.json'
+const SESSIONS_FILE = 'ios-sessions.json'
 
 const mocks = vi.hoisted(() => {
   const files = new Map<string, string>()
@@ -132,9 +133,9 @@ async function createApi(): Promise<ShuviXAPI> {
 }
 
 function readPersistedState(): PersistedSnapshot {
-  const raw = mocks.files.get(STATE_FILE)
+  const raw = mocks.files.get(SESSIONS_FILE)
   expect(raw).toBeTruthy()
-  return JSON.parse(raw!) as PersistedSnapshot
+  return { sessions: JSON.parse(raw!) as PersistedSnapshot['sessions'] }
 }
 
 function seedState(partial: Record<string, unknown>): void {
@@ -298,10 +299,7 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
       title: id,
       projectId: null,
       parentId: null,
-      provider: '',
-      model: '',
-      systemPrompt: '',
-      modelMetadata: {},
+      storageKind: 'durable-sqlite-1',
       settings:
         runtimeEnvId === undefined ? { enabledTools: [] } : { enabledTools: [], runtimeEnvId },
       createdAt: now,
@@ -309,14 +307,15 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
       lastActiveAt: now
     })
 
-    seedState({
-      sessions: [
+    mocks.files.set(
+      SESSIONS_FILE,
+      JSON.stringify([
         mkLegacySession('s-host', HOST_ENVIRONMENT_ID),
         mkLegacySession('s-unknown', 'unknown-env'),
         mkLegacySession('s-undef', undefined),
         mkLegacySession('s-empty', '')
-      ]
-    })
+      ])
+    )
 
     const api = await createApi()
 
@@ -417,7 +416,7 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
     })
   })
 
-  it('IOS-09 / P0-17 非设置中央元数据仍经 ios-state.json，不进入 session SQLite', async () => {
+  it('IOS-09 / P0-17 preview 会话进入独立仓库，不写入 ios-state.json', async () => {
     const read = vi.mocked(readHostText)
     const write = vi.mocked(writeHostText)
     read.mockClear()
@@ -429,8 +428,10 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
     await api.session.create({ title: 'fs-channel' })
 
     expect(write).toHaveBeenCalledTimes(1)
-    expect(write).toHaveBeenCalledWith(STATE_FILE, expect.stringContaining('fs-channel'))
-    expect(mocks.files.get(STATE_FILE)).toContain('fs-channel')
+    expect(write).toHaveBeenCalledWith(SESSIONS_FILE, expect.stringContaining('fs-channel'))
+    expect(write.mock.calls.map(([path]) => path)).toEqual([SESSIONS_FILE])
+    expect(mocks.files.get(SESSIONS_FILE)).toContain('fs-channel')
+    expect(mocks.files.get(STATE_FILE) ?? '').not.toContain('fs-channel')
   })
 
   it('IOS-10 普通 createIosWindowApi 不重置全页 SQLite 连接（reset 只属于 main 启动闸门）', async () => {

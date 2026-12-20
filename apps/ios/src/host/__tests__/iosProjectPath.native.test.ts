@@ -9,7 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionHost, SessionHostDeps } from '@shuvix/agent-runtime'
 import type { ToolExecutionResult, ToolRegistration } from '@earendil-works/pi-durable'
 import type { SandboxStatus } from '../../runtime/iosUnkernelExecDriver'
-import { deferred, NodeSqliteRpcHarness } from './support/iosSqliteHarness'
+import {
+  deferred,
+  migratePreviewFixtureSessions,
+  NodeSqliteRpcHarness
+} from './support/iosSqliteHarness'
 
 const STATE_FILE = 'ios-state.json'
 
@@ -230,6 +234,8 @@ async function openAppDatabase(): Promise<import('../iosSqlite').IosSqliteDataba
 }
 
 async function createApi(): Promise<ShuviXAPI> {
+  const db = await openAppDatabase()
+  await migratePreviewFixtureSessions(mocks.files, db)
   const { createIosWindowApi } = await import('../iosApiBridge')
   return (await createIosWindowApi()) as unknown as ShuviXAPI
 }
@@ -252,16 +258,20 @@ function seedState(): void {
     title: id,
     projectId: null,
     parentId: null,
-    provider: 'faux',
-    model: 'faux-1',
-    systemPrompt: '',
-    modelMetadata: { thinkingLevel: 'off' },
+    storageKind: 'durable-sqlite-1',
     settings: { enabledTools: [], runtimeEnvId: 'ios-alpine', ...settings },
     createdAt: now,
     updatedAt: now,
     lastActiveAt: now,
     ...extra
   })
+  const sessions = [
+    session('member', { projectId: 'p1' }, { workingDirectory: '/work/proj' }),
+    session('temp', {}, { workingDirectory: '/tmp/own' }),
+    session('bot', {}, { bot: 'helper', workProject: 'p1', workingDirectory: '/old/snapshot' }),
+    session('snap', {}, { workingDirectory: '/old/snapshot' })
+  ]
+  mocks.files.set('ios-sessions.json', JSON.stringify(sessions, null, 2))
   mocks.files.set(
     STATE_FILE,
     JSON.stringify({
@@ -292,12 +302,6 @@ function seedState(): void {
         }
       ],
       oauthRecords: {},
-      sessions: [
-        session('member', { projectId: 'p1' }, { workingDirectory: '/work/proj' }),
-        session('temp', {}, { workingDirectory: '/tmp/own' }),
-        session('bot', {}, { bot: 'helper', workProject: 'p1', workingDirectory: '/old/snapshot' }),
-        session('snap', {}, { workingDirectory: '/old/snapshot' })
-      ],
       unreadSessionIds: [],
       aclEntries: []
     })
@@ -443,11 +447,9 @@ describe('iOS native project path · 真实执行一致性（PATH-01）', () => 
     await execute(tempRead, { path: 'temp.txt' }, 'temp-read')
     expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/tmp/own/temp.txt')
 
-    const beforeState = JSON.parse(mocks.files.get(STATE_FILE)!) as {
-      sessions: Array<{ id: string; settings: Record<string, unknown> }>
-    }
     const memberBefore = JSON.stringify(
-      beforeState.sessions.find((session) => session.id === 'member')?.settings
+      harness.readRows('shuvix.db', "SELECT settings FROM sessions WHERE id = 'member'")[0]
+        ?.settings
     )
 
     // 路径更新：同一已打开会话立即使用新路径
@@ -501,21 +503,24 @@ describe('iOS native project path · 真实执行一致性（PATH-01）', () => 
     await execute(tempRead, { path: 'still-temp.txt' }, 'temp-read-2')
     expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/tmp/own/still-temp.txt')
 
-    const afterState = JSON.parse(mocks.files.get(STATE_FILE)!) as {
-      sessions: Array<{ id: string; settings: Record<string, unknown> }>
-    }
     expect(
-      JSON.stringify(afterState.sessions.find((session) => session.id === 'member')?.settings)
+      JSON.stringify(
+        harness.readRows('shuvix.db', "SELECT settings FROM sessions WHERE id = 'member'")[0]
+          ?.settings
+      )
     ).toBe(memberBefore)
 
-    // Session 域 SQL 行不被项目路径更新重写
-    const sqlRun = [
-      ...mocks.rpc.run.mock.calls.map(([options]) => String(options.sql)),
-      ...mocks.rpc.exec.mock.calls.map(([options]) => String(options.sql))
-    ]
-    expect(sqlRun.some((sql) => /UPDATE\s+sessions|DELETE\s+FROM\s+sessions/i.test(sql))).toBe(
-      false
+    // 项目路径更新只刷新 bot 引用快照，不改写成员会话行
+    const sessionUpdates = mocks.rpc.run.mock.calls.filter(([options]) =>
+      String(options.sql).startsWith('UPDATE sessions')
     )
+    expect(sessionUpdates.length).toBeGreaterThan(0)
+    expect(
+      sessionUpdates.every(([options]) => {
+        const values = (options.values ?? []) as unknown[]
+        return !values.includes('member') && !values.includes('sql-member')
+      })
+    ).toBe(true)
     expect(
       harness.readRows(
         'shuvix.db',
@@ -660,13 +665,17 @@ describe('iOS native project path · 同调用快照与路径更新可见性（P
     const started = deferred<void>()
     const gate = deferred<void>()
     let gated = false
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE && !gated) {
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        !gated &&
+        options.sql.startsWith('UPDATE sessions SET settings = json_set') &&
+        options.values.includes('/work/proj2')
+      ) {
         gated = true
         started.resolve()
         await gate.promise
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
 
     const updating = api.project.update({ id: 'p1', path: '/work/proj2' })
@@ -759,22 +768,24 @@ describe('iOS native project path · 同调用快照与路径更新可见性（P
     const writeTool = await toolFor('member', 'write')
     const bashTool = await toolFor('member', 'bash')
     const { events, off } = subscribeProjectEvents(api)
-    const failure = new Error('ios-state write failed')
+    const failure = new Error('session snapshot write failed')
     const started = deferred<void>()
     const gate = deferred<void>()
     let gated = false
     let failWrites = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === STATE_FILE) {
+    mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
+      if (
+        options.sql.startsWith('UPDATE sessions SET settings = json_set') &&
+        options.values.includes('/work/proj2')
+      ) {
         if (!gated) {
           gated = true
           started.resolve()
           await gate.promise
-          throw failure
         }
         if (failWrites) throw failure
       }
-      mocks.files.set(path, text)
+      return await harness.run(options as never)
     })
     const stateBefore = mocks.files.get(STATE_FILE)
 

@@ -86,6 +86,18 @@ vi.mock('../sessionRecords', () => {
       updateSettings: (id: string, patch: SessionSettings) => {
         const r = row(id)
         if (r) r.settings = { ...r.settings, ...patch }
+      },
+      moveProjectRows: (
+        updates: Array<{ id: string; settingsPatch?: SessionSettings }>,
+        projectId: string | null
+      ) => {
+        for (const update of updates) {
+          mocks.updateProjectId(update.id, projectId)
+          const r = row(update.id)
+          if (!r) continue
+          r.projectId = projectId
+          if (update.settingsPatch) r.settings = { ...r.settings, ...update.settingsPatch }
+        }
       }
     }
   }

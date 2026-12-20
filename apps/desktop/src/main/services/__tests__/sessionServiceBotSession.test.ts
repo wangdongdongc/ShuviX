@@ -275,14 +275,16 @@ describe('BSess-7 —— bot 会话不能挪进项目', () => {
   })
 
   it('BSess-7 对照组：普通会话照旧挪得进去 → true，写库、广播', () => {
-    mocks.daoPick.mockReturnValue({ settings: { enabledTools: [] } })
+    mocks.daoPick.mockReturnValue({ projectId: null, settings: { enabledTools: [] } })
     expect(sessionService.updateProjectId('S', 'p2')).toBe(true)
-    expect(mocks.daoUpdateProjectId).toHaveBeenCalledWith('S', 'p2')
+    expect(mocks.daoUpdateProjectId).toHaveBeenCalledWith('S', 'p2', { expectedProjectId: null })
     expect(mocks.listChanged).toHaveBeenCalledTimes(1)
 
     // 空白的 bot 键不算 bot 会话（boundBotOf 同口径）
-    mocks.daoPick.mockReturnValue({ settings: { bot: '  ', workProject: '  ' } })
+    mocks.daoPick.mockReturnValue({ projectId: null, settings: { bot: '  ', workProject: '  ' } })
     expect(sessionService.updateProjectId('S2', null)).toBe(true)
-    expect(mocks.daoUpdateProjectId).toHaveBeenLastCalledWith('S2', null)
+    expect(mocks.daoUpdateProjectId).toHaveBeenLastCalledWith('S2', null, {
+      expectedProjectId: null
+    })
   })
 })

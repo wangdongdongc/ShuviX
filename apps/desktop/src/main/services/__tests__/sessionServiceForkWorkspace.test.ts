@@ -140,6 +140,31 @@ vi.mock('../../dao/database', () => {
 vi.mock('@shuvix/app-storage', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@shuvix/app-storage')>()
   class FakeProjectDao {
+    private writeProjectSql(
+      id: string,
+      row: {
+        path: string
+        settings: Record<string, unknown>
+        archivedAt?: unknown
+        createdAt?: unknown
+        updatedAt?: unknown
+      }
+    ): void {
+      const db = holder.db as { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } }
+      if (!db) return
+      db.prepare(
+        `INSERT OR REPLACE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt)
+         VALUES (?, ?, ?, '', ?, ?, ?, ?)`
+      ).run(
+        id,
+        id,
+        row.path,
+        JSON.stringify(row.settings ?? {}),
+        Number(row.archivedAt ?? 0),
+        Number(row.createdAt ?? 1),
+        Number(row.updatedAt ?? 1)
+      )
+    }
     private rows(): Array<{
       id: string
       name: string
@@ -194,6 +219,7 @@ vi.mock('@shuvix/app-storage', async (importOriginal) => {
         createdAt: project.createdAt,
         updatedAt: project.updatedAt
       }
+      this.writeProjectSql(project.id, holder.projects[project.id])
     }
     async update(
       id: string,
@@ -203,6 +229,7 @@ vi.mock('@shuvix/app-storage', async (importOriginal) => {
       const row = holder.projects[id]
       if (!row) return
       Object.assign(row, fields, { updatedAt })
+      this.writeProjectSql(id, row)
     }
     async deleteById(id: string): Promise<void> {
       await holder.deleteHook?.(id)
@@ -211,6 +238,7 @@ vi.mock('@shuvix/app-storage', async (importOriginal) => {
         .get(id) as { present: number } | undefined
       if (row) throw new actual.ProjectHasMembersError(id)
       delete holder.projects[id]
+      ;(holder.db as DatabaseSync).prepare('DELETE FROM projects WHERE id = ?').run(id)
     }
   }
   return { ...actual, ProjectDao: FakeProjectDao }
@@ -360,6 +388,9 @@ beforeEach(async () => {
   mkdirSync(holder.projectRoot, { recursive: true })
   writeFileSync(join(holder.projectRoot, 'README.md'), '# project\n')
   holder.projects = { p1: { path: holder.projectRoot, settings: {} } }
+  db.prepare(
+    "INSERT OR REPLACE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES ('p1', 'p1', ?, '', '{}', 0, 1, 1)"
+  ).run(holder.projectRoot)
   holder.rmThrowsUnder = ''
   holder.deleteHook = undefined
   holder.findAllFailOnce = false
@@ -408,21 +439,39 @@ function forkOf(sourceId: string, forkId: string): string {
 
 /** 越过 create 直接插一行（任意 settings） */
 function insertRaw(id: string, patch: Partial<Session> = {}, ephemeral = false): string {
-  sessionRecords.insert(
-    {
-      id,
-      title: id,
-      projectId: null,
-      parentId: null,
-      storageKind: 'durable-sqlite-1',
-      settings: { enabledTools: [] },
-      createdAt: 1,
-      updatedAt: 1,
-      lastActiveAt: 1,
-      ...patch
-    },
-    { ephemeral }
-  )
+  const row: Session = {
+    id,
+    title: id,
+    projectId: null,
+    parentId: null,
+    storageKind: 'durable-sqlite-1',
+    settings: { enabledTools: [] },
+    createdAt: 1,
+    updatedAt: 1,
+    lastActiveAt: 1,
+    ...patch
+  }
+  // Legacy fixtures may deliberately insert an orphan row whose project is already gone;
+  // production writes go through sessionRecords.insert and its conditional membership SQL.
+  if (!ephemeral && row.projectId && !holder.projects[row.projectId]) {
+    ;(holder.db as DatabaseSync)
+      .prepare(
+        'INSERT INTO sessions (id, title, projectId, parentId, storageKind, settings, createdAt, updatedAt, lastActiveAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        row.id,
+        row.title,
+        row.projectId,
+        row.parentId,
+        row.storageKind ?? 'harness-v3-jsonl',
+        JSON.stringify(row.settings ?? {}),
+        row.createdAt,
+        row.updatedAt,
+        row.lastActiveAt
+      )
+    return id
+  }
+  sessionRecords.insert(row, { ephemeral })
   return id
 }
 
@@ -903,6 +952,11 @@ async function addProject(id: string): Promise<string> {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'README.md'), `# ${id}\n`)
   holder.projects[id] = { path: dir, settings: {} }
+  ;(holder.db as DatabaseSync)
+    .prepare(
+      "INSERT OR REPLACE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES (?, ?, ?, '', '{}', 0, 1, 1)"
+    )
+    .run(id, id, dir)
   await projectService.init()
   return dir
 }

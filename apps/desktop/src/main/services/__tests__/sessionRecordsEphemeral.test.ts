@@ -120,6 +120,11 @@ const looseKeys = (...keys: string[]): Array<keyof SessionSettings> =>
 beforeEach(() => {
   const db = new DatabaseSync(':memory:')
   for (const m of migrations) m.up(db as unknown as Db)
+  for (const id of ['p1', 'p2']) {
+    db.prepare(
+      "INSERT OR IGNORE INTO projects (id, name, path, systemPrompt, settings, archivedAt, createdAt, updatedAt) VALUES (?, ?, ?, '', '{}', 0, 1, 1)"
+    ).run(id, id, `/work/${id}`)
+  }
   holder.db = db
   sessionRecords.clearEphemeralForTests()
   vi.useFakeTimers({ toFake: ['Date'] })
