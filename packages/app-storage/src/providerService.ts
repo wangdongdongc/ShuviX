@@ -13,9 +13,6 @@ import {
   toSafeProviderModelFetchError
 } from '@shuvix/chat-protocol/utils/providerModels'
 import {
-  PROVIDER_LEGACY_MIGRATION_KEY,
-  ProviderLegacyMigrationConflictError,
-  ProviderLegacyMigrationError,
   ProviderSecretUnavailableError,
   ProviderStateConflictError,
   ProviderSyncConflictError,
@@ -47,7 +44,6 @@ import {
   type ProviderTableSnapshot,
   type StoredProviderRow
 } from './providerCatalogCore'
-import { planLegacyProviderImport } from './providerLegacyImport'
 import { ProviderSqliteRepository } from './providerSqliteRepository'
 
 export interface ProviderConfigUpdate {
@@ -89,8 +85,6 @@ export interface ProviderServiceOptions {
     getAuth(providerId: string): Promise<{ auth?: { apiKey?: string } } | undefined>
   }
   capabilityResolver?: ProviderCapabilityResolver | null
-  /** Native iOS legacy import payload; ignored once the SQL marker exists. */
-  legacyImport?: { input: unknown } | null
   /** Default true for hosts; tests may seed fixtures themselves and skip builtin seeding. */
   seedBuiltins?: boolean
   onDiagnostic?: (event: { operation: string; providerId?: string; message: string }) => void
@@ -157,8 +151,7 @@ function safeDiagnosticMessage(error: unknown): string {
     error instanceof ProviderAuthError ||
     error instanceof ProviderValidationError ||
     error instanceof ProviderWriteNotAppliedError ||
-    error instanceof ProviderSyncConflictError ||
-    error instanceof ProviderLegacyMigrationError
+    error instanceof ProviderSyncConflictError
   ) {
     return error.message
   }
@@ -296,57 +289,6 @@ export class ProviderService {
     if (this.initPromise) return this.initPromise
     this.initPromise = this.enqueue(async () => {
       const result = await this.options.repository.transaction(async (tx) => {
-        if (this.options.legacyImport) {
-          const marker = await tx.getSetting(PROVIDER_LEGACY_MIGRATION_KEY)
-          if (marker !== undefined && marker !== 'done') {
-            throw new ProviderLegacyMigrationError('Invalid provider legacy migration marker')
-          }
-          if (marker === undefined) {
-            const existingProviders = await tx.listProviders()
-            const existingModels = await tx.listModels()
-            if (existingProviders.length > 0 || existingModels.length > 0) {
-              throw new ProviderLegacyMigrationConflictError(
-                'Provider tables contain rows without the legacy migration marker'
-              )
-            }
-            const plan = planLegacyProviderImport(this.options.legacyImport.input, {
-              now: this.now()
-            })
-            for (const draft of plan.providers) {
-              const apiKeyCipher = await this.encryptSecret(draft.apiKey, 'provider API key')
-              const oauthCipher = draft.oauth
-                ? await this.encryptSecret(draft.oauth, 'provider OAuth credential')
-                : ''
-              const row: StoredProviderRow = {
-                id: draft.id,
-                name: draft.name,
-                displayName: draft.displayName,
-                apiKey: apiKeyCipher,
-                baseUrl: draft.baseUrl,
-                apiProtocol: draft.apiProtocol,
-                metadata: draft.metadata,
-                isBuiltin: draft.isBuiltin,
-                isEnabled: draft.isEnabled,
-                sortOrder: draft.sortOrder,
-                createdAt: draft.createdAt,
-                updatedAt: draft.updatedAt,
-                oauth: oauthCipher
-              }
-              const affected = await tx.insertProvider(row)
-              if (affected !== 1) throw new ProviderWriteNotAppliedError(row.id)
-            }
-            for (const draft of plan.models) {
-              const affected = await tx.insertModel({ ...draft })
-              if (affected !== 1) throw new ProviderWriteNotAppliedError(draft.id)
-            }
-            await tx.setSetting(PROVIDER_LEGACY_MIGRATION_KEY, 'done')
-            const persistedMarker = await tx.getSetting(PROVIDER_LEGACY_MIGRATION_KEY)
-            if (persistedMarker !== 'done') {
-              throw new ProviderLegacyMigrationError('Legacy migration marker was not persisted')
-            }
-          }
-        }
-
         if (this.options.seedBuiltins !== false) {
           await seedBuiltinsInTx(tx, this.now())
         }

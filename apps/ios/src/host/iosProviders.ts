@@ -181,7 +181,6 @@ export class JsonPreviewProviderRepository implements ProviderRepository {
 }
 
 export interface CreateIosProviderServiceOptions {
-  legacyImport?: unknown
   notifyChanged?: () => void
   refreshRegistry?: () => Promise<void> | void
   getBuiltinModels?: ProviderServiceOptions['getBuiltinModels']
@@ -205,7 +204,6 @@ export async function createIosProviderService(
   const service = new ProviderService({
     repository,
     codec,
-    legacyImport: { input: options.legacyImport ?? {} },
     notifyChanged: options.notifyChanged,
     refreshRegistry: options.refreshRegistry,
     getBuiltinModels: options.getBuiltinModels,

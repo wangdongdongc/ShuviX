@@ -14,7 +14,6 @@ export const PROVIDER_SQL_COLUMNS =
   'id, name, displayName, apiKey, baseUrl, apiProtocol, metadata, isBuiltin, isEnabled, sortOrder, createdAt, updatedAt, oauth'
 export const PROVIDER_MODEL_SQL_COLUMNS =
   'id, providerId, modelId, isEnabled, sortOrder, capabilities'
-export const PROVIDER_LEGACY_MIGRATION_KEY = 'provider.iosLegacyMigration.v1'
 
 export class ProviderWriteNotAppliedError extends Error {
   constructor(id: string) {
@@ -44,18 +43,6 @@ export class ProviderSecretUnavailableError extends Error {
   constructor(message = 'Provider secret key is unavailable') {
     super(message)
     this.name = 'ProviderSecretUnavailableError'
-  }
-}
-export class ProviderLegacyMigrationError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'ProviderLegacyMigrationError'
-  }
-}
-export class ProviderLegacyMigrationConflictError extends ProviderLegacyMigrationError {
-  constructor(message: string) {
-    super(message)
-    this.name = 'ProviderLegacyMigrationConflictError'
   }
 }
 
@@ -307,9 +294,7 @@ export function missingBuiltinSeedRows(
     if (names.has(builtin.name)) return
     const row = buildBuiltinSeedRow(builtin, index, now)
     if (ids.has(row.id)) {
-      throw new ProviderLegacyMigrationConflictError(
-        `Provider id conflicts with builtin seed: ${row.id}`
-      )
+      throw new ProviderValidationError(`Provider id conflicts with builtin seed: ${row.id}`)
     }
     out.push(row)
   })

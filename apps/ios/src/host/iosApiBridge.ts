@@ -485,20 +485,6 @@ function encodeUtf8(text: string): Uint8Array {
   return new TextEncoder().encode(text)
 }
 
-function safeIosProviderError(error: unknown): string {
-  const name = error instanceof Error ? error.name : ''
-  const allowed = new Set([
-    'Error',
-    'ProviderValidationError',
-    'ProviderWriteNotAppliedError',
-    'ProviderStateConflictError',
-    'ProviderSyncConflictError',
-    'ProviderLegacyMigrationError',
-    'ProviderModelFetchError'
-  ])
-  return allowed.has(name) ? name : 'ProviderError'
-}
-
 const IOS_LOCALE_TABLES: Record<string, Record<string, unknown>> = {
   zh: zhLocale as unknown as Record<string, unknown>,
   en: enLocale as unknown as Record<string, unknown>,
@@ -566,8 +552,6 @@ class IosAppHost {
 
   private settings!: SettingsStore
   private providerService!: SharedProviderService
-  private providerLegacyCleanupPending = false
-  private providerLegacyCarrier: Record<string, unknown> | null = null
   private projectService!: SharedProjectService
   private sessionCatalog!: IosSessionCatalog
   private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
@@ -990,51 +974,35 @@ class IosAppHost {
     this.settings = await createIosSettingsStore(DEFAULT_SETTINGS)
 
     const raw = await readHostText(STATE_FILE)
-    let legacyProviderInput: unknown = {}
     if (raw !== null) {
       let parsedUnknown: unknown
       try {
         parsedUnknown = JSON.parse(raw)
       } catch {
-        throw new Error('Invalid iOS state storage')
+        parsedUnknown = null
       }
-      if (!parsedUnknown || typeof parsedUnknown !== 'object' || Array.isArray(parsedUnknown)) {
-        throw new Error('Invalid iOS state storage')
+      if (parsedUnknown && typeof parsedUnknown === 'object' && !Array.isArray(parsedUnknown)) {
+        const parsed = parsedUnknown as Record<string, unknown>
+        const pendingRecords = Array.isArray(parsed.pendingSessionDeletions)
+          ? parsed.pendingSessionDeletions.filter(
+              (record): record is PendingSessionDeletion =>
+                Boolean(record) &&
+                typeof record === 'object' &&
+                Array.isArray((record as Record<string, unknown>).sessionIds) &&
+                ((record as Record<string, unknown>).sessionIds as unknown[]).every(
+                  (id) => typeof id === 'string'
+                )
+            )
+          : []
+        this.data = {
+          unreadSessionIds: [],
+          aclEntries: [],
+          pendingSessionDeletions: pendingRecords
+        }
       }
-      const parsed = parsedUnknown as Record<string, unknown>
-      legacyProviderInput = {
-        providers: parsed.providers,
-        models: parsed.models,
-        oauthRecords: parsed.oauthRecords
-      }
-      const carrier: Record<string, unknown> = {}
-      for (const key of ['providers', 'models', 'oauthRecords'] as const) {
-        if (Object.prototype.hasOwnProperty.call(parsed, key)) carrier[key] = parsed[key]
-      }
-      this.providerLegacyCarrier = Object.keys(carrier).length > 0 ? carrier : null
-      const pendingRecords = Array.isArray(parsed.pendingSessionDeletions)
-        ? parsed.pendingSessionDeletions.filter(
-            (record): record is PendingSessionDeletion =>
-              Boolean(record) &&
-              typeof record === 'object' &&
-              Array.isArray((record as Record<string, unknown>).sessionIds) &&
-              ((record as Record<string, unknown>).sessionIds as unknown[]).every(
-                (id) => typeof id === 'string'
-              )
-          )
-        : []
-      this.data = {
-        unreadSessionIds: Array.isArray(parsed.unreadSessionIds)
-          ? (parsed.unreadSessionIds as string[])
-          : [],
-        aclEntries: Array.isArray(parsed.aclEntries) ? (parsed.aclEntries as AclEntry[]) : [],
-        pendingSessionDeletions: pendingRecords
-      }
-      // ios-state.json.sessions is legacy data: never read, migrate or write back.
     }
 
     this.providerService = await createIosProviderService({
-      legacyImport: legacyProviderInput,
       notifyChanged: () => this.emitAppEvent({ type: 'providers.changed' }),
       refreshRegistry: async () => {
         if (this.registry) await this.registry.refresh()
@@ -1337,7 +1305,6 @@ class IosAppHost {
       authorize: () => true
     })
 
-    await this.attemptLegacyProviderCleanupAtInit()
     await this.recoverPendingDeletions()
 
     // Forward Alpine sandbox lifecycle status into UI runtimeEnv store
@@ -1367,119 +1334,19 @@ class IosAppHost {
     }
   }
 
-  private async stripLegacyProviderStateKeysNow(): Promise<void> {
-    if (this.providerService?.hasCredentialDecryptFailures()) {
-      throw new Error('Provider credential snapshot has unreadable rows')
-    }
-    const raw = await readHostText(STATE_FILE)
-    if (raw === null) {
-      this.providerLegacyCarrier = null
-      return
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      throw new Error('Invalid iOS state storage during provider cleanup')
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Invalid iOS state storage during provider cleanup')
-    }
-    const record = parsed as Record<string, unknown>
-    let changed = false
-    for (const key of ['providers', 'models', 'oauthRecords']) {
-      if (Object.prototype.hasOwnProperty.call(record, key)) {
-        delete record[key]
-        changed = true
-      }
-    }
-    if (!changed) {
-      this.providerLegacyCarrier = null
-      return
-    }
-    await writeHostText(STATE_FILE, JSON.stringify(record, null, 2))
-    this.providerLegacyCarrier = null
-  }
-
   private async writeStateSnapshot(snapshot: string): Promise<void> {
-    let text = snapshot
-    if (this.providerLegacyCleanupPending && this.providerLegacyCarrier) {
-      const parsed = JSON.parse(snapshot) as Record<string, unknown>
-      for (const [key, value] of Object.entries(this.providerLegacyCarrier)) {
-        parsed[key] = value
-      }
-      text = JSON.stringify(parsed, null, 2)
-    }
-    await writeHostText(STATE_FILE, text)
+    await writeHostText(STATE_FILE, snapshot)
   }
 
   private cloneStateData(data: PersistedIosData): PersistedIosData {
     return JSON.parse(JSON.stringify(data)) as PersistedIosData
   }
 
-  private async attemptLegacyProviderCleanupAtInit(): Promise<void> {
-    if (!this.providerLegacyCarrier) {
-      this.providerLegacyCleanupPending = false
-      return
-    }
-    if (this.providerService.hasCredentialDecryptFailures()) {
-      this.providerLegacyCleanupPending = true
-      iosAppLog.append(
-        'warn',
-        'provider',
-        'legacy provider state cleanup deferred: unreadable credential rows'
-      )
-      return
-    }
-    const run = this.writeQueue.then(async () => {
-      try {
-        await this.stripLegacyProviderStateKeysNow()
-        this.providerLegacyCleanupPending = false
-      } catch (error) {
-        this.providerLegacyCleanupPending = true
-        iosAppLog.append(
-          'error',
-          'provider',
-          `legacy provider state cleanup failed: ${safeIosProviderError(error)}`
-        )
-      }
-    })
-    this.writeQueue = run.then(
-      () => undefined,
-      () => undefined
-    )
-    await run
-  }
-
-  private scheduleLegacyProviderCleanupRetry(): Promise<void> {
-    if (!this.providerLegacyCleanupPending) return Promise.resolve()
-    const run = this.writeQueue.then(async () => {
-      try {
-        await this.stripLegacyProviderStateKeysNow()
-        this.providerLegacyCleanupPending = false
-      } catch (error) {
-        this.providerLegacyCleanupPending = true
-        iosAppLog.append(
-          'error',
-          'provider',
-          `legacy provider state cleanup retry failed: ${safeIosProviderError(error)}`
-        )
-      }
-    })
-    this.writeQueue = run.then(
-      () => undefined,
-      () => undefined
-    )
-    return run
-  }
-
   private retryProviderMaintenance(): void {
-    void this.scheduleLegacyProviderCleanupRetry()
     if (this.providerService) void this.providerService.retryPendingSideEffects()
   }
 
   private async settleProviderSideEffects(): Promise<void> {
-    await this.scheduleLegacyProviderCleanupRetry()
     if (this.providerService?.hasPendingSideEffects()) {
       await this.providerService.retryPendingSideEffects()
     }
@@ -1991,12 +1858,10 @@ class IosAppHost {
             apiProtocol: params.apiProtocol,
             metadata: params.metadata
           })
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: result.success }
         },
         toggleEnabled: async (params) => {
           const result = await this.providerService.setProviderEnabled(params.id, params.isEnabled)
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: result.success }
         },
         listModels: async (providerId) => {
@@ -2014,29 +1879,23 @@ class IosAppHost {
             params.id,
             params.isEnabled
           )
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: result.success }
         },
         syncModels: async (params) => {
           await this.settleProviderSideEffects()
-          const result = await this.providerService.syncModelsFromProvider(params.providerId)
-          await this.scheduleLegacyProviderCleanupRetry()
-          return result
+          return await this.providerService.syncModelsFromProvider(params.providerId)
         },
         add: async (params) => {
-          const provider = await this.providerService.addProvider({
+          return await this.providerService.addProvider({
             name: params.name,
             baseUrl: params.baseUrl,
             apiKey: params.apiKey,
             apiProtocol: params.apiProtocol,
             metadata: params.metadata
           })
-          await this.scheduleLegacyProviderCleanupRetry()
-          return provider
         },
         delete: async (params) => {
           const ok = await this.providerService.deleteProvider(params.id)
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: ok }
         },
         addModel: async (params) => {
@@ -2044,12 +1903,10 @@ class IosAppHost {
             params.providerId,
             params.modelId
           )
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: result.success }
         },
         deleteModel: async (id) => {
           const ok = await this.providerService.deleteProviderModel(id)
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: ok }
         },
         updateModelCapabilities: async (params) => {
@@ -2057,7 +1914,6 @@ class IosAppHost {
             params.id,
             params.capabilities
           )
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: ok }
         },
         oauthStatus: async (id) => {
@@ -2065,15 +1921,11 @@ class IosAppHost {
           return await this.oauthCoordinator.status(id)
         },
         oauthLogin: async (id) => {
-          const result = await this.oauthCoordinator.login(
+          return await this.oauthCoordinator.login(
             id,
             (payload) => this.emit('provider:oauth-event', payload),
             { owner: this.oauthOwnerId }
           )
-          if (result.success) {
-            await this.scheduleLegacyProviderCleanupRetry()
-          }
-          return result
         },
         oauthCancel: (id) => {
           this.oauthCoordinator.cancelLogin(id, this.oauthOwnerId)
@@ -2081,7 +1933,6 @@ class IosAppHost {
         },
         oauthLogout: async (id) => {
           await this.oauthCoordinator.logout(id)
-          await this.scheduleLegacyProviderCleanupRetry()
           return { success: true }
         },
         oauthAnswer: (params) => ({

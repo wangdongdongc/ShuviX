@@ -110,11 +110,8 @@ export {
 } from './projectTypes'
 
 export {
-  PROVIDER_LEGACY_MIGRATION_KEY,
   PROVIDER_MODEL_SQL_COLUMNS,
   PROVIDER_SQL_COLUMNS,
-  ProviderLegacyMigrationConflictError,
-  ProviderLegacyMigrationError,
   ProviderSecretUnavailableError,
   ProviderStateConflictError,
   ProviderSyncConflictError,
@@ -154,13 +151,6 @@ export {
   decodeProviderModelRow,
   decodeStoredProviderRow
 } from './providerSqliteRepository'
-export {
-  planLegacyProviderImport,
-  type ImportedModelDraft,
-  type ImportedProviderDraft,
-  type LegacyProviderImportInput,
-  type LegacyProviderImportPlan
-} from './providerLegacyImport'
 export {
   ProviderService,
   seedBuiltinProviders,
