@@ -224,7 +224,8 @@ describe('iOS 中央设置生产依赖图', () => {
         resolve(appStorageRoot, 'sessionDayPrompt.ts'),
         resolve(appStorageRoot, 'sessionMentions.ts'),
         resolve(appStorageRoot, 'sessionPresence.ts'),
-        resolve(appStorageRoot, 'sessionUnread.ts')
+        resolve(appStorageRoot, 'sessionUnread.ts'),
+        resolve(appStorageRoot, 'triggerLog.ts')
       ])
     )
   })

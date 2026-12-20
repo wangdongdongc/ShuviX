@@ -255,3 +255,13 @@ export {
   type SyncFileLibrarySqlite
 } from './fileLibrary'
 export { buildSessionMentions, type SessionMentionSource } from './sessionMentions'
+export {
+  AsyncTriggerLogSqliteDao,
+  InMemoryTriggerLogDao,
+  TRIGGER_LOG_SQL,
+  TriggerLogSqliteDao,
+  decodeTriggerLogRow,
+  type AsyncTriggerLogStore,
+  type SyncTriggerLogSqlite,
+  type TriggerLogRow
+} from './triggerLog'

@@ -116,12 +116,12 @@ import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './ios
 import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
 import { createIosFileLibraryStore } from './iosLibrary'
+import { createIosTriggerLogStore } from './iosTriggerLogs'
 import { IosUserRegistries } from './iosUserRegistries'
 import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
   IOS_BUILTIN_NOTE_PREFIX,
-  listIosBuiltinBots,
   listIosBuiltinKnowledge,
   listIosBuiltinSkillGroups,
   listIosBuiltinSkills,
@@ -143,6 +143,7 @@ import {
   type Session,
   type BuiltinCatalogModel,
   type AsyncFileLibraryStore,
+  type AsyncTriggerLogStore,
   buildLibraryTimelineEntries,
   buildLibraryTimelineView,
   buildSessionMentions,
@@ -569,6 +570,7 @@ class IosAppHost {
   private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
   private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
   private fileLibrary!: AsyncFileLibraryStore
+  private triggerLogs!: AsyncTriggerLogStore
   private userRegistries!: IosUserRegistries
   private unreadAndCalendar!: IosUnreadAndCalendarHost
   private viewedSessionId: string | null = null
@@ -1052,6 +1054,7 @@ class IosAppHost {
 
     this.mdMeta = await createIosMdMetaStore()
     this.fileLibrary = await createIosFileLibraryStore()
+    this.triggerLogs = await createIosTriggerLogStore()
     this.userRegistries = new IosUserRegistries()
     await this.userRegistries.initialize()
     this.projectService = await createIosProjectService(this.projectPorts())
@@ -1244,6 +1247,13 @@ class IosAppHost {
             : undefined
           const text = project?.systemPrompt?.trim()
           return text ? text : null
+        },
+        resolveBotContext: (rootSessionId) => {
+          const session = this.sessionCatalog.getById(rootSessionId)
+          const botName = session?.settings.bot
+          if (!botName) return null
+          const lang = this.settings.get('general.language') || 'zh'
+          return this.userRegistries.resolveBotContext(botName, lang)
         }
       },
       openStorage: (sessionId) => {
@@ -2780,12 +2790,7 @@ class IosAppHost {
         statuses: () => []
       },
       bot: {
-        list: () => ({
-          bots: listIosBuiltinBots(this.settings.get('general.language') || 'zh'),
-          shadowed: [],
-          invalid: [],
-          archived: []
-        }),
+        list: () => this.userRegistries.listBots(this.settings.get('general.language') || 'zh'),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             `${IOS_BUILTIN_NOTE_PREFIX}bot/${params.fileName.replace(/\.md$/, '')}`,
@@ -3179,7 +3184,12 @@ class IosAppHost {
         scenes: () => []
       },
       trigger: {
-        logs: () => [],
+        logs: (limit) =>
+          this.triggerLogs.list(typeof limit === 'number' && limit > 0 ? limit : 100),
+        clearLogs: async () => {
+          await this.triggerLogs.clear()
+          return { success: true }
+        },
         status: () => []
       },
       calendar: {

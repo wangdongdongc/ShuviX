@@ -1,85 +1,48 @@
+import { TriggerLogSqliteDao, type SyncTriggerLogSqlite } from '@shuvix/app-storage'
 import { BaseDao } from './database'
 import type { TriggerLogEntry, TriggerLogOutcome } from '@shuvix/chat-protocol/triggerSources'
 
-/** 表里的一行（`event` 是 JSON 文本） */
-type TriggerLogRow = Omit<TriggerLogEntry, 'event'> & { event: string }
-
-function parseEvent(text: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(text)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {}
-  } catch {
-    return {}
-  }
-}
-
 /**
- * 触发日志 DAO —— trigger_logs 表（迁移 v35）的纯数据访问
+ * 触发日志 DAO —— 委托给共享 `@shuvix/app-storage` 的 `TriggerLogSqliteDao`。
  */
 export class TriggerLogDao extends BaseDao {
-  insert(entry: TriggerLogEntry): void {
-    this.stmt(
-      `INSERT INTO trigger_logs (id, createdAt, updatedAt, sourceId, trigger, bot, botDisplayName, botFile,
-         bindingIndex, "when", outcome, sessionId, error, event)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      entry.id,
-      entry.createdAt,
-      entry.updatedAt,
-      entry.sourceId,
-      entry.trigger,
-      entry.bot,
-      entry.botDisplayName,
-      entry.botFile,
-      entry.bindingIndex,
-      entry.when,
-      entry.outcome,
-      entry.sessionId,
-      entry.error,
-      JSON.stringify(entry.event)
-    )
+  private shared(): TriggerLogSqliteDao {
+    const adapter: SyncTriggerLogSqlite = {
+      query: <T>(sql: string, params: readonly unknown[] = []): T[] =>
+        this.stmt(sql).all(...params) as T[],
+      run: (sql: string, params: readonly unknown[] = []) => {
+        const res = this.stmt(sql).run(...params)
+        return { changes: Number(res.changes ?? 0) }
+      }
+    }
+    return new TriggerLogSqliteDao(adapter)
   }
 
-  /** 改一条的结果（started → completed / failed） */
+  insert(entry: TriggerLogEntry): void {
+    this.shared().insert(entry)
+  }
+
   updateOutcome(
     id: string,
     patch: { outcome: TriggerLogOutcome; error?: string; updatedAt: number }
   ): void {
-    this.stmt('UPDATE trigger_logs SET outcome = ?, error = ?, updatedAt = ? WHERE id = ?').run(
-      patch.outcome,
-      patch.error ?? '',
-      patch.updatedAt,
-      id
-    )
+    this.shared().updateOutcome(id, patch)
   }
 
-  /** 把还停在 started 的都改成 interrupted，交回改了几条（启动时调，见 triggerLogService） */
   markStartedInterrupted(updatedAt: number): number {
-    return this.stmt(
-      "UPDATE trigger_logs SET outcome = 'interrupted', updatedAt = ? WHERE outcome = 'started'"
-    ).run(updatedAt).changes
+    return this.shared().markStartedInterrupted(updatedAt)
   }
 
-  /** 最新的 limit 条，按时间倒序（同一毫秒按 id —— uuidv7 随时间递增） */
   list(limit: number): TriggerLogEntry[] {
-    const rows = this.stmt(
-      'SELECT * FROM trigger_logs ORDER BY createdAt DESC, id DESC LIMIT ?'
-    ).all(limit) as TriggerLogRow[]
-    return rows.map((row) => ({ ...row, event: parseEvent(row.event) }))
+    return this.shared().list(limit)
   }
 
   clear(): void {
-    this.stmt('DELETE FROM trigger_logs').run()
+    this.shared().clear()
   }
 
-  /** 只留最新的 keep 条 */
   prune(keep: number): void {
-    this.stmt(
-      `DELETE FROM trigger_logs WHERE id NOT IN
-         (SELECT id FROM trigger_logs ORDER BY createdAt DESC, id DESC LIMIT ?)`
-    ).run(keep)
+    this.shared().prune(keep)
   }
 }
 

@@ -7,11 +7,14 @@
  * `parseHookDefinitionFile` + `resolveShadowing`).
  */
 import {
+  BUILTIN_BOT_SEEDS,
   isKnownDisableableBuiltin,
   parseAgentDefinitionFile,
+  parseBotDefinitionFile,
   parseHookDefinitionFile,
   parsePolicyDefinitionFile,
   registryFileBase,
+  renderBotContext,
   resolvePolicyFiles,
   resolveShadowing,
   type AgentProfile,
@@ -21,6 +24,7 @@ import {
 import * as nativeFs from './iosNativeFs'
 import {
   listIosBuiltinAgents,
+  listIosBuiltinBots,
   listIosBuiltinHooks,
   listIosBuiltinPolicies,
   type IosRegistryMetaReader
@@ -43,12 +47,14 @@ export class IosUserRegistries {
   private readonly userAgents = new Map<string, string>()
   private readonly userPolicies = new Map<string, string>()
   private readonly userHooks = new Map<string, string>()
+  private readonly userBots = new Map<string, string>()
 
   async initialize(): Promise<void> {
     await Promise.all([
       this.reloadDir('agents', this.userAgents),
       this.reloadDir('policies', this.userPolicies),
-      this.reloadDir('hooks', this.userHooks)
+      this.reloadDir('hooks', this.userHooks),
+      this.reloadDir('bots', this.userBots)
     ])
   }
 
@@ -67,20 +73,24 @@ export class IosUserRegistries {
     }
   }
 
-  private mapFor(kind: 'agent' | 'policy' | 'hook'): { dir: string; map: Map<string, string> } {
+  private mapFor(kind: 'agent' | 'policy' | 'hook' | 'bot'): {
+    dir: string
+    map: Map<string, string>
+  } {
     if (kind === 'agent') return { dir: 'agents', map: this.userAgents }
     if (kind === 'policy') return { dir: 'policies', map: this.userPolicies }
+    if (kind === 'bot') return { dir: 'bots', map: this.userBots }
     return { dir: 'hooks', map: this.userHooks }
   }
 
-  readUserFile(kind: 'agent' | 'policy' | 'hook', fileName: string): string | null {
+  readUserFile(kind: 'agent' | 'policy' | 'hook' | 'bot', fileName: string): string | null {
     const safe = safeMdFileName(fileName)
     if (!safe) return null
     return this.mapFor(kind).map.get(safe) ?? null
   }
 
   async writeUserFile(
-    kind: 'agent' | 'policy' | 'hook',
+    kind: 'agent' | 'policy' | 'hook' | 'bot',
     nameOrFile: string,
     content: string
   ): Promise<{ success: boolean; fileName?: string; error?: string }> {
@@ -93,7 +103,7 @@ export class IosUserRegistries {
   }
 
   async deleteUserFile(
-    kind: 'agent' | 'policy' | 'hook',
+    kind: 'agent' | 'policy' | 'hook' | 'bot',
     nameOrFile: string
   ): Promise<{ success: boolean }> {
     const safe = safeMdFileName(nameOrFile)
@@ -295,5 +305,91 @@ export class IosUserRegistries {
       if (!hook) invalid.push({ fileName, error: reasons.join('\n') || 'Invalid hook file' })
     }
     return invalid
+  }
+
+  listBots(language: string): {
+    bots: BotInfo[]
+    shadowed: ShadowedBotInfo[]
+    invalid: InvalidBotFile[]
+    archived: string[]
+  } {
+    const builtins = listIosBuiltinBots(language)
+    const candidates: Array<{
+      name: string
+      source: 'builtin' | 'user'
+      fileName?: string
+      value: BotInfo
+    }> = builtins.map((bot) => ({
+      name: bot.name,
+      source: 'builtin',
+      fileName: bot.fileName,
+      value: bot
+    }))
+    const invalid: InvalidBotFile[] = []
+    for (const [fileName, content] of this.userBots) {
+      const reasons: string[] = []
+      const parsed = parseBotDefinitionFile(content, registryFileBase(fileName), (msg: string) =>
+        reasons.push(msg)
+      )
+      if (!parsed) {
+        invalid.push({
+          fileName,
+          error: reasons.join('\n') || 'Invalid bot file'
+        })
+        continue
+      }
+      candidates.push({
+        name: parsed.name,
+        source: 'user',
+        fileName,
+        value: {
+          name: parsed.name,
+          displayName: parsed.displayName || parsed.name,
+          description: parsed.description,
+          basePath: `bots/${fileName}`,
+          fileName
+        }
+      })
+    }
+    const resolved = resolveShadowing(candidates)
+    const bots: BotInfo[] = []
+    const shadowed: ShadowedBotInfo[] = []
+    for (const item of resolved) {
+      if (item.shadowedBy) {
+        shadowed.push({
+          ...item.value,
+          shadowedBy: item.shadowedBy.fileName ?? item.shadowedBy.source
+        })
+      } else {
+        bots.push(item.value)
+      }
+    }
+    return { bots, shadowed, invalid, archived: [] }
+  }
+
+  resolveBotContext(botName: string, language: string): string | null {
+    for (const [fileName, content] of this.userBots) {
+      const parsed = parseBotDefinitionFile(content, registryFileBase(fileName))
+      if (parsed && parsed.name === botName) {
+        return renderBotContext({
+          name: parsed.name,
+          displayName: parsed.displayName || parsed.name,
+          body: parsed.body,
+          file: `bots/${fileName}`
+        })
+      }
+    }
+    for (const seed of BUILTIN_BOT_SEEDS) {
+      if (seed.name !== botName) continue
+      const parsed = parseBotDefinitionFile(seed.render(language), seed.name)
+      if (!parsed) continue
+      return renderBotContext({
+        name: parsed.name,
+        displayName: parsed.displayName || parsed.name,
+        body: parsed.body,
+        file: `bots/${seed.name}.md`
+      })
+    }
+    return null
   }
 }
