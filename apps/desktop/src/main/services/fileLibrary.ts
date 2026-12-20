@@ -17,6 +17,11 @@ import { isAbsolute, join, sep } from 'path'
 import { v7 as uuidv7 } from 'uuid'
 import { parseImagePixelSize } from '@shuvix/agent-runtime'
 import {
+  buildLibraryTimelineEntries,
+  clampLibraryTimelineLimit,
+  toLibraryItemInfo
+} from '@shuvix/app-storage'
+import {
   extractLibraryItemIds,
   isLibraryImageName,
   isLibraryItemId,
@@ -29,7 +34,6 @@ import {
   type LibraryAddInput,
   type LibraryAddResult,
   type LibraryFileLocation,
-  type LibraryItemInfo,
   type LibraryItemSource,
   type LibraryLinkRelation,
   type LibraryTimelineEntry
@@ -95,21 +99,7 @@ function filePathOf(row: LibraryItemRow): string | undefined {
   return dir ? join(dir, row.fileName) : undefined
 }
 
-export function toLibraryItemInfo(row: LibraryItemRow): LibraryItemInfo {
-  return {
-    id: row.id,
-    name: row.name,
-    fileName: row.fileName,
-    kind: row.kind,
-    mime: row.mime,
-    size: row.size,
-    ...(row.width && row.height ? { width: row.width, height: row.height } : {}),
-    storage: row.storage,
-    source: row.source,
-    createdAt: row.createdAt,
-    ...(row.deletedAt ? { deletedAt: row.deletedAt } : {})
-  }
-}
+export { toLibraryItemInfo }
 
 /** 一件可用的文件：在库里、不在回收站、文件还在 → 记录与绝对路径；否则 null（显示端当作“文件已删除”） */
 export function libraryFileOf(id: string): { item: LibraryItemRow; path: string } | null {
@@ -639,22 +629,10 @@ export function removeSessionLibraryLinks(sessionId: string): void {
 export function libraryTimeline(limit = 400): LibraryTimelineEntry[] {
   const t = table
   if (!t) return []
-  const seen = new Set<string>()
-  const out: LibraryTimelineEntry[] = []
-  for (const row of t.timeline(Math.max(1, Math.min(2000, limit)))) {
-    const key = `${row.id}\u0000${row.sessionId ?? ''}`
-    if (seen.has(key)) continue
-    seen.add(key)
+  return buildLibraryTimelineEntries(t.timeline(clampLibraryTimelineLimit(limit)), (row) => {
     const path = filePathOf(row)
-    out.push({
-      item: toLibraryItemInfo(row),
-      sessionId: row.sessionId,
-      relation: row.relation,
-      at: row.at,
-      ...(path && existsSync(path) ? {} : { missing: true })
-    })
-  }
-  return out
+    return Boolean(path && existsSync(path))
+  })
 }
 
 /** 分支会话：复制源会话的关联，不复制文件。从不抛 */

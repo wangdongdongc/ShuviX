@@ -202,6 +202,7 @@ describe('iOS 中央设置生产依赖图', () => {
         ...entries,
         resolve(sourceRoot, 'host/iosSqlite.ts'),
         resolve(sourceRoot, 'host/iosNativeFs.ts'),
+        resolve(appStorageRoot, 'fileLibrary.ts'),
         resolve(appStorageRoot, 'index.ts'),
         resolve(appStorageRoot, 'mdAttr.ts'),
         resolve(appStorageRoot, 'settings.ts'),
@@ -221,6 +222,7 @@ describe('iOS 中央设置生产依赖图', () => {
         resolve(appStorageRoot, 'sessionCatalogDao.ts'),
         resolve(appStorageRoot, 'sessionCatalogService.ts'),
         resolve(appStorageRoot, 'sessionDayPrompt.ts'),
+        resolve(appStorageRoot, 'sessionMentions.ts'),
         resolve(appStorageRoot, 'sessionPresence.ts'),
         resolve(appStorageRoot, 'sessionUnread.ts')
       ])

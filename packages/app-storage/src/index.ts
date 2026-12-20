@@ -237,3 +237,21 @@ export {
   type MdAttrKey,
   type MdAttrRow
 } from './mdAttr'
+export {
+  AsyncFileLibrarySqliteDao,
+  FILE_LIBRARY_SQL,
+  FileLibrarySqliteDao,
+  InMemoryFileLibraryDao,
+  buildLibraryTimelineEntries,
+  buildLibraryTimelineView,
+  clampLibraryTimelineLimit,
+  toLibraryItemInfo,
+  type AsyncFileLibraryStore,
+  type LibraryItemRow,
+  type LibraryLinkRow,
+  type LibraryTimelineRow,
+  type LibraryTimelineSessionLookup,
+  type NewLibraryItem,
+  type SyncFileLibrarySqlite
+} from './fileLibrary'
+export { buildSessionMentions, type SessionMentionSource } from './sessionMentions'

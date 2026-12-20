@@ -115,6 +115,7 @@ import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosO
 import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
 import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
+import { createIosFileLibraryStore } from './iosLibrary'
 import { IosUserRegistries } from './iosUserRegistries'
 import {
   getIosBuiltinHookSource,
@@ -141,6 +142,10 @@ import {
   type ProjectHostPorts,
   type Session,
   type BuiltinCatalogModel,
+  type AsyncFileLibraryStore,
+  buildLibraryTimelineEntries,
+  buildLibraryTimelineView,
+  buildSessionMentions,
   type SessionDeletionPlan,
   type SessionSettings,
   type SettingsStore
@@ -563,6 +568,7 @@ class IosAppHost {
   private sessionCatalog!: IosSessionCatalog
   private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
   private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
+  private fileLibrary!: AsyncFileLibraryStore
   private userRegistries!: IosUserRegistries
   private unreadAndCalendar!: IosUnreadAndCalendarHost
   private viewedSessionId: string | null = null
@@ -839,6 +845,7 @@ class IosAppHost {
       await this.viewServer.deleteSession(sessionId)
       await this.sessionHost.delete(sessionId)
       await this.aclService?.deleteSession(sessionId)
+      await this.fileLibrary?.deleteLinksOfTarget('session', sessionId).catch(() => undefined)
       await this.unreadAndCalendar?.unread.forgetSession(sessionId)
       await this.unreadAndCalendar?.dayPrompts.forgetSession(sessionId)
     }
@@ -1044,6 +1051,7 @@ class IosAppHost {
     })
 
     this.mdMeta = await createIosMdMetaStore()
+    this.fileLibrary = await createIosFileLibraryStore()
     this.userRegistries = new IosUserRegistries()
     await this.userRegistries.initialize()
     this.projectService = await createIosProjectService(this.projectPorts())
@@ -2794,7 +2802,24 @@ class IosAppHost {
           )
       },
       library: {
-        timeline: () => ({ entries: [], sessions: {} })
+        timeline: async () => {
+          const rows = await this.fileLibrary.timeline()
+          const entries = buildLibraryTimelineEntries(rows, () => true)
+          return buildLibraryTimelineView(
+            entries,
+            (id) => {
+              const row = this.sessionCatalog.getById(id)
+              if (!row) return undefined
+              return {
+                title: row.title,
+                projectId: row.projectId,
+                workProject: row.settings.workProject ?? null,
+                notebookPath: row.settings.notebookPath ?? null
+              }
+            },
+            (projectId) => this.projectService.getById(projectId)?.name
+          )
+        }
       },
       suggestion: {
         accept: async (params) => {
@@ -3116,7 +3141,12 @@ class IosAppHost {
       mentions: {
         listKnowledgeEntries: () =>
           listIosKnowledgeMentions(this.settings.get('general.language') || 'zh'),
-        listSessions: () => []
+        listSessions: ({ sessionId }) =>
+          buildSessionMentions(
+            this.sessionCatalog.list(),
+            sessionId,
+            (projectId) => this.projectService.getById(projectId)?.name
+          )
       },
       artifact: {
         list: () => []
