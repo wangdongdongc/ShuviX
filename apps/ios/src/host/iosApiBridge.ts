@@ -8,7 +8,7 @@
  * - 编排层：`@shuvix/agent-runtime`（`SessionHost` + `createModelRegistry` + `createViewServer`）
  *   直接运行在 iOS WKWebView Nitro 引擎中；
  * - 会话持久化：原生 iOS 使用 `SqliteStorage`（每会话 SQLite）；Vite 预览回退 IndexedDB；
- * - 元数据持久化：设置经共享 `SettingsDao` 入 `shuvix.db`；其余仍由 Swift `ShuviXFsPlugin` 写 `ios-state.json`；
+ * - 元数据持久化：统一经共享 `@shuvix/app-storage` 入 `shuvix.db`（预览回退 InMemory）；
  * - 网络请求：Swift `ShuviXStreamHttpPlugin`（原生 `URLSession` SSE，无 CORS 限制）；
  * - 工具与终端执行：按需懒启动零 Node.js Alpine Unkernel + 1.88 MiB 静态 `shuvix-execd`（SEP v1）。
  */
@@ -161,7 +161,13 @@ import {
   type SessionSettings,
   type SettingsStore
 } from '@shuvix/app-storage'
-import { readHostText, writeHostText } from './iosNativeFs'
+import { listHostDir, readHostText, writeHostText } from './iosNativeFs'
+import {
+  dailyExcerpt,
+  dailyFileName,
+  dayOfDailyFile,
+  isDayKey
+} from '@shuvix/chat-protocol/dailyNotes'
 import { createIosProjectService, iosProjectKnownFields } from './iosProjects'
 import { createIosProviderService } from './iosProviders'
 import { getIosLiteLLMResolver } from './iosLiteLLM'
@@ -2057,8 +2063,10 @@ class IosAppHost {
           await this.settleProviderSideEffects()
           return this.listAvailableModels()
         },
-        // Classifier model selection is intentionally not offered on iOS in 1A (security slice).
-        listClassifierModels: () => [],
+        listClassifierModels: async () => {
+          await this.settleProviderSideEffects()
+          return this.listAvailableModels()
+        },
         toggleModelEnabled: async (params) => {
           const result = await this.providerService.setProviderModelEnabled(
             params.id,
@@ -2949,7 +2957,53 @@ class IosAppHost {
         clearDone: ({ sessionId }) => ({ cleared: this.taskRegistry.clearFinished(sessionId) })
       },
       command: {
-        list: () => []
+        list: async () => {
+          const commands: Array<{
+            commandId: string
+            name: string
+            description: string
+            template: string
+            filePath: string
+            kind: 'project' | 'skill'
+          }> = []
+          const taken = new Set<string>()
+          const entries = await listHostDir('commands')
+          for (const entry of entries) {
+            if (entry.isDirectory || !entry.name.endsWith('.md')) continue
+            const name = entry.name.slice(0, -3).trim()
+            if (!name || taken.has(name)) continue
+            const filePath = `commands/${entry.name}`
+            const content = (await readHostText(filePath)) ?? ''
+            const firstLine =
+              content
+                .split('\n')
+                .map((l) => l.trim())
+                .find((l) => l.length > 0 && !l.startsWith('---')) ?? ''
+            commands.push({
+              commandId: name,
+              name,
+              description: firstLine.replace(/^#+\s*/, '').slice(0, 120),
+              template: content,
+              filePath,
+              kind: 'project'
+            })
+            taken.add(name)
+          }
+          const lang = this.settings.get('general.language') || 'zh'
+          for (const skill of listIosBuiltinSkills(lang)) {
+            if (taken.has(skill.name)) continue
+            commands.push({
+              commandId: skill.name,
+              name: skill.name,
+              description: skill.description,
+              template: `/${skill.name}`,
+              filePath: `skills/${skill.name}/SKILL.md`,
+              kind: 'skill'
+            })
+            taken.add(skill.name)
+          }
+          return commands
+        }
       },
       redaction: {
         resolve: async (params) => {
@@ -3284,10 +3338,39 @@ class IosAppHost {
         read: ({ sessionId, name }) => readIosArtifact(sessionId, name)
       },
       dbCredential: {
-        list: () => []
+        list: async () =>
+          (await this.auxiliaryStores.dbCredentials.findAllSafe()).map((row) => ({
+            ...row,
+            dbType: row.dbType as
+              | 'mysql'
+              | 'postgresql'
+              | 'sqlite'
+              | 'duckdb'
+              | 'clickhouse'
+              | 'mongodb'
+              | 'snowflake'
+              | 'bigquery',
+            authType: row.authType as 'password' | 'token' | 'key_json' | 'integrated',
+            token: '',
+            connStr: ''
+          })),
+        delete: async (id: string) => {
+          await this.auxiliaryStores.dbCredentials.deleteById(id)
+          return { success: true }
+        }
       },
       telegram: {
-        listBots: () => []
+        listBots: async () => {
+          const rows = await this.auxiliaryStores.telegramBots.findAll()
+          return rows.map(({ token: _token, ...rest }) => ({
+            ...rest,
+            allowedUsers: [] as number[]
+          }))
+        },
+        deleteBot: async (id: string) => {
+          await this.auxiliaryStores.telegramBots.deleteById(id)
+          return { success: true }
+        }
       },
       browserView: {
         listTabs: () => [],
@@ -3336,10 +3419,24 @@ class IosAppHost {
           (await this.unreadAndCalendar.dayPrompts.sessionsOnDay(params.day)).map((s) =>
             this.toSessionInfo(s)
           ),
-        reportDaysInMonth: () => [],
+        reportDaysInMonth: async (params: { year: number; month: number }) => {
+          const prefix = `${params.year}-${String(params.month).padStart(2, '0')}-`
+          const entries = await listHostDir('daily')
+          return entries
+            .filter((entry) => !entry.isDirectory)
+            .map((entry) => dayOfDailyFile(entry.name))
+            .filter((day): day is string => !!day && day.startsWith(prefix))
+            .sort()
+        },
         firstEntryOnDay: (params) =>
           this.unreadAndCalendar.dayPrompts.firstEntryOnDay(params.sessionId, params.day),
-        reportOnDay: () => null
+        reportOnDay: async (params: { day: string }) => {
+          if (!isDayKey(params.day)) return null
+          const relPath = `daily/${dailyFileName(params.day)}`
+          const content = await readHostText(relPath)
+          if (content === null) return null
+          return { excerpt: dailyExcerpt(content), path: relPath }
+        }
       },
       pinChat: {
         getState: () => ({ pinnedSessionIds: [] })

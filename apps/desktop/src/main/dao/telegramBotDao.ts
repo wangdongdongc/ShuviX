@@ -1,62 +1,46 @@
+import { TelegramBotSqliteDao, type SyncAuxSqlite } from '@shuvix/app-storage'
 import { BaseDao } from './database'
 import { encrypt, decryptOrEmpty } from '../utils/crypto'
 import type { TelegramBot } from './types'
 
-/** 解密 token 字段 */
-function decryptBot<T extends TelegramBot | undefined>(b: T): T {
-  if (!b) return b
-  return { ...b, token: decryptOrEmpty(b.token) } as T
-}
-
 /**
- * Telegram Bot DAO — telegram_bots 表的纯数据访问操作
- * token 字段加密存储
+ * Telegram Bot DAO — 委托给共享 `@shuvix/app-storage` 的 `TelegramBotSqliteDao`。
  */
 export class TelegramBotDao extends BaseDao {
+  private shared(): TelegramBotSqliteDao {
+    const adapter: SyncAuxSqlite = {
+      query: <T>(sql: string, params: readonly unknown[] = []): T[] =>
+        this.stmt(sql).all(...params) as T[],
+      run: (sql: string, params: readonly unknown[] = []) => {
+        const res = this.stmt(sql).run(...params)
+        return { changes: Number(res.changes ?? 0) }
+      }
+    }
+    return new TelegramBotSqliteDao(adapter, { encrypt, decryptOrEmpty })
+  }
+
   findAll(): TelegramBot[] {
-    const rows = this.stmt(
-      'SELECT * FROM telegram_bots ORDER BY createdAt ASC'
-    ).all() as TelegramBot[]
-    return rows.map(decryptBot)
+    return this.shared().findAll() as TelegramBot[]
   }
 
   findById(id: string): TelegramBot | undefined {
-    const row = this.stmt('SELECT * FROM telegram_bots WHERE id = ?').get(id) as
-      | TelegramBot
-      | undefined
-    return decryptBot(row)
+    return this.shared().findById(id) as TelegramBot | undefined
   }
 
   findEnabled(): TelegramBot[] {
-    const rows = this.stmt(
-      'SELECT * FROM telegram_bots WHERE isEnabled = 1 ORDER BY createdAt ASC'
-    ).all() as TelegramBot[]
-    return rows.map(decryptBot)
+    return this.shared().findEnabled() as TelegramBot[]
   }
 
-  /** 按需查询：只 SELECT 指定字段，token 仅在需要时解密 */
   pick<K extends keyof TelegramBot>(id: string, fields: K[]): Pick<TelegramBot, K> | undefined {
-    const columns = fields.map((f) => String(f)).join(', ')
-    const row = this.stmt(`SELECT ${columns} FROM telegram_bots WHERE id = ?`).get(id) as
-      | Record<string, unknown>
+    return this.shared().pick(id, fields as (keyof TelegramBot & string)[]) as
+      | Pick<TelegramBot, K>
       | undefined
-    if (!row) return undefined
-    if ('token' in row) {
-      row.token = decryptOrEmpty(row.token as string)
-    }
-    return row as Pick<TelegramBot, K>
   }
 
-  /** 插入 Bot（token 加密），id 为 Telegram bot numeric ID */
   insert(bot: { id: string; name: string; token: string; username: string }): void {
-    const now = Date.now()
-    this.stmt(
-      `INSERT INTO telegram_bots (id, name, token, username, allowedUsers, isEnabled, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, '[]', 1, ?, ?)`
-    ).run(bot.id, bot.name, encrypt(bot.token), bot.username, now, now)
+    this.shared().insert(bot)
   }
 
-  /** 更新 Bot（token 如有变更则重新加密） */
   update(
     id: string,
     fields: Partial<{
@@ -67,37 +51,11 @@ export class TelegramBotDao extends BaseDao {
       isEnabled: number
     }>
   ): void {
-    const sets: string[] = []
-    const values: unknown[] = []
-    if (fields.name !== undefined) {
-      sets.push('name = ?')
-      values.push(fields.name)
-    }
-    if (fields.token !== undefined) {
-      sets.push('token = ?')
-      values.push(encrypt(fields.token))
-    }
-    if (fields.username !== undefined) {
-      sets.push('username = ?')
-      values.push(fields.username)
-    }
-    if (fields.allowedUsers !== undefined) {
-      sets.push('allowedUsers = ?')
-      values.push(fields.allowedUsers)
-    }
-    if (fields.isEnabled !== undefined) {
-      sets.push('isEnabled = ?')
-      values.push(fields.isEnabled)
-    }
-    if (sets.length === 0) return
-    sets.push('updatedAt = ?')
-    values.push(Date.now())
-    values.push(id)
-    this.db.prepare(`UPDATE telegram_bots SET ${sets.join(', ')} WHERE id = ?`).run(...values)
+    this.shared().update(id, fields)
   }
 
   deleteById(id: string): void {
-    this.stmt('DELETE FROM telegram_bots WHERE id = ?').run(id)
+    this.shared().deleteById(id)
   }
 }
 

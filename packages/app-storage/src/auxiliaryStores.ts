@@ -498,3 +498,377 @@ export class InMemoryHttpLogDao implements AsyncHttpLogStore {
     this.rows = this.rows.filter((r) => r.sessionId !== sessionId)
   }
 }
+
+// ─── db_credentials ──────────────────────────────────────────────────────────
+
+export interface DbCredentialRecord {
+  id: string
+  name: string
+  dbType: string
+  host: string
+  port: number
+  username: string
+  password: string
+  database: string
+  authType: string
+  token: string
+  connStr: string
+  readonly: boolean
+  metadata: Record<string, unknown>
+  createdAt: number
+  updatedAt: number
+}
+
+interface DbCredentialRawRow extends Omit<DbCredentialRecord, 'readonly' | 'metadata'> {
+  readonly: number
+  metadata: string
+}
+
+function decodeDbCredentialRow(row: DbCredentialRawRow, codec: SecretBoxCodec): DbCredentialRecord {
+  let metadata: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse(row.metadata || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      metadata = parsed as Record<string, unknown>
+    }
+  } catch {
+    metadata = {}
+  }
+  return {
+    ...row,
+    password: codec.decryptOrEmpty(row.password),
+    token: codec.decryptOrEmpty(row.token),
+    connStr: codec.decryptOrEmpty(row.connStr),
+    readonly: row.readonly === 1,
+    metadata
+  }
+}
+
+export const DB_CREDENTIAL_SQL = {
+  findAll: 'SELECT * FROM db_credentials ORDER BY createdAt ASC',
+  findAllSafe:
+    'SELECT id, name, dbType, host, port, username, database, readonly, metadata, createdAt, updatedAt FROM db_credentials ORDER BY createdAt ASC',
+  findAllNamesWithType: 'SELECT name, dbType, readonly FROM db_credentials ORDER BY createdAt ASC',
+  findByName: 'SELECT * FROM db_credentials WHERE name = ?',
+  findIdByName: 'SELECT id FROM db_credentials WHERE name = ?',
+  insert: `INSERT INTO db_credentials
+         (id, name, dbType, host, port, username, password, database, authType, token, connStr, readonly, metadata, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  deleteById: 'DELETE FROM db_credentials WHERE id = ?'
+} as const
+
+export class DbCredentialSqliteDao {
+  constructor(
+    private readonly db: SyncAuxSqlite,
+    private readonly codec: SecretBoxCodec
+  ) {}
+
+  findAll(): DbCredentialRecord[] {
+    return this.db
+      .query<DbCredentialRawRow>(DB_CREDENTIAL_SQL.findAll)
+      .map((r) => decodeDbCredentialRow(r, this.codec))
+  }
+
+  findAllSafe(): Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>> {
+    const rows = this.db.query<Omit<DbCredentialRawRow, 'password' | 'token' | 'connStr'>>(
+      DB_CREDENTIAL_SQL.findAllSafe
+    )
+    return rows.map((r) => ({
+      ...r,
+      readonly: r.readonly === 1,
+      metadata: JSON.parse(r.metadata || '{}') as Record<string, unknown>
+    }))
+  }
+
+  findAllNamesWithType(): Array<{ name: string; dbType: string; readonly: boolean }> {
+    return this.db
+      .query<{
+        name: string
+        dbType: string
+        readonly: number
+      }>(DB_CREDENTIAL_SQL.findAllNamesWithType)
+      .map((r) => ({ ...r, readonly: r.readonly === 1 }))
+  }
+
+  findByName(name: string): DbCredentialRecord | undefined {
+    const row = this.db.query<DbCredentialRawRow>(DB_CREDENTIAL_SQL.findByName, [name])[0]
+    return row ? decodeDbCredentialRow(row, this.codec) : undefined
+  }
+
+  insert(
+    id: string,
+    credential: Partial<DbCredentialRecord> & { name: string; dbType: string }
+  ): void {
+    const existing = this.db.query<{ id: string }>(DB_CREDENTIAL_SQL.findIdByName, [
+      credential.name
+    ])[0]
+    if (existing) throw new Error(`DB credential name "${credential.name}" already exists`)
+    const now = Date.now()
+    this.db.run(DB_CREDENTIAL_SQL.insert, [
+      id,
+      credential.name,
+      credential.dbType,
+      credential.host ?? '',
+      credential.port ?? 0,
+      credential.username ?? '',
+      this.codec.encrypt(credential.password ?? ''),
+      credential.database ?? '',
+      credential.authType ?? 'password',
+      this.codec.encrypt(credential.token ?? ''),
+      this.codec.encrypt(credential.connStr ?? ''),
+      credential.readonly !== false ? 1 : 0,
+      JSON.stringify(credential.metadata ?? {}),
+      now,
+      now
+    ])
+  }
+
+  update(id: string, fields: Partial<DbCredentialRecord>): void {
+    const sets: string[] = []
+    const values: unknown[] = []
+    if (fields.name !== undefined) {
+      sets.push('name = ?')
+      values.push(fields.name)
+    }
+    if (fields.dbType !== undefined) {
+      sets.push('dbType = ?')
+      values.push(fields.dbType)
+    }
+    if (fields.host !== undefined) {
+      sets.push('host = ?')
+      values.push(fields.host)
+    }
+    if (fields.port !== undefined) {
+      sets.push('port = ?')
+      values.push(fields.port)
+    }
+    if (fields.username !== undefined) {
+      sets.push('username = ?')
+      values.push(fields.username)
+    }
+    if (fields.password !== undefined) {
+      sets.push('password = ?')
+      values.push(this.codec.encrypt(fields.password))
+    }
+    if (fields.database !== undefined) {
+      sets.push('database = ?')
+      values.push(fields.database)
+    }
+    if (fields.authType !== undefined) {
+      sets.push('authType = ?')
+      values.push(fields.authType)
+    }
+    if (fields.token !== undefined) {
+      sets.push('token = ?')
+      values.push(this.codec.encrypt(fields.token))
+    }
+    if (fields.connStr !== undefined) {
+      sets.push('connStr = ?')
+      values.push(this.codec.encrypt(fields.connStr))
+    }
+    if (fields.readonly !== undefined) {
+      sets.push('readonly = ?')
+      values.push(fields.readonly ? 1 : 0)
+    }
+    if (fields.metadata !== undefined) {
+      sets.push('metadata = ?')
+      values.push(JSON.stringify(fields.metadata))
+    }
+    if (sets.length === 0) return
+    sets.push('updatedAt = ?')
+    values.push(Date.now())
+    values.push(id)
+    this.db.run(`UPDATE db_credentials SET ${sets.join(', ')} WHERE id = ?`, values)
+  }
+
+  deleteById(id: string): void {
+    this.db.run(DB_CREDENTIAL_SQL.deleteById, [id])
+  }
+}
+
+export interface AsyncDbCredentialStore {
+  findAllSafe(): Promise<Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>>>
+  deleteById(id: string): Promise<void>
+}
+
+export class AsyncDbCredentialSqliteDao implements AsyncDbCredentialStore {
+  constructor(private readonly db: SqliteDatabase) {}
+
+  async findAllSafe(): Promise<Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>>> {
+    const rows = await this.db.all<Omit<DbCredentialRawRow, 'password' | 'token' | 'connStr'>>(
+      DB_CREDENTIAL_SQL.findAllSafe
+    )
+    return rows.map((r) => ({
+      ...r,
+      readonly: r.readonly === 1,
+      metadata: JSON.parse(r.metadata || '{}') as Record<string, unknown>
+    }))
+  }
+
+  async deleteById(id: string): Promise<void> {
+    await this.db.run(DB_CREDENTIAL_SQL.deleteById, id)
+  }
+}
+
+export class InMemoryDbCredentialDao implements AsyncDbCredentialStore {
+  private rows: Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>> = []
+
+  async findAllSafe(): Promise<Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>>> {
+    return [...this.rows]
+  }
+
+  async deleteById(id: string): Promise<void> {
+    this.rows = this.rows.filter((r) => r.id !== id)
+  }
+}
+
+// ─── telegram_bots ───────────────────────────────────────────────────────────
+
+export interface TelegramBotRecord {
+  id: string
+  name: string
+  token: string
+  username: string
+  allowedUsers: string
+  metadata: string
+  isEnabled: number
+  createdAt: number
+  updatedAt: number
+}
+
+export const TELEGRAM_BOT_SQL = {
+  findAll: 'SELECT * FROM telegram_bots ORDER BY createdAt ASC',
+  findById: 'SELECT * FROM telegram_bots WHERE id = ?',
+  findEnabled: 'SELECT * FROM telegram_bots WHERE isEnabled = 1 ORDER BY createdAt ASC',
+  insert: `INSERT INTO telegram_bots (id, name, token, username, allowedUsers, isEnabled, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, '[]', 1, ?, ?)`,
+  deleteById: 'DELETE FROM telegram_bots WHERE id = ?'
+} as const
+
+export class TelegramBotSqliteDao {
+  constructor(
+    private readonly db: SyncAuxSqlite,
+    private readonly codec: SecretBoxCodec
+  ) {}
+
+  private decrypt<T extends TelegramBotRecord | undefined>(row: T): T {
+    if (!row) return row
+    return { ...row, token: this.codec.decryptOrEmpty(row.token) } as T
+  }
+
+  findAll(): TelegramBotRecord[] {
+    return this.db.query<TelegramBotRecord>(TELEGRAM_BOT_SQL.findAll).map((r) => this.decrypt(r))
+  }
+
+  findById(id: string): TelegramBotRecord | undefined {
+    return this.decrypt(this.db.query<TelegramBotRecord>(TELEGRAM_BOT_SQL.findById, [id])[0])
+  }
+
+  findEnabled(): TelegramBotRecord[] {
+    return this.db
+      .query<TelegramBotRecord>(TELEGRAM_BOT_SQL.findEnabled)
+      .map((r) => this.decrypt(r))
+  }
+
+  pick<K extends keyof TelegramBotRecord>(
+    id: string,
+    fields: K[]
+  ): Pick<TelegramBotRecord, K> | undefined {
+    const columns = fields.map((f) => String(f)).join(', ')
+    const row = this.db.query<Record<string, unknown>>(
+      `SELECT ${columns} FROM telegram_bots WHERE id = ?`,
+      [id]
+    )[0]
+    if (!row) return undefined
+    if ('token' in row) row.token = this.codec.decryptOrEmpty(row.token as string)
+    return row as Pick<TelegramBotRecord, K>
+  }
+
+  insert(bot: { id: string; name: string; token: string; username: string }): void {
+    const now = Date.now()
+    this.db.run(TELEGRAM_BOT_SQL.insert, [
+      bot.id,
+      bot.name,
+      this.codec.encrypt(bot.token),
+      bot.username,
+      now,
+      now
+    ])
+  }
+
+  update(
+    id: string,
+    fields: Partial<{
+      name: string
+      token: string
+      username: string
+      allowedUsers: string
+      isEnabled: number
+    }>
+  ): void {
+    const sets: string[] = []
+    const values: unknown[] = []
+    if (fields.name !== undefined) {
+      sets.push('name = ?')
+      values.push(fields.name)
+    }
+    if (fields.token !== undefined) {
+      sets.push('token = ?')
+      values.push(this.codec.encrypt(fields.token))
+    }
+    if (fields.username !== undefined) {
+      sets.push('username = ?')
+      values.push(fields.username)
+    }
+    if (fields.allowedUsers !== undefined) {
+      sets.push('allowedUsers = ?')
+      values.push(fields.allowedUsers)
+    }
+    if (fields.isEnabled !== undefined) {
+      sets.push('isEnabled = ?')
+      values.push(fields.isEnabled)
+    }
+    if (sets.length === 0) return
+    sets.push('updatedAt = ?')
+    values.push(Date.now())
+    values.push(id)
+    this.db.run(`UPDATE telegram_bots SET ${sets.join(', ')} WHERE id = ?`, values)
+  }
+
+  deleteById(id: string): void {
+    this.db.run(TELEGRAM_BOT_SQL.deleteById, [id])
+  }
+}
+
+export interface AsyncTelegramBotStore {
+  findAll(): Promise<TelegramBotRecord[]>
+  deleteById(id: string): Promise<void>
+}
+
+export class AsyncTelegramBotSqliteDao implements AsyncTelegramBotStore {
+  constructor(
+    private readonly db: SqliteDatabase,
+    private readonly codec: SecretBoxCodec = PASS_THROUGH_CODEC
+  ) {}
+
+  async findAll(): Promise<TelegramBotRecord[]> {
+    const rows = await this.db.all<TelegramBotRecord>(TELEGRAM_BOT_SQL.findAll)
+    return rows.map((r) => ({ ...r, token: this.codec.decryptOrEmpty(r.token) }))
+  }
+
+  async deleteById(id: string): Promise<void> {
+    await this.db.run(TELEGRAM_BOT_SQL.deleteById, id)
+  }
+}
+
+export class InMemoryTelegramBotDao implements AsyncTelegramBotStore {
+  private rows: TelegramBotRecord[] = []
+
+  async findAll(): Promise<TelegramBotRecord[]> {
+    return [...this.rows]
+  }
+
+  async deleteById(id: string): Promise<void> {
+    this.rows = this.rows.filter((r) => r.id !== id)
+  }
+}
