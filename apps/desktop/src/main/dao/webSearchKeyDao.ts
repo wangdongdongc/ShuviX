@@ -1,28 +1,33 @@
+import { WebSearchKeySqliteDao, type SyncAuxSqlite } from '@shuvix/app-storage'
 import { BaseDao } from './database'
 import { decryptOrEmpty, encrypt } from '../utils/crypto'
 
 /**
- * web_search_keys 表：商业搜索 API 的密钥（`web_search` 的 API 方式），一家一行，落盘是密文（utils/crypto）。
- * 不放 settings 表：那张表是明文，`settings:get` 智能体与远程访问都读得到。
+ * web_search_keys 表 —— 委托给共享 `@shuvix/app-storage` 的 `WebSearchKeySqliteDao`。
  */
 export class WebSearchKeyDao extends BaseDao {
-  /** 一家的密钥（解密）；没存、或解不开 → 空串 */
+  private shared(): WebSearchKeySqliteDao {
+    const adapter: SyncAuxSqlite = {
+      query: <T>(sql: string, params: readonly unknown[] = []): T[] =>
+        this.stmt(sql).all(...params) as T[],
+      run: (sql: string, params: readonly unknown[] = []) => {
+        const res = this.stmt(sql).run(...params)
+        return { changes: Number(res.changes ?? 0) }
+      }
+    }
+    return new WebSearchKeySqliteDao(adapter, { encrypt, decryptOrEmpty })
+  }
+
   find(provider: string): string {
-    const row = this.stmt('SELECT apiKey FROM web_search_keys WHERE provider = ?').get(provider) as
-      | { apiKey: string }
-      | undefined
-    return row ? decryptOrEmpty(row.apiKey) : ''
+    return this.shared().find(provider)
   }
 
   set(provider: string, apiKey: string): void {
-    this.stmt(
-      `INSERT INTO web_search_keys (provider, apiKey, updatedAt) VALUES (?, ?, ?)
-       ON CONFLICT(provider) DO UPDATE SET apiKey = excluded.apiKey, updatedAt = excluded.updatedAt`
-    ).run(provider, encrypt(apiKey), Date.now())
+    this.shared().set(provider, apiKey)
   }
 
   delete(provider: string): void {
-    this.stmt('DELETE FROM web_search_keys WHERE provider = ?').run(provider)
+    this.shared().delete(provider)
   }
 }
 

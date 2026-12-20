@@ -277,3 +277,28 @@ export {
   type McpServerUpdateFields,
   type SyncMcpServerSqlite
 } from './mcpServer'
+export {
+  AsyncClassifierLogSqliteDao,
+  AsyncHttpLogSqliteDao,
+  AsyncWebSearchKeySqliteDao,
+  CLASSIFIER_LOG_SQL,
+  ClassifierLogSqliteDao,
+  HTTP_LOG_SQL,
+  HttpLogSqliteDao,
+  InMemoryClassifierLogDao,
+  InMemoryHttpLogDao,
+  InMemoryWebSearchKeyDao,
+  WEB_SEARCH_KEY_SQL,
+  WebSearchKeySqliteDao,
+  type AsyncClassifierLogStore,
+  type AsyncHttpLogStore,
+  type AsyncWebSearchKeyStore,
+  type ClassifierLogQueryParams,
+  type ClassifierLogRecord,
+  type ClassifierLogSummaryRecord,
+  type HttpLogQueryParams,
+  type HttpLogRecord,
+  type HttpLogSummaryRecord,
+  type SecretBoxCodec,
+  type SyncAuxSqlite
+} from './auxiliaryStores'

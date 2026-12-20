@@ -202,6 +202,7 @@ describe('iOS 中央设置生产依赖图', () => {
         ...entries,
         resolve(sourceRoot, 'host/iosSqlite.ts'),
         resolve(sourceRoot, 'host/iosNativeFs.ts'),
+        resolve(appStorageRoot, 'auxiliaryStores.ts'),
         resolve(appStorageRoot, 'fileLibrary.ts'),
         resolve(appStorageRoot, 'index.ts'),
         resolve(appStorageRoot, 'mcpServer.ts'),

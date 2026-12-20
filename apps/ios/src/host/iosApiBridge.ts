@@ -118,6 +118,7 @@ import { createIosMdMetaStore } from './iosMdMeta'
 import { createIosFileLibraryStore } from './iosLibrary'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
 import { createIosMcpServerStore } from './iosMcpServers'
+import { createIosAuxiliaryStores, type IosAuxiliaryStores } from './iosAuxiliaryStores'
 import { IosUserRegistries } from './iosUserRegistries'
 import {
   getIosBuiltinHookSource,
@@ -574,6 +575,7 @@ class IosAppHost {
   private fileLibrary!: AsyncFileLibraryStore
   private triggerLogs!: AsyncTriggerLogStore
   private mcpServers!: AsyncMcpServerStore
+  private auxiliaryStores!: IosAuxiliaryStores
   private userRegistries!: IosUserRegistries
   private unreadAndCalendar!: IosUnreadAndCalendarHost
   private viewedSessionId: string | null = null
@@ -851,6 +853,7 @@ class IosAppHost {
       await this.sessionHost.delete(sessionId)
       await this.aclService?.deleteSession(sessionId)
       await this.fileLibrary?.deleteLinksOfTarget('session', sessionId).catch(() => undefined)
+      await this.auxiliaryStores?.httpLogs.deleteBySessionId(sessionId).catch(() => undefined)
       await this.unreadAndCalendar?.unread.forgetSession(sessionId)
       await this.unreadAndCalendar?.dayPrompts.forgetSession(sessionId)
     }
@@ -1059,6 +1062,7 @@ class IosAppHost {
     this.fileLibrary = await createIosFileLibraryStore()
     this.triggerLogs = await createIosTriggerLogStore()
     this.mcpServers = await createIosMcpServerStore()
+    this.auxiliaryStores = await createIosAuxiliaryStores()
     this.userRegistries = new IosUserRegistries()
     await this.userRegistries.initialize()
     this.projectService = await createIosProjectService(this.projectPorts())
@@ -3247,11 +3251,21 @@ class IosAppHost {
         searchSuggest: () => []
       },
       httpLog: {
-        list: () => []
+        list: (params) => this.auxiliaryStores.httpLogs.list(params),
+        get: (id) => this.auxiliaryStores.httpLogs.getById(id),
+        clear: async () => {
+          await this.auxiliaryStores.httpLogs.clear()
+          return { success: true }
+        }
       },
       classifierLog: {
-        list: () => [],
-        scenes: () => []
+        list: (params) => this.auxiliaryStores.classifierLogs.list(params),
+        get: (id) => this.auxiliaryStores.classifierLogs.getById(id),
+        scenes: () => this.auxiliaryStores.classifierLogs.scenes(),
+        clear: async () => {
+          await this.auxiliaryStores.classifierLogs.clear()
+          return { success: true }
+        }
       },
       trigger: {
         logs: (limit) =>
