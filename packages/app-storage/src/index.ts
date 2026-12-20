@@ -207,3 +207,21 @@ export {
   type SessionDayPromptHostDeps,
   type SessionDayPromptRow
 } from './sessionDayPrompt'
+export {
+  AsyncSessionAclService,
+  InMemorySessionAclDao,
+  SESSION_ACL_SQL,
+  SessionAclSqliteDao,
+  decodeSessionAclRow,
+  derivedAclFingerprint,
+  derivedAclKey,
+  planAclGrant,
+  planDerivedAclReconcile,
+  type AclGrantPlan,
+  type AclGrantSource,
+  type AclReconcilePlan,
+  type AsyncSessionAclHostDeps,
+  type AsyncSessionAclRepository,
+  type DerivedPathEntry,
+  type SessionAclRow
+} from './sessionAcl'

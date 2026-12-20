@@ -75,12 +75,7 @@ import {
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
 import { TASK_LIST_TOOL_NAME } from '@shuvix/chat-protocol/taskList'
-import {
-  canChangeAclAccess,
-  canRemoveAclEntry,
-  widerPathAccess,
-  type AclEntry
-} from '@shuvix/chat-protocol/sessionAcl'
+import type { AclEntry } from '@shuvix/chat-protocol/sessionAcl'
 import type { JsonValue, SyncLinkChannel } from '@shuvix/chat-protocol/sync'
 import {
   cleanUserSecrets,
@@ -110,6 +105,7 @@ import {
 import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkernelExecDriver'
 import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosOAuthFlows'
 import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
+import { createIosSessionAclService } from './iosAcl'
 import {
   getIosBuiltinHookSource,
   getIosBuiltinPolicySource,
@@ -557,6 +553,7 @@ class IosAppHost {
   private providerLegacyCarrier: Record<string, unknown> | null = null
   private projectService!: SharedProjectService
   private sessionCatalog!: IosSessionCatalog
+  private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
   private unreadAndCalendar!: IosUnreadAndCalendarHost
   private viewedSessionId: string | null = null
   private viewVisible = true
@@ -593,88 +590,16 @@ class IosAppHost {
   }
 
   private aclFor(sessionId: string, workspaceOverride?: string): AclEntry[] {
-    if (this.sessionCatalog.isSealed(sessionId)) return []
-    const session = this.sessionCatalog.getById(sessionId)
-    if (!session) return []
-    const now = session.createdAt
-    const workspaceDir = workspaceOverride ?? this.workspaceDirForSession(sessionId)
-    const derived: AclEntry[] = [
-      {
-        id: `ios-workdir-${sessionId}`,
-        sessionId,
-        kind: 'path',
-        target: workspaceDir,
-        access: 'write',
-        source: 'workdir',
-        sourceKey: '',
-        createdAt: now,
-        updatedAt: now
-      },
-      {
-        id: `ios-tmp-${sessionId}`,
-        sessionId,
-        kind: 'path',
-        target: '/tmp',
-        access: 'write',
-        source: 'system',
-        sourceKey: 'tmp',
-        createdAt: now,
-        updatedAt: now
-      }
-    ]
-    return [
-      ...derived,
-      ...this.data.aclEntries
-        .filter((row) => row.sessionId === sessionId)
-        .map((row) => ({ ...row }))
-    ]
-  }
-
-  private applyAclGrant(
-    draft: PersistedIosData,
-    sessionId: string,
-    path: string,
-    access: 'read' | 'write'
-  ): AclEntry | null {
-    if (
-      this.sessionCatalog.isSealed(sessionId) ||
-      !this.sessionCatalog.has(sessionId) ||
-      !path.startsWith('/')
-    ) {
-      return null
-    }
-    const now = Date.now()
-    const existing = draft.aclEntries.find(
-      (row) =>
-        row.sessionId === sessionId &&
-        row.kind === 'path' &&
-        row.source === 'user' &&
-        row.target === path
+    if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) return []
+    const entries = this.aclService.entriesForDisplay(sessionId)
+    if (!workspaceOverride) return entries
+    const currentWorkdir = this.workspaceDirForSession(sessionId)
+    if (workspaceOverride === currentWorkdir) return entries
+    return entries.map((entry) =>
+      entry.source === 'workdir' ? { ...entry, target: workspaceOverride } : entry
     )
-    if (existing) {
-      existing.access = widerPathAccess(existing.access, access)
-      existing.updatedAt = now
-    } else {
-      draft.aclEntries.push({
-        id: makeId('acl'),
-        sessionId,
-        kind: 'path',
-        target: path,
-        access,
-        source: 'user',
-        sourceKey: '',
-        createdAt: now,
-        updatedAt: now
-      })
-    }
-    const entry = existing ?? draft.aclEntries[draft.aclEntries.length - 1]
-    return { ...entry }
   }
 
-  /**
-   * Queue an ACL grant on the serialized state slot. The entry is published to confirmed
-   * memory, authorization checks and events only after its state snapshot write succeeds.
-   */
   private async grantAclConfirmed(
     sessionId: string,
     path: string,
@@ -688,15 +613,7 @@ class IosAppHost {
       return null
     }
     try {
-      return await this.runStateTransaction((draft) => {
-        const entry = this.applyAclGrant(draft, sessionId, path, access)
-        if (!entry) return { result: null, changed: false }
-        return {
-          result: entry,
-          changed: true,
-          commit: () => this.emitAppEvent({ type: 'session.configChanged', sessionId })
-        }
-      })
+      return await this.aclService.grantPath(sessionId, path, access)
     } catch {
       return null
     }
@@ -903,6 +820,7 @@ class IosAppHost {
     for (const sessionId of eligibleIds) {
       await this.viewServer.deleteSession(sessionId)
       await this.sessionHost.delete(sessionId)
+      await this.aclService?.deleteSession(sessionId)
       await this.unreadAndCalendar?.unread.forgetSession(sessionId)
       await this.unreadAndCalendar?.dayPrompts.forgetSession(sessionId)
     }
@@ -1111,6 +1029,31 @@ class IosAppHost {
     this.sessionCatalog = await createIosSessionCatalog({
       membership: {
         admitMembership: (targets, options) => this.projectService.admitMembership(targets, options)
+      }
+    })
+    this.aclService = await createIosSessionAclService({
+      sessionExists: (sessionId) =>
+        !this.sessionCatalog.isSealed(sessionId) && this.sessionCatalog.has(sessionId),
+      derivePathEntries: (sessionId) => [
+        {
+          source: 'workdir',
+          sourceKey: '',
+          target: this.workspaceDirForSession(sessionId),
+          access: 'write'
+        },
+        {
+          source: 'system',
+          sourceKey: 'tmp',
+          target: '/tmp',
+          access: 'write'
+        }
+      ],
+      getSessionTitle: (sessionId) => this.sessionCatalog.getById(sessionId)?.title,
+      notifySessionConfigChanged: (sessionId) => {
+        this.emitAppEvent({ type: 'session.configChanged', sessionId })
+      },
+      onError: (message, err) => {
+        iosAppLog.append('warn', 'acl', `${message}: ${String(err)}`)
       }
     })
     this.unreadAndCalendar = await createIosUnreadAndCalendar({
@@ -2121,6 +2064,7 @@ class IosAppHost {
             parentId: null,
             settings
           })
+          await this.aclService.initializeSession(session.id)
           await this.unreadAndCalendar.dayPrompts.recordSessionCreated(
             session.id,
             session.createdAt
@@ -2245,25 +2189,11 @@ class IosAppHost {
             return { success: false }
           }
           try {
-            const changed = await this.runStateTransaction((draft) => {
-              if (this.sessionCatalog.isSealed(params.id) || !this.sessionCatalog.has(params.id)) {
-                return { result: false, changed: false }
-              }
-              const entry = draft.aclEntries.find(
-                (row) => row.sessionId === params.id && row.id === params.entryId
-              )
-              if (!entry || entry.source !== 'user' || !canChangeAclAccess(entry)) {
-                return { result: false, changed: false }
-              }
-              entry.access = params.access
-              entry.updatedAt = Date.now()
-              return {
-                result: true,
-                changed: true,
-                commit: () =>
-                  this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
-              }
-            })
+            const changed = await this.aclService.setAccess(
+              params.id,
+              params.entryId,
+              params.access
+            )
             return { success: changed }
           } catch {
             return { success: false }
@@ -2274,25 +2204,7 @@ class IosAppHost {
             return { success: false }
           }
           try {
-            const changed = await this.runStateTransaction((draft) => {
-              if (this.sessionCatalog.isSealed(params.id) || !this.sessionCatalog.has(params.id)) {
-                return { result: false, changed: false }
-              }
-              const index = draft.aclEntries.findIndex(
-                (row) => row.sessionId === params.id && row.id === params.entryId
-              )
-              const entry = index >= 0 ? draft.aclEntries[index] : undefined
-              if (!entry || !canRemoveAclEntry(entry)) {
-                return { result: false, changed: false }
-              }
-              draft.aclEntries.splice(index, 1)
-              return {
-                result: true,
-                changed: true,
-                commit: () =>
-                  this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
-              }
-            })
+            const changed = await this.aclService.remove(params.id, params.entryId)
             return { success: changed }
           } catch {
             return { success: false }

@@ -559,10 +559,11 @@ describe('iosApiBridge · ACL 生命周期', () => {
         access: 'admin' as never
       })
     ).toEqual({ success: false })
+    const systemEntry = beforeFirst.find((e) => e.source === 'system')!
     expect(
       await api.session.setAclAccess({
         id: sessionId,
-        entryId: beforeFirst[0].id,
+        entryId: systemEntry.id,
         access: 'read'
       })
     ).toEqual({ success: false })

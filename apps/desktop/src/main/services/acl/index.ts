@@ -24,6 +24,7 @@
  */
 import { isAbsolute } from 'path'
 import { v7 as uuidv7 } from 'uuid'
+import { derivedAclFingerprint, planAclGrant, planDerivedAclReconcile } from '@shuvix/app-storage'
 import {
   canChangeAclAccess,
   canRemoveAclEntry,
@@ -32,7 +33,6 @@ import {
   pathAclView,
   sessionAclView,
   widgetAclView,
-  widerPathAccess,
   type AclEntry,
   type AclKind,
   type PathAccess,
@@ -46,7 +46,7 @@ import type { SandboxPathEntry } from '../sandbox'
 import { isWithin } from '../sandbox/spec'
 import { sessionRecords } from '../sessionRecords'
 import { widgetRegistry, WIDGET_ID_REGEX } from '../widget/widgetRegistry'
-import { derivePathEntries, derivedKey, type DerivedPathEntry } from './derive'
+import { derivePathEntries, type DerivedPathEntry } from './derive'
 import { aclStoreFor, deleteAclEverywhere, deleteTargetEverywhere, type AclStore } from './store'
 
 export { setAclBotFile, setAclSkillRoots } from './derive'
@@ -64,57 +64,19 @@ function exists(sessionId: string): boolean {
   return isSafeSessionId(sessionId) && !!sessionRecords.pick(sessionId, ['id'])
 }
 
-function fingerprint(derived: readonly DerivedPathEntry[]): string {
-  return derived.map((e) => `${derivedKey(e)}\u0000${e.access}`).join('\u0001')
-}
-
-/**
- * 派生行对账：表里已有、此刻仍应有的留着（工作目录与笔记本文档那一行保留用户改过的访问方式，其余派生行
- * 的访问方式由来源决定 —— 不一致就改回来）；已有、此刻不该有的删掉；应有、还没有的补上。授予行一概不碰 ——
- * 只有旧版本 CLI 留下的组件目录行例外（见循环里）。
- */
 function reconcile(store: AclStore, sessionId: string, derived: readonly DerivedPathEntry[]): void {
   store.transaction(() => {
-    const expected = new Map(derived.map((e) => [derivedKey(e), e]))
-    const now = Date.now()
-    // bot 文件那一行跟着绑定走：生效的那份换了位置（磁盘上改了名、同名的另一份胜出）还是同一个 bot，用户改过的
-    // 访问方式跟过去 —— 否则一次换位就把「只读」悄悄放宽回可写
-    let botAccess: PathAccess | undefined
-    for (const row of store.list(sessionId)) {
-      // 旧版本的 `shuvix widget init / build` 静默授予的组件目录（路径行、来源 widget）：组件目录的写权限现在只从
-      // 组件的读写授权派生（widgetDir）。留着它们，没有组件授权也能改组件的代码，同 id 的新组件还会继承 —— 删掉
-      // （多问一次，不会多放）
-      if (row.kind === 'path' && row.source === 'widget') {
-        store.delete(sessionId, row.id)
-        continue
-      }
-      if (!isDerivedAclSource(row.source)) continue
-      const key = derivedKey({ source: row.source, sourceKey: row.sourceKey, target: row.target })
-      const want = expected.get(key)
-      if (!want) {
-        if (row.source === 'bot') botAccess = row.access
-        store.delete(sessionId, row.id)
-        continue
-      }
-      expected.delete(key)
-      // 用户能改访问方式的派生行（工作目录、笔记本文档、bot 文件）保留用户的值
-      if (!canChangeAclAccess(row) && row.access !== want.access) {
-        store.updateAccess(sessionId, row.id, want.access, now)
-      }
-    }
-    for (const e of expected.values()) {
-      store.insert({
-        id: uuidv7(),
-        sessionId,
-        kind: 'path',
-        target: e.target,
-        access: e.source === 'bot' && botAccess ? botAccess : e.access,
-        source: e.source,
-        sourceKey: e.sourceKey,
-        createdAt: now,
-        updatedAt: now
-      })
-    }
+    const plan = planDerivedAclReconcile(
+      store.list(sessionId),
+      sessionId,
+      derived,
+      Date.now(),
+      uuidv7
+    )
+    for (const id of plan.toDelete) store.delete(sessionId, id)
+    for (const upd of plan.toUpdate)
+      store.updateAccess(sessionId, upd.id, upd.access, upd.updatedAt)
+    for (const entry of plan.toInsert) store.insert(entry)
   })
 }
 
@@ -125,7 +87,7 @@ function sync(sessionId: string): AclStore | null {
   // 有读写授权的组件派生出它们的源码目录（授予行直接读存储，不需要先对账）
   const writableWidgets = widgetAclView(store.list(sessionId)).write
   const derived = derivePathEntries(sessionId, writableWidgets)
-  const print = fingerprint(derived)
+  const print = derivedAclFingerprint(derived)
   if (reconciled.get(sessionId) !== print) {
     try {
       reconcile(store, sessionId, derived)
@@ -151,35 +113,28 @@ function grant(
   sourceKey: string
 ): AclEntry {
   const now = Date.now()
-  const existing = store
-    .list(sessionId)
-    .find(
-      (e) =>
-        e.kind === kind && e.source === source && e.sourceKey === sourceKey && e.target === target
-    )
-  if (existing) {
-    const merged = widerPathAccess(existing.access, access)
-    if (merged === existing.access) return existing
-    store.updateAccess(sessionId, existing.id, merged, now)
-    log.info(`grant session=${sessionId} ${kind} ${source} ${merged} (widened)`)
-    broadcastSessionConfigChanged(sessionId)
-    return { ...existing, access: merged, updatedAt: now }
-  }
-  const entry: AclEntry = {
-    id: uuidv7(),
+  const plan = planAclGrant(
+    store.list(sessionId),
     sessionId,
     kind,
     target,
     access,
     source,
     sourceKey,
-    createdAt: now,
-    updatedAt: now
+    now,
+    uuidv7
+  )
+  if (plan.action === 'noop') return plan.entry
+  if (plan.action === 'update') {
+    store.updateAccess(sessionId, plan.entry.id, plan.entry.access, now)
+    log.info(`grant session=${sessionId} ${kind} ${source} ${plan.entry.access} (widened)`)
+    broadcastSessionConfigChanged(sessionId)
+    return plan.entry
   }
-  store.insert(entry)
+  store.insert(plan.entry)
   log.info(`grant session=${sessionId} ${kind} ${source} ${access}`)
   broadcastSessionConfigChanged(sessionId)
-  return entry
+  return plan.entry
 }
 
 export const sessionAcl = {

@@ -427,9 +427,8 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
     write.mockClear()
     await api.session.create({ title: 'fs-channel' })
 
-    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls.map(([path]) => path)).toEqual([SESSIONS_FILE, 'ios-acl.json'])
     expect(write).toHaveBeenCalledWith(SESSIONS_FILE, expect.stringContaining('fs-channel'))
-    expect(write.mock.calls.map(([path]) => path)).toEqual([SESSIONS_FILE])
     expect(mocks.files.get(SESSIONS_FILE)).toContain('fs-channel')
     expect(mocks.files.get(STATE_FILE) ?? '').not.toContain('fs-channel')
   })

@@ -305,7 +305,8 @@ describe('iOS session catalog · preview 真源与恢复', () => {
     expect(rawState()).toHaveProperty('sessions')
 
     // 任一次状态元数据落盘都会把 legacy sessions 键彻底剥离，且不带走任何会话行
-    await api.session.grantAcl({ id: created.id, target: '/data/workspace', access: 'read' })
+    const extra = await api.session.create({ title: 'Strip Legacy' })
+    await api.session.delete(extra.id)
     const state = rawState()
     expect(state).not.toHaveProperty('sessions')
     expect(JSON.stringify(state)).not.toContain('legacy-state')
@@ -605,6 +606,7 @@ describe('iOS session API · catalog parity（preview）', () => {
     await expect(api.session.markUnread('s1')).resolves.toEqual({ success: true })
     await expect(api.session.markUnread('clearable')).resolves.toEqual({ success: true })
     expect(Object.keys(await api.session.unread()).sort()).toEqual(['clearable', 's1'])
+    await api.session.grantAcl({ id: 's1', target: '/granted/s1', access: 'read' })
     expect(await api.session.listAcl('s1')).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ sessionId: 's1', target: '/granted/s1', source: 'user' })

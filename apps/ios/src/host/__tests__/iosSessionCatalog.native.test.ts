@@ -375,7 +375,7 @@ describe('iOS session catalog · native 真源与恢复', () => {
     })
     expect(mocks.files.get(SESSIONS_FILE)).toBe('{broken json')
 
-    await api.session.grantAcl({ id: created.id, target: '/data/workspace', access: 'read' })
+    await api.session.delete(created.id)
     expect(rawState()).not.toHaveProperty('sessions')
     expect(JSON.stringify(rawState())).not.toContain('legacy-state')
     expect(mocks.read.mock.calls.map(([path]) => path)).not.toContain(SESSIONS_FILE)
