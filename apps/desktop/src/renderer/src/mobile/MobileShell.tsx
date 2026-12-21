@@ -556,7 +556,12 @@ function MobileShellBody(): React.JSX.Element {
         })
       }
     }
-    return () => obs.disconnect()
+    // 同一轮渲染里经 Portal 挂进槽里的按钮会早于 MutationObserver 挂载完成，补一次首帧同步
+    const raf = requestAnimationFrame(() => setSlotTick((n) => n + 1))
+    return () => {
+      cancelAnimationFrame(raf)
+      obs.disconnect()
+    }
   }, [
     nativeRailEnabled,
     scopeRailVisible,
@@ -763,7 +768,7 @@ function MobileShellBody(): React.JSX.Element {
   })
 
   useSuppressNativeVerticalRail(
-    newChatOpen || !!projectSettings || browserStack.length > 0 || widgetAppOpen
+    !chatOpen && (newChatOpen || !!projectSettings || browserStack.length > 0 || widgetAppOpen)
   )
 
   // iPhone Duo 竖向控制轨直接落在系统预留的侧边安全区列内（位于右上/左上状态环正下方）：

@@ -1005,6 +1005,7 @@ private final class NativeVerticalRailView: UIView {
     private var topContentHeight: CGFloat = 0
     private var bottomContentHeight: CGFloat = 0
     private var currentBottomInset: CGFloat = 16
+    private var hideWorkItem: DispatchWorkItem?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1081,6 +1082,8 @@ private final class NativeVerticalRailView: UIView {
         bottomContentHeight = Self.estimateHeight(for: bottomGroups)
 
         let shouldShow = specVisible && (currentEdge == "leading" || currentEdge == "trailing")
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
         if shouldShow {
             isHidden = false
         }
@@ -1089,11 +1092,16 @@ private final class NativeVerticalRailView: UIView {
             model.topGroups = topGroups
             model.bottomGroups = bottomGroups
         }
-        if !shouldShow {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+        if shouldShow {
+            hostingController?.view.setNeedsLayout()
+            hostingController?.view.layoutIfNeeded()
+        } else {
+            let work = DispatchWorkItem { [weak self] in
                 guard let self = self, !self.model.visible else { return }
                 self.isHidden = true
             }
+            hideWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
         }
     }
 
@@ -1131,13 +1139,18 @@ private final class NativeVerticalRailView: UIView {
     private func syncHiddenState() {
         let shouldShow = specVisible && (currentEdge == "leading" || currentEdge == "trailing")
         if shouldShow {
+            hideWorkItem?.cancel()
+            hideWorkItem = nil
             isHidden = false
             if !model.visible {
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
                     model.visible = true
                 }
             }
+            hostingController?.view.setNeedsLayout()
         } else {
+            hideWorkItem?.cancel()
+            hideWorkItem = nil
             if model.visible {
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
                     model.visible = false
@@ -1211,10 +1224,10 @@ private struct LiquidGlassRailSwiftUIView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.visible {
-                GlassEffectContainer(spacing: 14) {
-                    VStack(spacing: 0) {
-                        // Top zone: Navigation anchor (tabs / back / panel toggles) — fixed Y position
+            GlassEffectContainer(spacing: 14) {
+                VStack(spacing: 0) {
+                    // Top zone: Navigation anchor (tabs / back / panel toggles) — fixed Y position
+                    if !model.topGroups.isEmpty {
                         VStack(spacing: 12) {
                             ForEach(Array(model.topGroups.enumerated()), id: \.offset) { index, group in
                                 VStack(spacing: 4) {
@@ -1233,36 +1246,38 @@ private struct LiquidGlassRailSwiftUIView: View {
                                 .glassEffectID("rail-top-\(index)", in: glassNS)
                             }
                         }
-
-                        Spacer(minLength: 12)
-
-                        // Bottom zone: Contextual page actions — anchored to bottom thumb zone
-                        if !model.bottomGroups.isEmpty {
-                            VStack(spacing: 12) {
-                                ForEach(Array(model.bottomGroups.enumerated()), id: \.offset) { index, group in
-                                    VStack(spacing: 4) {
-                                        ForEach(group.items) { item in
-                                            RailItemButtonView(
-                                                item: item,
-                                                groupKey: "bottom-\(index)",
-                                                selectionNS: selectionNS,
-                                                onTap: onTap
-                                            )
-                                        }
-                                    }
-                                    .padding(4)
-                                    .frame(width: 48)
-                                    .glassEffect(.regular.interactive(), in: .capsule)
-                                    .glassEffectID("rail-bottom-\(index)", in: glassNS)
-                                }
-                            }
-                            .transition(.scale(scale: 0.85).combined(with: .opacity))
-                        }
                     }
-                    .padding(.bottom, model.bottomInset)
+
+                    Spacer(minLength: 12)
+
+                    // Bottom zone: Contextual page actions — anchored to bottom thumb zone
+                    if !model.bottomGroups.isEmpty {
+                        VStack(spacing: 12) {
+                            ForEach(Array(model.bottomGroups.enumerated()), id: \.offset) { index, group in
+                                VStack(spacing: 4) {
+                                    ForEach(group.items) { item in
+                                        RailItemButtonView(
+                                            item: item,
+                                            groupKey: "bottom-\(index)",
+                                            selectionNS: selectionNS,
+                                            onTap: onTap
+                                        )
+                                    }
+                                }
+                                .padding(4)
+                                .frame(width: 48)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .glassEffectID("rail-bottom-\(index)", in: glassNS)
+                            }
+                        }
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    }
                 }
-                .transition(.scale(scale: 0.9).combined(with: .opacity))
+                .padding(.bottom, model.bottomInset)
             }
+            .opacity(model.visible ? 1 : 0)
+            .scaleEffect(model.visible ? 1 : 0.92)
+            .allowsHitTesting(model.visible)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
