@@ -1843,7 +1843,7 @@ export function InputArea({
                       minHeight: `${effectiveMinH}px`,
                       textIndent: chipWidth > 0 ? `${chipWidth + 4}px` : undefined
                     }}
-                    className={`relative z-[1] w-full bg-transparent text-sm text-text-primary placeholder:text-text-tertiary resize-none outline-none overflow-y-auto ${
+                    className={`block relative z-[1] w-full bg-transparent text-sm text-text-primary placeholder:text-text-tertiary resize-none outline-none overflow-y-auto ${
                       touchSingleRow
                         ? 'px-1.5 py-1.5 leading-6'
                         : compactSingleRow
