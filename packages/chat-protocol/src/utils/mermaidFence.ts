@@ -28,7 +28,7 @@ export interface MermaidRenderOptions {
   fontFamilyMono?: string
   fontSize?: number
   maxWidth?: number
-  directionBreakpoint?: number
+  autoDirection?: boolean
   links?: boolean
   images?: boolean
   idPrefix?: string
@@ -68,16 +68,6 @@ export const MERMAID_RENDER_OPTIONS = {
   outputLimit: SVG_MAX_LENGTH,
   idPrefix: 'mermaid'
 } as const satisfies MermaidRenderOptions
-
-/**
- * 按栏宽重排时，自然尺寸缩到这个比例以下就允许横排改竖排（与 chat-ui mermaidFit 的
- * MERMAID_MIN_READABLE_SCALE 同一个数：13px 的字缩到 0.6 约 8px）。
- *
- * pele 自己只在可用宽度低于 640 时才改方向（`directionBreakpoint` 缺省 640）；对话栏常常比 640 宽，
- * 于是一条十个节点的横向链只收一点间距、照旧两千像素宽，再被整张缩到栏宽 —— 字只剩 4px。
- * 读得清就保持作者写的方向（缩一点而已），读不清才改竖排：把断点抬到栏宽之上。
- */
-const MERMAID_REFLOW_SCALE = 0.6
 
 /**
  * 围栏还开着时，补在一帧末尾、替它关上还没写完的块的尾巴，按常见程度排：`subgraph` / `alt` /
@@ -152,7 +142,7 @@ export function* mermaidFrameSources(code: string, closed: boolean): Generator<s
  * - `fontFamily` / `fontFamilyMono`：画字的正文字体与等宽字体。pele 按它们量字宽，也把它们写进 SVG
  *   当字体，所以要传宿主里真正画这些字的那两个（等宽的给标签里的 `<code>` / `<kbd>` 等，1.9 起）。
  * - `fitWidth`：放图的那一格有多宽。图按自然尺寸放得下就用自然尺寸；放不下才按这个宽度重排一次
- *   （pele 会换行、收间距；整张缩进来字就读不清时还会把横向流程图改成竖排，见 MERMAID_REFLOW_SCALE）
+ *   （pele 会换行、收间距，同时传 `autoDirection: false` 保持作者写的方向、不把 `LR` 自动翻成竖排）
  *   —— 只在放不下时传，是为了让宽栏里的图与宽度无关、可以缓存。
  *
  * 返回 `null` = 围栏还开着、此刻没有能画的帧（显示占位）；`{ error }` 只在 `closed` 时出现。
@@ -184,11 +174,10 @@ export function renderMermaidFigure(
       rendered = engine.render(source, options)
       if (opts.fitWidth && opts.fitWidth > 0 && rendered.width > opts.fitWidth) {
         try {
-          const unreadable = opts.fitWidth / rendered.width < MERMAID_REFLOW_SCALE
           rendered = engine.render(source, {
             ...options,
             maxWidth: opts.fitWidth,
-            ...(unreadable ? { directionBreakpoint: opts.fitWidth + 1 } : {})
+            autoDirection: false
           })
         } catch {
           // 按窄栏重排失败不算失败：自然尺寸那张已经画出来了，交给外层缩放

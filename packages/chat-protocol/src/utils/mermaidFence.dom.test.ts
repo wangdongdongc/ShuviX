@@ -175,7 +175,7 @@ describe('A. renderMermaidFigure 对假渲染器（MR）', () => {
         o.maxWidth ? { width: o.maxWidth - 20, height: 900 } : { width: 800, height: 200 }
       )
 
-    it('(a) 自然宽放不下：同一段源码带 maxWidth 再渲一次，结果取窄的那张', () => {
+    it('(a) 自然宽放不下：同一段源码带 maxWidth + autoDirection: false 再渲一次，结果取窄的那张', () => {
       const engine = wideEngine()
       const r = renderMermaidFigure(engine, 'graph LR\n  a-->b', {
         closed: true,
@@ -184,15 +184,18 @@ describe('A. renderMermaidFigure 对假渲染器（MR）', () => {
       })
       expect(engine.calls).toHaveLength(2)
       expect(engine.calls[1].source).toBe(engine.calls[0].source)
-      expect(engine.calls[1].options).toEqual({ ...MERMAID_RENDER_OPTIONS, ...FONT, maxWidth: 500 })
-      // 缩到 500/800 = 0.625 仍读得清：保持作者写的方向，不抬改竖排的断点
-      expect('directionBreakpoint' in engine.calls[1].options).toBe(false)
+      expect(engine.calls[1].options).toEqual({
+        ...MERMAID_RENDER_OPTIONS,
+        ...FONT,
+        maxWidth: 500,
+        autoDirection: false
+      })
       expect(r).toMatchObject({ figure: { width: 480, height: 900 } })
     })
 
-    it('(e) 整张缩进来就读不清（600/2000 < 0.6）：重排时把改竖排的断点抬到栏宽之上（fitWidth + 1）', () => {
+    it('(e) 即使自然宽远大于栏宽（600/2000 < 0.6）：仍传 autoDirection: false 保持作者写的方向，不改竖排', () => {
       const engine = fakeEngine((_s, o) =>
-        o.maxWidth ? { width: 300, height: 1500 } : { width: 2000, height: 100 }
+        o.maxWidth ? { width: 1800, height: 100 } : { width: 2000, height: 100 }
       )
       const r = renderMermaidFigure(engine, 'graph LR\n  a-->b', {
         closed: true,
@@ -200,14 +203,14 @@ describe('A. renderMermaidFigure 对假渲染器（MR）', () => {
         fitWidth: 600
       })
       expect(engine.calls).toHaveLength(2)
-      expect('directionBreakpoint' in engine.calls[0].options).toBe(false)
+      expect('autoDirection' in engine.calls[0].options).toBe(false)
       expect(engine.calls[1].options).toEqual({
         ...MERMAID_RENDER_OPTIONS,
         ...FONT,
         maxWidth: 600,
-        directionBreakpoint: 601
+        autoDirection: false
       })
-      expect(r).toMatchObject({ figure: { width: 300, height: 1500 } })
+      expect(r).toMatchObject({ figure: { width: 1800, height: 100 } })
     })
 
     it('(b) 放得下（≤ fitWidth）：只渲一次', () => {
@@ -364,26 +367,24 @@ describe('B. renderMermaidFigure 对真 pele（MP）', () => {
     expect(fig.svg).not.toContain('<a')
   })
 
-  it('MP-4 真 fitWidth：横向 6 节点链按 300 宽重排 → 宽 ≤ 300，比自然尺寸高', () => {
+  it('MP-4 真 fitWidth：横向 6 节点链按 300 宽重排 → 收紧间距变窄，但保持 LR 横排不翻竖排', () => {
     const code = 'flowchart LR\n  A-->B-->C-->D-->E-->F'
     const natural = figureOf(renderMermaidFigure(pele, code, { closed: true, ...FONT }))
     expect(natural.width).toBeGreaterThan(300)
     const fit = figureOf(renderMermaidFigure(pele, code, { closed: true, ...FONT, fitWidth: 300 }))
-    expect(fit.width).toBeLessThanOrEqual(300)
-    expect(fit.height).toBeGreaterThan(natural.height)
+    expect(fit.width).toBeLessThan(natural.width)
+    expect(fit.width).toBeGreaterThan(fit.height)
   })
 
-  it('MP-4b 真 pele：长标签的横向 10 节点链在 664 宽的栏里读不清 → 改成竖排（比 664 窄、比自然尺寸高）', () => {
+  it('MP-4b 真 pele：长标签的横向 10 节点链在 664 宽的栏里仍尊重 LR，保持横向铺开不自动翻竖排', () => {
     const labels = Array.from({ length: 10 }, (_, i) => `n${i}[Step ${i} with a fairly long label]`)
     const code = `flowchart LR\n  ${labels.join(' --> ')}`
     const natural = figureOf(renderMermaidFigure(pele, code, { closed: true, ...FONT }))
-    // 前提：自然宽度确实让 664 / 自然宽 < 0.6（否则走的是「保持方向」那一支）
     expect(664 / natural.width).toBeLessThan(0.6)
     const fit = figureOf(renderMermaidFigure(pele, code, { closed: true, ...FONT, fitWidth: 664 }))
-    expect(fit.width).toBeLessThan(664)
-    expect(fit.height).toBeGreaterThan(natural.height)
+    expect(fit.width).toBeLessThan(natural.width)
 
-    // 竖排：节点沿 y 铺开，x 几乎不动（读节点的 translate）
+    // 横排：节点沿 x 铺开，y 几乎不动（读节点的 translate）
     const doc = new DOMParser().parseFromString(fit.svg, 'text/html')
     const pos = Array.from(doc.querySelectorAll('.pele-node')).map((n) => {
       const m = /translate\(([-\d.]+),\s*([-\d.]+)\)/.exec(n.getAttribute('transform') ?? '')
@@ -391,7 +392,7 @@ describe('B. renderMermaidFigure 对真 pele（MP）', () => {
     })
     expect(pos).toHaveLength(10)
     const spread = (vs: number[]): number => Math.max(...vs) - Math.min(...vs)
-    expect(spread(pos.map((p) => p.y))).toBeGreaterThan(spread(pos.map((p) => p.x)))
+    expect(spread(pos.map((p) => p.x))).toBeGreaterThan(spread(pos.map((p) => p.y)))
   })
 
   it('MP-5 错误文案：解析错误带 Parse error；没加载的图类型带 not supported', () => {

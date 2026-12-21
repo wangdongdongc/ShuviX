@@ -742,15 +742,17 @@ describe('限高（LY）—— 布局规则见 mermaidFit.test.ts，这里只看
 })
 
 describe('按栏宽重排（FW）—— 规则见 mermaidFence 的 fitWidth', () => {
-  it('MB-FW-1 宽图放不下这一栏：按栏宽（卡片宽 − 24）再渲一次，显示的是窄的那张；栏够宽就从不带 maxWidth', () => {
+  it('MB-FW-1 宽图放不下这一栏：按栏宽（卡片宽 − 24）再渲一次（带 autoDirection: false），显示的是收窄的那张；栏够宽就从不带 maxWidth', () => {
     installResizeObserver()
     show(lrChain('fw1'))
     const natural = svgSize(figureSvgOf()!).w
     const W = 300
     expect(W - 24).toBeLessThan(natural)
     resizeCards(W)
-    expect(narrowCalls().some((c) => c[1]?.maxWidth === W - 24)).toBe(true)
-    expect(svgSize(figureSvgOf()!).w).toBeLessThanOrEqual(W - 24)
+    expect(
+      narrowCalls().some((c) => c[1]?.maxWidth === W - 24 && c[1]?.autoDirection === false)
+    ).toBe(true)
+    expect(svgSize(figureSvgOf()!).w).toBeLessThan(natural)
     clear()
 
     render.mockClear()
@@ -760,13 +762,13 @@ describe('按栏宽重排（FW）—— 规则见 mermaidFence 的 fitWidth', ()
     expect(narrowCalls()).toHaveLength(0)
   })
 
-  it('MB-FW-2 栏先窄后宽：先是窄的那张，再回到自然尺寸 —— 自然尺寸那张命中缓存，不再渲', () => {
+  it('MB-FW-2 栏先窄后宽：先是收窄的那张，再回到自然尺寸 —— 自然尺寸那张命中缓存，不再渲', () => {
     installResizeObserver()
     const code = lrChain('fw2')
     show(code)
     const natural = svgSize(figureSvgOf()!).w
     resizeCards(300)
-    expect(svgSize(figureSvgOf()!).w).toBeLessThanOrEqual(276)
+    expect(svgSize(figureSvgOf()!).w).toBeLessThan(natural)
 
     const plainCalls = (): number =>
       render.mock.calls.filter((c) => c[1]?.maxWidth === undefined).length
@@ -783,11 +785,10 @@ describe('按栏宽重排（FW）—— 规则见 mermaidFence 的 fitWidth', ()
     try {
       const expectNarrow = (what: string): void => {
         expect(
-          narrowCalls().some((c) => c[1]?.maxWidth === box),
+          narrowCalls().some((c) => c[1]?.maxWidth === box && c[1]?.autoDirection === false),
           what
         ).toBe(true)
         const size = shownSize()
-        expect(size.width, what).toBeLessThanOrEqual(box)
         expect(figureOf()!.getAttribute('data-mermaid-figure'), what).toBe(
           mermaidLayout(size, box).mode
         )
@@ -1144,9 +1145,23 @@ describe('就地展开 / 收起（UF）', () => {
     const box = W - 24
     const code = lrLabelChain('uf14', 10)
     const spy = stubCardRect(W)
+    // 模拟一种「自然尺寸又宽又矮、按窄栏重排后变高可展开」的图，独立于 pele 是否翻向
+    const origImpl = render.getMockImplementation()
+    render.mockImplementation((src, opts) => {
+      if (src === code) {
+        const w = opts?.maxWidth ? 300 : 1200
+        const h = opts?.maxWidth ? 960 : 120
+        return fakeResult(
+          `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect/></svg>`,
+          w,
+          h
+        )
+      }
+      return origImpl!(src, opts)
+    })
     try {
       installResizeObserver()
-      // (1) 量到 600 宽的栏：重排成竖链，截断，图底下一条「Expand」
+      // (1) 量到 600 宽的栏：按窄栏重排成高图，截断，图底下一条「Expand」
       show(code)
       expect(figureOf()!.getAttribute('data-mermaid-figure')).toBe('clip')
       expect(barOf()).not.toBeNull()
@@ -1186,6 +1201,7 @@ describe('就地展开 / 收起（UF）', () => {
       expect(render.mock.calls.length).toBe(calls)
       expect(figureSvgOf()).toBe(svg)
     } finally {
+      if (origImpl) render.mockImplementation(origImpl)
       spy.mockRestore()
     }
   })

@@ -214,7 +214,7 @@ export function MermaidBlock({
       return r
     }
     const natural = draw()
-    // 自然尺寸放不下这一栏：让 pele 按栏宽重排一次（换行、收间距，必要时横排改竖排）。
+    // 自然尺寸放不下这一栏：让 pele 按栏宽重排一次（换行、收间距，保持作者写的方向不自动翻向）。
     // 放得下就不传栏宽 —— 宽栏里的图与宽度无关，写完的那张才能按源码缓存
     if (natural && 'figure' in natural && boxWidth > 0 && natural.figure.width > boxWidth) {
       const narrow = draw(boxWidth)

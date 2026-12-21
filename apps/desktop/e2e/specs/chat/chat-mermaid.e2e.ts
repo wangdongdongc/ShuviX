@@ -454,7 +454,7 @@ describe('对话里的 mermaid 图', () => {
     expect(card.figure).toBeNull()
   }, 120_000)
 
-  it('E-6 自然宽度放不下一栏窄于 640 的横排图：pele 按栏宽重排（viewBox 宽 ≤ 栏宽），按原宽画、不是整张缩小', async () => {
+  it('E-6 自然宽度放不下一栏窄于 640 的横排图：尊重 LR 不自动翻成竖排（仍宽大于高），按栏宽缩略并给 Full size', async () => {
     await openSession('mermaid-E6')
     provider.reset()
     const nodes = Array.from(
@@ -471,10 +471,8 @@ describe('对话里的 mermaid 图', () => {
     const mermaid = cardOf('MARK-E6')
     await mermaid.waitFigure()
 
-    // pele 只在 maxWidth < 640 时把横排改竖排；栏宽 ≥ 640 时它几乎不重排（实测 664 宽的栏里这条
-    // 链仍是 2243 宽，只能整张缩小）。< 960px 时侧栏自动收成抽屉、对话区占满视口，故把视口模拟到
-    // 600px 让栏宽落到 620 以下 —— 用模拟视口而不是真去缩窗口：结果不该取决于跑测试的那块屏幕。
-    // 模拟随 main 这条 CDP 会话存在，finally 里撤掉并等侧栏恢复
+    // 把视口模拟到 600px（低于 pele 缺省的 640px 翻向断点），确认 autoDirection: false 生效：
+    // 仍保持横排（viewBox.width > viewBox.height），按栏宽缩略显示且提供 Full size 弹窗。
     await app.main.send('Emulation.setDeviceMetricsOverride', {
       width: 600,
       height: 900,
@@ -482,23 +480,14 @@ describe('对话里的 mermaid 图', () => {
       mobile: false
     })
     try {
-      const narrow = await until(async () => {
+      const geo = await until(async () => {
         const g = await mermaid.geometry()
         return g.contentWidth > 0 && g.contentWidth < 620 ? g : null
       }, 'mermaid figure cell narrower than 620px under the emulated viewport')
-      const geo = await until(
-        async () => {
-          const g = await mermaid.geometry()
-          return g.viewBox.width <= g.contentWidth + 1 ? g : null
-        },
-        `mermaid figure re-laid out to the column (was ${JSON.stringify(narrow)})`,
-        10_000
-      )
-      expect(geo.viewBox.width, JSON.stringify(geo)).toBeLessThanOrEqual(geo.contentWidth + 1)
-      // 重排过的图按 viewBox 原宽画：没有再被整张压扁
-      expect(Math.abs(geo.svg.width - geo.viewBox.width), JSON.stringify(geo)).toBeLessThanOrEqual(
-        1
-      )
+      expect(geo.viewBox.width, JSON.stringify(geo)).toBeGreaterThan(geo.viewBox.height)
+      expect(geo.viewBox.width, JSON.stringify(geo)).toBeGreaterThan(geo.contentWidth + 1)
+      expect(Math.abs(geo.svg.width - geo.contentWidth), JSON.stringify(geo)).toBeLessThanOrEqual(1)
+      expect((await mermaid.shot())?.fullSize, JSON.stringify(geo)).toBe(true)
     } finally {
       await app.main.send('Emulation.clearDeviceMetricsOverride')
       await until(
@@ -587,10 +576,10 @@ describe('对话里的 mermaid 图', () => {
         return s && s.distToBottom <= 2 ? true : null
       }, what)
     }
-    /** 横排的 n 节点链：自然尺寸又宽又矮（栏宽未知时不能展开），按栏宽重排成竖链才截断 / 能展开 */
-    const lrChain = (prefix: string, label: string, n: number): string =>
+    /** 竖排的 n 节点链：高度超过限高，收起时截断、可展开 */
+    const tdChain = (prefix: string, label: string, n: number): string =>
       [
-        'graph LR',
+        'graph TD',
         ...Array.from(
           { length: n - 1 },
           (_, i) =>
@@ -598,10 +587,10 @@ describe('对话里的 mermaid 图', () => {
         )
       ].join('\n')
 
-    // (1) 第一轮：17 节点的宽链，从工具栏展开（只有按栏宽重排过才有得展开）
+    // (1) 第一轮：17 节点的竖链，展开
     provider.reset()
     provider.script({
-      text: doc('MARK-E8A a long wide chain:', fence(lrChain('e8a', 'Stage number', 17))),
+      text: doc('MARK-E8A a long tall chain:', fence(tdChain('e8a', 'Stage number', 17))),
       usage: USAGE
     })
     await chat.typeAndSend('draw E8A')
@@ -614,10 +603,10 @@ describe('对话里的 mermaid 图', () => {
     expect(aShot?.bar ?? aShot?.unfold, 'E8A has an expand button').toBeTruthy()
     await a.unfold(aVia)
 
-    // (2) 第二轮：12 节点的宽链，保持收起 —— 按栏宽重排成竖链、截断
+    // (2) 第二轮：12 节点的竖链，保持收起 —— 截断
     provider.reset()
     provider.script({
-      text: doc('MARK-E8B a second wide chain:', fence(lrChain('e8b', 'Phase number', 12))),
+      text: doc('MARK-E8B a second tall chain:', fence(tdChain('e8b', 'Phase number', 12))),
       usage: USAGE
     })
     await chat.typeAndSend('draw E8B')
