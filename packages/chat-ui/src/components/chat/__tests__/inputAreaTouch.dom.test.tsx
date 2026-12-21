@@ -2,9 +2,8 @@
 /**
  * 输入卡片的触屏密度（ChatHost `density: 'touch'`，手机布局的 web 客户端；jsdom）：
  *
- *   T1  触屏 + 能看图：工具行第一个子节点是「+」（`data-attach-button`，aria-label / title = input.plus），
- *       在模型触发器之前；背后一个隐藏的 `<input type=file accept="image/*" multiple data-attach-input>`；
- *       点「+」弹出底部面板（添加图片、添加敏感信息），点「添加图片」= 点它一次
+ *   T1  触屏 + 能看图：单行输入栏第一个子节点是「+」、在输入框之前，模型触发器位于上方轻浮状态条；
+ *       隐藏的多选图片 input；点「+」弹出底部面板（添加图片、添加敏感信息），点「添加图片」= 点它一次
  *   T2  选好的文件走粘贴那条路：只收图片（按次序），收完把 input 的值清空（同一张图再选也要触发 change）；
  *       空选择什么都不加
  *   T3  「+」只要这条会话能发就在（两种密度都一样）；图片 input 与菜单里的「添加图片」只在模型能看图时有，
@@ -304,10 +303,10 @@ const attachButton = (): HTMLButtonElement | null =>
   container.querySelector<HTMLButtonElement>('button[data-attach-button]')
 const attachInput = (): HTMLInputElement | null =>
   container.querySelector<HTMLInputElement>('input[data-attach-input]')
-const toolRow = (): HTMLElement => {
-  const pickers = container.querySelector<HTMLElement>('[data-composer-pickers]')
-  if (!pickers?.parentElement) throw new Error('composer tool row not rendered')
-  return pickers.parentElement
+const singleRow = (): HTMLElement => {
+  const row = container.querySelector<HTMLElement>('[data-composer-single-row]')
+  if (!row) throw new Error('touch single row not rendered')
+  return row
 }
 const noIpc = (): void => {
   expect(agent.prompt).not.toHaveBeenCalled()
@@ -361,17 +360,22 @@ afterEach(() => {
 // ─── 附图「+」 ───────────────────────────────────────────────────────────────
 
 describe('附图「+」', () => {
-  it('TC-IA-T1 触屏 + 能看图：工具行第一个子节点是「+」、在模型触发器之前；隐藏的多选图片 input；点「+」= 点它一次', async () => {
+  it('TC-IA-T1 触屏 + 能看图：单行输入栏第一个子节点是「+」、在输入框之前；模型触发器位于上方轻浮状态条；隐藏的多选图片 input；点「+」= 点它一次', async () => {
     useChatStore.setState({ modelSupportsVision: true })
     await mountInput(TOUCH)
     const btn = attachButton()
     expect(btn).not.toBeNull()
-    expect(toolRow().firstElementChild!.contains(btn)).toBe(true)
+    expect(singleRow().firstElementChild!.contains(btn)).toBe(true)
     expect(btn!.getAttribute('aria-label')).toBe(en.input.plus)
     expect(btn!.title).toBe(en.input.plus)
-    const trigger = container.querySelector('[data-model-trigger]')
+    expect(btn!.compareDocumentPosition(textarea()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const metaBar = container.querySelector('[data-composer-meta-bar]')
+    expect(metaBar).not.toBeNull()
+    const trigger = metaBar!.querySelector('[data-model-trigger]')
     expect(trigger).not.toBeNull()
-    expect(btn!.compareDocumentPosition(trigger!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(
+      metaBar!.compareDocumentPosition(singleRow()) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
 
     const input = attachInput()
     expect(input).not.toBeNull()

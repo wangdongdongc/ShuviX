@@ -14,6 +14,8 @@ import {
 interface ModelPickerProps {
   /** 只读模式：仅显示当前模型名，不可点击选择 */
   readonly?: boolean
+  /** 移动端单行胶囊上方的轻浮状态条样式 */
+  subtle?: boolean
 }
 
 /**
@@ -25,7 +27,10 @@ interface ModelPickerProps {
  * 打穿提供商的提示词缓存 —— 对话里已经有过模型回复时先问一句（`confirmAgentChange`）。没有会话（欢迎页）
  * 时选的模型由输入框在新建会话时写进去。
  */
-export function ModelPicker({ readonly: isReadonly }: ModelPickerProps = {}): React.JSX.Element {
+export function ModelPicker({
+  readonly: isReadonly,
+  subtle = false
+}: ModelPickerProps = {}): React.JSX.Element {
   const { activeSessionId, thinkingLevel, setThinkingLevel } = useChatStore()
 
   const providers = useModelCatalogStore((s) => s.providers)
@@ -116,6 +121,7 @@ export function ModelPicker({ readonly: isReadonly }: ModelPickerProps = {}): Re
     <ModelSelect
       variant="inline"
       density={density}
+      subtle={subtle}
       readonly={isReadonly}
       availableModels={availableModels}
       providers={enabledProviders.map((p) => ({

@@ -43,6 +43,8 @@ export interface ContextIndicatorProps {
   fallbackUsedContextTokens: number | null
   /** 当前模型标识（切换模型后触发一次只读刷新） */
   modelKey?: string
+  /** 移动端单行胶囊上方的轻浮状态条样式：展示小进度环 + 百分比 */
+  subtle?: boolean
 }
 
 /**
@@ -56,7 +58,8 @@ export function ContextIndicator({
   sessionId,
   fallbackMaxContextTokens,
   fallbackUsedContextTokens,
-  modelKey
+  modelKey,
+  subtle = false
 }: ContextIndicatorProps): React.JSX.Element | null {
   const { t } = useTranslation()
   const touch = useChatDensity() === 'touch'
@@ -375,16 +378,27 @@ export function ContextIndicator({
         title={open ? undefined : hasStale ? t('systemPrompt.staleTitle') : ariaLabel}
         onClick={handleToggle}
         className={`relative group/ctx flex-shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
-          touch
-            ? 'h-9 w-9 -mx-1.5 rounded-full'
-            : `h-7 rounded-full px-2 gap-1.5 text-[11px] tabular-nums ${
+          subtle
+            ? `h-7 rounded-full px-1.5 gap-1 text-[12px] tabular-nums ${
                 open
                   ? 'bg-bg-tertiary/75 text-text-primary'
-                  : 'text-text-tertiary hover:bg-bg-tertiary/55 hover:text-text-secondary'
+                  : 'text-text-tertiary active:bg-bg-hover/60'
               }`
+            : touch
+              ? 'h-9 w-9 -mx-1.5 rounded-full'
+              : `h-7 rounded-full px-2 gap-1.5 text-[11px] tabular-nums ${
+                  open
+                    ? 'bg-bg-tertiary/75 text-text-primary'
+                    : 'text-text-tertiary hover:bg-bg-tertiary/55 hover:text-text-secondary'
+                }`
         }`}
       >
-        <svg width="14" height="14" viewBox="0 0 16 16" className="flex-shrink-0">
+        <svg
+          width={subtle ? 13 : 14}
+          height={subtle ? 13 : 14}
+          viewBox="0 0 16 16"
+          className="flex-shrink-0"
+        >
           <circle
             cx="8"
             cy="8"
@@ -409,7 +423,7 @@ export function ContextIndicator({
             />
           )}
         </svg>
-        {!touch && (
+        {(!touch || subtle) && (
           <span className="leading-none">
             {pct !== null ? `${pct}%` : formatCompactTokens(usedTokens)}
           </span>
@@ -419,7 +433,7 @@ export function ContextIndicator({
             data-context-stale-dot=""
             aria-hidden="true"
             className={
-              touch
+              touch && !subtle
                 ? 'absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-accent'
                 : 'w-[5px] h-[5px] rounded-full bg-accent/85 flex-shrink-0'
             }

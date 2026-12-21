@@ -117,7 +117,7 @@ function useCompactLandscape(): boolean {
 }
 
 const MIN_H = 44
-const COMPACT_SINGLE_ROW_MIN_H = 34
+const COMPACT_SINGLE_ROW_MIN_H = 36
 const MAX_H = 480
 
 export interface InputAreaProps {
@@ -664,9 +664,9 @@ export function InputArea({
       viewportH > 0 && viewportH < 640
         ? Math.min(MAX_H, Math.max(120, Math.floor(viewportH * 0.42)))
         : MAX_H
-    const minH = compactLandscape ? COMPACT_SINGLE_ROW_MIN_H : MIN_H
+    const minH = touch || compactLandscape ? COMPACT_SINGLE_ROW_MIN_H : MIN_H
     el.style.height = Math.min(Math.max(el.scrollHeight, minH), maxH) + 'px'
-  }, [inputText, compactLandscape])
+  }, [inputText, touch, compactLandscape])
 
   /** 程序化改写文本（@ 选中 / 整体退格）后应用待定光标 */
   useLayoutEffect(() => {
@@ -1386,6 +1386,7 @@ export function InputArea({
     <>
       <ComposerPlusMenu
         touch={touch}
+        subtle={touch}
         files={!!pathOfFile}
         images={modelSupportsVision}
         onImages={() => fileInputRef.current?.click()}
@@ -1546,7 +1547,14 @@ export function InputArea({
     </div>
   )
 
+  /**
+   * 移动端（iOS 原生 & 手机远程浏览器，density === 'touch'）统一为极简单行胶囊 + 上方轻浮状态条：
+   * - 胶囊内左「+」、中输入框、右发送/停止，横竖屏与弹键盘一套通吃；
+   * - 模型与思考、运行环境、上下文用量飘在胶囊正上方一行轻浮状态条里，扫一眼可见、点一下直达切换。
+   */
+  const touchSingleRow = touch && !isLegacy
   const compactSingleRow =
+    !touch &&
     compactLandscape &&
     !inline &&
     !isLegacy &&
@@ -1555,7 +1563,8 @@ export function InputArea({
     pendingImages.length === 0 &&
     !shownSendError &&
     hints.items.length === 0
-  const effectiveMinH = compactSingleRow ? COMPACT_SINGLE_ROW_MIN_H : MIN_H
+  const singleRow = touchSingleRow || compactSingleRow
+  const effectiveMinH = singleRow ? COMPACT_SINGLE_ROW_MIN_H : MIN_H
 
   return (
     <div
@@ -1582,14 +1591,39 @@ export function InputArea({
         ref={wrapRef}
         data-chat-input-wrap=""
         data-compact-single-row={compactSingleRow ? '' : undefined}
+        data-touch-single-row={touchSingleRow ? '' : undefined}
         className={`relative mx-auto ${
-          compactSingleRow ? 'max-w-none px-4 py-1.5' : 'max-w-3xl p-2'
+          compactSingleRow
+            ? 'max-w-none px-4 py-1.5'
+            : touchSingleRow
+              ? 'max-w-3xl px-2.5 pb-2 pt-0.5'
+              : 'max-w-3xl p-2'
         } ${inline ? '' : 'pointer-events-auto'}`}
       >
+        {/* 移动端单行胶囊正上方的轻浮状态条：模型 · 思考、运行环境、上下文用量 */}
+        {touchSingleRow && (
+          <div
+            data-composer-meta-bar=""
+            className="flex items-center justify-between gap-2 px-1.5 pb-0.5 text-text-tertiary whitespace-nowrap"
+          >
+            <div data-composer-pickers="" className="min-w-0 flex items-center gap-0.5">
+              <ModelPicker readonly={!canEdit} subtle />
+              <RuntimeEnvBadge readonly={isStreaming || isAgentClosing} subtle />
+            </div>
+            <ContextIndicator
+              sessionId={activeSessionId}
+              fallbackMaxContextTokens={maxContextTokens}
+              fallbackUsedContextTokens={usedContextTokens}
+              modelKey={activeModel || undefined}
+              subtle
+            />
+          </div>
+        )}
+
         {/* 卡片本体：磨砂模糊背景（悬浮时透出并虚化正文）+ 柔和阴影。
             询问面板长在这张卡片里时（笔记本）整张换语义描边 + 一圈极淡外环 */}
         <div
-          className={`border ${compactSingleRow ? 'rounded-[24px]' : 'rounded-2xl'} bg-bg-primary/80 backdrop-blur-md shadow-md transition-colors ${
+          className={`border ${singleRow ? 'rounded-[24px]' : 'rounded-2xl'} bg-bg-primary/80 backdrop-blur-md shadow-md transition-colors ${
             isLegacy
               ? 'border-border-secondary/40'
               : accessory && pendingTone === 'warning'
@@ -1688,11 +1722,26 @@ export function InputArea({
                 onDismiss={hints.dismiss}
               />
 
-              <div className={compactSingleRow ? 'flex items-end gap-1.5 px-2 py-1' : undefined}>
-                {compactSingleRow && (
-                  <div className="flex items-center pb-0.5 flex-shrink-0">{attachButton}</div>
+              <div
+                data-composer-single-row={touchSingleRow ? '' : undefined}
+                className={
+                  touchSingleRow
+                    ? 'flex items-end gap-1.5 px-1.5 py-1.5'
+                    : compactSingleRow
+                      ? 'flex items-end gap-1.5 px-2 py-1'
+                      : undefined
+                }
+              >
+                {singleRow && attachButton && (
+                  <div
+                    className={`flex items-center flex-shrink-0 ${
+                      compactSingleRow ? 'pb-0.5' : ''
+                    }`}
+                  >
+                    {attachButton}
+                  </div>
                 )}
-                <div className={compactSingleRow ? 'relative flex-1 min-w-0' : 'relative'}>
+                <div className={singleRow ? 'relative flex-1 min-w-0' : 'relative'}>
                   {/* 斜杠命令自动补全浮层 */}
                   {slash.showPopover && (
                     <SlashCommandPopover
@@ -1716,7 +1765,9 @@ export function InputArea({
                   {slashChip && (
                     <span
                       ref={chipRef}
-                      className="absolute left-4 top-2 z-10 pointer-events-auto text-sm"
+                      className={`absolute z-10 pointer-events-auto text-sm ${
+                        singleRow ? 'left-1.5 top-1.5' : 'left-4 top-2'
+                      }`}
                     >
                       <TokenChip
                         token={{
@@ -1739,7 +1790,11 @@ export function InputArea({
                     secretChips={secrets.chips}
                     hintSpans={hints.spans}
                     className={`absolute inset-0 z-[2] pointer-events-none select-none overflow-hidden whitespace-pre-wrap break-words text-sm text-transparent ${
-                      compactSingleRow ? 'px-2 py-1.5' : 'px-4 pt-2 pb-2'
+                      touchSingleRow
+                        ? 'px-1.5 py-1.5 leading-6'
+                        : compactSingleRow
+                          ? 'px-2 py-1.5'
+                          : 'px-4 pt-2 pb-2'
                     }`}
                     style={{
                       minHeight: `${effectiveMinH}px`,
@@ -1789,10 +1844,17 @@ export function InputArea({
                       textIndent: chipWidth > 0 ? `${chipWidth + 4}px` : undefined
                     }}
                     className={`relative z-[1] w-full bg-transparent text-sm text-text-primary placeholder:text-text-tertiary resize-none outline-none overflow-y-auto ${
-                      compactSingleRow ? 'px-2 py-1.5' : 'px-4 pt-2 pb-2'
+                      touchSingleRow
+                        ? 'px-1.5 py-1.5 leading-6'
+                        : compactSingleRow
+                          ? 'px-2 py-1.5'
+                          : 'px-4 pt-2 pb-2'
                     }`}
                   />
                 </div>
+                {touchSingleRow && (
+                  <div className="flex items-center flex-shrink-0">{sendStopButtons}</div>
+                )}
                 {compactSingleRow && (
                   <div className="flex items-center gap-1 pb-0.5 flex-shrink-0 text-text-tertiary whitespace-nowrap">
                     <div className="max-w-[140px] min-w-0 flex items-center">
@@ -1810,8 +1872,8 @@ export function InputArea({
                 )}
               </div>
 
-              {/* 底部工具行（统一布局）：选择器居左；右侧为上下文用量环，最右为发送/停止 */}
-              {!compactSingleRow && (
+              {/* 底部工具行（桌面与 iPad 宽屏）：选择器居左；右侧为上下文用量环，最右为发送/停止 */}
+              {!singleRow && (
                 <div
                   data-composer-toolbar=""
                   className={`@container flex items-center text-text-tertiary whitespace-nowrap ${

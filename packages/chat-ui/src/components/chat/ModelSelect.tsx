@@ -73,6 +73,8 @@ export interface ModelSelectProps {
   providers?: { id: string; name: string; displayName?: string }[]
   /** inline 的控件密度（见文件头）；缺省 compact */
   density?: ChatDensity
+  /** 移动端单行胶囊上方的轻浮状态条样式：透明无底色、字号更轻 */
+  subtle?: boolean
 }
 
 function parseCaps(json: string): Record<string, unknown> {
@@ -100,7 +102,8 @@ export function ModelSelect({
   onConfigureProviders,
   configureProvidersLabel,
   providers,
-  density = 'compact'
+  density = 'compact',
+  subtle = false
 }: ModelSelectProps): React.JSX.Element {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement>(null)
@@ -249,22 +252,32 @@ export function ModelSelect({
   const thinkingBadge = thinkingLabel ? (
     <span
       data-thinking-badge=""
-      className={`flex-shrink-0 rounded-full px-1.5 py-px text-[10.5px] leading-tight text-text-tertiary ${
-        readonly ? 'bg-bg-tertiary/50' : 'bg-bg-primary/75'
-      }`}
+      className={
+        subtle
+          ? 'flex-shrink-0 text-[11px] leading-tight text-text-tertiary'
+          : `flex-shrink-0 rounded-full px-1.5 py-px text-[10.5px] leading-tight text-text-tertiary ${
+              readonly ? 'bg-bg-tertiary/50' : 'bg-bg-primary/75'
+            }`
+      }
     >
-      {thinkingLabel}
+      {subtle ? `· ${thinkingLabel}` : thinkingLabel}
     </span>
   ) : null
-  // 统一无边框轻色块胶囊触发器（桌面与 iPad 共用）：高 32–36px、圆角胶囊，视觉柔和、手指直接够得着
-  const inlineTriggerCls = touch
-    ? 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-bg-tertiary/45 text-[13px] transition-colors active:bg-bg-hover/70'
-    : 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-bg-tertiary/40 text-[12.5px] transition-colors hover:bg-bg-tertiary/75 active:bg-bg-hover/70'
+  // 统一无边框轻色块胶囊触发器（桌面与 iPad 共用）；移动端单行胶囊上方轻浮状态条用透明紧凑样式
+  const inlineTriggerCls = subtle
+    ? 'min-w-0 max-w-full inline-flex items-center gap-1 h-7 px-1.5 rounded-full bg-transparent text-[12px] transition-colors active:bg-bg-hover/60'
+    : touch
+      ? 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-bg-tertiary/45 text-[13px] transition-colors active:bg-bg-hover/70'
+      : 'min-w-0 max-w-full inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-bg-tertiary/40 text-[12.5px] transition-colors hover:bg-bg-tertiary/75 active:bg-bg-hover/70'
   const modelNameCls = touch ? 'min-w-0 truncate' : 'min-w-0 max-w-[160px] truncate'
   const trigger =
     variant === 'inline' ? (
       readonly ? (
-        <span className="min-w-0 inline-flex items-center gap-1.5 h-8 px-2 text-[13px] text-text-tertiary cursor-default">
+        <span
+          className={`min-w-0 inline-flex items-center text-text-tertiary cursor-default ${
+            subtle ? 'gap-1 h-7 px-1.5 text-[12px]' : 'gap-1.5 h-8 px-2 text-[13px]'
+          }`}
+        >
           {hasSelection ? (
             <>
               <span data-model-name="" className={modelNameCls}>
@@ -297,7 +310,7 @@ export function ModelSelect({
           ) : (
             <span className="truncate">{t('input.selectModel')}</span>
           )}
-          <ChevronDown size={14} className="flex-shrink-0" />
+          <ChevronDown size={subtle ? 12 : 14} className="flex-shrink-0 opacity-75" />
         </button>
       )
     ) : (

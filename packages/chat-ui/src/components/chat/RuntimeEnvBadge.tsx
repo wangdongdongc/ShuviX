@@ -12,6 +12,8 @@ export interface RuntimeEnvBadgeProps {
   readonly?: boolean
   /** 矮宽横屏单行胶囊模式：仅显示图标，点击仍可弹出切换菜单 */
   iconOnly?: boolean
+  /** 移动端单行胶囊上方的轻浮状态条样式：透明无底色（环境失效时仍保留警告底色） */
+  subtle?: boolean
 }
 
 /**
@@ -23,7 +25,8 @@ export interface RuntimeEnvBadgeProps {
  */
 export function RuntimeEnvBadge({
   readonly = false,
-  iconOnly = false
+  iconOnly = false,
+  subtle = false
 }: RuntimeEnvBadgeProps = {}): React.JSX.Element | null {
   const { t } = useTranslation()
   const runtimeEnv = useChatHost().runtimeEnv
@@ -121,18 +124,27 @@ export function RuntimeEnvBadge({
         data-runtime-env-missing={isMissing ? '' : undefined}
         title={t('runtimeEnv.badgeTooltip', { name: fullName })}
         className={`min-w-0 inline-flex items-center justify-center rounded-full cursor-default select-none ${
-          isMissing ? 'bg-warning/15 text-warning' : 'bg-bg-tertiary/35 text-text-secondary'
+          isMissing
+            ? 'bg-warning/15 text-warning'
+            : subtle
+              ? 'bg-transparent text-text-secondary/90'
+              : 'bg-bg-tertiary/35 text-text-secondary'
         } ${
           iconOnly
             ? 'h-8 w-8 flex-shrink-0'
-            : `gap-1.5 ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`
+            : subtle
+              ? `gap-1 h-7 ${isMissing ? 'px-2' : 'px-1.5'} text-[12px]`
+              : `gap-1.5 ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`
         }`}
       >
         {isHost ? (
-          <Laptop size={iconOnly ? 14 : 13} className="flex-shrink-0 text-text-tertiary" />
+          <Laptop
+            size={iconOnly ? 14 : subtle ? 12 : 13}
+            className="flex-shrink-0 text-text-tertiary"
+          />
         ) : (
           <Box
-            size={iconOnly ? 14 : 13}
+            size={iconOnly ? 14 : subtle ? 12 : 13}
             className={`flex-shrink-0 ${isMissing ? 'text-warning' : 'text-text-tertiary'}`}
           />
         )}
@@ -188,23 +200,30 @@ export function RuntimeEnvBadge({
         className={`min-w-0 inline-flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
           isMissing
             ? 'bg-warning/15 hover:bg-warning/25 text-warning'
-            : 'bg-bg-tertiary/40 hover:bg-bg-tertiary/75 active:bg-bg-hover/70 text-text-secondary hover:text-text-primary'
+            : subtle
+              ? 'bg-transparent active:bg-bg-hover/60 text-text-secondary/90 hover:text-text-primary'
+              : 'bg-bg-tertiary/40 hover:bg-bg-tertiary/75 active:bg-bg-hover/70 text-text-secondary hover:text-text-primary'
         } ${
           iconOnly
             ? 'h-8 w-8 flex-shrink-0'
-            : `gap-1.5 ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`
+            : subtle
+              ? `gap-1 h-7 ${isMissing ? 'px-2' : 'px-1.5'} text-[12px]`
+              : `gap-1.5 ${touch ? 'h-9 px-3 text-[13px]' : 'h-8 px-2.5 text-[12.5px]'}`
         }`}
       >
         {switching ? (
           <Loader2
-            size={iconOnly ? 14 : 13}
+            size={iconOnly ? 14 : subtle ? 12 : 13}
             className="flex-shrink-0 animate-spin text-text-tertiary"
           />
         ) : isHost ? (
-          <Laptop size={iconOnly ? 14 : 13} className="flex-shrink-0 text-text-tertiary" />
+          <Laptop
+            size={iconOnly ? 14 : subtle ? 12 : 13}
+            className="flex-shrink-0 text-text-tertiary"
+          />
         ) : (
           <Box
-            size={iconOnly ? 14 : 13}
+            size={iconOnly ? 14 : subtle ? 12 : 13}
             className={`flex-shrink-0 ${isMissing ? 'text-warning' : 'text-text-tertiary'}`}
           />
         )}
@@ -219,7 +238,7 @@ export function RuntimeEnvBadge({
             >
               {label}
             </span>
-            <ChevronDown size={13} className="flex-shrink-0 opacity-70" />
+            <ChevronDown size={subtle ? 12 : 13} className="flex-shrink-0 opacity-70" />
           </>
         )}
       </button>

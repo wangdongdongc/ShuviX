@@ -112,6 +112,7 @@ export function AddSecretForm({
  */
 export function ComposerPlusMenu({
   touch,
+  subtle = false,
   files,
   images,
   onImages,
@@ -119,6 +120,8 @@ export function ComposerPlusMenu({
   selection
 }: {
   touch: boolean
+  /** 移动端单行胶囊内嵌样式：透明无底色圆钮，不与右侧发送键抢视觉焦点 */
+  subtle?: boolean
   /** 这个宿主能按路径引用任意文件：菜单里是「添加文件」（图片也从这里加） */
   files: boolean
   /** 模型能看图：没有「添加文件」时菜单里有「添加图片」 */
@@ -252,7 +255,11 @@ export function ComposerPlusMenu({
         aria-label={t('input.plus')}
         aria-expanded={view !== 'closed'}
         className={`${
-          touch ? 'h-9 w-9 bg-bg-tertiary/45' : 'h-8 w-8 bg-bg-tertiary/40 hover:bg-bg-tertiary/75'
+          touch
+            ? subtle
+              ? 'h-9 w-9 bg-transparent'
+              : 'h-9 w-9 bg-bg-tertiary/45'
+            : 'h-8 w-8 bg-bg-tertiary/40 hover:bg-bg-tertiary/75'
         } rounded-full flex items-center justify-center text-text-secondary hover:text-text-primary active:bg-bg-hover/70 transition-colors`}
       >
         <Plus size={touch ? 17 : 15} />
