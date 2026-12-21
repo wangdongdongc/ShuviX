@@ -89,9 +89,14 @@ const QUEUE_TIERS = [
 ]
 
 // 输入框高度：统一紧凑单行（44px，与原笔记本模式一致），内容超出自动增高至上限；不提供拖拽调高
-/** 矮宽触控横屏（如 iPhone Duo 外屏横屏 / 手机横屏）：输入卡片收拢为单行宽幅胶囊，释放纵向对话空间 */
-const COMPACT_LANDSCAPE_QUERY =
-  '(pointer: coarse) and (orientation: landscape) and (max-height: 480px)'
+/**
+ * 矮宽触控横屏（如 iPhone Duo 外屏横屏 / 手机横屏）：输入卡片收拢为单行宽幅胶囊，释放纵向对话空间。
+ * 必须限定 min-width: 560px：手机浏览器竖屏（web.html 带 interactive-widget=resizes-content）弹出软键盘时，
+ * 布局视口高度会缩到小于宽度（如 390×320），导致 (orientation: landscape) and (max-height: 480px) 误命中，
+ * 若不限最小宽度会把 textarea 挤在左右控件之间竖排换行。
+ */
+export const COMPACT_LANDSCAPE_QUERY =
+  '(pointer: coarse) and (orientation: landscape) and (min-width: 560px) and (max-height: 480px)'
 
 function subscribeCompactLandscape(onChange: () => void): () => void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
