@@ -49,6 +49,22 @@ function daysToDates(days: string[]): Date[] {
   return arr
 }
 
+/** 计算当前月历 + 选中日所在周（周一至周日）覆盖到的所有 (year, month) 去重列表，保证跨月周的圆点不缺失 */
+function visibleMonthsFor(month: Date, selected: Date): Array<{ year: number; month: number }> {
+  const map = new Map<string, { year: number; month: number }>()
+  const add = (d: Date): void => {
+    const year = d.getFullYear()
+    const m = d.getMonth() + 1
+    map.set(`${year}-${m}`, { year, month: m })
+  }
+  add(month)
+  const base = new Date(selected.getFullYear(), selected.getMonth(), selected.getDate())
+  const offset = (base.getDay() + 6) % 7
+  add(new Date(base.getFullYear(), base.getMonth(), base.getDate() - offset))
+  add(new Date(base.getFullYear(), base.getMonth(), base.getDate() - offset + 6))
+  return [...map.values()]
+}
+
 /**
  * 日历面板 —— Right panel 的 Calendar tab 内容。月历圆点与当日列表来自
  * session_day_prompts（IPC `calendar.*`），不再按 lastActiveAt 单日落点。
@@ -60,8 +76,8 @@ export interface CalendarPanelProps {
   /** 用户从日历里打开了一个会话（同一个再点一次也算）—— 手机布局据此推入对话页；桌面不传 */
   onOpenSession?: (sessionId: string) => void
   /**
-   * 手机布局（2026-11-15）：月历不画周数一列；当天的日报是一张卡片；会话不按项目排成树，平铺成一张卡片里的
-   * 两层行（标题 + 时间、所在的组、摘要），最近动过的在前。缺省 = 桌面右侧面板那一副
+   * 手机布局：日历默认折叠为当前周单行条（可点月份标题展开完整月历、无周数一列）；当天的日报是一张卡片；
+   * 会话列表沿用与桌面一致的按项目 / Bot / 聊天分组展示。缺省 = 桌面右侧面板那一副
    */
   mobile?: boolean
   /**
@@ -69,9 +85,6 @@ export interface CalendarPanelProps {
    */
   onEditProject?: (projectId: string) => void
 }
-
-/** 平铺模式用不到往下钻：给列表一个什么都不做的 onOpen */
-const FLAT_DRILL = { scope: null, onOpen: () => undefined, flat: true }
 
 export function CalendarPanel({
   onOpenSession,
@@ -129,39 +142,45 @@ export function CalendarPanel({
     const api = getHostApi()?.calendar
     if (!api) return
     let cancelled = false
-    const year = month.getFullYear()
-    const monthIndex = month.getMonth() + 1
+    const months = mobile
+      ? visibleMonthsFor(month, selected)
+      : [{ year: month.getFullYear(), month: month.getMonth() + 1 }]
     const day = dayKey(selected)
     void Promise.all([
-      api.daysInMonth({ year, month: monthIndex }),
+      Promise.all(months.map((q) => api.daysInMonth(q).catch(() => []))),
       api.sessionsOnDay({ day })
-    ]).then(([days, list]) => {
+    ]).then(([monthDayLists, list]) => {
       if (cancelled) return
-      setDaysWithSessions(daysToDates(days))
+      const uniqueDays = [...new Set(monthDayLists.flat())]
+      setDaysWithSessions(daysToDates(uniqueDays))
       setDaySessions(list)
     })
     return () => {
       cancelled = true
     }
-  }, [month, selected, refreshTick])
+  }, [month, selected, refreshTick, mobile])
 
   useEffect(() => {
     const api = getHostApi()?.calendar
     if (!api) return
     let cancelled = false
+    const months = mobile
+      ? visibleMonthsFor(month, selected)
+      : [{ year: month.getFullYear(), month: month.getMonth() + 1 }]
     const day = dayKey(selected)
     void Promise.all([
-      api.reportDaysInMonth({ year: month.getFullYear(), month: month.getMonth() + 1 }),
+      Promise.all(months.map((q) => api.reportDaysInMonth(q).catch(() => []))),
       api.reportOnDay({ day })
-    ]).then(([days, onDay]) => {
+    ]).then(([monthReportLists, onDay]) => {
       if (cancelled) return
-      setDaysWithReports(daysToDates(days))
+      const uniqueDays = [...new Set(monthReportLists.flat())]
+      setDaysWithReports(daysToDates(uniqueDays))
       setLoadedReport({ day, report: onDay })
     })
     return () => {
       cancelled = true
     }
-  }, [month, selected, reportTick])
+  }, [month, selected, reportTick, mobile])
 
   const selectedDay = dayKey(selected)
   const writable = selectedDay <= dayKey(new Date())
@@ -269,6 +288,7 @@ export function CalendarPanel({
     const session = await getChatApi().session.create({ projectId: projectId ?? null })
     useChatStore.getState().setSessions(await getChatApi().session.list())
     setActiveSessionId(session.id)
+    onOpenSession?.(session.id)
   }
 
   return (
@@ -301,6 +321,7 @@ export function CalendarPanel({
           month={month}
           onMonthChange={setMonth}
           hideWeekNumber={mobile}
+          collapsible={mobile}
           dim={dim}
           renderGroupedSessionsForDay={(list: Session[]) => (
             <ProjectSessionGroups
@@ -326,7 +347,6 @@ export function CalendarPanel({
               bots={botsSection}
               caps={{ pin: true }}
               pinnedSessionIds={pinnedSessionIds}
-              drill={mobile ? FLAT_DRILL : undefined}
             />
           )}
         />

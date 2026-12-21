@@ -20,7 +20,27 @@
  *   CV-14 `dim: true` 拖动侧栏：占位期间外层照淡；拖完月历回来，外层仍淡
  *   CV-15 dim true → false 重渲染：淡去掉
  *
- * 月历是真的 react-day-picker；`@shuvix/chat-ui` 这里只引了类型。i18n 走真 en 资源。
+ * `weekDaysOf` 纯函数：
+ *   WD-1 普通周中（周三）：返回周一至周日共 7 天，顺序递增且时分秒归零
+ *   WD-2 边界日（周一与周日）：输入周一与周日均返回同一周
+ *   WD-3 跨月周（月初与月末）：均返回 2026-11-30 至 2026-12-06
+ *   WD-4 跨年周：均返回 2025-12-29 至 2026-01-04
+ *   WD-5 闰年 2 月跨月周：返回 2024-02-26 至 2024-03-03
+ *
+ * 可折叠周视图（`collapsible`）：
+ *   CV-16 桌面默认（`collapsible` 缺省与 `false`）：月历视图，无折叠与切周按钮
+ *   CV-17 `collapsible: true` 默认折叠为单周视图：7 个 `[data-day]`，标题带展开按钮
+ *   CV-18 展开月历与收起回周视图
+ *   CV-19 周视图上一周 / 下一周（同月内）：仅 `onSelect`
+ *   CV-20 周视图上一周 / 下一周（跨月与跨年）：同步 `onSelect` 与 `onMonthChange`
+ *   CV-21 周视图点击「今天」：`onSelect` 与 `onMonthChange` 均收到今天
+ *   CV-22 周视图点击任意一天（同月 vs 跨月邻月日）
+ *   CV-23 周视图圆点标记与选中态
+ *   CV-24 周视图跨月日样式区分（`opacity-50`）
+ *   CV-25 周视图与现有能力正交（`dayHeader`、`daySessions`、`isResizing`、`dim`）
+ *   CV-26 周视图 i18n（en / zh / ja）
+ *
+ * 月历是真的 react-day-picker；`@shuvix/chat-ui` 这里只引了类型。i18n 走真 en/zh/ja 资源。
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -28,8 +48,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
+import zh from '@shuvix/chat-protocol/i18n/locales/zh.json'
+import ja from '@shuvix/chat-protocol/i18n/locales/ja.json'
 import type { Session } from '@shuvix/chat-ui'
-import { CalendarView, type CalendarViewProps } from './CalendarView'
+import { CalendarView, weekDaysOf, type CalendarViewProps } from './CalendarView'
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
@@ -125,7 +147,11 @@ function session(id: string): Session {
 beforeAll(async () => {
   await i18n.use(initReactI18next).init({
     lng: 'en',
-    resources: { en: { translation: en } },
+    resources: {
+      en: { translation: en },
+      zh: { translation: zh },
+      ja: { translation: ja }
+    },
     showSupportNotice: false
   })
 })
@@ -314,5 +340,420 @@ describe('CalendarView 的专注模式淡化（dim）', () => {
     mount({ dim: false })
     expect(fadeOf(grid())).toBe('none')
     expect(fadeOf(emptyHint()!)).toBe('none')
+  })
+})
+
+function formatYmd(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+const ymdTuple = (d: Date): [number, number, number] => [d.getFullYear(), d.getMonth(), d.getDate()]
+
+const toggleBtn = (): HTMLButtonElement | null =>
+  container.querySelector<HTMLButtonElement>('[data-calendar-toggle]')
+const prevWeekBtn = (): HTMLButtonElement | null =>
+  container.querySelector<HTMLButtonElement>('[data-calendar-prev-week]')
+const nextWeekBtn = (): HTMLButtonElement | null =>
+  container.querySelector<HTMLButtonElement>('[data-calendar-next-week]')
+const weekDayCell = (key: string): HTMLElement =>
+  container.querySelector<HTMLElement>(`[data-day="${key}"]`)!
+
+describe('weekDaysOf 纯函数', () => {
+  it('WD-1 普通周中（周三）：返回周一至周日共 7 天，顺序递增且时分秒归零', () => {
+    const days = weekDaysOf(new Date(2025, 2, 12, 15, 45, 30, 500))
+    expect(days).toHaveLength(7)
+    expect(days.map(formatYmd)).toEqual([
+      '2025-03-10',
+      '2025-03-11',
+      '2025-03-12',
+      '2025-03-13',
+      '2025-03-14',
+      '2025-03-15',
+      '2025-03-16'
+    ])
+    for (let i = 0; i < days.length; i++) {
+      const d = days[i]
+      expect([d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()]).toEqual([
+        0, 0, 0, 0
+      ])
+      if (i > 0) expect(d.getTime()).toBeGreaterThan(days[i - 1].getTime())
+    }
+  })
+
+  it('WD-2 边界日（周一与周日）：均返回同一周 03-10–03-16', () => {
+    const monday = new Date(2025, 2, 10)
+    const sunday = new Date(2025, 2, 16)
+    expect(sunday.getDay()).toBe(0)
+    const expected = [
+      '2025-03-10',
+      '2025-03-11',
+      '2025-03-12',
+      '2025-03-13',
+      '2025-03-14',
+      '2025-03-15',
+      '2025-03-16'
+    ]
+    expect(weekDaysOf(monday).map(formatYmd)).toEqual(expected)
+    expect(weekDaysOf(sunday).map(formatYmd)).toEqual(expected)
+  })
+
+  it('WD-3 跨月周（月初与月末）：均返回 2026-11-30 至 2026-12-06', () => {
+    const expected = [
+      '2026-11-30',
+      '2026-12-01',
+      '2026-12-02',
+      '2026-12-03',
+      '2026-12-04',
+      '2026-12-05',
+      '2026-12-06'
+    ]
+    expect(weekDaysOf(new Date(2026, 10, 30)).map(formatYmd)).toEqual(expected)
+    expect(weekDaysOf(new Date(2026, 11, 2)).map(formatYmd)).toEqual(expected)
+  })
+
+  it('WD-4 跨年周：均返回 2025-12-29 至 2026-01-04', () => {
+    const expected = [
+      '2025-12-29',
+      '2025-12-30',
+      '2025-12-31',
+      '2026-01-01',
+      '2026-01-02',
+      '2026-01-03',
+      '2026-01-04'
+    ]
+    expect(weekDaysOf(new Date(2025, 11, 31)).map(formatYmd)).toEqual(expected)
+    expect(weekDaysOf(new Date(2026, 0, 1)).map(formatYmd)).toEqual(expected)
+  })
+
+  it('WD-5 闰年 2 月跨月周：返回 2024-02-26 至 2024-03-03', () => {
+    expect(weekDaysOf(new Date(2024, 1, 29)).map(formatYmd)).toEqual([
+      '2024-02-26',
+      '2024-02-27',
+      '2024-02-28',
+      '2024-02-29',
+      '2024-03-01',
+      '2024-03-02',
+      '2024-03-03'
+    ])
+  })
+})
+
+describe('CalendarView 可折叠周视图（collapsible）', () => {
+  it.each([undefined, false])(
+    'CV-16 桌面默认（collapsible=%s）：月历视图，无折叠与切周按钮',
+    (collapsible) => {
+      mount(collapsible === undefined ? {} : { collapsible })
+      expect(grid().getAttribute('data-calendar-view')).toBe('month')
+      expect(picker()).not.toBeNull()
+      expect(toggleBtn()).toBeNull()
+      expect(prevWeekBtn()).toBeNull()
+      expect(nextWeekBtn()).toBeNull()
+    }
+  )
+
+  it('CV-17 collapsible: true 默认折叠为单周视图', () => {
+    mount({ collapsible: true })
+    expect(grid().getAttribute('data-calendar-view')).toBe('week')
+    expect(picker()).toBeNull()
+    const days = [...container.querySelectorAll<HTMLElement>('[data-day]')].map((el) =>
+      el.getAttribute('data-day')
+    )
+    expect(days).toEqual([
+      '2025-03-10',
+      '2025-03-11',
+      '2025-03-12',
+      '2025-03-13',
+      '2025-03-14',
+      '2025-03-15',
+      '2025-03-16'
+    ])
+    const toggle = toggleBtn()
+    expect(toggle).not.toBeNull()
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle!.getAttribute('aria-label')).toBe(en.sidebar.expandMonth)
+  })
+
+  it('CV-18 展开月历与收起回周视图', () => {
+    mount({ collapsible: true })
+    expect(grid().getAttribute('data-calendar-view')).toBe('week')
+
+    act(() => toggleBtn()!.click())
+    expect(grid().getAttribute('data-calendar-view')).toBe('month')
+    expect(picker()).not.toBeNull()
+    const collapse = toggleBtn()
+    expect(collapse).not.toBeNull()
+    expect(collapse!.getAttribute('aria-expanded')).toBe('true')
+    expect(collapse!.getAttribute('aria-label')).toBe(en.sidebar.collapseWeek)
+
+    act(() => collapse!.click())
+    expect(grid().getAttribute('data-calendar-view')).toBe('week')
+    expect(picker()).toBeNull()
+    expect(container.querySelectorAll('[data-day]')).toHaveLength(7)
+    expect(toggleBtn()!.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('CV-19 周视图上一周 / 下一周（同月内）：仅 onSelect，不调 onMonthChange', () => {
+    const onSelect = vi.fn<(date: Date) => void>()
+    const onMonthChange = vi.fn<(date: Date) => void>()
+    mount({
+      collapsible: true,
+      selected: MARCH_14,
+      month: MARCH_14,
+      onSelect,
+      onMonthChange
+    })
+
+    act(() => prevWeekBtn()!.click())
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onSelect.mock.calls[0][0])).toEqual([2025, 2, 7])
+    expect(onMonthChange).not.toHaveBeenCalled()
+
+    act(() => nextWeekBtn()!.click())
+    expect(onSelect).toHaveBeenCalledTimes(2)
+    expect(ymdTuple(onSelect.mock.calls[1][0])).toEqual([2025, 2, 21])
+    expect(onMonthChange).not.toHaveBeenCalled()
+  })
+
+  it('CV-20 周视图上一周 / 下一周（跨月与跨年）：同步 onSelect 与 onMonthChange', () => {
+    const onSelect = vi.fn<(date: Date) => void>()
+    const onMonthChange = vi.fn<(date: Date) => void>()
+    const mar4 = new Date(2025, 2, 4)
+    mount({
+      collapsible: true,
+      selected: mar4,
+      month: mar4,
+      onSelect,
+      onMonthChange
+    })
+    act(() => prevWeekBtn()!.click())
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onSelect.mock.calls[0][0])).toEqual([2025, 1, 25])
+    expect(onMonthChange).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onMonthChange.mock.calls[0][0])).toEqual([2025, 1, 25])
+
+    onSelect.mockReset()
+    onMonthChange.mockReset()
+    const dec30 = new Date(2025, 11, 30)
+    mount({
+      collapsible: true,
+      selected: dec30,
+      month: dec30,
+      onSelect,
+      onMonthChange
+    })
+    act(() => nextWeekBtn()!.click())
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onSelect.mock.calls[0][0])).toEqual([2026, 0, 6])
+    expect(onMonthChange).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onMonthChange.mock.calls[0][0])).toEqual([2026, 0, 6])
+  })
+
+  it('CV-21 周视图点击「今天」：onSelect 与 onMonthChange 均收到今天', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2025, 5, 18, 15, 30, 0))
+    const onSelect = vi.fn<(date: Date) => void>()
+    const onMonthChange = vi.fn<(date: Date) => void>()
+    mount({
+      collapsible: true,
+      selected: MARCH_14,
+      month: MARCH_14,
+      onSelect,
+      onMonthChange
+    })
+    const today = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => (b.textContent ?? '').trim() === en.sidebar.today
+    )!
+    act(() => today.click())
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onSelect.mock.calls[0][0])).toEqual([2025, 5, 18])
+    expect(onMonthChange).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onMonthChange.mock.calls[0][0])).toEqual([2025, 5, 18])
+  })
+
+  it('CV-22 周视图点击任意一天（同月 vs 跨月邻月日）', () => {
+    const onSelect = vi.fn<(date: Date) => void>()
+    const onMonthChange = vi.fn<(date: Date) => void>()
+    const dec2 = new Date(2026, 11, 2)
+    mount({
+      collapsible: true,
+      selected: dec2,
+      month: dec2,
+      onSelect,
+      onMonthChange
+    })
+
+    act(() => weekDayCell('2026-12-04').querySelector('button')!.click())
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onSelect.mock.calls[0][0])).toEqual([2026, 11, 4])
+    expect(onMonthChange).not.toHaveBeenCalled()
+
+    act(() => weekDayCell('2026-11-30').querySelector('button')!.click())
+    expect(onSelect).toHaveBeenCalledTimes(2)
+    expect(ymdTuple(onSelect.mock.calls[1][0])).toEqual([2026, 10, 30])
+    expect(onMonthChange).toHaveBeenCalledTimes(1)
+    expect(ymdTuple(onMonthChange.mock.calls[0][0])).toEqual([2026, 10, 30])
+  })
+
+  it('CV-23 周视图圆点标记与选中态', () => {
+    mount({
+      collapsible: true,
+      selected: MARCH_14,
+      month: MARCH_14,
+      daysWithSessions: [new Date(2025, 2, 10), new Date(2025, 2, 12)],
+      daysWithReports: [new Date(2025, 2, 11), new Date(2025, 2, 12)]
+    })
+
+    const dotCount = (key: string): number =>
+      weekDayCell(key).querySelectorAll('span[aria-hidden="true"] > span').length
+
+    // 仅会话日
+    expect(weekDayCell('2025-03-10').classList.contains('rdp-has-sessions')).toBe(true)
+    expect(weekDayCell('2025-03-10').classList.contains('rdp-has-report')).toBe(false)
+    expect(dotCount('2025-03-10')).toBe(1)
+
+    // 仅日报日
+    expect(weekDayCell('2025-03-11').classList.contains('rdp-has-sessions')).toBe(false)
+    expect(weekDayCell('2025-03-11').classList.contains('rdp-has-report')).toBe(true)
+    expect(dotCount('2025-03-11')).toBe(1)
+
+    // 两者皆有日
+    expect(weekDayCell('2025-03-12').classList.contains('rdp-has-sessions')).toBe(true)
+    expect(weekDayCell('2025-03-12').classList.contains('rdp-has-report')).toBe(true)
+    expect(dotCount('2025-03-12')).toBe(2)
+
+    // 两者皆无日
+    expect(weekDayCell('2025-03-13').classList.contains('rdp-has-sessions')).toBe(false)
+    expect(weekDayCell('2025-03-13').classList.contains('rdp-has-report')).toBe(false)
+    expect(dotCount('2025-03-13')).toBe(0)
+
+    // 选中态：选中日 aria-pressed="true"，其余 6 天为 "false"
+    const allDays = [
+      '2025-03-10',
+      '2025-03-11',
+      '2025-03-12',
+      '2025-03-13',
+      '2025-03-14',
+      '2025-03-15',
+      '2025-03-16'
+    ]
+    for (const key of allDays) {
+      const btn = weekDayCell(key).querySelector('button')!
+      expect(btn.getAttribute('aria-pressed'), key).toBe(key === '2025-03-14' ? 'true' : 'false')
+    }
+  })
+
+  it('CV-24 周视图跨月日样式区分：邻月日带 opacity-50，当月普通日不带', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2025, 5, 18, 12, 0, 0))
+    const dec2 = new Date(2026, 11, 2)
+    mount({ collapsible: true, selected: dec2, month: dec2 })
+    const outsideBtn = weekDayCell('2026-11-30').querySelector('button')!
+    const currentBtn = weekDayCell('2026-12-03').querySelector('button')!
+    expect(outsideBtn.className.split(/\s+/)).toContain('opacity-50')
+    expect(currentBtn.className.split(/\s+/)).not.toContain('opacity-50')
+  })
+
+  it('CV-25 周视图与现有能力正交（dayHeader、daySessions、isResizing、dim）', () => {
+    // 1. 空态 + dayHeader + dim: true
+    const renderEmpty = vi.fn(() => null)
+    mount({
+      collapsible: true,
+      dim: true,
+      daySessions: [],
+      dayHeader: createElement('div', { 'data-test-day-header': '' }, 'week header'),
+      renderGroupedSessionsForDay: renderEmpty
+    })
+    expect(grid().getAttribute('data-calendar-view')).toBe('week')
+    expect(container.querySelector('[data-test-day-header]')!.textContent).toBe('week header')
+    expect(container.textContent).toContain(en.sidebar.noSessionsOnDay)
+    expect(renderEmpty).not.toHaveBeenCalled()
+    expect(fadeOf(grid())).toBe('faded')
+    expect(fadeOf(emptyHint()!)).toBe('faded')
+
+    // 2. 有会话 + dim: true
+    const list = [session('s1')]
+    const renderList = vi.fn((sessions: Session[]) =>
+      createElement('div', { 'data-test-list': '' }, sessions.map((s) => s.id).join(','))
+    )
+    mount({
+      collapsible: true,
+      dim: true,
+      daySessions: list,
+      dayHeader: createElement('div', { 'data-test-day-header': '' }, 'week header'),
+      renderGroupedSessionsForDay: renderList
+    })
+    expect(renderList).toHaveBeenCalled()
+    expect(container.querySelector('[data-test-list]')!.textContent).toBe('s1')
+    expect(emptyHint()).toBeNull()
+    expectNoFadedAncestor(container.querySelector('[data-test-list]')!)
+    expectNoFadedAncestor(container.querySelector('[data-test-day-header]')!)
+
+    // 3. isResizing: true
+    mount({ collapsible: true, dim: true, isResizing: true })
+    expect(container.querySelector('[data-day]')).toBeNull()
+    expect(toggleBtn()).toBeNull()
+    expect(grid().querySelector('[aria-hidden]')).not.toBeNull()
+    expect(fadeOf(grid())).toBe('faded')
+  })
+
+  it('CV-26 周视图 i18n（en / zh / ja）', async () => {
+    const cases: Array<{
+      lng: 'en' | 'zh' | 'ja'
+      caption: string
+      weekdays: string[]
+      res: typeof en
+    }> = [
+      {
+        lng: 'en',
+        caption: 'March 2025',
+        weekdays: ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'],
+        res: en
+      },
+      {
+        lng: 'zh',
+        caption: '2025年3月',
+        weekdays: ['一', '二', '三', '四', '五', '六', '日'],
+        res: zh
+      },
+      {
+        lng: 'ja',
+        caption: '2025年3月',
+        weekdays: ['月', '火', '水', '木', '金', '土', '日'],
+        res: ja
+      }
+    ]
+    try {
+      for (const { lng, caption, weekdays, res } of cases) {
+        await act(async () => {
+          await i18n.changeLanguage(lng)
+        })
+        mount({ collapsible: true, selected: MARCH_14, month: MARCH_14 })
+        expect(toggleBtn()!.textContent).toBe(caption)
+        expect(toggleBtn()!.getAttribute('aria-label')).toBe(res.sidebar.expandMonth)
+        expect(prevWeekBtn()!.getAttribute('aria-label')).toBe(res.sidebar.prevWeek)
+        expect(nextWeekBtn()!.getAttribute('aria-label')).toBe(res.sidebar.nextWeek)
+        const todayBtn = [...container.querySelectorAll<HTMLButtonElement>('nav button')].find(
+          (b) => (b.textContent ?? '').trim() === res.sidebar.today
+        )
+        expect(todayBtn).toBeDefined()
+
+        const weekdayGrid = container.querySelector('.grid.grid-cols-7.text-text-tertiary')!
+        const renderedWeekdays = [...weekdayGrid.children].map((el) => el.textContent)
+        expect(renderedWeekdays).toEqual(weekdays)
+
+        // 展开后验证收起按钮的 aria-label 与文案，再收起复位
+        act(() => toggleBtn()!.click())
+        expect(toggleBtn()!.getAttribute('aria-label')).toBe(res.sidebar.collapseWeek)
+        expect(toggleBtn()!.textContent).toBe(res.sidebar.collapseWeek)
+        act(() => toggleBtn()!.click())
+      }
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en')
+      })
+    }
   })
 })

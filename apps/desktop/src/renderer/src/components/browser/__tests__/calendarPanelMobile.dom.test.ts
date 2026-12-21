@@ -3,11 +3,9 @@
  * 日历面板的接线（components/browser/CalendarPanel.tsx，jsdom）—— 手机布局（`mobile`，2026-11-15）给三样子组件各
  * 换一副样子，其余的事（取数、打开、日报、行菜单）两种布局是同一份：
  *
- *   CM-1  mobile：根上 `data-calendar-panel="mobile"`；月历 `hideWeekNumber`；日报头 `card`；
- *         会话列表拿到 `drill = { scope: null, flat: true, onOpen }`
- *   CM-2  桌面（不传）：`data-calendar-panel=""`；`hideWeekNumber` / `card` 为 false；没有 `drill`
- *   CM-3  `drill` 跨重渲染是同一个对象
- *   CM-4  `drill.onOpen` 什么都不做
+ *   CM-1  mobile：根上 `data-calendar-panel="mobile"`；月历 `hideWeekNumber` + `collapsible`；日报头 `card`；
+ *         会话列表与桌面一致，不传 `drill`（走项目/Bot/聊天分组树）
+ *   CM-2  桌面（不传）：`data-calendar-panel=""`；`hideWeekNumber` / `collapsible` / `card` 为 false；没有 `drill`
  *   CM-5  两种布局：列表拿到当天的会话与行菜单的回调（sessionsOverride / hideEmptyGroups / bots.adapter / caps.pin）
  *   CM-6  打开选中那天最后活跃的会话：切过去、报给宿主，不找那天的第一条消息
  *   CM-7  从更早的一天打开：滚到那天的第一条消息；查不到就不滚
@@ -22,6 +20,13 @@
  *   CM-16 桌面、专注模式在淡：两样都拿到 `dim: true`；日报头 `card: false`
  *   CM-17 手机、专注模式在淡：两样都拿到 `dim: false`（手机没有专注模式）；日报头 `card`、月历 `hideWeekNumber`
  *   CM-18 专注模式开着但不淡（`focusMode: true, dim: false`）：两样都拿到 `dim: false`
+ *   CM-19 移动端同月周不发冗余请求：`daysInMonth` 与 `reportDaysInMonth` 仅各调 1 次
+ *   CM-20 移动端跨月周合并两月会话日与日报日并去重
+ *   CM-21 移动端跨年周合并前年 12 月与次年 1 月
+ *   CM-22 桌面端跨月周仅查询当前月
+ *   CM-23 移动端跨月周 + 浏览异月覆盖全部可见月（3 个去重月份）
+ *   CM-24 快速切换周/月竞态（stale response 丢弃）
+ *   CM-25 移动端分组交互接线（分组折叠、`onEditProject` 与 `onNewChat` 触发 `onOpenSession`）
  *
  * `@shuvix/app-shell` 与 `@shuvix/chat-ui` 整份换成记 props 的替身：CalendarView 替身照画 dayHeader、当天有会话就
  * 调 renderGroupedSessionsForDay（真的那个也是这样），于是日报头与会话列表的 props 都记得到。钟只假 `Date`（今天定在
@@ -302,27 +307,26 @@ afterEach(() => {
 })
 
 describe('CalendarPanel：手机与桌面各给子组件什么', () => {
-  it('CM-1 mobile：根上的标记、月历不画周数、日报是卡片、会话平铺', async () => {
+  it('CM-1 mobile：根上的标记、月历不画周数且可折叠为周视图、日报是卡片、会话与桌面一样分组（无 drill）', async () => {
     await mount({ mobile: true })
     expect(
       container.querySelector('[data-calendar-panel]')!.getAttribute('data-calendar-panel')
     ).toBe('mobile')
     expect(lastView().hideWeekNumber).toBe(true)
+    expect(lastView().collapsible).toBe(true)
     expect(lastHeader().card).toBe(true)
-    const drill = lastGroups().drill as { scope: unknown; flat: unknown; onOpen: unknown }
-    expect(drill).toBeDefined()
-    expect(drill.scope).toBeNull()
-    expect(drill.flat).toBe(true)
-    expect(typeof drill.onOpen).toBe('function')
+    expect(rec.groups.length).toBeGreaterThan(0)
+    for (const props of rec.groups) expect(props.drill).toBeUndefined()
   })
 
-  it('CM-2 桌面（不传）：空标记、按宽度定周数、日报是一行、没有 drill', async () => {
+  it('CM-2 桌面（不传）：空标记、按宽度定周数且不折叠、日报是一行、没有 drill', async () => {
     await mount()
     expect(
       container.querySelector('[data-calendar-panel]')!.getAttribute('data-calendar-panel')
     ).toBe('')
     expect(container.querySelector('[data-calendar-panel="mobile"]')).toBeNull()
     expect(lastView().hideWeekNumber).toBe(false)
+    expect(lastView().collapsible).toBe(false)
     expect(lastHeader().card).toBe(false)
     expect(rec.groups.length).toBeGreaterThan(0)
     for (const props of rec.groups) expect(props.drill).toBeUndefined()
@@ -334,6 +338,7 @@ describe('CalendarPanel：手机与桌面各给子组件什么', () => {
       container.querySelector('[data-calendar-panel]')!.getAttribute('data-calendar-panel')
     ).toBe('')
     expect(lastView().hideWeekNumber).toBe(false)
+    expect(lastView().collapsible).toBe(false)
     expect(lastHeader().card).toBe(false)
     expect(lastGroups().drill).toBeUndefined()
   })
@@ -353,27 +358,6 @@ describe('CalendarPanel：手机与桌面各给子组件什么', () => {
     const rootEl = container.querySelector<HTMLElement>('[data-calendar-panel="mobile"]')!
     expect(rootEl).not.toBeNull()
     expect(rootEl.classList.contains('bg-bg-primary')).toBe(true)
-  })
-
-  it('CM-3 drill 跨重渲染是同一个对象', async () => {
-    await mount({ mobile: true })
-    const first = rec.groups[0].drill
-    const before = rec.groups.length
-    await fire('daily.changed')
-    await fire('session.listChanged')
-    expect(rec.groups.length).toBeGreaterThan(before)
-    for (const props of rec.groups) expect(props.drill).toBe(first)
-  })
-
-  it('CM-4 drill.onOpen 什么都不做', async () => {
-    const onOpenSession = vi.fn()
-    await mount({ mobile: true, onOpenSession })
-    const drill = lastGroups().drill as { onOpen: (scope: string, id?: string) => unknown }
-    const renders = rec.groups.length
-    expect(() => act(() => void drill.onOpen('p1', 'x'))).not.toThrow()
-    expect(rec.store.setActiveSessionId).not.toHaveBeenCalled()
-    expect(onOpenSession).not.toHaveBeenCalled()
-    expect(rec.groups.length).toBe(renders)
   })
 })
 
@@ -625,5 +609,227 @@ describe('CalendarPanel：专注模式淡化交给月历与日报头', () => {
     await mount()
     expect(lastView().dim).toBe(false)
     expect(lastHeader().dim).toBe(false)
+  })
+})
+
+function dateKeys(dates: unknown): string[] {
+  return (dates as Date[])
+    .map((d) => {
+      const y = d.getFullYear()
+      const m = String(d.getMonth() + 1).padStart(2, '0')
+      const day = String(d.getDate()).padStart(2, '0')
+      return `${y}-${m}-${day}`
+    })
+    .sort()
+}
+
+async function changeMonth(date: Date): Promise<void> {
+  const onMonthChange = fn<(d: Date) => void>(lastView().onMonthChange)
+  act(() => onMonthChange(date))
+  await flush()
+}
+
+describe('CalendarPanel：跨月周数据合并、竞态与移动端分组接线', () => {
+  it('CM-19 移动端同月周不发冗余请求：仅各调 1 次 { year: 2025, month: 6 }', async () => {
+    await mount({ mobile: true })
+    expect(rec.calendar.daysInMonth.mock.calls).toEqual([[{ year: 2025, month: 6 }]])
+    expect(rec.calendar.reportDaysInMonth.mock.calls).toEqual([[{ year: 2025, month: 6 }]])
+  })
+
+  it('CM-20 移动端跨月周合并两月会话日与日报日并去重', async () => {
+    vi.setSystemTime(new Date(2026, 11, 2, 12, 0, 0))
+    rec.calendar.daysInMonth.mockImplementation(async ({ year, month }) => {
+      if (year === 2026 && month === 11) return ['2026-11-30', '2026-12-01']
+      if (year === 2026 && month === 12) return ['2026-12-01', '2026-12-02']
+      return []
+    })
+    rec.calendar.reportDaysInMonth.mockImplementation(async ({ year, month }) => {
+      if (year === 2026 && month === 11) return ['2026-11-30', '2026-12-02']
+      if (year === 2026 && month === 12) return ['2026-12-02', '2026-12-05']
+      return []
+    })
+
+    await mount({ mobile: true })
+
+    expect(rec.calendar.daysInMonth).toHaveBeenCalledTimes(2)
+    expect(rec.calendar.daysInMonth.mock.calls.map(([q]) => q)).toEqual(
+      expect.arrayContaining([
+        { year: 2026, month: 11 },
+        { year: 2026, month: 12 }
+      ])
+    )
+    expect(rec.calendar.reportDaysInMonth).toHaveBeenCalledTimes(2)
+    expect(rec.calendar.reportDaysInMonth.mock.calls.map(([q]) => q)).toEqual(
+      expect.arrayContaining([
+        { year: 2026, month: 11 },
+        { year: 2026, month: 12 }
+      ])
+    )
+    expect(dateKeys(lastView().daysWithSessions)).toEqual([
+      '2026-11-30',
+      '2026-12-01',
+      '2026-12-02'
+    ])
+    expect(dateKeys(lastView().daysWithReports)).toEqual(['2026-11-30', '2026-12-02', '2026-12-05'])
+  })
+
+  it('CM-21 移动端跨年周合并前年 12 月与次年 1 月', async () => {
+    vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 0))
+    rec.calendar.daysInMonth.mockImplementation(async ({ year, month }) => {
+      if (year === 2025 && month === 12) return ['2025-12-29', '2025-12-31']
+      if (year === 2026 && month === 1) return ['2026-01-01', '2026-01-04']
+      return []
+    })
+    rec.calendar.reportDaysInMonth.mockImplementation(async ({ year, month }) => {
+      if (year === 2025 && month === 12) return ['2025-12-30']
+      if (year === 2026 && month === 1) return ['2026-01-02']
+      return []
+    })
+
+    await mount({ mobile: true })
+
+    expect(rec.calendar.daysInMonth).toHaveBeenCalledTimes(2)
+    expect(rec.calendar.daysInMonth.mock.calls.map(([q]) => q)).toEqual(
+      expect.arrayContaining([
+        { year: 2025, month: 12 },
+        { year: 2026, month: 1 }
+      ])
+    )
+    expect(rec.calendar.reportDaysInMonth).toHaveBeenCalledTimes(2)
+    expect(rec.calendar.reportDaysInMonth.mock.calls.map(([q]) => q)).toEqual(
+      expect.arrayContaining([
+        { year: 2025, month: 12 },
+        { year: 2026, month: 1 }
+      ])
+    )
+    expect(dateKeys(lastView().daysWithSessions)).toEqual([
+      '2025-12-29',
+      '2025-12-31',
+      '2026-01-01',
+      '2026-01-04'
+    ])
+    expect(dateKeys(lastView().daysWithReports)).toEqual(['2025-12-30', '2026-01-02'])
+  })
+
+  it('CM-22 桌面端跨月周仅查询当前月', async () => {
+    vi.setSystemTime(new Date(2026, 11, 2, 12, 0, 0))
+    await mount({ mobile: false })
+    expect(rec.calendar.daysInMonth.mock.calls).toEqual([[{ year: 2026, month: 12 }]])
+    expect(rec.calendar.reportDaysInMonth.mock.calls).toEqual([[{ year: 2026, month: 12 }]])
+  })
+
+  it('CM-23 移动端跨月周 + 浏览异月覆盖全部可见月（3 个去重月份）', async () => {
+    vi.setSystemTime(new Date(2026, 11, 2, 12, 0, 0))
+    await mount({ mobile: true })
+    rec.calendar.daysInMonth.mockClear()
+    rec.calendar.reportDaysInMonth.mockClear()
+
+    await changeMonth(new Date(2027, 0, 15))
+
+    const expectedMonths = [
+      { year: 2027, month: 1 },
+      { year: 2026, month: 11 },
+      { year: 2026, month: 12 }
+    ]
+    expect(rec.calendar.daysInMonth).toHaveBeenCalledTimes(3)
+    expect(rec.calendar.daysInMonth.mock.calls.map(([q]) => q)).toEqual(
+      expect.arrayContaining(expectedMonths)
+    )
+    expect(rec.calendar.reportDaysInMonth).toHaveBeenCalledTimes(3)
+    expect(rec.calendar.reportDaysInMonth.mock.calls.map(([q]) => q)).toEqual(
+      expect.arrayContaining(expectedMonths)
+    )
+  })
+
+  it('CM-24 快速切换周/月竞态：旧请求晚于新请求 resolve 时不覆盖新日期数据', async () => {
+    const staleDays = deferred<string[]>()
+    const staleSessions = deferred<DaySession[]>()
+    const staleReportDays = deferred<string[]>()
+    const staleReport = deferred<{ excerpt: string; path: string } | null>()
+
+    const freshSession: DaySession = {
+      id: 's-fresh',
+      title: 'Fresh day',
+      projectId: 'p1',
+      lastActiveAt: NOW,
+      settings: {}
+    }
+    const freshReport = { excerpt: 'Fresh report', path: '/home/u/.shuvix/daily/2025-07-02.md' }
+
+    let daysCall = 0
+    rec.calendar.daysInMonth.mockImplementation(() => {
+      daysCall += 1
+      return daysCall === 1 ? staleDays.promise : Promise.resolve(['2025-07-02'])
+    })
+    rec.calendar.sessionsOnDay.mockImplementation(({ day }) =>
+      day === TODAY ? staleSessions.promise : Promise.resolve([freshSession])
+    )
+    let reportDaysCall = 0
+    rec.calendar.reportDaysInMonth.mockImplementation(() => {
+      reportDaysCall += 1
+      return reportDaysCall === 1 ? staleReportDays.promise : Promise.resolve(['2025-07-02'])
+    })
+    rec.calendar.reportOnDay.mockImplementation(({ day }) =>
+      day === TODAY ? staleReport.promise : Promise.resolve(freshReport)
+    )
+
+    await mount({ mobile: true })
+
+    // 切到 2025-07-02（跨月），新请求先完成
+    const jul2 = new Date(2025, 6, 2)
+    act(() => {
+      fn<(d: Date) => void>(lastView().onSelect)(jul2)
+      fn<(d: Date) => void>(lastView().onMonthChange)(jul2)
+    })
+    await flush()
+
+    expect(dateKeys(lastView().daysWithSessions)).toEqual(['2025-07-02'])
+    expect(lastView().daySessions).toEqual([freshSession])
+    expect(dateKeys(lastView().daysWithReports)).toEqual(['2025-07-02'])
+    expect(lastHeader().report).toEqual(freshReport)
+
+    // 旧请求晚到，必须被丢弃，不能覆盖新数据
+    staleDays.resolve(['2025-06-01'])
+    staleSessions.resolve([S1])
+    staleReportDays.resolve(['2025-06-01'])
+    staleReport.resolve({ excerpt: 'Stale report', path: '/home/u/.shuvix/daily/2025-06-18.md' })
+    await flush()
+
+    expect(dateKeys(lastView().daysWithSessions)).toEqual(['2025-07-02'])
+    expect(lastView().daySessions).toEqual([freshSession])
+    expect(dateKeys(lastView().daysWithReports)).toEqual(['2025-07-02'])
+    expect(lastHeader().report).toEqual(freshReport)
+  })
+
+  it('CM-25 移动端分组交互接线：分组折叠、onEditProject 与 onNewChat 触发 onOpenSession', async () => {
+    const onEditProject = vi.fn()
+    const onOpenSession = vi.fn()
+    const createdList = [{ id: 'created-1', title: 'New chat' }]
+    rec.sessionCreate.mockResolvedValue({ id: 'created-1' })
+    rec.sessionList.mockResolvedValue(createdList)
+
+    await mount({ mobile: true, onEditProject, onOpenSession })
+
+    // 1. 分组折叠 toggle
+    expect([...(lastGroups().collapsed as Set<string>)]).toEqual([])
+    const onToggleGroup = fn<(key: string) => void>(lastGroups().onToggleGroup)
+    act(() => onToggleGroup('p1'))
+    expect([...(lastGroups().collapsed as Set<string>)]).toEqual(['p1'])
+    act(() => fn<(key: string) => void>(lastGroups().onToggleGroup)('p1'))
+    expect([...(lastGroups().collapsed as Set<string>)]).toEqual([])
+
+    // 2. onEditProject 透传
+    expect(lastGroups().onEditProject).toBe(onEditProject)
+    act(() => fn<(id: string) => void>(lastGroups().onEditProject)('p1'))
+    expect(onEditProject.mock.calls).toEqual([['p1']])
+
+    // 3. onNewChat 建完会话刷列表并调用 onOpenSession
+    const onNewChat = fn<(pid: string | null) => void>(lastGroups().onNewChat)
+    act(() => onNewChat('p1'))
+    await flush()
+    expect(rec.sessionCreate.mock.calls).toEqual([[{ projectId: 'p1' }]])
+    expect(rec.store.setSessions.mock.calls).toEqual([[createdList]])
+    expect(rec.store.setActiveSessionId.mock.calls).toEqual([['created-1']])
+    expect(onOpenSession.mock.calls).toEqual([['created-1']])
   })
 })
