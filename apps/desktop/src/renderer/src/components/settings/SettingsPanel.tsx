@@ -17,6 +17,7 @@ import {
   Archive,
   Timer,
   Globe,
+  Server,
   Box
 } from 'lucide-react'
 import { SettingsContainer, type SettingsTab } from '@shuvix/app-shell'
@@ -28,6 +29,11 @@ import { ProviderSettings } from './ProviderSettings'
 import { MonitorSettings, MONITOR_SUB_TABS, type MonitorSubTab } from './MonitorSettings'
 import { AboutSettings } from './AboutSettings'
 import { McpSettings } from './McpSettings'
+import {
+  RemoteResourcesSettings,
+  REMOTE_RESOURCES_SUB_TABS,
+  type RemoteResourcesSubTab
+} from './RemoteResourcesSettings'
 import { NetworkAccessSettings } from './NetworkAccessSettings'
 import { ToolSettings } from './ToolSettings'
 import { TelegramBotsSettings } from './TelegramBotsSettings'
@@ -41,6 +47,7 @@ const VALID_TABS = new Set([
   'providers',
   'tools',
   'mcp',
+  'remoteResources',
   'network',
   'voice',
   'triggers',
@@ -155,8 +162,14 @@ export function SettingsPanel({
   const stackedValues = useStackedTabValues(stacked && showList, stackedValuesEpoch)
   // 子 tab 初值直接从 hash 取（惰性初始化，不走 effect）
   const [monitorSubTab, setMonitorSubTab] = useState<MonitorSubTab>(() => {
-    const { sub } = parseSettingsHash()
-    return sub && MONITOR_SUB_TABS.has(sub) ? (sub as MonitorSubTab) : 'agents'
+    const { tab, sub } = parseSettingsHash()
+    return tab === 'monitor' && sub && MONITOR_SUB_TABS.has(sub) ? (sub as MonitorSubTab) : 'agents'
+  })
+  const [remoteResourcesSubTab, setRemoteResourcesSubTab] = useState<RemoteResourcesSubTab>(() => {
+    const { tab, sub } = parseSettingsHash()
+    return tab === 'remoteResources' && sub && REMOTE_RESOURCES_SUB_TABS.has(sub)
+      ? (sub as RemoteResourcesSubTab)
+      : 'database'
   })
 
   useEffect(() => {
@@ -203,6 +216,18 @@ export function SettingsPanel({
         <Scroll>
           <McpSettings />
         </Scroll>
+      )
+    },
+    {
+      id: 'remoteResources',
+      group: 'capabilities',
+      label: t('settings.tabRemoteResources'),
+      icon: <Server size={14} />,
+      content: (
+        <RemoteResourcesSettings
+          subTab={remoteResourcesSubTab}
+          onSubTabChange={setRemoteResourcesSubTab}
+        />
       )
     },
     {
@@ -293,6 +318,7 @@ export function SettingsPanel({
   const caps = getHostCapabilities(window.api.app.capabilities)
   const visibleTabs = tabs.filter((tab) => {
     if (tab.id === 'mcp' && !caps.mcpExternal) return false
+    if (tab.id === 'remoteResources' && !caps.dbCredentials && !caps.sshCredentials) return false
     if (tab.id === 'network' && !caps.networkServer) return false
     if (tab.id === 'voice' && !caps.localVoice) return false
     if (tab.id === 'triggers' && !caps.triggers) return false

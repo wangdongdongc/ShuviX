@@ -5,7 +5,12 @@
  * 静态二进制并维护单实例 `ExecClient`；若子进程意外退出，下一次工具调用自动透明重建。
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { ExecClient, type SysInfo } from '@shuvix/exec-client'
+import {
+  ExecClient,
+  createEncryptedDuplex,
+  generateExecdPskHex,
+  type SysInfo
+} from '@shuvix/exec-client'
 import { createLogger } from '../../logger'
 import { resolveHostExecdPath } from './execdBinary'
 import { createChildStdioDuplex } from './nodeTransports'
@@ -42,7 +47,8 @@ class LocalExecManager {
 
   private async spawnAndConnect(gen: number): Promise<ExecClient> {
     const binPath = resolveHostExecdPath()
-    const child = spawn(binPath, ['--stdio'], {
+    const psk = generateExecdPskHex()
+    const child = spawn(binPath, ['--stdio', '--psk-stdin-line'], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     })
@@ -64,23 +70,26 @@ class LocalExecManager {
       process.off('exit', onProcessExit)
     })
 
-    const duplex = createChildStdioDuplex(child, (line) => {
+    const rawDuplex = createChildStdioDuplex(child, (line) => {
       log.warn(`[execd] ${line}`)
     })
-    const client = new ExecClient(duplex, {
-      // Disable background keepalive timer in short-lived unit tests when VITEST is set
-      heartbeatIntervalMs: process.env.VITEST ? 0 : 15_000
-    })
-
-    client.onClose((reason) => {
-      if (this.client === client) {
-        this.client = null
-        this.child = null
-        log.debug(`local shuvix-execd closed: ${reason}`)
-      }
-    })
-
+    let client: ExecClient
     try {
+      await rawDuplex.write(new TextEncoder().encode(`${psk}\n`))
+      const encryptedDuplex = await createEncryptedDuplex(rawDuplex, psk)
+      client = new ExecClient(encryptedDuplex, {
+        // Disable background keepalive timer in short-lived unit tests when VITEST is set
+        heartbeatIntervalMs: process.env.VITEST ? 0 : 15_000
+      })
+
+      client.onClose((reason) => {
+        if (this.client === client) {
+          this.client = null
+          this.child = null
+          log.debug(`local shuvix-execd closed: ${reason}`)
+        }
+      })
+
       await client.connect()
     } catch (err) {
       try {

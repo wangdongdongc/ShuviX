@@ -6,7 +6,7 @@
  * eslint-plugin-boundaries 不让内聚模块反向依赖 `services/` 根目录的扁平服务。
  * 由上层注入，边界与依赖方向都保持原样。
  */
-import type { BuiltinMcpScope } from '@shuvix/agent-runtime'
+import type { BuiltinMcpScope, ExecSshClientPort } from '@shuvix/agent-runtime'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import type { ChatEventPayload } from '../toolContext'
 import type { ToolAgentIdentity } from '../toolAgent'
@@ -24,4 +24,12 @@ export interface DesktopBuiltinMcpScope extends BuiltinMcpScope {
    * （见 setBuiltinMcpAgentResolver）；缺省 = 宿主没接，主体按 root。
    */
   agentOf?: (conversationId: number) => ToolAgentIdentity | undefined
+  /** 当前会话是否绑定了非宿主（远程/容器）执行环境（同步判断，避免 list-hosts 触发冷启动） */
+  isRemoteExecEnv?: () => boolean
+  /** 解析当前会话的执行环境（本机或远程 shuvix-execd 的 ExecClient 与远程工作目录） */
+  resolveExecEnv?: () => Promise<{
+    client: ExecSshClientPort
+    isRemote: boolean
+    remoteCwd?: string
+  }>
 }

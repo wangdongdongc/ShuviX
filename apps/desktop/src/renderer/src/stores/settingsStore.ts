@@ -78,6 +78,7 @@ interface SettingsState {
     | 'hooks'
     | 'tools'
     | 'mcp'
+    | 'remoteResources'
     | 'network'
     | 'voice'
     | 'triggers'

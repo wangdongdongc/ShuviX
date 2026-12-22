@@ -18,7 +18,16 @@ import {
   type CallToolResult
 } from '@modelcontextprotocol/sdk/types.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
-import { builtinCallOwnerOf, type BuiltinMcpFactory, type CallOwner } from '@shuvix/agent-runtime'
+import {
+  builtinCallOwnerOf,
+  resolveSshHopChain,
+  toExecSshHops,
+  validateSshHopCredentials,
+  type BuiltinMcpFactory,
+  type CallOwner,
+  type ExecSshClientPort
+} from '@shuvix/agent-runtime'
+import type { SshCredentialRecord, SshCredentialSafeRecord } from '@shuvix/app-storage'
 import { listSshHosts, defaultSshConfigPath, type SshHostEntry } from './sshConfig'
 import {
   sshExec,
@@ -43,7 +52,7 @@ import {
 } from './sshRemoteTasks'
 import type { RuntimeStatus } from '@shuvix/chat-protocol/events'
 import { getDesktopSecurityContext, resolveProjectConfig, TOOL_ABORTED } from '../toolContext'
-import { isAbsolute, resolve as resolvePath } from 'path'
+import { isAbsolute, posix as posixPath, resolve as resolvePath } from 'path'
 import { sanitizeBinaryOutput, collapseProgressOutput } from '../../utils/toolUtils/shell'
 import type { DesktopBuiltinMcpScope } from './types'
 import { createLogger } from '../../logger'
@@ -290,14 +299,116 @@ function sshRuntimeStatus(alias: string): RuntimeStatus {
  * 这条会话此刻连着的别名。会话名下没有 socket → 空，**不读配置**；有才现读配置凑候选别名
  * （外加 `extra`：已经点亮过、可能刚从配置里删掉的那些）。不在候选里的别名算不出 socket 路径，也就不算连着。
  */
+export interface ManagedSshStorePort {
+  findAllSafe(): SshCredentialSafeRecord[]
+  findById(id: string): SshCredentialRecord | undefined
+}
+
+async function defaultManagedSshStore(): Promise<ManagedSshStorePort | undefined> {
+  try {
+    const mod = await import('../../dao/sshCredentialDao')
+    return mod.sshCredentialDao
+  } catch {
+    return undefined
+  }
+}
+
+/** 安全读取托管 SSH 主机（测试未初始化 DB 时静默返回空表，不影响 ~/.ssh/config 路径） */
+async function readManagedSshHosts(
+  store?: ManagedSshStorePort
+): Promise<Array<SshHostEntry & { source: 'managed'; managedId: string; description?: string }>> {
+  try {
+    const resolved = store ?? (await defaultManagedSshStore())
+    if (!resolved) return []
+    return resolved.findAllSafe().map((c) => ({
+      alias: c.name,
+      hostname: c.host,
+      user: c.username,
+      port: c.port,
+      source: 'managed' as const,
+      managedId: c.id,
+      ...(c.description ? { description: c.description } : {})
+    }))
+  } catch {
+    return []
+  }
+}
+
+interface ManagedExecSessionState {
+  aliases: Set<string>
+  getClient: () => Promise<ExecSshClientPort>
+}
+
+/** 活跃托管 SSH 会话状态（按 sessionId 追踪在 execd 内已建立的别名与对应 ExecClient 解析器） */
+const managedExecSessions = new Map<string, ManagedExecSessionState>()
+
+function managedConnectedAliasesOf(sessionId: string): string[] {
+  const entry = managedExecSessions.get(sessionId)
+  return entry ? [...entry.aliases] : []
+}
+
+async function disconnectManagedExec(sessionId: string, alias?: string): Promise<boolean> {
+  const entry = managedExecSessions.get(sessionId)
+  if (!entry) return false
+  try {
+    const client = await entry.getClient()
+    const res = await client.sshDisconnect({
+      session_id: sessionId,
+      ...(alias ? { alias } : {})
+    })
+    if (alias) {
+      entry.aliases.delete(alias)
+      if (entry.aliases.size === 0) managedExecSessions.delete(sessionId)
+    } else {
+      entry.aliases.clear()
+      managedExecSessions.delete(sessionId)
+    }
+    return res.was_connected
+  } catch {
+    if (alias) {
+      const had = entry.aliases.delete(alias)
+      if (entry.aliases.size === 0) managedExecSessions.delete(sessionId)
+      return had
+    }
+    const had = entry.aliases.size > 0
+    entry.aliases.clear()
+    managedExecSessions.delete(sessionId)
+    return had
+  }
+}
+
+async function closeManagedExecSession(sessionId: string): Promise<number> {
+  const entry = managedExecSessions.get(sessionId)
+  if (!entry) return 0
+  const prevCount = entry.aliases.size
+  entry.aliases.clear()
+  managedExecSessions.delete(sessionId)
+  try {
+    const client = await entry.getClient()
+    const res = await client.sshDisconnect({ session_id: sessionId })
+    return res.closed.length
+  } catch {
+    return prevCount
+  }
+}
+
+async function defaultLocalExecClient(): Promise<ExecSshClientPort> {
+  const mod = await import('../../utils/execd/localExecDriver')
+  return mod.getLocalExecClient()
+}
+
 async function connectedAliasesOf(
   sessionId: string,
   configPath: string | undefined,
   extra: Iterable<string> = []
 ): Promise<string[]> {
-  if (!(await sshSessionHasSockets(sessionId))) return []
+  const managedConnected = managedConnectedAliasesOf(sessionId)
+  if (!(await sshSessionHasSockets(sessionId))) return managedConnected
   const hosts = await listSshHosts(configPath ?? defaultSshConfigPath())
-  return sshConnectedAliases(sessionId, [...new Set([...hosts.map((h) => h.alias), ...extra])])
+  const controlConnected = sshConnectedAliases(sessionId, [
+    ...new Set([...hosts.map((h) => h.alias), ...extra])
+  ])
+  return [...new Set([...managedConnected, ...controlConnected])]
 }
 
 /** 这条会话此刻连着的主机 → 胶囊（会话打开 / 切回时的快照，`runtime.statuses` 用） */
@@ -321,34 +432,73 @@ export function sshDisconnectRuntime(
   runtimeId: string
 ): Promise<boolean> | undefined {
   if (!runtimeId.startsWith(SSH_RUNTIME_PREFIX)) return undefined
-  return sshDisconnect(sessionId, runtimeId.slice(SSH_RUNTIME_PREFIX.length))
+  const alias = runtimeId.slice(SSH_RUNTIME_PREFIX.length)
+  return Promise.all([
+    disconnectManagedExec(sessionId, alias),
+    sshDisconnect(sessionId, alias)
+  ]).then(([closedManaged, closedControl]) => closedManaged || closedControl)
 }
 
 export function createSshMcpServerFactory(opts?: {
   configPath?: string
+  managedStore?: ManagedSshStorePort
+  execClient?: () => Promise<ExecSshClientPort> | ExecSshClientPort
 }): BuiltinMcpFactory<DesktopBuiltinMcpScope> {
-  return (scope, transport) => createSshMcpServer(scope, transport, opts?.configPath)
+  return (scope, transport) =>
+    createSshMcpServer(scope, transport, opts?.configPath, opts?.managedStore, opts?.execClient)
 }
 
 export async function createSshMcpServer(
   scope: DesktopBuiltinMcpScope,
   transport: Transport,
   /** 配置路径覆写（仅测试 / 未来的 fixture 用）；缺省是用户真正的 ~/.ssh/config */
-  configPathOverride?: string
+  configPathOverride?: string,
+  /** 托管主机存储覆写（仅测试用）；缺省懒加载 sshCredentialDao */
+  managedStoreOverride?: ManagedSshStorePort,
+  /** execd 客户端覆写（仅测试用）；缺省按会话运行环境解析 */
+  execClientOverride?: () => Promise<ExecSshClientPort> | ExecSshClientPort
 ): Promise<void> {
   const server = new Server(
     { name: 'shuvix-ssh', version: '1.0.0' },
     { capabilities: { tools: {} } }
   )
 
+  const isRemoteSession = (): boolean => scope.isRemoteExecEnv?.() === true
+
+  const resolveExecEnv = async (): Promise<{
+    client: ExecSshClientPort
+    isRemote: boolean
+    remoteCwd?: string
+  }> => {
+    if (scope.resolveExecEnv) {
+      return scope.resolveExecEnv()
+    }
+    const client = execClientOverride ? await execClientOverride() : await defaultLocalExecClient()
+    return { client, isRemote: isRemoteSession() }
+  }
+
+  const getManagedExecClient = async (): Promise<ExecSshClientPort> => {
+    const env = await resolveExecEnv()
+    return env.client
+  }
+
+  const markManagedConnected = (alias: string): void => {
+    let entry = managedExecSessions.get(scope.sessionId)
+    if (!entry) {
+      entry = { aliases: new Set(), getClient: getManagedExecClient }
+      managedExecSessions.set(scope.sessionId, entry)
+    }
+    entry.aliases.add(alias)
+  }
+
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    // `sync` 探测到 rsync 才声明：一个跑不起来的工具只会让模型在上面反复撞墙
+    // `sync` 仅在宿主机且探测到 rsync 时声明；非宿主环境（如 Unkernel/容器）仅支持托管主机 exec/upload/download
     tools: [
       LIST_HOSTS_TOOL,
       EXEC_TOOL,
       UPLOAD_TOOL,
       DOWNLOAD_TOOL,
-      ...((await rsyncAvailable()) ? [SYNC_TOOL] : []),
+      ...(!isRemoteSession() && (await rsyncAvailable()) ? [SYNC_TOOL] : []),
       DISCONNECT_TOOL
     ]
   }))
@@ -364,10 +514,27 @@ export async function createSshMcpServer(
       agentOf: scope.agentOf
     })
 
-  /** 每次调用现读配置：用户可能刚改过 ~/.ssh/config，缓存在实例上只会让人困惑 */
-  const readConfig = async (): Promise<{ configPath: string; hosts: SshHostEntry[] }> => {
-    const configPath = configPathOverride ?? defaultSshConfigPath()
-    return { configPath, hosts: await listSshHosts(configPath) }
+  /** 每次调用现读配置：宿主环境合并 ShuviX 托管主机（优先）与 ~/.ssh/config；远程执行环境仅返回托管主机 */
+  const readConfig = async (): Promise<{
+    configPath: string
+    hosts: Array<SshHostEntry & { source?: 'managed' | 'ssh_config'; managedId?: string }>
+  }> => {
+    const remote = isRemoteSession()
+    const configPath = remote
+      ? 'Settings → Remote Resources → SSH'
+      : (configPathOverride ?? defaultSshConfigPath())
+    const managed =
+      managedStoreOverride || !configPathOverride
+        ? await readManagedSshHosts(managedStoreOverride)
+        : []
+    if (remote) {
+      return { configPath, hosts: managed }
+    }
+    const managedNames = new Set(managed.map((h) => h.alias))
+    const fromConfig = (await listSshHosts(configPath))
+      .filter((h) => !managedNames.has(h.alias))
+      .map((h) => ({ ...h, source: 'ssh_config' as const }))
+    return { configPath, hosts: [...managed, ...fromConfig] }
   }
 
   const err = (text: string): CallToolResult => ({
@@ -382,7 +549,11 @@ export async function createSshMcpServer(
    * 一个 `-oProxyCommand=…` 就成了本地任意命令执行。「只接受 host 别名」必须是
    * 这里的一次核对，而不只是文档里的一句话。
    */
-  const resolveAlias = async (host: unknown): Promise<SshHostEntry | string> => {
+  const resolveAlias = async (
+    host: unknown
+  ): Promise<
+    (SshHostEntry & { source?: 'managed' | 'ssh_config'; managedId?: string }) | string
+  > => {
     const { configPath, hosts } = await readConfig()
     if (typeof host !== 'string' || host.trim() === '') return 'A `host` alias is required.'
     // 复核而非依赖枚举：枚举与校验是两件事，写在两处才叫两道。以 `-` 开头的记号
@@ -399,12 +570,13 @@ export async function createSshMcpServer(
   const handleListHosts = async (): Promise<CallToolResult> => {
     const { configPath, hosts: all } = await readConfig()
     const hosts = all.slice(0, MAX_LISTED_HOSTS)
-    const connected = new Set(
-      sshConnectedAliases(
+    const connected = new Set([
+      ...managedConnectedAliasesOf(scope.sessionId),
+      ...sshConnectedAliases(
         scope.sessionId,
         hosts.map((h) => h.alias)
       )
-    )
+    ])
     const text =
       hosts.length === 0
         ? `No SSH host aliases are defined in ${configPath}. Ask the user to add a Host entry there — this server can only address machines by alias.`
@@ -477,6 +649,46 @@ export async function createSshMcpServer(
     // 返回的这句话其实到不了模型那边（SDK 对已取消的请求直接丢弃响应），
     // 但「用户点开卡片时早已中止，approve 后却还是连上去跑了」必须不发生。
     if (signal?.aborted) return err('Aborted')
+
+    // ShuviX 托管主机：统一走当前会话执行环境的 shuvix-execd（支持私钥+口令、密码与多级跳板机）
+    if (alias.source === 'managed' && alias.managedId) {
+      if (background) {
+        return err(
+          `"${alias.alias}" is a managed SSH host and does not support background tasks yet.`
+        )
+      }
+      const store = managedStoreOverride ?? (await defaultManagedSshStore())
+      const cred = store?.findById(alias.managedId)
+      if (!cred) return err(`Managed SSH host "${alias.alias}" no longer exists.`)
+      try {
+        const hops = await resolveSshHopChain(cred, (id) => store?.findById(id))
+        validateSshHopCredentials(hops)
+        const client = await getManagedExecClient()
+        const result = await client.sshExec(
+          {
+            session_id: scope.sessionId,
+            alias: alias.alias,
+            hops: toExecSshHops(hops),
+            command,
+            timeout_ms: timeoutSec * 1000
+          },
+          signal
+        )
+        markManagedConnected(alias.alias)
+        await publishConnections(alias.alias)
+        if (result.aborted) return err('Aborted')
+        const raw = [result.stdout, result.stderr].filter(Boolean).join('\n')
+        let text = collapseProgressOutput(sanitizeBinaryOutput(raw), command)
+        if (result.timed_out) text += `\n\n[Command timed out after ${timeoutSec}s]`
+        else if (result.exit_code !== 0) text += `\n\n[Exit code: ${result.exit_code}]`
+        return { content: [{ type: 'text' as const, text: text.trim() || '(no output)' }] }
+      } catch (e: unknown) {
+        await publishConnections(alias.alias)
+        return err(
+          `Could not run command on "${alias.alias}": ${e instanceof Error ? e.message : String(e)}`
+        )
+      }
+    }
 
     // 这台远端怎么跑：多数 Unix 主机走 runner（断线续跑、可后台，见 sshRemoteTasks）；
     // 跑不了的（Windows、受限 shell、home 不可写）退回直连。每台主机每次运行探测一次
@@ -587,7 +799,15 @@ export async function createSshMcpServer(
     toolCallId: string,
     owner: CallOwner
   ): Promise<
-    { error: string } | { alias: string; localAbs: string; remotePath: string; timeoutSec: number }
+    | { error: string }
+    | {
+        alias: string
+        source?: 'managed' | 'ssh_config'
+        managedId?: string
+        localAbs: string
+        remotePath: string
+        timeoutSec: number
+      }
   > => {
     const alias = await resolveAlias(args.host)
     if (typeof alias === 'string') return { error: alias }
@@ -596,11 +816,15 @@ export async function createSshMcpServer(
     if (!localPath) return { error: 'A `localPath` is required.' }
     if (!remotePath) return { error: 'A `remotePath` is required.' }
 
-    const cwd = resolveProjectConfig(scope.sessionId).workingDirectory
+    const remoteEnv =
+      isRemoteSession() && scope.resolveExecEnv ? await scope.resolveExecEnv() : null
+    const cwd = remoteEnv?.remoteCwd ?? resolveProjectConfig(scope.sessionId).workingDirectory
     // **绝对路径也要 resolve**：路径策略的匹配是按段前缀比的，不做归一化，于是
     // `/ws/../../Users/me/.ssh/id_rsa` 会被当成「在工作目录内」—— 外部目录访问策略不响，
     // 私钥就这么送出去了。`..` 必须在进策略之前折掉。
-    const localAbs = resolvePath(isAbsolute(localPath) ? localPath : resolvePath(cwd, localPath))
+    const localAbs = remoteEnv?.isRemote
+      ? posixPath.resolve(cwd, localPath)
+      : resolvePath(isAbsolute(localPath) ? localPath : resolvePath(cwd, localPath))
 
     try {
       // up = 本地当源（读），down = 本地当目标（写）
@@ -620,7 +844,14 @@ export async function createSshMcpServer(
     } catch (e: unknown) {
       return { error: e instanceof Error ? e.message : String(e) }
     }
-    return { alias: alias.alias, localAbs, remotePath, timeoutSec: clampTimeout(args.timeout) }
+    return {
+      alias: alias.alias,
+      source: alias.source,
+      managedId: alias.managedId,
+      localAbs,
+      remotePath,
+      timeoutSec: clampTimeout(args.timeout)
+    }
   }
 
   /** 传输结果的统一收尾：ssh 自身的失败翻译，其余原样 */
@@ -709,6 +940,60 @@ export async function createSshMcpServer(
 
     if (signal?.aborted) return err('Aborted')
 
+    const what =
+      kind === 'sync'
+        ? `Sync ${direction === 'up' ? 'to' : 'from'} "${prepared.alias}"`
+        : `${kind === 'upload' ? 'Upload to' : 'Download from'} "${prepared.alias}"`
+
+    if (prepared.source === 'managed' && prepared.managedId) {
+      if (kind === 'sync') {
+        return err(
+          `Directory sync (rsync) is not supported for managed SSH host "${prepared.alias}". Use upload/download instead.`
+        )
+      }
+      const store = managedStoreOverride ?? (await defaultManagedSshStore())
+      const cred = store?.findById(prepared.managedId)
+      if (!cred) return err(`Managed SSH host "${prepared.alias}" no longer exists.`)
+      try {
+        const hops = await resolveSshHopChain(cred, (id) => store?.findById(id))
+        validateSshHopCredentials(hops)
+        const client = await getManagedExecClient()
+        const transferParams = {
+          session_id: scope.sessionId,
+          alias: prepared.alias,
+          hops: toExecSshHops(hops),
+          local_path: prepared.localAbs,
+          remote_path: prepared.remotePath,
+          timeout_ms: prepared.timeoutSec * 1000
+        }
+        const res =
+          direction === 'up'
+            ? await client.sshUpload(transferParams, signal)
+            : await client.sshDownload(transferParams, signal)
+        if (!res.ok) {
+          await publishConnections(prepared.alias)
+          if (res.timed_out) {
+            return err(`${what} timed out after ${prepared.timeoutSec}s.`)
+          }
+          return err(`${what} failed: ${res.error ?? 'SFTP transfer failed'}`)
+        }
+        markManagedConnected(prepared.alias)
+        await publishConnections(prepared.alias)
+        const detail =
+          typeof res.bytes === 'number'
+            ? `${direction === 'up' ? 'Uploaded' : 'Downloaded'} ${res.bytes} bytes`
+            : ''
+        return {
+          content: [
+            { type: 'text' as const, text: detail ? `${what} done.\n${detail}` : `${what} done.` }
+          ]
+        }
+      } catch (e: unknown) {
+        await publishConnections(prepared.alias)
+        return err(`${what} failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+
     const run = kind === 'sync' ? sshSync : sshCopy
     const result = await run({
       sessionId: scope.sessionId,
@@ -720,17 +1005,15 @@ export async function createSshMcpServer(
       signal,
       configPath: configPathOverride
     })
-    const what =
-      kind === 'sync'
-        ? `Sync ${direction === 'up' ? 'to' : 'from'} "${prepared.alias}"`
-        : `${kind === 'upload' ? 'Upload to' : 'Download from'} "${prepared.alias}"`
     return transferResult(prepared.alias, result, what, prepared.timeoutSec)
   }
 
   const handleDisconnect = async (args: Record<string, unknown>): Promise<CallToolResult> => {
     const alias = await resolveAlias(args.host)
     if (typeof alias === 'string') return err(alias)
-    const wasConnected = await sshDisconnect(scope.sessionId, alias.alias, configPathOverride)
+    const closedManaged = await disconnectManagedExec(scope.sessionId, alias.alias)
+    const closedControl = await sshDisconnect(scope.sessionId, alias.alias, configPathOverride)
+    const wasConnected = closedManaged || closedControl
     await publishConnections()
     return {
       content: [
@@ -824,6 +1107,11 @@ export async function createSshMcpServer(
       case DOWNLOAD_TOOL.name:
         return handleTransfer(args, 'download', toolCallId, owner, extra.signal)
       case SYNC_TOOL.name:
+        if (isRemoteSession()) {
+          return err(
+            'Directory sync (rsync) is not available in a remote execution environment. Use upload/download instead.'
+          )
+        }
         return (await rsyncAvailable())
           ? handleTransfer(args, 'sync', toolCallId, owner, extra.signal)
           : err('rsync is not installed on this machine, so directory sync is unavailable.')
@@ -834,11 +1122,13 @@ export async function createSshMcpServer(
     }
   })
 
-  /** 释放这条会话名下的 master。一个 socket 都没有就到此为止 —— 不为一条纯聊天会话去读配置 */
+  /** 释放这条会话名下的 master 与托管连接池。一个连接都没有就到此为止 —— 不为一条纯聊天会话去读配置 */
   const closeSessionConnections = async (): Promise<number> => {
-    if (!(await sshSessionHasSockets(scope.sessionId))) return 0
+    const closedManaged = await closeManagedExecSession(scope.sessionId)
+    if (!(await sshSessionHasSockets(scope.sessionId))) return closedManaged
     const aliases = (await readConfig()).hosts.map((h) => h.alias)
-    return sshCloseSession(scope.sessionId, aliases, configPathOverride)
+    const closedControl = await sshCloseSession(scope.sessionId, aliases, configPathOverride)
+    return closedManaged + closedControl
   }
 
   // 会话没了 → McpManager 关掉这条连接 → 传播到这一侧 → 释放该会话名下的 control socket。

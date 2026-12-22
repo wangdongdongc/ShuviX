@@ -233,6 +233,14 @@ export const API_TABLE = {
     delete: invoke('dbCredential:delete', 1),
     testConnection: invoke('dbCredential:testConnection', 1)
   },
+  /** SSH 托管主机凭据 */
+  sshCredential: {
+    list: invoke('sshCredential:list', 0),
+    add: invoke('sshCredential:add', 1),
+    update: invoke('sshCredential:update', 1),
+    delete: invoke('sshCredential:delete', 1),
+    testConnection: invoke('sshCredential:testConnection', 1)
+  },
   /** 智能体档案 */
   subAgent: {
     list: invoke('subAgent:list', 0),

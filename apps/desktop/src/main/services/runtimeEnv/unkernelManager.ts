@@ -16,7 +16,7 @@ import {
   type RuntimeEnvironmentReadiness,
   type RuntimeEnvironmentStatus
 } from '@shuvix/chat-protocol/runtimeEnvironment'
-import { ExecClient } from '@shuvix/exec-client'
+import { ExecClient, createEncryptedDuplex } from '@shuvix/exec-client'
 import { createLogger } from '../../logger'
 import { resolveUnkernelExecdPath } from '../../utils/execd/execdBinary'
 import { createSocketDuplex } from '../../utils/execd/nodeTransports'
@@ -322,6 +322,7 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
           ok: boolean
           bridgePort: number
           authToken: string
+          psk: string
         }>('host.boot', {
           envId: env.id,
           envDir,
@@ -337,7 +338,8 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
           s.once('error', reject)
         })
 
-        const execClient = new ExecClient(createSocketDuplex(socket), {
+        const encryptedDuplex = await createEncryptedDuplex(createSocketDuplex(socket), bootRes.psk)
+        const execClient = new ExecClient(encryptedDuplex, {
           authToken: bootRes.authToken,
           heartbeatIntervalMs: process.env.VITEST ? 0 : 15_000
         })

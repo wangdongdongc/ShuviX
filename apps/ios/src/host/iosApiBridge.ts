@@ -27,6 +27,7 @@ import {
   createHookRunner,
   createModelRegistry,
   createSessionHost,
+  createSharedSshMcpServer,
   createSubAgentManager,
   createSuggestTool,
   createTaskListTool,
@@ -40,12 +41,14 @@ import {
   listCompactedMessages,
   listCompactedUserIndex,
   listSessionMessages,
+  mcpNamespaceDescription,
   piProviderIdOf,
   ProviderOAuthCoordinator,
   redactComposerResponse,
   redactFormResponse,
   readTaskList,
   renderEnvironment,
+  resolveCodemodeMcpCallers,
   resolveHookRunModel,
   resolvePosixPath,
   rollbackSessionMessage,
@@ -121,6 +124,7 @@ import {
   type WebApi
 } from '../../../desktop/src/shared/buildApi'
 import { closeIosCodemodeSandbox, getIosCodemodeSandbox } from '../runtime/iosCodemodeSandbox'
+import { createIosSshBackend, testIosSshCredentialConnection } from '../runtime/iosSshBackend'
 import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkernelExecDriver'
 import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosOAuthFlows'
 import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
@@ -1129,6 +1133,18 @@ class IosAppHost {
     this.triggerLogs = await createIosTriggerLogStore()
     this.mcpRuntime = await createIosMcpRuntime()
     this.auxiliaryStores = await createIosAuxiliaryStores()
+    this.mcpRuntime.registerBuiltin('ssh', (scope, transport) =>
+      createSharedSshMcpServer(
+        {
+          backend: createIosSshBackend(scope.sessionId, this.auxiliaryStores.sshCredentials),
+          security: () =>
+            this.securityFor(scope.sessionId, this.workspaceDirForSession(scope.sessionId)),
+          resolveLocalPath: (localPath) =>
+            resolvePosixPath(this.workspaceDirForSession(scope.sessionId), localPath)
+        },
+        transport
+      )
+    )
     this.userRegistries = new IosUserRegistries()
     await this.userRegistries.initialize()
     this.projectService = await createIosProjectService(this.projectPorts())
@@ -1260,22 +1276,57 @@ class IosAppHost {
           })
         )
       },
-      resolveAgentTools: async ({ rootSessionId, mcpCallers }) => {
+      resolveAgentTools: async ({ rootSessionId, mcpCallers, codemodeActive }) => {
         const session = this.sessionCatalog.getById(rootSessionId)
         const project = session?.projectId
           ? this.projectService.getById(session.projectId)
           : undefined
-        const overlay = session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
+        const baseOverlay = session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
+        const overlay = codemodeActive ? [...new Set([...baseOverlay, 'mcp:ssh'])] : baseOverlay
         const mcp =
           overlay.length > 0 && this.mcpRuntime
-            ? await this.mcpRuntime.resolveServersForOverlay(overlay, mcpCallers)
+            ? await this.mcpRuntime.resolveServersForOverlay(
+                overlay,
+                mcpCallers,
+                rootSessionId,
+                codemodeActive
+              )
             : []
         return {
           sandboxed: true,
           ...(mcp.length > 0 ? { mcp } : {})
         }
       },
-      rebuildAgentTools: () => ({})
+      rebuildAgentTools: (record, ctx) => {
+        const mcpEntries = Object.entries(record.mcp ?? {})
+        if (mcpEntries.length === 0 || !this.mcpRuntime) return {}
+        const codemodeActive =
+          Array.isArray(record.extensions) && record.extensions.includes('pi.codemode')
+        const mcpCallers: ToolRegistration['callers'] | undefined = record.codemodeMcpOnly
+          ? ['tools']
+          : undefined
+        const mcp = mcpEntries
+          .map(([server, declarations]) => {
+            const effectiveCallers = resolveCodemodeMcpCallers(server, {
+              codemodeActive,
+              mcpCallers
+            })
+            const tools = this.mcpRuntime!.manager.registrationsFromDeclarations(
+              server,
+              ctx.sessionId,
+              declarations,
+              effectiveCallers ? { callers: effectiveCallers } : undefined
+            ) as unknown as ToolRegistration[]
+            const description = mcpNamespaceDescription(server)
+            return {
+              server,
+              ...(description ? { description } : {}),
+              tools
+            }
+          })
+          .filter((entry) => entry.tools.length > 0)
+        return mcp.length > 0 ? { mcp } : {}
+      }
     }
 
     const modelCatalog: ModelCatalog = {
@@ -1306,7 +1357,8 @@ class IosAppHost {
       toolHost,
       codemode: createCodemodeHostConfig({
         sandbox: getIosCodemodeSandbox(),
-        getSetting: (key) => this.settings.get(key)
+        getSetting: (key) => this.settings.get(key),
+        defaultMcpServers: ['ssh']
       }),
       redaction,
       redactionPolicy: (request) =>
@@ -1389,6 +1441,7 @@ class IosAppHost {
       },
       onSessionClosed: (sessionId, reason) => {
         this.subAgentManager?.onSessionClosed(sessionId, reason)
+        void this.mcpRuntime?.closeSession(sessionId)
         for (const fn of [...this.closedListeners]) {
           try {
             fn(sessionId, reason)
@@ -3381,9 +3434,115 @@ class IosAppHost {
             token: '',
             connStr: ''
           })),
+        add: async (params: {
+          name: string
+          dbType: string
+          host?: string
+          port?: number
+          username?: string
+          password?: string
+          database?: string
+          readonly?: boolean
+        }) => {
+          const id = crypto.randomUUID()
+          await this.auxiliaryStores.dbCredentials.insert(id, params)
+          return { id }
+        },
+        update: async (params: {
+          id: string
+          name?: string
+          dbType?: string
+          host?: string
+          port?: number
+          username?: string
+          password?: string
+          database?: string
+          readonly?: boolean
+        }) => {
+          const { id, ...fields } = params
+          if (fields.password === '') delete fields.password
+          await this.auxiliaryStores.dbCredentials.update(id, fields)
+          return { success: true }
+        },
         delete: async (id: string) => {
           await this.auxiliaryStores.dbCredentials.deleteById(id)
           return { success: true }
+        },
+        testConnection: async () => {
+          const lang = this.settings.get('general.language') || 'zh'
+          return {
+            success: false,
+            error: translateIosKey(lang, 'settings.dbTestUnsupportedIos')
+          }
+        }
+      },
+      sshCredential: {
+        list: async () => this.auxiliaryStores.sshCredentials.findAllSafe(),
+        add: async (params: {
+          name: string
+          host: string
+          port?: number
+          username: string
+          authType: 'key' | 'password'
+          privateKey?: string
+          passphrase?: string
+          password?: string
+          jumpHostId?: string | null
+          description?: string
+        }) => {
+          const id = crypto.randomUUID()
+          await this.auxiliaryStores.sshCredentials.insert(id, params)
+          return { id }
+        },
+        update: async (params: {
+          id: string
+          name?: string
+          host?: string
+          port?: number
+          username?: string
+          authType?: 'key' | 'password'
+          privateKey?: string
+          passphrase?: string
+          clearPassphrase?: boolean
+          password?: string
+          jumpHostId?: string | null
+          description?: string
+        }) => {
+          const { id, clearPassphrase, ...fields } = params
+          if (fields.privateKey === '') delete fields.privateKey
+          if (fields.password === '') delete fields.password
+          if (clearPassphrase) {
+            fields.passphrase = ''
+          } else if (fields.passphrase === '') {
+            delete fields.passphrase
+          }
+          await this.auxiliaryStores.sshCredentials.update(id, fields)
+          return { success: true }
+        },
+        delete: async (id: string) => {
+          await this.auxiliaryStores.sshCredentials.deleteById(id)
+          return { success: true }
+        },
+        testConnection: async (params: {
+          id?: string
+          host: string
+          port?: number
+          username: string
+          authType: 'key' | 'password'
+          privateKey?: string
+          passphrase?: string
+          clearPassphrase?: boolean
+          password?: string
+          jumpHostId?: string | null
+        }) => {
+          if (!Capacitor.isNativePlatform()) {
+            const lang = this.settings.get('general.language') || 'zh'
+            return {
+              success: false,
+              error: translateIosKey(lang, 'settings.sshTestUnsupportedIos')
+            }
+          }
+          return testIosSshCredentialConnection(params, this.auxiliaryStores.sshCredentials)
         }
       },
       telegram: {

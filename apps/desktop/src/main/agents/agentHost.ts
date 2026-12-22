@@ -85,7 +85,11 @@ import { extensionPromptEntries } from '../services/extensionDiscovery'
 import { SkillTool } from '../services/skillTool'
 import { skillService } from '../services/skillService'
 import { mcpService } from '../services/mcpService'
-import { isCodemodeBuiltinMcpServer } from '../services/builtinMcp/names'
+import {
+  isCodemodeBuiltinMcpServer,
+  mcpNamespaceDescription,
+  resolveCodemodeMcpCallers
+} from '@shuvix/agent-runtime'
 import { botService } from '../services/botService'
 import { providerDao } from '../dao/providerDao'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
@@ -316,9 +320,7 @@ function resolveMcpCallers(
   server: string,
   opts: { codemodeActive?: boolean; mcpCallers?: ToolRegistration['callers'] }
 ): ToolRegistration['callers'] | undefined {
-  if (opts.mcpCallers !== undefined) return opts.mcpCallers
-  if (opts.codemodeActive === true && isCodemodeBuiltinMcpServer(server)) return ['tools']
-  return undefined
+  return resolveCodemodeMcpCallers(server, opts)
 }
 
 /**
@@ -328,18 +330,7 @@ function resolveMcpCallers(
  * 连上了交回声明快照与按它建的注册项：工具与记进锁的声明是同一份，重开时按快照重建出来的也就
  * 一模一样（不会多出一次工具增量）。实例按根会话取（派生 agent 与根 agent 共用一份）。
  */
-const BUILTIN_MCP_NAMESPACE_DESCRIPTIONS: Readonly<Record<string, string>> = {
-  browser:
-    'Built-in browser automation: open URLs, read pages, click, fill forms, and take screenshots.',
-  ssh: 'SSH access to remote hosts from SSH config: list hosts, run commands, transfer or sync files.',
-  database:
-    'Query and inspect configured SQL databases: list connections, inspect schema, and run SQL.',
-  chrome: "Control the user's real Chrome tabs: read pages, click, fill forms, and navigate."
-}
-
-function mcpNamespaceDescription(server: string): string | undefined {
-  return BUILTIN_MCP_NAMESPACE_DESCRIPTIONS[server]
-}
+/** 内置 MCP 命名空间描述由共享 `@shuvix/agent-runtime` 的 `mcpNamespaceDescription` 提供 */
 
 async function connectMcpServer(
   server: string,

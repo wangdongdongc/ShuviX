@@ -1,4 +1,5 @@
 export * from './protocol'
 export * from './transport'
+export * from './encryptedDuplex'
 export * from './client'
 export * from './execFileSystemPort'

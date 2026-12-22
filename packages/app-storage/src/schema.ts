@@ -10,7 +10,31 @@ export interface AppSchemaMigration {
 }
 
 /** Post-baseline migrations, starting at v45. Desktop v1–v44 remain frozen history. */
-export const APP_SCHEMA_MIGRATIONS: readonly AppSchemaMigration[] = []
+export const APP_SCHEMA_MIGRATIONS: readonly AppSchemaMigration[] = [
+  {
+    version: 45,
+    description: '远程资源 SSH 托管主机凭据表（ssh_credentials）',
+    async up(db) {
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS ssh_credentials (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          host TEXT NOT NULL DEFAULT '',
+          port INTEGER NOT NULL DEFAULT 22,
+          username TEXT NOT NULL DEFAULT '',
+          authType TEXT NOT NULL DEFAULT 'key',
+          privateKey TEXT NOT NULL DEFAULT '',
+          passphrase TEXT NOT NULL DEFAULT '',
+          password TEXT NOT NULL DEFAULT '',
+          jumpHostId TEXT REFERENCES ssh_credentials(id) ON DELETE SET NULL,
+          description TEXT NOT NULL DEFAULT '',
+          createdAt INTEGER NOT NULL,
+          updatedAt INTEGER NOT NULL
+        )
+      `)
+    }
+  }
+]
 
 async function userVersion(db: SqliteExecutor): Promise<number> {
   const row = await db.get<{ user_version: number | bigint }>('PRAGMA user_version')

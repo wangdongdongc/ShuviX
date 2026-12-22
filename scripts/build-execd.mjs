@@ -8,7 +8,7 @@
  *   node scripts/build-execd.mjs --targets=darwin-arm64,darwin-x64,linux-arm64
  */
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -124,6 +124,8 @@ for (const key of targets) {
   const destDir = join(desktopExecdDir, key)
   mkdirSync(destDir, { recursive: true })
   const destPath = join(destDir, spec.binName)
+  // Unlink first so macOS Apple Silicon never serves a stale vnode code-signature cache (SIGKILL 137)
+  rmSync(destPath, { force: true })
   copyFileSync(builtPath, destPath)
   if (process.platform !== 'win32' && !spec.binName.endsWith('.exe')) {
     chmodSync(destPath, 0o755)

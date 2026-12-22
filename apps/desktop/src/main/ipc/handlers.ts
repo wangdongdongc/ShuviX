@@ -14,6 +14,7 @@ import { registerAppLogHandlers } from './appLogHandlers'
 import { registerMcpHandlers } from './mcpHandlers'
 import { registerSkillHandlers } from './skillHandlers'
 import { registerDbCredentialHandlers } from './dbCredentialHandlers'
+import { registerSshCredentialHandlers } from './sshCredentialHandlers'
 import { registerWebSearchHandlers } from './webSearchHandlers'
 import { registerTelegramHandlers } from './telegramHandlers'
 import { registerCommandHandlers } from './commandHandlers'
@@ -68,6 +69,7 @@ export function registerIpcHandlers(): void {
   registerMcpHandlers()
   registerSkillHandlers()
   registerDbCredentialHandlers()
+  registerSshCredentialHandlers()
   registerWebSearchHandlers()
   registerTelegramHandlers()
   registerCommandHandlers()

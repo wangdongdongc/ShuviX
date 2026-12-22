@@ -20,8 +20,10 @@ export interface HostCapabilities {
   browserView: boolean
   /** Chrome MV3 侧边栏扩展桥 */
   chromeExtension: boolean
-  /** 桌面数据库连接凭证 */
+  /** 数据库连接凭证（远程资源） */
   dbCredentials: boolean
+  /** SSH 主机连接凭证（远程资源） */
+  sshCredentials: boolean
   /** 网页搜索 API / 浏览器引擎配置 */
   webSearchConfig: boolean
   /** 自动检查更新 */
@@ -43,6 +45,7 @@ export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   browserView: true,
   chromeExtension: true,
   dbCredentials: true,
+  sshCredentials: true,
   webSearchConfig: true,
   autoUpdate: true,
   widgets: true,
@@ -58,7 +61,8 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   telegramBots: false,
   browserView: false,
   chromeExtension: false,
-  dbCredentials: false,
+  dbCredentials: true,
+  sshCredentials: true,
   webSearchConfig: false,
   autoUpdate: false,
   widgets: false,

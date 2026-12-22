@@ -1,23 +1,64 @@
+mod crypto;
 mod exec_ops;
 mod fs_ops;
 mod protocol;
 mod pty_ops;
 mod server;
+mod ssh_ops;
 mod sys_ops;
 
 use std::env;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::process::ExitCode;
+use zeroize::Zeroize;
 
 enum Mode {
     Stdio,
     ListenTcp(String),
 }
 
+fn read_psk_line_from_stdin<R: Read>(reader: &mut R) -> Result<[u8; crypto::PSK_LEN], String> {
+    let mut line = Vec::with_capacity(crypto::PSK_LEN * 2 + 2);
+    let mut byte = [0u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    break;
+                }
+                if line.len() > crypto::PSK_LEN * 2 + 8 {
+                    line.zeroize();
+                    return Err("PSK line from stdin is too long".into());
+                }
+                line.push(byte[0]);
+            }
+            Err(e) => {
+                line.zeroize();
+                return Err(format!("failed reading PSK line from stdin: {e}"));
+            }
+        }
+    }
+    let res = match std::str::from_utf8(&line) {
+        Ok(s) => crypto::parse_psk_hex(s),
+        Err(_) => Err("PSK line from stdin is not valid UTF-8".into()),
+    };
+    line.zeroize();
+    res
+}
+
 fn main() -> ExitCode {
+    // Prevent same-UID child processes (e.g. bash inside Unkernel) from inspecting execd memory via /proc/<pid>/mem or ptrace.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+
     let mut mode = Mode::Stdio;
     let mut auth_token_env: Option<String> = None;
+    let mut psk_env: Option<String> = None;
+    let mut psk_stdin_line = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -38,6 +79,16 @@ fn main() -> ExitCode {
                 };
                 auth_token_env = Some(name);
             }
+            "--psk-env" => {
+                let Some(name) = args.next() else {
+                    eprintln!("[shuvix-execd] missing value for --psk-env");
+                    return ExitCode::from(2);
+                };
+                psk_env = Some(name);
+            }
+            "--psk-stdin-line" => {
+                psk_stdin_line = true;
+            }
             "--version" | "-V" => {
                 println!("shuvix-execd {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
@@ -49,18 +100,72 @@ fn main() -> ExitCode {
         }
     }
 
-    let expected_token = auth_token_env.and_then(|name| env::var(name).ok());
+    // Read secrets before spawning any threads, and immediately scrub them from process env
+    // so spawned bash/pty child processes never inherit them.
+    let expected_token = auth_token_env.and_then(|name| {
+        let val = env::var(&name).ok();
+        env::remove_var(&name);
+        val
+    });
+
+    let mut psk: Option<[u8; crypto::PSK_LEN]> = None;
+    if let Some(name) = psk_env {
+        let mut raw = match env::var(&name) {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("[shuvix-execd] missing env var for --psk-env: {name}");
+                return ExitCode::from(2);
+            }
+        };
+        env::remove_var(&name);
+        let parsed = crypto::parse_psk_hex(&raw);
+        raw.zeroize();
+        match parsed {
+            Ok(k) => psk = Some(k),
+            Err(e) => {
+                eprintln!("[shuvix-execd] invalid PSK in {name}: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
 
     match mode {
         Mode::Stdio => {
-            let stdin = io::stdin();
+            let mut stdin = io::stdin();
             let stdout = io::stdout();
-            if let Err(e) = server::serve_connection(stdin, stdout, expected_token) {
+            if psk_stdin_line {
+                match read_psk_line_from_stdin(&mut stdin) {
+                    Ok(k) => psk = Some(k),
+                    Err(e) => {
+                        eprintln!("[shuvix-execd] {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            let res = if let Some(ref mut key) = psk {
+                match crypto::server_handshake(stdin, stdout, key) {
+                    Ok((enc_r, enc_w)) => {
+                        key.zeroize();
+                        server::serve_connection(enc_r, enc_w, expected_token)
+                    }
+                    Err(e) => {
+                        key.zeroize();
+                        Err(e)
+                    }
+                }
+            } else {
+                server::serve_connection(stdin, stdout, expected_token)
+            };
+            if let Err(e) = res {
                 eprintln!("[shuvix-execd] stdio error: {e}");
                 return ExitCode::from(1);
             }
         }
         Mode::ListenTcp(addr) => {
+            if psk_stdin_line {
+                eprintln!("[shuvix-execd] --psk-stdin-line is only supported with --stdio");
+                return ExitCode::from(2);
+            }
             let listener = match TcpListener::bind(&addr) {
                 Ok(l) => l,
                 Err(e) => {
@@ -87,17 +192,37 @@ fn main() -> ExitCode {
                         };
                         let reader_for_hook = stream.try_clone().ok();
                         let token = expected_token.clone();
+                        let conn_psk = psk;
                         std::thread::spawn(move || {
-                            if let Err(e) = server::serve_connection_with_hook(
-                                reader,
-                                stream,
-                                token,
-                                move || {
-                                    if let Some(ref s) = reader_for_hook {
-                                        let _ = s.set_read_timeout(None);
-                                    }
-                                },
-                            ) {
+                            let res = if let Some(mut key) = conn_psk {
+                                let hs = crypto::server_handshake(reader, stream, &key);
+                                key.zeroize();
+                                match hs {
+                                    Ok((enc_r, enc_w)) => server::serve_connection_with_hook(
+                                        enc_r,
+                                        enc_w,
+                                        token,
+                                        move || {
+                                            if let Some(ref s) = reader_for_hook {
+                                                let _ = s.set_read_timeout(None);
+                                            }
+                                        },
+                                    ),
+                                    Err(e) => Err(e),
+                                }
+                            } else {
+                                server::serve_connection_with_hook(
+                                    reader,
+                                    stream,
+                                    token,
+                                    move || {
+                                        if let Some(ref s) = reader_for_hook {
+                                            let _ = s.set_read_timeout(None);
+                                        }
+                                    },
+                                )
+                            };
+                            if let Err(e) = res {
                                 eprintln!("[shuvix-execd] connection error: {e}");
                             }
                         });
@@ -243,5 +368,198 @@ mod tests {
         let mut cursor = Cursor::new(vec![0, 0, 0, 13, b'X', b'Y', 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
         let err = read_frame(&mut cursor, DEFAULT_MAX_FRAME_BYTES).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn execd_ssh_06_wire_dispatch_for_ssh_methods() {
+        let (c2s_r, mut c2s_w) = make_pipe();
+        let (mut s2c_r, s2c_w) = make_pipe();
+
+        let server_thread = thread::spawn(move || {
+            serve_connection(c2s_r, s2c_w, None).unwrap();
+        });
+
+        let send_req = |w: &mut PipeWriter, id: u32, method: &str, params: serde_json::Value| {
+            let meta = json!({ "method": method, "params": params });
+            let frame = Frame::with_json(FrameKind::Req, id, &meta, Vec::new());
+            write_frame(w, &frame).unwrap();
+        };
+
+        // 1. Handshake
+        send_req(
+            &mut c2s_w,
+            1,
+            "sys.hello",
+            json!({ "protocol_min": 1, "protocol_max": 1 }),
+        );
+        let resp = read_frame(&mut s2c_r, DEFAULT_MAX_FRAME_BYTES).unwrap().unwrap();
+        assert_eq!(resp.kind, FrameKind::ResOk);
+
+        // 2. ssh.disconnect -> ResOk { was_connected: false, closed: [] }
+        send_req(
+            &mut c2s_w,
+            2,
+            "ssh.disconnect",
+            json!({ "session_id": "wire-s1", "alias": "prod" }),
+        );
+        let resp = read_frame(&mut s2c_r, DEFAULT_MAX_FRAME_BYTES).unwrap().unwrap();
+        assert_eq!(resp.kind, FrameKind::ResOk);
+        assert_eq!(resp.stream_id, 2);
+        let v: serde_json::Value = serde_json::from_slice(&resp.meta).unwrap();
+        assert_eq!(v["result"]["was_connected"], false);
+        assert_eq!(v["result"]["closed"], json!([]));
+
+        // 3. ssh.test with empty hops -> ResOk { success: false, error: ... }
+        send_req(&mut c2s_w, 3, "ssh.test", json!({ "hops": [] }));
+        let resp = read_frame(&mut s2c_r, DEFAULT_MAX_FRAME_BYTES).unwrap().unwrap();
+        assert_eq!(resp.kind, FrameKind::ResOk);
+        assert_eq!(resp.stream_id, 3);
+        let v: serde_json::Value = serde_json::from_slice(&resp.meta).unwrap();
+        assert_eq!(v["result"]["success"], false);
+        assert!(v["result"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("At least one SSH hop is required"));
+
+        // 4. ssh.exec with malformed params -> ResErr(EINVAL)
+        send_req(&mut c2s_w, 4, "ssh.exec", json!({ "bad": true }));
+        let resp = read_frame(&mut s2c_r, DEFAULT_MAX_FRAME_BYTES).unwrap().unwrap();
+        assert_eq!(resp.kind, FrameKind::ResErr);
+        assert_eq!(resp.stream_id, 4);
+        let v: serde_json::Value = serde_json::from_slice(&resp.meta).unwrap();
+        assert_eq!(v["error"]["code"], "EINVAL");
+
+        // 5. ssh.unknown -> ResErr(UNSUPPORTED)
+        send_req(&mut c2s_w, 5, "ssh.unknown", json!({}));
+        let resp = read_frame(&mut s2c_r, DEFAULT_MAX_FRAME_BYTES).unwrap().unwrap();
+        assert_eq!(resp.kind, FrameKind::ResErr);
+        assert_eq!(resp.stream_id, 5);
+        let v: serde_json::Value = serde_json::from_slice(&resp.meta).unwrap();
+        assert_eq!(v["error"]["code"], "UNSUPPORTED");
+
+        // 6. Shutdown cleanly
+        send_req(
+            &mut c2s_w,
+            6,
+            "sys.shutdown",
+            json!({ "kill_children": true }),
+        );
+        let resp = read_frame(&mut s2c_r, DEFAULT_MAX_FRAME_BYTES).unwrap().unwrap();
+        assert_eq!(resp.kind, FrameKind::ResOk);
+
+        drop(c2s_w);
+        server_thread.join().unwrap();
+    }
+
+    // RS-RPC-01: Full SEP RPC (sys.hello + fs.stat + sys.shutdown) over encrypted serve_connection pipe
+    #[test]
+    fn rs_rpc_01_encrypted_serve_connection_roundtrip() {
+        let psk = super::crypto::parse_psk_hex(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        let (c2s_r, c2s_w) = make_pipe();
+        let (s2c_r, s2c_w) = make_pipe();
+
+        let server_thread = thread::spawn(move || {
+            let (enc_r, enc_w) = super::crypto::server_handshake(c2s_r, s2c_w, &psk).unwrap();
+            serve_connection(enc_r, enc_w, None).unwrap();
+        });
+
+        let (mut enc_r, mut enc_w) = super::crypto::client_handshake(s2c_r, c2s_w, &psk).unwrap();
+
+        let send_req =
+            |w: &mut super::crypto::EncryptedWriter<PipeWriter>,
+             id: u32,
+             method: &str,
+             params: serde_json::Value| {
+                let meta = json!({ "method": method, "params": params });
+                let frame = Frame::with_json(FrameKind::Req, id, &meta, Vec::new());
+                write_frame(w, &frame).unwrap();
+            };
+
+        // 1. sys.hello
+        send_req(
+            &mut enc_w,
+            1,
+            "sys.hello",
+            json!({ "protocol_min": 1, "protocol_max": 1 }),
+        );
+        let resp = read_frame(&mut enc_r, DEFAULT_MAX_FRAME_BYTES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.kind, FrameKind::ResOk);
+        let hello: serde_json::Value = serde_json::from_slice(&resp.meta).unwrap();
+        assert_eq!(hello["result"]["protocol"], 1);
+
+        // 2. fs.stat on temp dir
+        let tmp = std::env::temp_dir();
+        send_req(
+            &mut enc_w,
+            2,
+            "fs.stat",
+            json!({ "path": tmp.to_string_lossy() }),
+        );
+        let resp = read_frame(&mut enc_r, DEFAULT_MAX_FRAME_BYTES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.kind, FrameKind::ResOk);
+        let stat: serde_json::Value = serde_json::from_slice(&resp.meta).unwrap();
+        assert_eq!(stat["result"]["exists"], true);
+        assert_eq!(stat["result"]["is_dir"], true);
+
+        // 3. sys.shutdown
+        send_req(
+            &mut enc_w,
+            3,
+            "sys.shutdown",
+            json!({ "kill_children": true }),
+        );
+        let resp = read_frame(&mut enc_r, DEFAULT_MAX_FRAME_BYTES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.kind, FrameKind::ResOk);
+
+        enc_w.send_close().unwrap();
+        drop(enc_w);
+        server_thread.join().unwrap();
+    }
+
+    // RS-CLI-01: read_psk_line_from_stdin valid LF/CRLF, trailing bytes preserved, empty EOF, invalid UTF-8, overlong line
+    #[test]
+    fn rs_cli_01_read_psk_line_from_stdin() {
+        let hex = "deadbeef00112233445566778899aabbccddeeff0123456789abcdef00112233";
+        let expected = super::crypto::parse_psk_hex(hex).unwrap();
+
+        // Valid LF
+        let mut lf = Cursor::new(format!("{hex}\n").into_bytes());
+        assert_eq!(super::read_psk_line_from_stdin(&mut lf).unwrap(), expected);
+
+        // Valid CRLF
+        let mut crlf = Cursor::new(format!("{hex}\r\n").into_bytes());
+        assert_eq!(super::read_psk_line_from_stdin(&mut crlf).unwrap(), expected);
+
+        // Valid LF with trailing handshake bytes left unread
+        let mut with_tail = format!("{hex}\n").into_bytes();
+        with_tail.extend_from_slice(super::crypto::MAGIC);
+        let mut cursor = Cursor::new(with_tail);
+        assert_eq!(super::read_psk_line_from_stdin(&mut cursor).unwrap(), expected);
+        let mut remaining = Vec::new();
+        std::io::Read::read_to_end(&mut cursor, &mut remaining).unwrap();
+        assert_eq!(remaining, super::crypto::MAGIC);
+
+        // Empty EOF
+        let mut empty = Cursor::new(Vec::<u8>::new());
+        assert!(super::read_psk_line_from_stdin(&mut empty).is_err());
+
+        // Invalid UTF-8
+        let mut bad_utf8 = Cursor::new(vec![0xff, 0xfe, 0xfd, b'\n']);
+        let err = super::read_psk_line_from_stdin(&mut bad_utf8).unwrap_err();
+        assert!(err.contains("UTF-8"), "unexpected error: {err}");
+
+        // Overlong line (> PSK_LEN * 2 + 8)
+        let mut overlong = Cursor::new(format!("{}\n", "a".repeat(100)).into_bytes());
+        let err = super::read_psk_line_from_stdin(&mut overlong).unwrap_err();
+        assert!(err.contains("too long"), "unexpected error: {err}");
     }
 }

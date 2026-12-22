@@ -151,6 +151,69 @@ export interface PtyHandle {
   onExit(listener: (info: PtyExitEvent) => void): () => void
 }
 
+export interface SshHopExecParams {
+  host: string
+  port: number
+  username: string
+  auth_type: 'key' | 'password'
+  private_key: string
+  passphrase: string
+  password: string
+}
+
+export interface SshTestExecParams {
+  hops: SshHopExecParams[]
+  timeout_ms?: number
+}
+
+export interface SshTestExecResult {
+  success: boolean
+  latency_ms?: number
+  error?: string
+}
+
+export interface SshExecExecParams {
+  session_id: string
+  alias: string
+  hops: SshHopExecParams[]
+  command: string
+  timeout_ms?: number
+}
+
+export interface SshExecExecResult {
+  stdout: string
+  stderr: string
+  exit_code: number
+  timed_out: boolean
+  aborted: boolean
+}
+
+export interface SshTransferExecParams {
+  session_id: string
+  alias: string
+  hops: SshHopExecParams[]
+  local_path: string
+  remote_path: string
+  timeout_ms?: number
+}
+
+export interface SshTransferExecResult {
+  ok: boolean
+  bytes?: number
+  error?: string
+  timed_out?: boolean
+}
+
+export interface SshDisconnectExecParams {
+  session_id: string
+  alias?: string
+}
+
+export interface SshDisconnectExecResult {
+  was_connected: boolean
+  closed: string[]
+}
+
 export interface ExecClientOptions {
   authToken?: string
   maxFrameBytes?: number
@@ -685,6 +748,49 @@ export class ExecClient {
         }
       }
     }
+  }
+
+  // ─── ssh.* ─────────────────────────────────────────────────────────
+
+  async sshTest(params: SshTestExecParams, signal?: AbortSignal): Promise<SshTestExecResult> {
+    const { result } = await this.request<SshTestExecResult>('ssh.test', params, undefined, signal)
+    return result
+  }
+
+  async sshExec(params: SshExecExecParams, signal?: AbortSignal): Promise<SshExecExecResult> {
+    const { result } = await this.request<SshExecExecResult>('ssh.exec', params, undefined, signal)
+    return result
+  }
+
+  async sshUpload(
+    params: SshTransferExecParams,
+    signal?: AbortSignal
+  ): Promise<SshTransferExecResult> {
+    const { result } = await this.request<SshTransferExecResult>(
+      'ssh.upload',
+      params,
+      undefined,
+      signal
+    )
+    return result
+  }
+
+  async sshDownload(
+    params: SshTransferExecParams,
+    signal?: AbortSignal
+  ): Promise<SshTransferExecResult> {
+    const { result } = await this.request<SshTransferExecResult>(
+      'ssh.download',
+      params,
+      undefined,
+      signal
+    )
+    return result
+  }
+
+  async sshDisconnect(params: SshDisconnectExecParams): Promise<SshDisconnectExecResult> {
+    const { result } = await this.request<SshDisconnectExecResult>('ssh.disconnect', params)
+    return result
   }
 
   // ─── Internal framing & dispatch ───────────────────────────────────

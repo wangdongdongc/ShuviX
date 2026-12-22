@@ -258,13 +258,22 @@ parentChannel.onRequest('host.boot', async (raw) => {
   })
 
   const authToken = randomBytes(24).toString('hex')
+  const psk = randomBytes(32).toString('hex')
   execdProc = await vm.spawn(
     `/opt/shuvix/runtime/${execdName}`,
-    ['--listen', `tcp://127.0.0.1:${GUEST_EXECD_PORT}`, '--auth-token-env', 'SHUVIX_EXECD_TOKEN'],
+    [
+      '--listen',
+      `tcp://127.0.0.1:${GUEST_EXECD_PORT}`,
+      '--auth-token-env',
+      'SHUVIX_EXECD_TOKEN',
+      '--psk-env',
+      'SHUVIX_EXECD_PSK'
+    ],
     {
       pty: false,
       env: {
-        SHUVIX_EXECD_TOKEN: authToken
+        SHUVIX_EXECD_TOKEN: authToken,
+        SHUVIX_EXECD_PSK: psk
       }
     }
   )
@@ -358,7 +367,7 @@ parentChannel.onRequest('host.boot', async (raw) => {
   })
 
   emitStatus(params.envId, 'running')
-  return { ok: true, bridgePort, authToken }
+  return { ok: true, bridgePort, authToken, psk }
 })
 
 parentChannel.onRequest('host.mountProject', async (raw) => {

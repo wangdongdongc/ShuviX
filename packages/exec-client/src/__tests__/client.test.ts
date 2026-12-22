@@ -894,3 +894,444 @@ describe('CLI: ExecClient 状态机与可靠传输', () => {
     }
   })
 })
+
+describe('CLI-SSH: ExecClient ssh.* protocol surface', () => {
+  const sampleHop = {
+    host: '10.0.0.10',
+    port: 2222,
+    username: 'deploy',
+    auth_type: 'key' as const,
+    private_key: '---BEGIN KEY---',
+    passphrase: 'secret',
+    password: ''
+  }
+
+  const jumpHop = {
+    host: 'bastion.example.com',
+    port: 2200,
+    username: 'jump',
+    auth_type: 'password' as const,
+    private_key: '',
+    passphrase: '',
+    password: 'pw'
+  }
+
+  it('SEP-SSH-01 sshTest 发送 snake_case hops 与可选 timeout_ms 并解码成功/失败响应', async () => {
+    const { client, server } = await createConnectedClient()
+
+    // 1. 成功响应（含多跳与 timeout_ms）
+    const p1 = client.sshTest({ hops: [jumpHop, sampleHop], timeout_ms: 8_000 })
+    const req1 = server.sentFrames.at(-1)!
+    expect(req1.kind).toBe(SepFrameKind.Req)
+    expect(req1.body.byteLength).toBe(0)
+    expect(decodeJsonMeta<ReqMeta>(req1.meta)).toEqual({
+      method: 'ssh.test',
+      params: {
+        hops: [jumpHop, sampleHop],
+        timeout_ms: 8_000
+      }
+    })
+    server.sendResOk(req1.streamId, { success: true, latency_ms: 37 })
+    await expect(p1).resolves.toEqual({ success: true, latency_ms: 37 })
+
+    // 2. 失败响应（不传 timeout_ms）
+    const p2 = client.sshTest({ hops: [sampleHop] })
+    const req2 = server.sentFrames.at(-1)!
+    expect(decodeJsonMeta<ReqMeta>(req2.meta)).toEqual({
+      method: 'ssh.test',
+      params: { hops: [sampleHop] }
+    })
+    server.sendResOk(req2.streamId, { success: false, error: 'authentication rejected' })
+    await expect(p2).resolves.toEqual({ success: false, error: 'authentication rejected' })
+
+    await client.close()
+  })
+
+  it('SEP-SSH-02 sshExec 正确封包并解码正常退出、非零退出码、timed_out 与 aborted', async () => {
+    const { client, server } = await createConnectedClient()
+
+    // 1. 正常退出
+    const pOk = client.sshExec({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      command: 'uname -a',
+      timeout_ms: 30_000
+    })
+    const reqOk = server.sentFrames.at(-1)!
+    expect(reqOk.kind).toBe(SepFrameKind.Req)
+    expect(reqOk.body.byteLength).toBe(0)
+    expect(decodeJsonMeta<ReqMeta>(reqOk.meta)).toEqual({
+      method: 'ssh.exec',
+      params: {
+        session_id: 's1',
+        alias: 'prod',
+        hops: [sampleHop],
+        command: 'uname -a',
+        timeout_ms: 30_000
+      }
+    })
+    server.sendResOk(reqOk.streamId, {
+      stdout: 'Linux\n',
+      stderr: '',
+      exit_code: 0,
+      timed_out: false,
+      aborted: false
+    })
+    await expect(pOk).resolves.toEqual({
+      stdout: 'Linux\n',
+      stderr: '',
+      exit_code: 0,
+      timed_out: false,
+      aborted: false
+    })
+
+    // 2. 非零退出码
+    const pNonZero = client.sshExec({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      command: 'exit 7'
+    })
+    server.sendResOk(server.sentFrames.at(-1)!.streamId, {
+      stdout: 'partial',
+      stderr: 'err detail',
+      exit_code: 7,
+      timed_out: false,
+      aborted: false
+    })
+    await expect(pNonZero).resolves.toEqual({
+      stdout: 'partial',
+      stderr: 'err detail',
+      exit_code: 7,
+      timed_out: false,
+      aborted: false
+    })
+
+    // 3. timed_out: true
+    const pTimeout = client.sshExec({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      command: 'sleep 99',
+      timeout_ms: 1000
+    })
+    server.sendResOk(server.sentFrames.at(-1)!.streamId, {
+      stdout: '',
+      stderr: '',
+      exit_code: 124,
+      timed_out: true,
+      aborted: false
+    })
+    await expect(pTimeout).resolves.toEqual({
+      stdout: '',
+      stderr: '',
+      exit_code: 124,
+      timed_out: true,
+      aborted: false
+    })
+
+    // 4. aborted: true
+    const pAborted = client.sshExec({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      command: 'tail -f /var/log/syslog'
+    })
+    server.sendResOk(server.sentFrames.at(-1)!.streamId, {
+      stdout: 'line1\n',
+      stderr: '',
+      exit_code: 130,
+      timed_out: false,
+      aborted: true
+    })
+    await expect(pAborted).resolves.toEqual({
+      stdout: 'line1\n',
+      stderr: '',
+      exit_code: 130,
+      timed_out: false,
+      aborted: true
+    })
+
+    await client.close()
+  })
+
+  it('SEP-SSH-03 sshUpload 与 sshDownload 不携带二进制 body，正确解码成功 bytes 与失败 error/timed_out', async () => {
+    const { client, server } = await createConnectedClient()
+
+    // 1. upload 成功
+    const upOk = client.sshUpload({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      local_path: '/workspace/a.bin',
+      remote_path: '/tmp/a.bin',
+      timeout_ms: 15_000
+    })
+    const upReq = server.sentFrames.at(-1)!
+    expect(upReq.kind).toBe(SepFrameKind.Req)
+    expect(upReq.body.byteLength).toBe(0)
+    expect(decodeJsonMeta<ReqMeta>(upReq.meta)).toEqual({
+      method: 'ssh.upload',
+      params: {
+        session_id: 's1',
+        alias: 'prod',
+        hops: [sampleHop],
+        local_path: '/workspace/a.bin',
+        remote_path: '/tmp/a.bin',
+        timeout_ms: 15_000
+      }
+    })
+    server.sendResOk(upReq.streamId, { ok: true, bytes: 4096 })
+    await expect(upOk).resolves.toEqual({ ok: true, bytes: 4096 })
+
+    // 2. upload 失败且 timed_out
+    const upFail = client.sshUpload({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      local_path: '/workspace/big.bin',
+      remote_path: '/tmp/big.bin'
+    })
+    server.sendResOk(server.sentFrames.at(-1)!.streamId, {
+      ok: false,
+      error: 'SFTP upload timed out',
+      timed_out: true
+    })
+    await expect(upFail).resolves.toEqual({
+      ok: false,
+      error: 'SFTP upload timed out',
+      timed_out: true
+    })
+
+    // 3. download 成功
+    const dlOk = client.sshDownload({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      local_path: '/workspace/out.log',
+      remote_path: '/var/log/app.log',
+      timeout_ms: 20_000
+    })
+    const dlReq = server.sentFrames.at(-1)!
+    expect(dlReq.kind).toBe(SepFrameKind.Req)
+    expect(dlReq.body.byteLength).toBe(0)
+    expect(decodeJsonMeta<ReqMeta>(dlReq.meta)).toEqual({
+      method: 'ssh.download',
+      params: {
+        session_id: 's1',
+        alias: 'prod',
+        hops: [sampleHop],
+        local_path: '/workspace/out.log',
+        remote_path: '/var/log/app.log',
+        timeout_ms: 20_000
+      }
+    })
+    server.sendResOk(dlReq.streamId, { ok: true, bytes: 1024 })
+    await expect(dlOk).resolves.toEqual({ ok: true, bytes: 1024 })
+
+    // 4. download 失败（普通错误）
+    const dlFail = client.sshDownload({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [sampleHop],
+      local_path: '/workspace/missing.log',
+      remote_path: '/var/log/missing.log'
+    })
+    server.sendResOk(server.sentFrames.at(-1)!.streamId, {
+      ok: false,
+      error: 'No such file'
+    })
+    await expect(dlFail).resolves.toEqual({
+      ok: false,
+      error: 'No such file'
+    })
+
+    await client.close()
+  })
+
+  it('SEP-SSH-04 sshDisconnect 支持按 alias 断开与按 session 全量断开', async () => {
+    const { client, server } = await createConnectedClient()
+
+    // 1. 带 alias
+    const pAlias = client.sshDisconnect({ session_id: 's1', alias: 'prod' })
+    const reqAlias = server.sentFrames.at(-1)!
+    expect(reqAlias.kind).toBe(SepFrameKind.Req)
+    expect(decodeJsonMeta<ReqMeta>(reqAlias.meta)).toEqual({
+      method: 'ssh.disconnect',
+      params: { session_id: 's1', alias: 'prod' }
+    })
+    server.sendResOk(reqAlias.streamId, { was_connected: true, closed: ['prod'] })
+    await expect(pAlias).resolves.toEqual({ was_connected: true, closed: ['prod'] })
+
+    // 2. 不带 alias
+    const pAll = client.sshDisconnect({ session_id: 's1' })
+    const reqAll = server.sentFrames.at(-1)!
+    expect(decodeJsonMeta<ReqMeta>(reqAll.meta)).toEqual({
+      method: 'ssh.disconnect',
+      params: { session_id: 's1' }
+    })
+    server.sendResOk(reqAll.streamId, { was_connected: true, closed: ['a', 'b'] })
+    await expect(pAll).resolves.toEqual({ was_connected: true, closed: ['a', 'b'] })
+
+    await client.close()
+  })
+
+  it('SEP-SSH-05 ResErr (EINVAL / SSH_ERROR / UNSUPPORTED) 与已关闭客户端 TRANSPORT_CLOSED 正确 reject', async () => {
+    const { client, server } = await createConnectedClient()
+
+    const pEinval = client.sshExec({
+      session_id: '',
+      alias: 'prod',
+      hops: [sampleHop],
+      command: 'id'
+    })
+    server.sendResErr(server.sentFrames.at(-1)!.streamId, {
+      code: 'EINVAL',
+      message: 'session_id is required'
+    })
+    const einval = await expectRejectsSepError(pEinval, 'EINVAL')
+    expect(einval.message).toContain('session_id is required')
+
+    const pSshErr = client.sshExec({
+      session_id: 's1',
+      alias: 'prod',
+      hops: [],
+      command: 'id'
+    })
+    server.sendResErr(server.sentFrames.at(-1)!.streamId, {
+      code: 'SSH_ERROR',
+      message: 'At least one SSH hop is required'
+    })
+    const sshErr = await expectRejectsSepError(pSshErr, 'SSH_ERROR')
+    expect(sshErr.message).toContain('At least one SSH hop is required')
+
+    const pUnsupported = client.sshTest({ hops: [sampleHop] })
+    server.sendResErr(server.sentFrames.at(-1)!.streamId, {
+      code: 'UNSUPPORTED',
+      message: 'unknown method: ssh.test'
+    })
+    await expectRejectsSepError(pUnsupported, 'UNSUPPORTED')
+
+    // 客户端关闭后调用全部以 TRANSPORT_CLOSED reject
+    await client.close()
+    await expectRejectsSepError(client.sshTest({ hops: [sampleHop] }), 'TRANSPORT_CLOSED')
+    await expectRejectsSepError(
+      client.sshExec({ session_id: 's1', alias: 'prod', hops: [sampleHop], command: 'id' }),
+      'TRANSPORT_CLOSED'
+    )
+    await expectRejectsSepError(
+      client.sshUpload({
+        session_id: 's1',
+        alias: 'prod',
+        hops: [sampleHop],
+        local_path: '/a',
+        remote_path: '/b'
+      }),
+      'TRANSPORT_CLOSED'
+    )
+    await expectRejectsSepError(
+      client.sshDownload({
+        session_id: 's1',
+        alias: 'prod',
+        hops: [sampleHop],
+        local_path: '/a',
+        remote_path: '/b'
+      }),
+      'TRANSPORT_CLOSED'
+    )
+    await expectRejectsSepError(client.sshDisconnect({ session_id: 's1' }), 'TRANSPORT_CLOSED')
+  })
+
+  it('SEP-SSH-06 sshTest/sshExec/sshUpload/sshDownload 支持 AbortSignal（预取消/在途取消/完成后取消无多余帧）', async () => {
+    const { client, server } = await createConnectedClient()
+
+    const ops: Array<{
+      name: string
+      invoke: (signal: AbortSignal) => Promise<unknown>
+      okResult: unknown
+    }> = [
+      {
+        name: 'sshTest',
+        invoke: (signal) => client.sshTest({ hops: [sampleHop] }, signal),
+        okResult: { success: true, latency_ms: 12 }
+      },
+      {
+        name: 'sshExec',
+        invoke: (signal) =>
+          client.sshExec(
+            { session_id: 's1', alias: 'prod', hops: [sampleHop], command: 'sleep 10' },
+            signal
+          ),
+        okResult: { stdout: '', stderr: '', exit_code: 0, timed_out: false, aborted: false }
+      },
+      {
+        name: 'sshUpload',
+        invoke: (signal) =>
+          client.sshUpload(
+            {
+              session_id: 's1',
+              alias: 'prod',
+              hops: [sampleHop],
+              local_path: '/a',
+              remote_path: '/b'
+            },
+            signal
+          ),
+        okResult: { ok: true, bytes: 10 }
+      },
+      {
+        name: 'sshDownload',
+        invoke: (signal) =>
+          client.sshDownload(
+            {
+              session_id: 's1',
+              alias: 'prod',
+              hops: [sampleHop],
+              local_path: '/a',
+              remote_path: '/b'
+            },
+            signal
+          ),
+        okResult: { ok: true, bytes: 10 }
+      }
+    ]
+
+    for (const op of ops) {
+      // 1. 预取消：立即 reject CANCELLED 且 0 Req 帧
+      const preAc = new AbortController()
+      preAc.abort()
+      const countBeforePre = server.sentFrames.length
+      await expectRejectsSepError(op.invoke(preAc.signal), 'CANCELLED')
+      expect(server.sentFrames.length, `${op.name} pre-aborted`).toBe(countBeforePre)
+
+      // 2. 在途 abort：发出匹配 streamId 的 Cancel 帧并携带 { reason: 'aborted' }
+      const midAc = new AbortController()
+      const midPromise = op.invoke(midAc.signal)
+      const reqFrame = server.sentFrames.at(-1)!
+      expect(reqFrame.kind, `${op.name} req`).toBe(SepFrameKind.Req)
+
+      midAc.abort()
+      const cancelFrame = server.sentFrames.at(-1)!
+      expect(cancelFrame.kind, `${op.name} cancel kind`).toBe(SepFrameKind.Cancel)
+      expect(cancelFrame.streamId, `${op.name} cancel streamId`).toBe(reqFrame.streamId)
+      expect(decodeJsonMeta<{ reason?: string }>(cancelFrame.meta)).toEqual({ reason: 'aborted' })
+
+      server.sendResErr(reqFrame.streamId, { code: 'CANCELLED', message: `${op.name} cancelled` })
+      await expectRejectsSepError(midPromise, 'CANCELLED')
+
+      // 3. 完成后再 abort：不发多余 Cancel 帧
+      const postAc = new AbortController()
+      const postPromise = op.invoke(postAc.signal)
+      const postReq = server.sentFrames.at(-1)!
+      server.sendResOk(postReq.streamId, op.okResult)
+      await expect(postPromise).resolves.toEqual(op.okResult)
+
+      const countAfterResolve = server.sentFrames.length
+      postAc.abort()
+      expect(server.sentFrames.length, `${op.name} post-resolve abort`).toBe(countAfterResolve)
+    }
+
+    await client.close()
+  })
+})

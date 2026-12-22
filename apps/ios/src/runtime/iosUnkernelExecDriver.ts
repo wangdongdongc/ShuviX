@@ -23,7 +23,12 @@ import {
   type OpfsDisk,
   type Subprocess
 } from 'unkernel/web'
-import { ExecClient, type ByteDuplex } from '@shuvix/exec-client'
+import {
+  ExecClient,
+  createEncryptedDuplex,
+  generateExecdPskHex,
+  type ByteDuplex
+} from '@shuvix/exec-client'
 import { createIosNetBackend } from './iosNetBackend'
 
 export type SandboxPhase = 'idle' | 'booting' | 'running' | 'error'
@@ -280,18 +285,25 @@ export class IosUnkernelExecDriver {
       await this.vm.mount('/opt/shuvix', execFs, { readOnly: true })
       await this.vm.exec('/bin/sh', ['-c', 'mkdir -p /data/workspace /data/home'], { user: 'root' })
 
-      this.execdProc = await this.vm.spawn('/opt/shuvix/shuvix-execd', ['--stdio'], {
-        pty: false,
-        user: 'root',
-        cwd: '/data/workspace',
-        env: {
-          HOME: '/data/home',
-          PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+      const psk = generateExecdPskHex()
+      this.execdProc = await this.vm.spawn(
+        '/opt/shuvix/shuvix-execd',
+        ['--stdio', '--psk-stdin-line'],
+        {
+          pty: false,
+          user: 'root',
+          cwd: '/data/workspace',
+          env: {
+            HOME: '/data/home',
+            PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+          }
         }
-      })
+      )
 
-      const duplex = createWebSubprocessDuplex(this.execdProc, (line) => this.emitLog(line))
-      const client = new ExecClient(duplex, { heartbeatIntervalMs: 15_000 })
+      const rawDuplex = createWebSubprocessDuplex(this.execdProc, (line) => this.emitLog(line))
+      await rawDuplex.write(new TextEncoder().encode(`${psk}\n`))
+      const encryptedDuplex = await createEncryptedDuplex(rawDuplex, psk)
+      const client = new ExecClient(encryptedDuplex, { heartbeatIntervalMs: 15_000 })
       client.onClose((reason) => {
         if (this.client === client) {
           this.client = null

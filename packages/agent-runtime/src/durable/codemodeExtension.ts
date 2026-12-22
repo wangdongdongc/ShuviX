@@ -38,6 +38,44 @@ export {
   isCodemodeMcpOnlySetting
 }
 
+/** 启用 `codemode` 时默认收拢为 `callers: ['tools']`（仅在代码模式内调用）的内置能力服务器 */
+export const CODEMODE_BUILTIN_MCP_SERVERS = ['browser', 'ssh', 'database'] as const
+
+const CODEMODE_BUILTIN_MCP_SET: ReadonlySet<string> = new Set(CODEMODE_BUILTIN_MCP_SERVERS)
+
+export function isCodemodeBuiltinMcpServer(server: string): boolean {
+  return CODEMODE_BUILTIN_MCP_SET.has(server)
+}
+
+/**
+ * 桌面与 iOS 统一的 MCP callers 决议规则：
+ * - 显式传了 `mcpCallers`（如 `codemodeMcpOnly` 下的 `['tools']`）→ 全部 MCP 按它来；
+ * - 启用了 `codemode` 时，内置能力服务器（`browser` / `ssh` / `database`）默认收拢为 `['tools']`，不进模型顶层声明；
+ * - 其余情况 → 缺省直调（`undefined`）。
+ */
+export function resolveCodemodeMcpCallers(
+  server: string,
+  opts: { codemodeActive?: boolean; mcpCallers?: ToolRegistration['callers'] }
+): ToolRegistration['callers'] | undefined {
+  if (opts.mcpCallers !== undefined) return opts.mcpCallers
+  if (opts.codemodeActive === true && isCodemodeBuiltinMcpServer(server)) return ['tools']
+  return undefined
+}
+
+/** 内置 MCP 命名空间在 `codemode` 系统提示词里的简短概览（Desktop 与 iOS 共用） */
+export const BUILTIN_MCP_NAMESPACE_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  browser:
+    'Built-in browser automation: open URLs, read pages, click, fill forms, and take screenshots.',
+  ssh: 'SSH access to remote hosts from SSH config: list hosts, run commands, transfer or sync files.',
+  database:
+    'Query and inspect configured SQL databases: list connections, inspect schema, and run SQL.',
+  chrome: "Control the user's real Chrome tabs: read pages, click, fill forms, and navigate."
+}
+
+export function mcpNamespaceDescription(server: string): string | undefined {
+  return BUILTIN_MCP_NAMESPACE_DESCRIPTIONS[server]
+}
+
 let cachedCodemodeToolDescription: { description: string; parameters: JsonSchema } | undefined
 
 /**

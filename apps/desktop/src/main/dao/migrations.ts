@@ -1282,6 +1282,29 @@ export const migrations: Migration[] = [
         db.exec('ALTER TABLE session_unread ADD COLUMN readAt INTEGER')
       }
     }
+  },
+  {
+    version: 45,
+    description: '远程资源 SSH 托管主机凭据表（ssh_credentials）',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ssh_credentials (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          host TEXT NOT NULL DEFAULT '',
+          port INTEGER NOT NULL DEFAULT 22,
+          username TEXT NOT NULL DEFAULT '',
+          authType TEXT NOT NULL DEFAULT 'key',
+          privateKey TEXT NOT NULL DEFAULT '',
+          passphrase TEXT NOT NULL DEFAULT '',
+          password TEXT NOT NULL DEFAULT '',
+          jumpHostId TEXT REFERENCES ssh_credentials(id) ON DELETE SET NULL,
+          description TEXT NOT NULL DEFAULT '',
+          createdAt INTEGER NOT NULL,
+          updatedAt INTEGER NOT NULL
+        )
+      `)
+    }
   }
 ]
 

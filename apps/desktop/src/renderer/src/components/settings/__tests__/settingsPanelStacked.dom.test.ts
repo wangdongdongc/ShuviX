@@ -114,6 +114,7 @@ const FIXED_TABS = [
   'providers',
   'tools',
   'mcp',
+  'remoteResources',
   'network',
   'voice',
   'triggers',
@@ -126,6 +127,7 @@ const FIXED_TABS = [
 const FIXED_GROUPS = [
   'basics',
   'basics',
+  'capabilities',
   'capabilities',
   'capabilities',
   'capabilities',
@@ -454,10 +456,10 @@ describe('SettingsPanel stacked: extra tabs placed with `after`, opened with `on
     expect(ids()).toEqual([...FIXED_TABS, 'browser'])
   })
 
-  it('SP-B2 `after: mcp` puts it right after mcp, before network', async () => {
+  it('SP-B2 `after: mcp` puts it right after mcp, before remoteResources', async () => {
     await render({ stacked: true, extraTabs: [browserTab({ after: 'mcp' })] as never })
     expect(ids()).toEqual(withAfter('mcp', 'browser'))
-    expect(ids()[ids().indexOf('browser') + 1]).toBe('network')
+    expect(ids()[ids().indexOf('browser') + 1]).toBe('remoteResources')
     expect(tab('browser').group).toBe('capabilities')
   })
 

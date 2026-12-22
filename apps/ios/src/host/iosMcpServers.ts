@@ -9,7 +9,15 @@ import { Capacitor } from '@capacitor/core'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
-import { McpManager, type McpToolDeclaration } from '@shuvix/agent-runtime'
+import {
+  BuiltinMcpRegistry,
+  McpManager,
+  mcpNamespaceDescription,
+  resolveCodemodeMcpCallers,
+  type BuiltinMcpFactory,
+  type BuiltinMcpScope,
+  type McpToolDeclaration
+} from '@shuvix/agent-runtime'
 import {
   AsyncMcpServerSqliteDao,
   InMemoryMcpServerDao,
@@ -33,6 +41,7 @@ function parseHeaders(json: string): Record<string, string> {
 
 export class IosMcpRuntime {
   private readonly cache = new Map<string, McpServer>()
+  private readonly builtinRegistry = new BuiltinMcpRegistry<BuiltinMcpScope>()
   readonly manager: McpManager
 
   constructor(private readonly store: AsyncMcpServerStore) {
@@ -47,13 +56,23 @@ export class IosMcpRuntime {
         updateCachedTools: (id, toolsJson) => {
           const row = this.cache.get(id)
           if (row) row.cachedTools = toolsJson
-          void this.store.updateCachedTools(id, toolsJson).catch(() => undefined)
+          if (!id.startsWith('builtin-')) {
+            void this.store.updateCachedTools(id, toolsJson).catch(() => undefined)
+          }
         },
         rememberTransport: (id, transport) => {
-          void this.store.update(id, { metadata: { transport } }).catch(() => undefined)
+          if (!id.startsWith('builtin-')) {
+            void this.store.update(id, { metadata: { transport } }).catch(() => undefined)
+          }
         }
       },
-      createTransport: (server, _scope, opts) => {
+      createTransport: (server, scope, opts) => {
+        if (server.type === 'inproc') {
+          if (!scope) {
+            throw new Error(`Builtin MCP server "${server.name}" requires session scope`)
+          }
+          return this.builtinRegistry.createClientTransport(server.name, scope)
+        }
         if (server.type !== 'http') {
           throw new Error(
             `MCP transport "${server.type}" requires a local process and is only supported on desktop`
@@ -67,6 +86,35 @@ export class IosMcpRuntime {
       },
       legacySse: true
     })
+  }
+
+  /** 注册进程内内置能力服务器（如 `ssh`），若缓存尚无同名内置行则补种一条虚拟内置行 */
+  registerBuiltin(name: string, factory: BuiltinMcpFactory<BuiltinMcpScope>): void {
+    this.builtinRegistry.register(name, factory)
+    const exists = [...this.cache.values()].some((r) => r.name === name && r.isBuiltin === 1)
+    if (!exists) {
+      const now = Date.now()
+      this.cache.set(`builtin-${name}`, {
+        id: `builtin-${name}`,
+        name,
+        type: 'inproc',
+        command: '',
+        args: '[]',
+        env: '{}',
+        url: '',
+        headers: '{}',
+        isEnabled: 1,
+        isBuiltin: 1,
+        cachedTools: '[]',
+        metadata: '{}',
+        createdAt: now,
+        updatedAt: now
+      })
+    }
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    await this.manager.closeSession(sessionId).catch(() => undefined)
   }
 
   async initialize(): Promise<void> {
@@ -136,10 +184,13 @@ export class IosMcpRuntime {
 
   async resolveServersForOverlay(
     enabledTools: readonly string[],
-    mcpCallers?: ToolRegistration['callers']
+    mcpCallers?: ToolRegistration['callers'],
+    sessionId?: string,
+    codemodeActive?: boolean
   ): Promise<
     {
       readonly server: string
+      readonly description?: string
       readonly declarations: readonly McpToolDeclaration[]
       readonly tools: readonly ToolRegistration[]
     }[]
@@ -161,29 +212,48 @@ export class IosMcpRuntime {
     if (serverNames.size === 0) return []
     const out: {
       readonly server: string
+      readonly description?: string
       readonly declarations: readonly McpToolDeclaration[]
       readonly tools: readonly ToolRegistration[]
     }[] = []
     for (const serverName of serverNames) {
+      const scope = sessionId ? { sessionId } : undefined
       const res = await this.manager
-        .ensureServerByName(serverName)
+        .ensureServerByName(serverName, scope)
         .catch(() => ({ ok: false as const }))
       if (!res.ok) continue
-      const regs = this.manager.getRegistrationsByServerName(serverName)
-      const allDecls = this.manager.declarationsOf(serverName)
-      const declByName = new Map(allDecls.map((d) => [d.name, d]))
+      const regs = this.manager.getRegistrationsByServerName(serverName, sessionId)
+      const allDecls = this.manager.declarationsOf(serverName, sessionId)
+      const declByName = new Map<string, McpToolDeclaration>()
+      for (const d of allDecls) {
+        declByName.set(d.name, d)
+        const prefixed = `mcp__${serverName}__${d.name}`
+        if (!d.name.startsWith(`mcp__${serverName}__`)) {
+          declByName.set(prefixed, d)
+        }
+      }
       const wantAll = enabledTools.includes(`mcp:${serverName}`)
+      const effectiveCallers = resolveCodemodeMcpCallers(serverName, {
+        codemodeActive,
+        mcpCallers
+      })
       const tools: ToolRegistration[] = []
       const declarations: McpToolDeclaration[] = []
       for (const reg of regs) {
         if (!wantAll && !specificTools.has(reg.name)) continue
         const base = reg as unknown as ToolRegistration
-        tools.push(mcpCallers === undefined ? base : { ...base, callers: mcpCallers })
+        tools.push(effectiveCallers === undefined ? base : { ...base, callers: effectiveCallers })
         const decl = declByName.get(reg.name)
         if (decl) declarations.push(decl)
       }
       if (tools.length > 0) {
-        out.push({ server: serverName, declarations, tools })
+        const description = mcpNamespaceDescription(serverName)
+        out.push({
+          server: serverName,
+          ...(description ? { description } : {}),
+          declarations,
+          tools
+        })
       }
     }
     return out

@@ -15,6 +15,11 @@ export interface SecretBoxCodec {
   decryptOrEmpty(stored: string): string
 }
 
+export interface AsyncSecretBoxCodec {
+  encrypt(plaintext: string): Promise<string> | string
+  decryptOrEmpty(stored: string): Promise<string> | string
+}
+
 const PASS_THROUGH_CODEC: SecretBoxCodec = {
   encrypt: (v) => v,
   decryptOrEmpty: (v) => v
@@ -547,7 +552,7 @@ function decodeDbCredentialRow(row: DbCredentialRawRow, codec: SecretBoxCodec): 
 export const DB_CREDENTIAL_SQL = {
   findAll: 'SELECT * FROM db_credentials ORDER BY createdAt ASC',
   findAllSafe:
-    'SELECT id, name, dbType, host, port, username, database, readonly, metadata, createdAt, updatedAt FROM db_credentials ORDER BY createdAt ASC',
+    'SELECT id, name, dbType, host, port, username, database, authType, readonly, metadata, createdAt, updatedAt FROM db_credentials ORDER BY createdAt ASC',
   findAllNamesWithType: 'SELECT name, dbType, readonly FROM db_credentials ORDER BY createdAt ASC',
   findByName: 'SELECT * FROM db_credentials WHERE name = ?',
   findIdByName: 'SELECT id FROM db_credentials WHERE name = ?',
@@ -627,6 +632,12 @@ export class DbCredentialSqliteDao {
     const sets: string[] = []
     const values: unknown[] = []
     if (fields.name !== undefined) {
+      const existing = this.db.query<{ id: string }>(DB_CREDENTIAL_SQL.findIdByName, [
+        fields.name
+      ])[0]
+      if (existing && existing.id !== id) {
+        throw new Error(`DB credential name "${fields.name}" already exists`)
+      }
       sets.push('name = ?')
       values.push(fields.name)
     }
@@ -688,11 +699,19 @@ export class DbCredentialSqliteDao {
 
 export interface AsyncDbCredentialStore {
   findAllSafe(): Promise<Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>>>
+  insert(
+    id: string,
+    credential: Partial<DbCredentialRecord> & { name: string; dbType: string }
+  ): Promise<void>
+  update(id: string, fields: Partial<DbCredentialRecord>): Promise<void>
   deleteById(id: string): Promise<void>
 }
 
 export class AsyncDbCredentialSqliteDao implements AsyncDbCredentialStore {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(
+    private readonly db: SqliteDatabase,
+    private readonly codec: AsyncSecretBoxCodec = PASS_THROUGH_CODEC
+  ) {}
 
   async findAllSafe(): Promise<Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>>> {
     const rows = await this.db.all<Omit<DbCredentialRawRow, 'password' | 'token' | 'connStr'>>(
@@ -705,6 +724,104 @@ export class AsyncDbCredentialSqliteDao implements AsyncDbCredentialStore {
     }))
   }
 
+  async insert(
+    id: string,
+    credential: Partial<DbCredentialRecord> & { name: string; dbType: string }
+  ): Promise<void> {
+    const existing = await this.db.get<{ id: string }>(
+      DB_CREDENTIAL_SQL.findIdByName,
+      credential.name
+    )
+    if (existing) throw new Error(`DB credential name "${credential.name}" already exists`)
+    const now = Date.now()
+    const encPassword = await this.codec.encrypt(credential.password ?? '')
+    const encToken = await this.codec.encrypt(credential.token ?? '')
+    const encConnStr = await this.codec.encrypt(credential.connStr ?? '')
+    await this.db.run(
+      DB_CREDENTIAL_SQL.insert,
+      id,
+      credential.name,
+      credential.dbType,
+      credential.host ?? '',
+      credential.port ?? 0,
+      credential.username ?? '',
+      encPassword,
+      credential.database ?? '',
+      credential.authType ?? 'password',
+      encToken,
+      encConnStr,
+      credential.readonly !== false ? 1 : 0,
+      JSON.stringify(credential.metadata ?? {}),
+      now,
+      now
+    )
+  }
+
+  async update(id: string, fields: Partial<DbCredentialRecord>): Promise<void> {
+    const sets: string[] = []
+    const values: SqliteValue[] = []
+    if (fields.name !== undefined) {
+      const existing = await this.db.get<{ id: string }>(
+        DB_CREDENTIAL_SQL.findIdByName,
+        fields.name
+      )
+      if (existing && existing.id !== id) {
+        throw new Error(`DB credential name "${fields.name}" already exists`)
+      }
+      sets.push('name = ?')
+      values.push(fields.name)
+    }
+    if (fields.dbType !== undefined) {
+      sets.push('dbType = ?')
+      values.push(fields.dbType)
+    }
+    if (fields.host !== undefined) {
+      sets.push('host = ?')
+      values.push(fields.host)
+    }
+    if (fields.port !== undefined) {
+      sets.push('port = ?')
+      values.push(fields.port)
+    }
+    if (fields.username !== undefined) {
+      sets.push('username = ?')
+      values.push(fields.username)
+    }
+    if (fields.password !== undefined) {
+      sets.push('password = ?')
+      values.push(await this.codec.encrypt(fields.password))
+    }
+    if (fields.database !== undefined) {
+      sets.push('database = ?')
+      values.push(fields.database)
+    }
+    if (fields.authType !== undefined) {
+      sets.push('authType = ?')
+      values.push(fields.authType)
+    }
+    if (fields.token !== undefined) {
+      sets.push('token = ?')
+      values.push(await this.codec.encrypt(fields.token))
+    }
+    if (fields.connStr !== undefined) {
+      sets.push('connStr = ?')
+      values.push(await this.codec.encrypt(fields.connStr))
+    }
+    if (fields.readonly !== undefined) {
+      sets.push('readonly = ?')
+      values.push(fields.readonly ? 1 : 0)
+    }
+    if (fields.metadata !== undefined) {
+      sets.push('metadata = ?')
+      values.push(JSON.stringify(fields.metadata))
+    }
+    if (sets.length === 0) return
+    sets.push('updatedAt = ?')
+    values.push(Date.now())
+    values.push(id)
+    await this.db.run(`UPDATE db_credentials SET ${sets.join(', ')} WHERE id = ?`, ...values)
+  }
+
   async deleteById(id: string): Promise<void> {
     await this.db.run(DB_CREDENTIAL_SQL.deleteById, id)
   }
@@ -715,6 +832,52 @@ export class InMemoryDbCredentialDao implements AsyncDbCredentialStore {
 
   async findAllSafe(): Promise<Array<Omit<DbCredentialRecord, 'password' | 'token' | 'connStr'>>> {
     return [...this.rows]
+  }
+
+  async insert(
+    id: string,
+    credential: Partial<DbCredentialRecord> & { name: string; dbType: string }
+  ): Promise<void> {
+    if (this.rows.some((r) => r.name === credential.name)) {
+      throw new Error(`DB credential name "${credential.name}" already exists`)
+    }
+    const now = Date.now()
+    this.rows.push({
+      id,
+      name: credential.name,
+      dbType: credential.dbType,
+      host: credential.host ?? '',
+      port: credential.port ?? 0,
+      username: credential.username ?? '',
+      database: credential.database ?? '',
+      authType: credential.authType ?? 'password',
+      readonly: credential.readonly !== false,
+      metadata: credential.metadata ?? {},
+      createdAt: now,
+      updatedAt: now
+    })
+  }
+
+  async update(id: string, fields: Partial<DbCredentialRecord>): Promise<void> {
+    const idx = this.rows.findIndex((r) => r.id === id)
+    if (idx === -1) return
+    if (fields.name !== undefined && this.rows.some((r) => r.id !== id && r.name === fields.name)) {
+      throw new Error(`DB credential name "${fields.name}" already exists`)
+    }
+    const prev = this.rows[idx]
+    this.rows[idx] = {
+      ...prev,
+      ...(fields.name !== undefined ? { name: fields.name } : {}),
+      ...(fields.dbType !== undefined ? { dbType: fields.dbType } : {}),
+      ...(fields.host !== undefined ? { host: fields.host } : {}),
+      ...(fields.port !== undefined ? { port: fields.port } : {}),
+      ...(fields.username !== undefined ? { username: fields.username } : {}),
+      ...(fields.database !== undefined ? { database: fields.database } : {}),
+      ...(fields.authType !== undefined ? { authType: fields.authType } : {}),
+      ...(fields.readonly !== undefined ? { readonly: fields.readonly } : {}),
+      ...(fields.metadata !== undefined ? { metadata: fields.metadata } : {}),
+      updatedAt: Date.now()
+    }
   }
 
   async deleteById(id: string): Promise<void> {
@@ -870,5 +1033,588 @@ export class InMemoryTelegramBotDao implements AsyncTelegramBotStore {
 
   async deleteById(id: string): Promise<void> {
     this.rows = this.rows.filter((r) => r.id !== id)
+  }
+}
+
+// ─── ssh_credentials ─────────────────────────────────────────────────────────
+
+export type SshCredentialAuthType = 'key' | 'password'
+
+export interface SshCredentialRecord {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  authType: SshCredentialAuthType
+  privateKey: string
+  passphrase: string
+  password: string
+  jumpHostId: string | null
+  description: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface SshCredentialSafeRecord {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  authType: SshCredentialAuthType
+  hasPrivateKey: boolean
+  hasPassphrase: boolean
+  hasPassword: boolean
+  jumpHostId: string | null
+  description: string
+  createdAt: number
+  updatedAt: number
+}
+
+interface SshCredentialRawRow {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  authType: string
+  privateKey: string
+  passphrase: string
+  password: string
+  jumpHostId: string | null
+  description: string
+  createdAt: number
+  updatedAt: number
+}
+
+interface SshCredentialSafeRawRow {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  authType: string
+  hasPrivateKey: number
+  hasPassphrase: number
+  hasPassword: number
+  jumpHostId: string | null
+  description: string
+  createdAt: number
+  updatedAt: number
+}
+
+const MAX_JUMP_HOST_DEPTH = 8
+
+function normalizeSshAuthType(raw: string): SshCredentialAuthType {
+  return raw === 'password' ? 'password' : 'key'
+}
+
+function normalizeSshPort(port: number | undefined): number {
+  const n = port ?? 22
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error(`Invalid SSH port: ${String(port)}`)
+  }
+  return n
+}
+
+function toSafeRecord(row: SshCredentialSafeRawRow): SshCredentialSafeRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    host: row.host,
+    port: row.port,
+    username: row.username,
+    authType: normalizeSshAuthType(row.authType),
+    hasPrivateKey: row.hasPrivateKey === 1,
+    hasPassphrase: row.hasPassphrase === 1,
+    hasPassword: row.hasPassword === 1,
+    jumpHostId: row.jumpHostId ?? null,
+    description: row.description,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  }
+}
+
+function decodeSshCredentialRowSync(
+  row: SshCredentialRawRow,
+  codec: SecretBoxCodec
+): SshCredentialRecord {
+  return {
+    ...row,
+    authType: normalizeSshAuthType(row.authType),
+    privateKey: codec.decryptOrEmpty(row.privateKey),
+    passphrase: codec.decryptOrEmpty(row.passphrase),
+    password: codec.decryptOrEmpty(row.password),
+    jumpHostId: row.jumpHostId ?? null
+  }
+}
+
+async function decodeSshCredentialRowAsync(
+  row: SshCredentialRawRow,
+  codec: AsyncSecretBoxCodec
+): Promise<SshCredentialRecord> {
+  return {
+    ...row,
+    authType: normalizeSshAuthType(row.authType),
+    privateKey: await codec.decryptOrEmpty(row.privateKey),
+    passphrase: await codec.decryptOrEmpty(row.passphrase),
+    password: await codec.decryptOrEmpty(row.password),
+    jumpHostId: row.jumpHostId ?? null
+  }
+}
+
+function validateJumpHostChain(
+  selfId: string,
+  jumpHostId: string | null,
+  lookupParent: (id: string) => { exists: boolean; jumpHostId: string | null }
+): void {
+  if (!jumpHostId) return
+  if (jumpHostId === selfId) {
+    throw new Error('SSH jump host cannot reference itself')
+  }
+  const visited = new Set<string>([selfId])
+  let cursor: string | null = jumpHostId
+  let depth = 0
+  while (cursor) {
+    if (visited.has(cursor)) {
+      throw new Error('SSH jump host chain contains a cycle')
+    }
+    if (++depth > MAX_JUMP_HOST_DEPTH) {
+      throw new Error(`SSH jump host chain exceeds maximum depth (${MAX_JUMP_HOST_DEPTH})`)
+    }
+    visited.add(cursor)
+    const node = lookupParent(cursor)
+    if (!node.exists) {
+      throw new Error(`SSH jump host "${cursor}" does not exist`)
+    }
+    cursor = node.jumpHostId
+  }
+}
+
+async function validateJumpHostChainAsync(
+  selfId: string,
+  jumpHostId: string | null,
+  lookupParent: (id: string) => Promise<{ exists: boolean; jumpHostId: string | null }>
+): Promise<void> {
+  if (!jumpHostId) return
+  if (jumpHostId === selfId) {
+    throw new Error('SSH jump host cannot reference itself')
+  }
+  const visited = new Set<string>([selfId])
+  let cursor: string | null = jumpHostId
+  let depth = 0
+  while (cursor) {
+    if (visited.has(cursor)) {
+      throw new Error('SSH jump host chain contains a cycle')
+    }
+    if (++depth > MAX_JUMP_HOST_DEPTH) {
+      throw new Error(`SSH jump host chain exceeds maximum depth (${MAX_JUMP_HOST_DEPTH})`)
+    }
+    visited.add(cursor)
+    const node = await lookupParent(cursor)
+    if (!node.exists) {
+      throw new Error(`SSH jump host "${cursor}" does not exist`)
+    }
+    cursor = node.jumpHostId
+  }
+}
+
+export const SSH_CREDENTIAL_SQL = {
+  findAll: 'SELECT * FROM ssh_credentials ORDER BY createdAt ASC',
+  findAllSafe: `SELECT id, name, host, port, username, authType,
+                CASE WHEN privateKey != '' THEN 1 ELSE 0 END AS hasPrivateKey,
+                CASE WHEN passphrase != '' THEN 1 ELSE 0 END AS hasPassphrase,
+                CASE WHEN password != '' THEN 1 ELSE 0 END AS hasPassword,
+                jumpHostId, description, createdAt, updatedAt
+         FROM ssh_credentials ORDER BY createdAt ASC`,
+  findById: 'SELECT * FROM ssh_credentials WHERE id = ?',
+  findByName: 'SELECT * FROM ssh_credentials WHERE name = ?',
+  findIdByName: 'SELECT id FROM ssh_credentials WHERE name = ?',
+  findJumpParent: 'SELECT jumpHostId FROM ssh_credentials WHERE id = ?',
+  insert: `INSERT INTO ssh_credentials
+         (id, name, host, port, username, authType, privateKey, passphrase, password, jumpHostId, description, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  deleteById: 'DELETE FROM ssh_credentials WHERE id = ?'
+} as const
+
+export class SshCredentialSqliteDao {
+  constructor(
+    private readonly db: SyncAuxSqlite,
+    private readonly codec: SecretBoxCodec
+  ) {}
+
+  findAll(): SshCredentialRecord[] {
+    return this.db
+      .query<SshCredentialRawRow>(SSH_CREDENTIAL_SQL.findAll)
+      .map((r) => decodeSshCredentialRowSync(r, this.codec))
+  }
+
+  findAllSafe(): SshCredentialSafeRecord[] {
+    return this.db.query<SshCredentialSafeRawRow>(SSH_CREDENTIAL_SQL.findAllSafe).map(toSafeRecord)
+  }
+
+  findById(id: string): SshCredentialRecord | undefined {
+    const row = this.db.query<SshCredentialRawRow>(SSH_CREDENTIAL_SQL.findById, [id])[0]
+    return row ? decodeSshCredentialRowSync(row, this.codec) : undefined
+  }
+
+  findByName(name: string): SshCredentialRecord | undefined {
+    const row = this.db.query<SshCredentialRawRow>(SSH_CREDENTIAL_SQL.findByName, [name])[0]
+    return row ? decodeSshCredentialRowSync(row, this.codec) : undefined
+  }
+
+  insert(
+    id: string,
+    credential: Partial<SshCredentialRecord> & { name: string; host: string; username: string }
+  ): void {
+    const name = credential.name.trim()
+    if (!name) throw new Error('SSH host alias is required')
+    const existing = this.db.query<{ id: string }>(SSH_CREDENTIAL_SQL.findIdByName, [name])[0]
+    if (existing) throw new Error(`SSH host alias "${name}" already exists`)
+    const port = normalizeSshPort(credential.port)
+    const jumpHostId = credential.jumpHostId || null
+    validateJumpHostChain(id, jumpHostId, (targetId) => {
+      const row = this.db.query<{ jumpHostId: string | null }>(SSH_CREDENTIAL_SQL.findJumpParent, [
+        targetId
+      ])[0]
+      return row
+        ? { exists: true, jumpHostId: row.jumpHostId ?? null }
+        : { exists: false, jumpHostId: null }
+    })
+    const now = Date.now()
+    this.db.run(SSH_CREDENTIAL_SQL.insert, [
+      id,
+      name,
+      credential.host.trim(),
+      port,
+      credential.username.trim(),
+      normalizeSshAuthType(credential.authType ?? 'key'),
+      credential.privateKey ? this.codec.encrypt(credential.privateKey) : '',
+      credential.passphrase ? this.codec.encrypt(credential.passphrase) : '',
+      credential.password ? this.codec.encrypt(credential.password) : '',
+      jumpHostId,
+      credential.description?.trim() ?? '',
+      now,
+      now
+    ])
+  }
+
+  update(id: string, fields: Partial<SshCredentialRecord>): void {
+    const sets: string[] = []
+    const values: unknown[] = []
+    if (fields.name !== undefined) {
+      const name = fields.name.trim()
+      if (!name) throw new Error('SSH host alias is required')
+      const existing = this.db.query<{ id: string }>(SSH_CREDENTIAL_SQL.findIdByName, [name])[0]
+      if (existing && existing.id !== id) {
+        throw new Error(`SSH host alias "${name}" already exists`)
+      }
+      sets.push('name = ?')
+      values.push(name)
+    }
+    if (fields.host !== undefined) {
+      sets.push('host = ?')
+      values.push(fields.host.trim())
+    }
+    if (fields.port !== undefined) {
+      sets.push('port = ?')
+      values.push(normalizeSshPort(fields.port))
+    }
+    if (fields.username !== undefined) {
+      sets.push('username = ?')
+      values.push(fields.username.trim())
+    }
+    if (fields.authType !== undefined) {
+      sets.push('authType = ?')
+      values.push(normalizeSshAuthType(fields.authType))
+    }
+    if (fields.privateKey !== undefined) {
+      sets.push('privateKey = ?')
+      values.push(fields.privateKey ? this.codec.encrypt(fields.privateKey) : '')
+    }
+    if (fields.passphrase !== undefined) {
+      sets.push('passphrase = ?')
+      values.push(fields.passphrase ? this.codec.encrypt(fields.passphrase) : '')
+    }
+    if (fields.password !== undefined) {
+      sets.push('password = ?')
+      values.push(fields.password ? this.codec.encrypt(fields.password) : '')
+    }
+    if (fields.jumpHostId !== undefined) {
+      const jumpHostId = fields.jumpHostId || null
+      validateJumpHostChain(id, jumpHostId, (targetId) => {
+        const row = this.db.query<{ jumpHostId: string | null }>(
+          SSH_CREDENTIAL_SQL.findJumpParent,
+          [targetId]
+        )[0]
+        return row
+          ? { exists: true, jumpHostId: row.jumpHostId ?? null }
+          : { exists: false, jumpHostId: null }
+      })
+      sets.push('jumpHostId = ?')
+      values.push(jumpHostId)
+    }
+    if (fields.description !== undefined) {
+      sets.push('description = ?')
+      values.push(fields.description.trim())
+    }
+    if (sets.length === 0) return
+    sets.push('updatedAt = ?')
+    values.push(Date.now())
+    values.push(id)
+    this.db.run(`UPDATE ssh_credentials SET ${sets.join(', ')} WHERE id = ?`, values)
+  }
+
+  deleteById(id: string): void {
+    this.db.run(SSH_CREDENTIAL_SQL.deleteById, [id])
+  }
+}
+
+export interface AsyncSshCredentialStore {
+  findAllSafe(): Promise<SshCredentialSafeRecord[]>
+  findById(id: string): Promise<SshCredentialRecord | undefined>
+  insert(
+    id: string,
+    credential: Partial<SshCredentialRecord> & { name: string; host: string; username: string }
+  ): Promise<void>
+  update(id: string, fields: Partial<SshCredentialRecord>): Promise<void>
+  deleteById(id: string): Promise<void>
+}
+
+export class AsyncSshCredentialSqliteDao implements AsyncSshCredentialStore {
+  constructor(
+    private readonly db: SqliteDatabase,
+    private readonly codec: AsyncSecretBoxCodec = PASS_THROUGH_CODEC
+  ) {}
+
+  async findAllSafe(): Promise<SshCredentialSafeRecord[]> {
+    const rows = await this.db.all<SshCredentialSafeRawRow>(SSH_CREDENTIAL_SQL.findAllSafe)
+    return rows.map(toSafeRecord)
+  }
+
+  async findById(id: string): Promise<SshCredentialRecord | undefined> {
+    const row = await this.db.get<SshCredentialRawRow>(SSH_CREDENTIAL_SQL.findById, id)
+    return row ? decodeSshCredentialRowAsync(row, this.codec) : undefined
+  }
+
+  async insert(
+    id: string,
+    credential: Partial<SshCredentialRecord> & { name: string; host: string; username: string }
+  ): Promise<void> {
+    const name = credential.name.trim()
+    if (!name) throw new Error('SSH host alias is required')
+    const existing = await this.db.get<{ id: string }>(SSH_CREDENTIAL_SQL.findIdByName, name)
+    if (existing) throw new Error(`SSH host alias "${name}" already exists`)
+    const port = normalizeSshPort(credential.port)
+    const jumpHostId = credential.jumpHostId || null
+    await validateJumpHostChainAsync(id, jumpHostId, async (targetId) => {
+      const row = await this.db.get<{ jumpHostId: string | null }>(
+        SSH_CREDENTIAL_SQL.findJumpParent,
+        targetId
+      )
+      return row
+        ? { exists: true, jumpHostId: row.jumpHostId ?? null }
+        : { exists: false, jumpHostId: null }
+    })
+    const now = Date.now()
+    const encKey = credential.privateKey ? await this.codec.encrypt(credential.privateKey) : ''
+    const encPassphrase = credential.passphrase
+      ? await this.codec.encrypt(credential.passphrase)
+      : ''
+    const encPassword = credential.password ? await this.codec.encrypt(credential.password) : ''
+    await this.db.run(
+      SSH_CREDENTIAL_SQL.insert,
+      id,
+      name,
+      credential.host.trim(),
+      port,
+      credential.username.trim(),
+      normalizeSshAuthType(credential.authType ?? 'key'),
+      encKey,
+      encPassphrase,
+      encPassword,
+      jumpHostId,
+      credential.description?.trim() ?? '',
+      now,
+      now
+    )
+  }
+
+  async update(id: string, fields: Partial<SshCredentialRecord>): Promise<void> {
+    const sets: string[] = []
+    const values: SqliteValue[] = []
+    if (fields.name !== undefined) {
+      const name = fields.name.trim()
+      if (!name) throw new Error('SSH host alias is required')
+      const existing = await this.db.get<{ id: string }>(SSH_CREDENTIAL_SQL.findIdByName, name)
+      if (existing && existing.id !== id) {
+        throw new Error(`SSH host alias "${name}" already exists`)
+      }
+      sets.push('name = ?')
+      values.push(name)
+    }
+    if (fields.host !== undefined) {
+      sets.push('host = ?')
+      values.push(fields.host.trim())
+    }
+    if (fields.port !== undefined) {
+      sets.push('port = ?')
+      values.push(normalizeSshPort(fields.port))
+    }
+    if (fields.username !== undefined) {
+      sets.push('username = ?')
+      values.push(fields.username.trim())
+    }
+    if (fields.authType !== undefined) {
+      sets.push('authType = ?')
+      values.push(normalizeSshAuthType(fields.authType))
+    }
+    if (fields.privateKey !== undefined) {
+      sets.push('privateKey = ?')
+      values.push(fields.privateKey ? await this.codec.encrypt(fields.privateKey) : '')
+    }
+    if (fields.passphrase !== undefined) {
+      sets.push('passphrase = ?')
+      values.push(fields.passphrase ? await this.codec.encrypt(fields.passphrase) : '')
+    }
+    if (fields.password !== undefined) {
+      sets.push('password = ?')
+      values.push(fields.password ? await this.codec.encrypt(fields.password) : '')
+    }
+    if (fields.jumpHostId !== undefined) {
+      const jumpHostId = fields.jumpHostId || null
+      await validateJumpHostChainAsync(id, jumpHostId, async (targetId) => {
+        const row = await this.db.get<{ jumpHostId: string | null }>(
+          SSH_CREDENTIAL_SQL.findJumpParent,
+          targetId
+        )
+        return row
+          ? { exists: true, jumpHostId: row.jumpHostId ?? null }
+          : { exists: false, jumpHostId: null }
+      })
+      sets.push('jumpHostId = ?')
+      values.push(jumpHostId)
+    }
+    if (fields.description !== undefined) {
+      sets.push('description = ?')
+      values.push(fields.description.trim())
+    }
+    if (sets.length === 0) return
+    sets.push('updatedAt = ?')
+    values.push(Date.now())
+    values.push(id)
+    await this.db.run(`UPDATE ssh_credentials SET ${sets.join(', ')} WHERE id = ?`, ...values)
+  }
+
+  async deleteById(id: string): Promise<void> {
+    await this.db.run(SSH_CREDENTIAL_SQL.deleteById, id)
+  }
+}
+
+export class InMemorySshCredentialDao implements AsyncSshCredentialStore {
+  private rows: SshCredentialRecord[] = []
+
+  async findAllSafe(): Promise<SshCredentialSafeRecord[]> {
+    return this.rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      host: r.host,
+      port: r.port,
+      username: r.username,
+      authType: r.authType,
+      hasPrivateKey: r.privateKey !== '',
+      hasPassphrase: r.passphrase !== '',
+      hasPassword: r.password !== '',
+      jumpHostId: r.jumpHostId,
+      description: r.description,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt
+    }))
+  }
+
+  async findById(id: string): Promise<SshCredentialRecord | undefined> {
+    const row = this.rows.find((r) => r.id === id)
+    return row ? { ...row } : undefined
+  }
+
+  async insert(
+    id: string,
+    credential: Partial<SshCredentialRecord> & { name: string; host: string; username: string }
+  ): Promise<void> {
+    const name = credential.name.trim()
+    if (!name) throw new Error('SSH host alias is required')
+    if (this.rows.some((r) => r.name === name)) {
+      throw new Error(`SSH host alias "${name}" already exists`)
+    }
+    const port = normalizeSshPort(credential.port)
+    const jumpHostId = credential.jumpHostId || null
+    validateJumpHostChain(id, jumpHostId, (targetId) => {
+      const found = this.rows.find((r) => r.id === targetId)
+      return found
+        ? { exists: true, jumpHostId: found.jumpHostId }
+        : { exists: false, jumpHostId: null }
+    })
+    const now = Date.now()
+    this.rows.push({
+      id,
+      name,
+      host: credential.host.trim(),
+      port,
+      username: credential.username.trim(),
+      authType: normalizeSshAuthType(credential.authType ?? 'key'),
+      privateKey: credential.privateKey ?? '',
+      passphrase: credential.passphrase ?? '',
+      password: credential.password ?? '',
+      jumpHostId,
+      description: credential.description?.trim() ?? '',
+      createdAt: now,
+      updatedAt: now
+    })
+  }
+
+  async update(id: string, fields: Partial<SshCredentialRecord>): Promise<void> {
+    const idx = this.rows.findIndex((r) => r.id === id)
+    if (idx === -1) return
+    const prev = this.rows[idx]
+    let nextName = prev.name
+    if (fields.name !== undefined) {
+      nextName = fields.name.trim()
+      if (!nextName) throw new Error('SSH host alias is required')
+      if (this.rows.some((r) => r.id !== id && r.name === nextName)) {
+        throw new Error(`SSH host alias "${nextName}" already exists`)
+      }
+    }
+    const nextPort = fields.port !== undefined ? normalizeSshPort(fields.port) : prev.port
+    const nextJumpHostId =
+      fields.jumpHostId !== undefined ? fields.jumpHostId || null : prev.jumpHostId
+    if (fields.jumpHostId !== undefined) {
+      validateJumpHostChain(id, nextJumpHostId, (targetId) => {
+        const found = this.rows.find((r) => r.id === targetId)
+        return found
+          ? { exists: true, jumpHostId: found.jumpHostId }
+          : { exists: false, jumpHostId: null }
+      })
+    }
+    this.rows[idx] = {
+      ...prev,
+      name: nextName,
+      ...(fields.host !== undefined ? { host: fields.host.trim() } : {}),
+      port: nextPort,
+      ...(fields.username !== undefined ? { username: fields.username.trim() } : {}),
+      ...(fields.authType !== undefined ? { authType: normalizeSshAuthType(fields.authType) } : {}),
+      ...(fields.privateKey !== undefined ? { privateKey: fields.privateKey } : {}),
+      ...(fields.passphrase !== undefined ? { passphrase: fields.passphrase } : {}),
+      ...(fields.password !== undefined ? { password: fields.password } : {}),
+      jumpHostId: nextJumpHostId,
+      ...(fields.description !== undefined ? { description: fields.description.trim() } : {}),
+      updatedAt: Date.now()
+    }
+  }
+
+  async deleteById(id: string): Promise<void> {
+    this.rows = this.rows
+      .filter((r) => r.id !== id)
+      .map((r) => (r.jumpHostId === id ? { ...r, jumpHostId: null } : r))
   }
 }

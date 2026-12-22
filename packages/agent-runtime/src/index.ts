@@ -156,6 +156,37 @@ export {
   type PdfPageSize,
   type ScrollDirection
 } from './browser/backend'
+// 跨端共享 SSH 内置 MCP 核心（两端各自注入 SshBackend 传输适配）
+export {
+  clampSshTimeout,
+  formatSshHostLine,
+  resolveSshHopChain,
+  SSH_DEFAULT_TIMEOUT_SEC,
+  SSH_MAX_JUMP_DEPTH,
+  SSH_MAX_LISTED_HOSTS,
+  SSH_MAX_TIMEOUT_SEC,
+  unsafeRemotePathReason,
+  type SshBackend,
+  type SshCredentialLookupRecord,
+  type SshDisconnectOutcome,
+  type SshExecResult,
+  type SshHopConfig,
+  type SshHostEntry,
+  type SshHostSource,
+  type SshTransferOutcome
+} from './ssh/backend'
+export { createSharedSshMcpServer, type CreateSharedSshMcpServerOptions } from './ssh/mcpServer'
+export {
+  createExecSshBackend,
+  testExecSshConnection,
+  toExecSshHops,
+  validateSshHopCredentials,
+  type CreateExecSshBackendOptions,
+  type ExecSshClientPort,
+  type ExecSshHopParams,
+  type ExecSshSafeHostRecord,
+  type ExecSshStore
+} from './ssh/execSshBackend'
 // 内置能力服务器 browser（逐动作的 MCP 工具，两端共用）
 export {
   connectBrowserMcpServer,
@@ -727,11 +758,16 @@ export {
   type SessionHost
 } from './durable/sessionHost'
 export {
+  BUILTIN_MCP_NAMESPACE_DESCRIPTIONS,
+  CODEMODE_BUILTIN_MCP_SERVERS,
   CODEMODE_ENABLED_KEY,
   CODEMODE_MCP_ONLY_KEY,
   CODEMODE_TOOL_NAME,
+  isCodemodeBuiltinMcpServer,
   isCodemodeEnabledSetting,
   isCodemodeMcpOnlySetting,
+  mcpNamespaceDescription,
+  resolveCodemodeMcpCallers,
   describeCodemodeTool,
   createCodemodeHostConfig,
   type CreateCodemodeHostConfigOptions

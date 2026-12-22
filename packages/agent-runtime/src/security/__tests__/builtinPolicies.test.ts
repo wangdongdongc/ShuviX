@@ -3559,7 +3559,7 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
     })
 
     // ── 日记那条（#1）：日记 bot 的根 agent 读 kind == 'daily' 内部资源不问 ─────────
-    const diaryRes = (uri: string): Record<string, unknown> => ({
+    const diaryRes = (uri: string): SecurityObject => ({
       type: 'resource',
       uri,
       kind: 'daily',

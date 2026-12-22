@@ -16,6 +16,16 @@ globset = { version = "0.4", default-features = false }
 ignore = { version = "0.4", default-features = false }
 grep-searcher = { version = "0.1", default-features = false }
 grep-regex = { version = "0.1", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "fs", "sync"] }
+russh = "0.50"
+russh-sftp = "2.1"
+zeroize = "1.9"
+aes-gcm = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdh"] }
+rand = "0.8"
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

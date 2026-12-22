@@ -1,44 +1,67 @@
 /**
  * iOS auxiliary stores (`web_search_keys`, `classifier_logs`, `http_logs`, `db_credentials`,
- * `telegram_bots`) backed by shared `@shuvix/app-storage` (`shuvix.db` on native, InMemory on
- * preview).
+ * `ssh_credentials`, `telegram_bots`) backed by shared `@shuvix/app-storage` (`shuvix.db` on
+ * native, InMemory on preview).
  */
 import { Capacitor } from '@capacitor/core'
 import {
   AsyncClassifierLogSqliteDao,
   AsyncDbCredentialSqliteDao,
   AsyncHttpLogSqliteDao,
+  AsyncSshCredentialSqliteDao,
   AsyncTelegramBotSqliteDao,
   AsyncWebSearchKeySqliteDao,
   InMemoryClassifierLogDao,
   InMemoryDbCredentialDao,
   InMemoryHttpLogDao,
+  InMemorySshCredentialDao,
   InMemoryTelegramBotDao,
   InMemoryWebSearchKeyDao,
   type AsyncClassifierLogStore,
   type AsyncDbCredentialStore,
   type AsyncHttpLogStore,
+  type AsyncSecretBoxCodec,
+  type AsyncSshCredentialStore,
   type AsyncTelegramBotStore,
   type AsyncWebSearchKeyStore
 } from '@shuvix/app-storage'
 import { openIosAppDatabase } from './iosAppDatabase'
+import { createIosProviderSecretCodec } from './iosProviderSecrets'
 
 export interface IosAuxiliaryStores {
   webSearchKeys: AsyncWebSearchKeyStore
   classifierLogs: AsyncClassifierLogStore
   httpLogs: AsyncHttpLogStore
   dbCredentials: AsyncDbCredentialStore
+  sshCredentials: AsyncSshCredentialStore
   telegramBots: AsyncTelegramBotStore
+}
+
+function createIosSecretBoxCodec(): AsyncSecretBoxCodec {
+  const codec = createIosProviderSecretCodec()
+  return {
+    encrypt: async (plaintext) => (plaintext ? await codec.encrypt(plaintext) : ''),
+    decryptOrEmpty: async (stored) => {
+      if (!stored) return ''
+      try {
+        return (await codec.decrypt(stored)) ?? ''
+      } catch {
+        return ''
+      }
+    }
+  }
 }
 
 export async function createIosAuxiliaryStores(): Promise<IosAuxiliaryStores> {
   if (Capacitor.isNativePlatform()) {
     const db = await openIosAppDatabase()
+    const secretCodec = createIosSecretBoxCodec()
     return {
       webSearchKeys: new AsyncWebSearchKeySqliteDao(db),
       classifierLogs: new AsyncClassifierLogSqliteDao(db),
       httpLogs: new AsyncHttpLogSqliteDao(db),
-      dbCredentials: new AsyncDbCredentialSqliteDao(db),
+      dbCredentials: new AsyncDbCredentialSqliteDao(db, secretCodec),
+      sshCredentials: new AsyncSshCredentialSqliteDao(db, secretCodec),
       telegramBots: new AsyncTelegramBotSqliteDao(db)
     }
   }
@@ -47,6 +70,7 @@ export async function createIosAuxiliaryStores(): Promise<IosAuxiliaryStores> {
     classifierLogs: new InMemoryClassifierLogDao(),
     httpLogs: new InMemoryHttpLogDao(),
     dbCredentials: new InMemoryDbCredentialDao(),
+    sshCredentials: new InMemorySshCredentialDao(),
     telegramBots: new InMemoryTelegramBotDao()
   }
 }

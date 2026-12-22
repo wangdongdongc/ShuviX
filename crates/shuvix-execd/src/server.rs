@@ -8,6 +8,9 @@ use crate::protocol::{
     StreamRegistry, DEFAULT_MAX_FRAME_BYTES,
 };
 use crate::pty_ops::{PtyKillParams, PtyManager, PtyOpenParams, PtyResizeParams, PtyWriteParams};
+use crate::ssh_ops::{
+    SshDisconnectParams, SshExecParams, SshManager, SshTestParams, SshTransferParams,
+};
 use crate::sys_ops::{handle_hello, HelloParams};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -97,6 +100,7 @@ where
     let streams = Arc::new(StreamRegistry::default());
     let exec_mgr = ExecManager::new();
     let pty_mgr = PtyManager::new();
+    let ssh_mgr = SshManager::new();
     let pool = WorkerPool::new(4);
     let shutdown_flag = Arc::new(AtomicBool::new(false));
 
@@ -187,6 +191,7 @@ where
                     if params.kill_children {
                         exec_mgr.kill_disconnect_children(true);
                         pty_mgr.kill_all();
+                        ssh_mgr.close_all();
                     }
                     let _ = tx.send(Frame::res_ok(
                         frame.stream_id,
@@ -206,6 +211,7 @@ where
                     Arc::clone(&streams),
                     Arc::clone(&exec_mgr),
                     Arc::clone(&pty_mgr),
+                    Arc::clone(&ssh_mgr),
                     &pool,
                 );
             }
@@ -217,6 +223,7 @@ where
     streams.cancel_all();
     exec_mgr.kill_disconnect_children(false);
     pty_mgr.kill_all();
+    ssh_mgr.close_all();
 
     drop(tx);
     let _ = writer_handle.join();
@@ -233,9 +240,48 @@ fn dispatch_request(
     streams: Arc<StreamRegistry>,
     exec_mgr: Arc<ExecManager>,
     pty_mgr: Arc<PtyManager>,
+    ssh_mgr: Arc<SshManager>,
     pool: &WorkerPool,
 ) {
     let method = req.method.as_str();
+
+    // SSH operations run on dedicated threads so long-running remote commands/transfers never starve fs/grep pool.
+    if method.starts_with("ssh.") {
+        let streams_clone = Arc::clone(&streams);
+        let (cancel, _credit) = streams.register(stream_id, false);
+        thread::spawn(move || {
+            let response = match req.method.as_str() {
+                "ssh.test" => parse_and_run::<SshTestParams, _>(req.params, |p| Ok(ssh_mgr.test(p)))
+                    .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+                "ssh.exec" => parse_and_run::<SshExecParams, _>(req.params, |p| {
+                    ssh_mgr.exec(p, Arc::clone(&cancel))
+                })
+                .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+                "ssh.upload" => {
+                    parse_and_run::<SshTransferParams, _>(req.params, |p| Ok(ssh_mgr.upload(p)))
+                        .map(|r| Frame::res_ok(stream_id, &r, Vec::new()))
+                }
+                "ssh.download" => {
+                    parse_and_run::<SshTransferParams, _>(req.params, |p| Ok(ssh_mgr.download(p)))
+                        .map(|r| Frame::res_ok(stream_id, &r, Vec::new()))
+                }
+                "ssh.disconnect" => {
+                    parse_and_run::<SshDisconnectParams, _>(req.params, |p| {
+                        Ok(ssh_mgr.disconnect(p))
+                    })
+                    .map(|r| Frame::res_ok(stream_id, &r, Vec::new()))
+                }
+                other => Err(SepError::new("UNSUPPORTED", format!("unknown method: {other}"))),
+            };
+            let frame = match response {
+                Ok(f) => f,
+                Err(e) => Frame::res_err(stream_id, &e),
+            };
+            let _ = tx.send(frame);
+            streams_clone.remove(stream_id);
+        });
+        return;
+    }
 
     // Fast control-plane ops run inline (never blocked by busy fs/grep pool!)
     match method {
