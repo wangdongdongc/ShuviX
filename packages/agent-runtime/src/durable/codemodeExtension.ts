@@ -16,9 +16,75 @@ import {
   type ToolRegistration
 } from '@earendil-works/pi-durable'
 import {
+  CODEMODE_TOOL_NAME,
   createCodemodeExtension,
+  createCodemodeTool,
   type CodemodeToolOptions
 } from '@earendil-works/pi-durable/codemode'
+import type { JsonSchema } from '@earendil-works/pi-schema'
+import {
+  CODEMODE_ENABLED_KEY,
+  CODEMODE_MCP_ONLY_KEY,
+  isCodemodeEnabledSetting,
+  isCodemodeMcpOnlySetting
+} from '@shuvix/chat-protocol/codemodeSettings'
+import type { CodemodeHostConfig } from './seams'
+
+export {
+  CODEMODE_ENABLED_KEY,
+  CODEMODE_MCP_ONLY_KEY,
+  CODEMODE_TOOL_NAME,
+  isCodemodeEnabledSetting,
+  isCodemodeMcpOnlySetting
+}
+
+let cachedCodemodeToolDescription: { description: string; parameters: JsonSchema } | undefined
+
+/**
+ * 共享的 `codemode` 工具声明元数据（桌面与 iOS「设置 → LLM 工具」页共用，与发给 LLM 的 schema 完全一致）。
+ * `createCodemodeTool` 只构造声明对象，不触碰 sandbox；默认固定 `models: false`。
+ */
+export function describeCodemodeTool(): { description: string; parameters: JsonSchema } {
+  if (!cachedCodemodeToolDescription) {
+    const tool = createCodemodeTool({ sandbox: undefined as never, models: false })
+    cachedCodemodeToolDescription = {
+      description: tool.description,
+      parameters: tool.parameters as JsonSchema
+    }
+  }
+  return cachedCodemodeToolDescription
+}
+
+export interface CreateCodemodeHostConfigOptions {
+  /** 宿主提供的 QuickJS 沙箱适配器（桌面 Node worker_threads / iOS Web Worker） */
+  readonly sandbox: CodemodeHostConfig['sandbox']
+  /** 现读设置端口（读取 `session.codemode` / `session.codemodeMcpOnly`） */
+  readonly getSetting: (key: string) => string | null | undefined
+  /** 启用代码模式时自动挂载的内置 MCP 服务器名 */
+  readonly defaultMcpServers?: readonly string[]
+  /** 是否在沙箱内暴露 `models.*`（缺省 false） */
+  readonly models?: boolean
+  /** `codemode` 提示词段落内联 TS 工具声明的 token 预算 */
+  readonly inlineBudget?: number
+}
+
+/**
+ * 桌面与 iOS 共用的 `CodemodeHostConfig` 工厂：统一开关语义与默认策略，端侧只注入底层 `sandbox`。
+ */
+export function createCodemodeHostConfig(
+  options: CreateCodemodeHostConfigOptions
+): CodemodeHostConfig {
+  return {
+    sandbox: options.sandbox,
+    models: options.models ?? false,
+    ...(options.inlineBudget === undefined ? {} : { inlineBudget: options.inlineBudget }),
+    isEnabled: () => isCodemodeEnabledSetting(options.getSetting(CODEMODE_ENABLED_KEY)),
+    mcpToolsOnly: () => isCodemodeMcpOnlySetting(options.getSetting(CODEMODE_MCP_ONLY_KEY)),
+    ...(options.defaultMcpServers === undefined
+      ? {}
+      : { defaultMcpServers: options.defaultMcpServers })
+  }
+}
 
 type ExtensionNamespace = NonNullable<Extension['namespace']>
 

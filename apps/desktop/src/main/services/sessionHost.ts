@@ -52,7 +52,8 @@ import { electronEventSink } from './agentRuntimeAdapters'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { installSessionSignals } from './sessionSignals'
 import { createElectronImageProcessor } from './nativeImageProcessor'
-import { CODEMODE_ENABLED_KEY, CODEMODE_MCP_ONLY_KEY, getCodemodeSandbox } from './codemode/sandbox'
+import { createCodemodeHostConfig } from '@shuvix/agent-runtime'
+import { getCodemodeSandbox } from './codemode/sandbox'
 import { CODEMODE_BUILTIN_MCP_SERVERS } from './builtinMcp/names'
 import { getModelRegistry, providerCredentialPort } from './models'
 import { writeSessionMirror } from './sessionMirror'
@@ -209,13 +210,11 @@ export function buildSessionHostDeps(
     // 持久化代码模式（pi-durable/codemode，Phase 1）：实验开关开启时为新创建的 root agent 启用，
     // 沙箱内关闭 models.* 直调，并提供 Node env 供超长输出落临时文件
     env: (target) => new NodeExecutionEnv({ cwd: target.cwd || process.cwd() }),
-    codemode: {
+    codemode: createCodemodeHostConfig({
       sandbox: getCodemodeSandbox(),
-      models: false,
-      isEnabled: () => settingsService.get(CODEMODE_ENABLED_KEY) !== 'false',
-      mcpToolsOnly: () => settingsService.get(CODEMODE_MCP_ONLY_KEY) === 'true',
+      getSetting: (key) => settingsService.get(key),
       defaultMcpServers: CODEMODE_BUILTIN_MCP_SERVERS
-    },
+    }),
     // Prompt Cache 后台保活（pi-ai cache-warming）：实验开关开启时按成本模型续期长对话缓存
     cacheWarming: {
       isEnabled: () => settingsService.get(CACHE_WARMING_ENABLED_KEY) === 'true'

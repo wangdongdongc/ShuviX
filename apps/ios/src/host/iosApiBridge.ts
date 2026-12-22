@@ -19,7 +19,9 @@ import {
   AgentCreationError,
   buildMdMetaNoteView,
   buildMultimodalUserInput,
+  CODEMODE_TOOL_NAME,
   createAskTool,
+  createCodemodeHostConfig,
   createDispatchAgentTool,
   createExecRuntimeTools,
   createHookRunner,
@@ -30,6 +32,7 @@ import {
   createTaskListTool,
   createTaskRegistry,
   createViewServer,
+  describeCodemodeTool,
   egressDecisionOf,
   FrameLink,
   getSessionContextStatus,
@@ -117,6 +120,7 @@ import {
   type ApiTransport,
   type WebApi
 } from '../../../desktop/src/shared/buildApi'
+import { closeIosCodemodeSandbox, getIosCodemodeSandbox } from '../runtime/iosCodemodeSandbox'
 import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkernelExecDriver'
 import { ensureIosOAuthFlowsRegistered, IOS_SUPPORTED_OAUTH_SLUGS } from './iosOAuthFlows'
 import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './iosUnreadAndCalendar'
@@ -1256,19 +1260,19 @@ class IosAppHost {
           })
         )
       },
-      resolveAgentTools: async ({ rootSessionId }) => {
+      resolveAgentTools: async ({ rootSessionId, mcpCallers }) => {
         const session = this.sessionCatalog.getById(rootSessionId)
         const project = session?.projectId
           ? this.projectService.getById(session.projectId)
           : undefined
         const overlay = session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
-        const mcpTools =
+        const mcp =
           overlay.length > 0 && this.mcpRuntime
-            ? await this.mcpRuntime.resolveToolsForOverlay(overlay)
+            ? await this.mcpRuntime.resolveServersForOverlay(overlay, mcpCallers)
             : []
         return {
           sandboxed: true,
-          ...(mcpTools.length > 0 ? { extraTools: mcpTools } : {})
+          ...(mcp.length > 0 ? { mcp } : {})
         }
       },
       rebuildAgentTools: () => ({})
@@ -1300,6 +1304,10 @@ class IosAppHost {
       models: this.registry.models,
       modelCatalog,
       toolHost,
+      codemode: createCodemodeHostConfig({
+        sandbox: getIosCodemodeSandbox(),
+        getSetting: (key) => this.settings.get(key)
+      }),
       redaction,
       redactionPolicy: (request) =>
         egressDecisionOf(
@@ -2013,7 +2021,7 @@ class IosAppHost {
         },
         definitions: () => {
           const lang = this.settings.get('general.language') || 'zh'
-          return this.catalogTools().map((tool) => {
+          const defs = this.catalogTools().map((tool) => {
             const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
             return {
               name: tool.name,
@@ -2025,6 +2033,25 @@ class IosAppHost {
               parameters: tool.parameters as Record<string, unknown>
             }
           })
+          // codemode 与桌面一致：不进入 tools.list 会话选择器，但在「设置 → LLM 工具」页展示只读定义与开关
+          const codemodePresentation = BUILTIN_TOOL_PRESENTATIONS[CODEMODE_TOOL_NAME]
+          const codemodeMeta = describeCodemodeTool()
+          defs.push({
+            name: CODEMODE_TOOL_NAME,
+            label: codemodePresentation
+              ? translateIosKey(lang, codemodePresentation.labelKey)
+              : CODEMODE_TOOL_NAME,
+            group: 'general' as const,
+            ...(codemodePresentation?.presentation?.icon
+              ? { icon: codemodePresentation.presentation.icon }
+              : {}),
+            ...(codemodePresentation?.presentation?.iconColor
+              ? { iconColor: codemodePresentation.presentation.iconColor }
+              : {}),
+            description: codemodeMeta.description,
+            parameters: codemodeMeta.parameters as Record<string, unknown>
+          })
+          return defs
         }
       },
 
@@ -3520,6 +3547,7 @@ class IosAppHost {
 
   dispose(): void {
     this.oauthCoordinator?.dispose()
+    void closeIosCodemodeSandbox()
   }
 }
 

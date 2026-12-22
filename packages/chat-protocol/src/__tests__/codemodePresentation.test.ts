@@ -20,8 +20,7 @@ describe('Codemode Phase 1 · D. Presentation、摘要与 i18n', () => {
     expect(def.labelKey).toBe('tool.codemodeLabel')
     expect(def.presentation).toBeDefined()
     expect(def.presentation!.icon).toBe('Code')
-    expect(typeof def.presentation!.iconColor).toBe('string')
-    expect(def.presentation!.iconColor!.length).toBeGreaterThan(0)
+    expect(def.presentation!.iconColor).toBe('#38bdf8')
     expect(def.presentation!.formItems).toContainEqual({
       field: 'code',
       renderer: { type: 'code', language: 'javascript' }
@@ -38,6 +37,18 @@ describe('Codemode Phase 1 · D. Presentation、摘要与 i18n', () => {
         code: '\n   \n    const res = await tools.echo({ text: "hi" })\nreturn res'
       })
     ).toBe('const res = await tools.echo({ text: "hi" })')
+
+    // 跳过可选的 `// @options:` 首行，取第一行有意义代码
+    expect(
+      buildToolSummary('codemode', {
+        code: '// @options: {"timeoutMs": 5000}\nconst x = 42\nreturn x'
+      })
+    ).toBe('const x = 42')
+    expect(
+      buildToolSummary('codemode', {
+        code: '// @options: {"timeoutMs": 5000}'
+      })
+    ).toBe('// @options: {"timeoutMs": 5000}')
 
     // 恰好 48 字符不截断
     const exact48 = 'a'.repeat(48)

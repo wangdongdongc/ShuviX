@@ -9,10 +9,13 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExperimentalTag } from '@shuvix/app-shell'
+import {
+  CODEMODE_ENABLED_KEY,
+  CODEMODE_MCP_ONLY_KEY,
+  isCodemodeEnabledSetting,
+  isCodemodeMcpOnlySetting
+} from '@shuvix/chat-protocol/codemodeSettings'
 import { SettingsRow, SettingsSection, Toggle } from './SettingsPrimitives'
-
-const ENABLED_KEY = 'session.codemode'
-const MCP_ONLY_KEY = 'session.codemodeMcpOnly'
 
 export function CodemodeSettings({
   className = 'px-5 pb-5'
@@ -25,12 +28,15 @@ export function CodemodeSettings({
 
   useEffect(() => {
     let alive = true
-    void Promise.all([window.api.settings.get(ENABLED_KEY), window.api.settings.get(MCP_ONLY_KEY)])
+    void Promise.all([
+      window.api.settings.get(CODEMODE_ENABLED_KEY),
+      window.api.settings.get(CODEMODE_MCP_ONLY_KEY)
+    ])
       .then(([enabledRaw, mcpOnlyRaw]) => {
         if (!alive) return
         setState({
-          enabled: enabledRaw !== 'false',
-          mcpOnly: mcpOnlyRaw === 'true'
+          enabled: isCodemodeEnabledSetting(enabledRaw),
+          mcpOnly: isCodemodeMcpOnlySetting(mcpOnlyRaw)
         })
       })
       .catch(() => {
@@ -46,13 +52,13 @@ export function CodemodeSettings({
   const toggleEnabled = (): void => {
     const next = !state.enabled
     setState({ ...state, enabled: next })
-    void window.api.settings.set({ key: ENABLED_KEY, value: String(next) })
+    void window.api.settings.set({ key: CODEMODE_ENABLED_KEY, value: String(next) })
   }
 
   const toggleMcpOnly = (): void => {
     const next = !state.mcpOnly
     setState({ ...state, mcpOnly: next })
-    void window.api.settings.set({ key: MCP_ONLY_KEY, value: String(next) })
+    void window.api.settings.set({ key: CODEMODE_MCP_ONLY_KEY, value: String(next) })
   }
 
   return (

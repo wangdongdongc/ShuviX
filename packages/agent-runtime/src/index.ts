@@ -727,6 +727,16 @@ export {
   type SessionHost
 } from './durable/sessionHost'
 export {
+  CODEMODE_ENABLED_KEY,
+  CODEMODE_MCP_ONLY_KEY,
+  CODEMODE_TOOL_NAME,
+  isCodemodeEnabledSetting,
+  isCodemodeMcpOnlySetting,
+  describeCodemodeTool,
+  createCodemodeHostConfig,
+  type CreateCodemodeHostConfigOptions
+} from './durable/codemodeExtension'
+export {
   withCacheWarming,
   resolveCacheWarmingModel,
   type CacheWarmingDeps

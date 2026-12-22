@@ -9,7 +9,7 @@ import { Capacitor } from '@capacitor/core'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
-import { McpManager } from '@shuvix/agent-runtime'
+import { McpManager, type McpToolDeclaration } from '@shuvix/agent-runtime'
 import {
   AsyncMcpServerSqliteDao,
   InMemoryMcpServerDao,
@@ -134,7 +134,16 @@ export class IosMcpRuntime {
     return this.manager.getServerToolInfos(id)
   }
 
-  async resolveToolsForOverlay(enabledTools: readonly string[]): Promise<ToolRegistration[]> {
+  async resolveServersForOverlay(
+    enabledTools: readonly string[],
+    mcpCallers?: ToolRegistration['callers']
+  ): Promise<
+    {
+      readonly server: string
+      readonly declarations: readonly McpToolDeclaration[]
+      readonly tools: readonly ToolRegistration[]
+    }[]
+  > {
     const serverNames = new Set<string>()
     const specificTools = new Set<string>()
     for (const item of enabledTools) {
@@ -150,19 +159,39 @@ export class IosMcpRuntime {
       }
     }
     if (serverNames.size === 0) return []
-    const out: ToolRegistration[] = []
+    const out: {
+      readonly server: string
+      readonly declarations: readonly McpToolDeclaration[]
+      readonly tools: readonly ToolRegistration[]
+    }[] = []
     for (const serverName of serverNames) {
-      const ok = await this.manager.ensureServerByName(serverName).catch(() => false)
-      if (!ok) continue
+      const res = await this.manager
+        .ensureServerByName(serverName)
+        .catch(() => ({ ok: false as const }))
+      if (!res.ok) continue
       const regs = this.manager.getRegistrationsByServerName(serverName)
+      const allDecls = this.manager.declarationsOf(serverName)
+      const declByName = new Map(allDecls.map((d) => [d.name, d]))
       const wantAll = enabledTools.includes(`mcp:${serverName}`)
+      const tools: ToolRegistration[] = []
+      const declarations: McpToolDeclaration[] = []
       for (const reg of regs) {
-        if (wantAll || specificTools.has(reg.name)) {
-          out.push(reg as unknown as ToolRegistration)
-        }
+        if (!wantAll && !specificTools.has(reg.name)) continue
+        const base = reg as unknown as ToolRegistration
+        tools.push(mcpCallers === undefined ? base : { ...base, callers: mcpCallers })
+        const decl = declByName.get(reg.name)
+        if (decl) declarations.push(decl)
+      }
+      if (tools.length > 0) {
+        out.push({ server: serverName, declarations, tools })
       }
     }
     return out
+  }
+
+  async resolveToolsForOverlay(enabledTools: readonly string[]): Promise<ToolRegistration[]> {
+    const servers = await this.resolveServersForOverlay(enabledTools)
+    return servers.flatMap((s) => [...s.tools])
   }
 }
 

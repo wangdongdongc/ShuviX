@@ -24,7 +24,15 @@ import {
 } from '@earendil-works/pi-durable/codemode'
 import { obj, str } from '@earendil-works/pi-schema'
 import { describe, expect, it } from 'vitest'
-import { createCompactCodemodeExtension, renderCompactCodemodeSection } from '../codemodeExtension'
+import {
+  CODEMODE_ENABLED_KEY,
+  CODEMODE_MCP_ONLY_KEY,
+  createCodemodeHostConfig,
+  createCompactCodemodeExtension,
+  describeCodemodeTool,
+  renderCompactCodemodeSection
+} from '../codemodeExtension'
+import type { CodemodeHostConfig } from '../seams'
 import { mcpServerExtension, mcpServerExtensionName } from '../lock'
 
 function makeTool(
@@ -294,5 +302,71 @@ describe('createCompactCodemodeExtension（CC-09）', () => {
       {} as never
     )
     expect(sectionOutput).toBe(renderCompactCodemodeSection(callable, extensions))
+  })
+})
+
+describe('createCodemodeHostConfig（CM-03）', () => {
+  it('CM-03 默认 models 为 false、可选字段未传时不附带、传值时透传、sandbox 引用透传、开关每次现读 getSetting', () => {
+    const fakeSandbox = {
+      execute: async () => ({ ok: true })
+    } as unknown as CodemodeHostConfig['sandbox']
+    const settings = new Map<string, string>()
+
+    const defaultsCfg = createCodemodeHostConfig({
+      sandbox: fakeSandbox,
+      getSetting: (key) => settings.get(key)
+    })
+
+    expect(defaultsCfg.sandbox).toBe(fakeSandbox)
+    expect(defaultsCfg.models).toBe(false)
+    expect('inlineBudget' in defaultsCfg).toBe(false)
+    expect('defaultMcpServers' in defaultsCfg).toBe(false)
+
+    // 初始缺省值：isEnabled 默认 true，mcpToolsOnly 默认 false
+    expect(defaultsCfg.isEnabled!()).toBe(true)
+    expect(defaultsCfg.mcpToolsOnly!()).toBe(false)
+
+    // 动态修改 Map 立即反映
+    settings.set(CODEMODE_ENABLED_KEY, 'false')
+    settings.set(CODEMODE_MCP_ONLY_KEY, 'true')
+    expect(defaultsCfg.isEnabled!()).toBe(false)
+    expect(defaultsCfg.mcpToolsOnly!()).toBe(true)
+
+    settings.set(CODEMODE_ENABLED_KEY, 'true')
+    settings.set(CODEMODE_MCP_ONLY_KEY, 'false')
+    expect(defaultsCfg.isEnabled!()).toBe(true)
+    expect(defaultsCfg.mcpToolsOnly!()).toBe(false)
+
+    // 显式传值时原样透传
+    const servers = ['ssh', 'browser'] as const
+    const explicitCfg = createCodemodeHostConfig({
+      sandbox: fakeSandbox,
+      getSetting: (key) => settings.get(key),
+      models: true,
+      inlineBudget: 2048,
+      defaultMcpServers: servers
+    })
+    expect(explicitCfg.sandbox).toBe(fakeSandbox)
+    expect(explicitCfg.models).toBe(true)
+    expect(explicitCfg.inlineBudget).toBe(2048)
+    expect(explicitCfg.defaultMcpServers).toBe(servers)
+  })
+})
+
+describe('describeCodemodeTool（CM-04）', () => {
+  it('CM-04 不触碰 sandbox 即返回只读 { description, parameters } 元数据且重复调用一致', () => {
+    const first = describeCodemodeTool()
+    const second = describeCodemodeTool()
+
+    expect(typeof first.description).toBe('string')
+    expect(first.description.trim().length).toBeGreaterThan(0)
+    expect(first.parameters).toMatchObject({
+      type: 'object',
+      properties: {
+        code: expect.any(Object)
+      }
+    })
+    expect(second).toBe(first)
+    expect(second).toEqual(first)
   })
 })
