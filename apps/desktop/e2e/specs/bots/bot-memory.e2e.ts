@@ -107,13 +107,14 @@ describe('bot 记自己那份文件', () => {
     )
     await prompt(Q1)
 
-    // 模型拿到的路径就是权限表里那一行 bot 行的目标
-    expect(realpathSync(fencePath)).toBe(botFile)
-    const acl = await app.main.eval<Array<{ source: string; target: string; access: string }>>(
-      `window.api.session.listAcl(${JSON.stringify(sid)})`
-    )
+    // 模型拿到的资源 URI 就是权限表里那一行 bot 行的目标（shuvix://bot/<name>）
+    const expectedUri = `shuvix://bot/${BOT}`
+    expect(fencePath).toBe(expectedUri)
+    const acl = await app.main.eval<
+      Array<{ kind: string; source: string; target: string; access: string }>
+    >(`window.api.session.listAcl(${JSON.stringify(sid)})`)
     expect(acl.filter((r) => r.source === 'bot')).toEqual([
-      expect.objectContaining({ target: botFile, access: 'write' })
+      expect.objectContaining({ kind: 'resource', target: expectedUri, access: 'write' })
     ])
 
     const block = await blockOf('call_bm1_edit')

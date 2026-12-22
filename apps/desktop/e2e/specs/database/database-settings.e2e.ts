@@ -54,6 +54,7 @@ const TEST_FAILED = L.map((l) => l.settings.toolDbTestFailed)
 const DUPLICATE = L.map((l) => l.settings.toolDbDuplicateName)
 const CANNOT_DELETE = L.map((l) => l.settings.mcpBuiltinCannotDelete)
 const TOOLS_TAB = L.map((l) => l.settings.tabTools)
+const REMOTE_RESOURCES_TAB = L.map((l) => l.settings.tabRemoteResources)
 const ALL_DB_TOOLS = DATABASE_TOOL_NAMES.map(dbTool).sort()
 
 /** S4 种的两条连接 —— 密码是特征串：「页面上哪儿都没有它」按它断 */
@@ -225,8 +226,9 @@ describe('MCP 设置页（DOM）', () => {
     expect(CANNOT_DELETE).toContain(database.deleteTitle)
   }, 120_000)
 
-  it('DBE-S4 展开 database：「已保存的连接」一节 + 安全警告 + 空态；存了连接之后逐行呈现、密码哪儿都没有；别的行展开没有这一节', async () => {
-    await mcp.setExpanded('database', true)
+  it('DBE-S4 远程资源 · 数据库：「已保存的连接」一节 + 安全警告 + 空态；存了连接之后逐行呈现、密码哪儿都没有；MCP 行展开没有这一节', async () => {
+    const nav = settingsNavPane(settings)
+    await nav.selectTab(REMOTE_RESOURCES_TAB)
     const empty = await dbs.loaded()
     expect(DB_TITLES).toContain(empty.title)
     expect(WARNINGS).toContain(empty.warning)
@@ -237,7 +239,9 @@ describe('MCP 设置页（DOM）', () => {
 
     await addDbCredential(app.main, S4_PG)
     await addDbCredential(app.main, S4_MY)
-    await reopenDatabaseRow()
+    // 切换 tab 重挂载以读取新写入的 IPC 凭据
+    await nav.selectTab(['MCP'])
+    await nav.selectTab(REMOTE_RESOURCES_TAB)
     const seeded = await until(async () => {
       const s = await dbs.shot()
       return s.rows.length === 2 ? s : null
@@ -264,10 +268,11 @@ describe('MCP 设置页（DOM）', () => {
     expect(pageText).not.toContain(S4_MY.password)
     expect(JSON.stringify(await listDbCredentials(app.main))).not.toContain('PASSWORD')
 
-    // 同一时刻只展开一行：换成别的行，展开区里没有这一节
-    for (const other of ['browser', 'ssh', 'tavily']) {
+    // 切回 MCP 页：任何 MCP 行（含 database）的展开区里都不再内嵌已保存连接
+    await nav.selectTab(['MCP'])
+    await mcp.waitRow('database')
+    for (const other of ['database', 'browser', 'ssh', 'tavily']) {
       await mcp.setExpanded(other, true)
-      expect((await mcp.row('database'))?.expanded, other).toBe(false)
       expect((await dbs.shot()).present, other).toBe(false)
       const extra = await mcp.extra(other)
       for (const title of extra.sectionTitles) expect(DB_TITLES, other).not.toContain(title)
@@ -276,7 +281,8 @@ describe('MCP 设置页（DOM）', () => {
   }, 120_000)
 
   it('DBE-S5 弹窗：只读缺省开着；测试连接真的连到服务器、连不上说连不上；添加 → 出现在列表；重名报重名；编辑改得动；删除要确认', async () => {
-    await mcp.setExpanded('database', true)
+    const nav = settingsNavPane(settings)
+    await nav.selectTab(REMOTE_RESOURCES_TAB)
     await dbs.loaded()
 
     // ── 添加 ──
@@ -466,8 +472,8 @@ describe('第一次用到才连（会话级实例）', () => {
       return names.length > 0 ? names : null
     }, 'database tools listed in the expanded row')
     expect([...shown].sort()).toEqual([...DATABASE_TOOL_NAMES].sort())
-    // 工具表之后仍是「已保存的连接」那一节
-    expect((await dbs.loaded()).present).toBe(true)
+    // 数据库凭据已迁至「远程资源」tab，MCP 展开区不再内嵌已保存连接
+    expect((await dbs.shot()).present).toBe(false)
 
     await app.main.eval(`window.api.session.delete(${JSON.stringify(sid)})`)
     await until(

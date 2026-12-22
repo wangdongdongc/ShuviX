@@ -1373,6 +1373,7 @@ describe('phone layout: the shell', () => {
       'tools',
       'mcp',
       'browser',
+      'remoteResources',
       'network',
       'voice',
       'triggers',
@@ -1418,7 +1419,7 @@ describe('phone layout: the shell', () => {
     expect(parseFloat(row.titleMinWidth)).toBeCloseTo(5 * parseFloat(row.titleFontSize), 1)
 
     await mobile().tap({ settingsBack: true })
-    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list again')
+    await until(async () => (await mobile().settingsTabs()).length === 14, 'the list again')
     expect(await mobile().settingsHeader()).toBeNull()
     expect(await mobile().tabBarShown()).toBe(true)
     // 返回手势同样退回分区列表
@@ -1428,13 +1429,13 @@ describe('phone layout: the shell', () => {
       'the General section again'
     )
     await page().eval(`(history.back(), true)`)
-    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list by gesture')
+    await until(async () => (await mobile().settingsTabs()).length === 14, 'the list by gesture')
 
     await mobile().tap({ settingsTab: 'monitor' })
     await until(async () => (await mobile().settingsHeader()) === en.settings.tabMonitor, 'Monitor')
     expect(en.settings.tabMonitor).toBe('Monitor')
     await mobile().tap({ settingsBack: true })
-    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list again')
+    await until(async () => (await mobile().settingsTabs()).length === 14, 'the list again')
     await mobile().tap({ tab: 'sessions' })
     await until(async () => (await mobile().activeTab()) === 'sessions', 'the sessions tab')
   })
@@ -1742,14 +1743,17 @@ describe('phone layout: the shell', () => {
       expect(steer.box.width, 'touch-sized steer').toBeGreaterThanOrEqual(36)
       expectInside(running.stop, running.card, 'stop')
       expect(running.stop!.width, 'touch-sized stop').toBeGreaterThanOrEqual(36)
-      expectInside(running.ring, running.card, 'the context ring')
-      expect(running.ring!.width).toBeCloseTo(14, 0)
+      // 移动端单行胶囊的用量环与模型选择器在胶囊上方的轻浮状态条内，水平不超出胶囊宽度
+      expect(running.ring!.left, what).toBeGreaterThanOrEqual(running.card.left - 0.5)
+      expect(running.ring!.right, what).toBeLessThanOrEqual(running.card.right + 0.5)
+      expect(running.ring!.bottom, what).toBeLessThanOrEqual(running.card.top + 1)
+      expect(running.ring!.width).toBeCloseTo(13, 0)
       // 谁都不压到谁身上：模型触发器在用量环那一格左边
       expect(running.modelTrigger, what).not.toBeNull()
       const ringLeft = (running.ringItem ?? running.ring)!.left
       expect(running.modelTrigger!.right, what).toBeLessThanOrEqual(ringLeft + 0.5)
-      expectInside(running.modelTrigger, running.card, 'the model trigger')
-      expect(running.modelName!.box.width, what).toBeLessThan(120)
+      expect(running.modelTrigger!.left, what).toBeGreaterThanOrEqual(running.card.left - 0.5)
+      expect(running.modelTrigger!.bottom, what).toBeLessThanOrEqual(running.card.top + 1)
       expectTruncated(running.modelName, 'the model name (running)')
       expect(running.page.docScrollWidth).toBeLessThanOrEqual(running.page.innerWidth)
       expect(running.page.shellScrollWidth).not.toBeNull()
@@ -1779,7 +1783,9 @@ describe('phone layout: the shell', () => {
         return s?.send ? s : null
       }, 'the idle composer after the run')
       expectInside(after.send, after.card, 'send (after the run)')
-      expectInside(after.ring, after.card, 'the context ring (after the run)')
+      expect(after.ring!.left).toBeGreaterThanOrEqual(after.card.left - 0.5)
+      expect(after.ring!.right).toBeLessThanOrEqual(after.card.right + 0.5)
+      expect(after.ring!.bottom).toBeLessThanOrEqual(after.card.top + 1)
       expect(after.modelTrigger!.right).toBeLessThanOrEqual(
         (after.ringItem ?? after.ring)!.left + 0.5
       )
@@ -1963,19 +1969,21 @@ describe('phone layout: the shell', () => {
           return s?.attach && s.modelPill && s.send && s.ring ? s : null
         }, `the idle touch composer at ${metrics.width}`)
         const what = `${metrics.width}: ${JSON.stringify(idle)}`
-        const controls: Array<[string, BoxShot]> = [
+        const capsuleControls: Array<[string, BoxShot]> = [
           ['attach', idle.attach!],
-          ['model pill', idle.modelPill!.box],
           ['send', idle.send!]
         ]
-        for (const [name, b] of controls) {
+        for (const [name, b] of capsuleControls) {
           expect(b.height, `${name} height ${what}`).toBeGreaterThanOrEqual(36)
           expectInside(b, idle.card, `${name} at ${metrics.width}`)
         }
         expect(idle.attach!.width, `attach width ${what}`).toBeGreaterThanOrEqual(36)
         expect(idle.send!.width, `send width ${what}`).toBeGreaterThanOrEqual(36)
-        // 从左到右「+」< 模型 < 用量环，互不压
-        expect(idle.attach!.right, what).toBeLessThanOrEqual(idle.modelPill!.box.left + 0.5)
+        // 移动端模型选择器与用量环在胶囊正上方轻浮状态条内，左模型右用量环、互不压且不越界
+        expect(idle.modelPill!.box.height, `model pill height ${what}`).toBeGreaterThanOrEqual(24)
+        expect(idle.modelPill!.box.left, what).toBeGreaterThanOrEqual(idle.card.left - 0.5)
+        expect(idle.modelPill!.box.bottom, what).toBeLessThanOrEqual(idle.card.top + 1)
+        expect(idle.modelPill!.box.right, what).toBeLessThanOrEqual(idle.ring!.left + 0.5)
         expect(idle.attachInputDisplay, what).toBe('none')
         expect(idle.page.docScrollWidth, what).toBeLessThanOrEqual(idle.page.innerWidth)
         expect(idle.page.shellScrollWidth, what).not.toBeNull()
@@ -2402,7 +2410,7 @@ describe('phone layout: the shell', () => {
     let flipped: ProviderRow | undefined
 
     const sectionList = (): Promise<unknown> =>
-      until(async () => (await pane.settingsTabs()).length === 13, 'the settings section list')
+      until(async () => (await pane.settingsTabs()).length === 14, 'the settings section list')
     const subList = (
       what: string,
       id?: string
@@ -3180,7 +3188,7 @@ describe('phone layout: the shell', () => {
         'the General section'
       )
       await mobile().tap({ settingsBack: true })
-      await until(async () => (await mobile().settingsTabs()).length === 13, 'the settings list')
+      await until(async () => (await mobile().settingsTabs()).length === 14, 'the settings list')
     }
 
     /** 从设置列表推入标签页列表，等清单到货 */
@@ -3387,7 +3395,7 @@ describe('phone layout: the shell', () => {
       expect(await pane.activeTab()).toBe('settings')
       expect(await pane.tabBarShown()).toBe(true)
       expect(await pane.browserCoversTabBar()).toBe(false)
-      expect((await pane.settingsTabs()).length).toBe(13)
+      expect((await pane.settingsTabs()).length).toBe(14)
 
       // 在第二层重载：壳重新挂上，那几页不在；退到还带着上一次加载的记号的那一条也不打开
       await pane.tap({ settingsTab: 'browser' })

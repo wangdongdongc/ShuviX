@@ -8443,7 +8443,7 @@ export interface DbConnectionsPane {
 }
 
 export function dbConnectionsPane(settings: CdpClient): DbConnectionsPane {
-  const ROOT = `document.querySelector('[data-mcp-server-extra="database"]')`
+  const ROOT = `document.querySelector('[data-remote-resources-settings]') ?? document.querySelector('[data-mcp-server-extra="database"]')`
   const SECTION = `(${ROOT})?.querySelector('section')`
   const CARD = `(${SECTION})?.lastElementChild`
   const PANEL = `(${ROOT})?.querySelector('.dialog-panel')`
@@ -14627,8 +14627,8 @@ export function webMobilePane(client: CdpClient): WebMobilePane {
     if (root) walk(root)
     return text.replace(/\\s+/g, ' ').trim()
   })`
-  /** 输入卡片（第一个 textarea 所在的那张圆角卡片，同 composerLayout） */
-  const COMPOSER_CARD = `document.querySelector('textarea:not([data-other-input])')?.closest('.rounded-2xl')`
+  /** 输入区容器（移动端单行胶囊+轻浮状态条在 [data-chat-input-wrap] 内，桌面端在 .rounded-2xl 内） */
+  const COMPOSER_CARD = `(document.querySelector('textarea:not([data-other-input])')?.closest('[data-chat-input-wrap]') ?? document.querySelector('textarea:not([data-other-input])')?.closest('.rounded-2xl'))`
   /** 输入卡片里的一个控件（见 WebMobileTouchTarget 的 `composer`） */
   const COMPOSER_PART = (
     part: 'attach' | 'model' | 'extensions' | 'send' | 'steer' | 'ring'
@@ -15463,19 +15463,20 @@ export function webMobilePane(client: CdpClient): WebMobilePane {
           return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
         }
         const ta = document.querySelector('textarea:not([data-other-input])')
-        const card = ta?.closest('.rounded-2xl')
+        const wrap = ta?.closest('[data-chat-input-wrap]') ?? null
+        const card = ta?.closest('.rounded-2xl, [class*="rounded-["]') ?? wrap
         if (!card) return null
-        // 底部工具行：优先认语义锚点 data-composer-toolbar，兼容旧 DOM 结构
+        // 底部工具行：优先认语义锚点 data-composer-toolbar，兼容移动端单行胶囊 + 轻浮状态条
         const toolbar =
           card.querySelector('[data-composer-toolbar]') ??
           ta.parentElement?.nextElementSibling ??
           ta.parentElement?.parentElement?.nextElementSibling ??
           null
-        const scope = toolbar ?? card
+        const scope = wrap ?? toolbar ?? card
         const ring = scope.querySelector('[data-context-ring] svg')
         let ringItem = ring
         while (ringItem && ringItem.parentElement && ringItem.parentElement !== toolbar) ringItem = ringItem.parentElement
-        const name = [...card.querySelectorAll('span')].find((s) => s.textContent === ${JSON.stringify(modelName)})
+        const name = [...scope.querySelectorAll('span')].find((s) => s.textContent === ${JSON.stringify(modelName)})
         const shell = document.querySelector('[data-mobile-shell]')
         const extButton = scope.querySelector('[data-tool-picker] > button')
         const extLabel = extButton?.querySelector(':scope > span:not([data-extension-count])') ?? null
@@ -16859,7 +16860,8 @@ export function inlineAskPane(client: CdpClient): InlineAskPane {
   const layout = (): Promise<AskCardLayoutShot | null> =>
     client.eval<AskCardLayoutShot | null>(`(() => {
       const card = ${CARD}
-      const composer = document.querySelector('textarea:not([data-other-input])')?.closest('.rounded-2xl')
+      const ta = document.querySelector('textarea:not([data-other-input])')
+      const composer = ta?.closest('.rounded-2xl, [class*="rounded-["]') ?? ta?.closest('[data-chat-input-wrap]')
       const scroller = ${SCROLLER}
       if (!card || !composer || !scroller) return null
       const rect = ${RECT}

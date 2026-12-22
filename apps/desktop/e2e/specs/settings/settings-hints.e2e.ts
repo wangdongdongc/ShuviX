@@ -30,7 +30,6 @@ import { until, type CdpClient } from '../../harness/cdp'
 import { launchApp, type E2EApp } from '../../harness/launch'
 import {
   infoHintPane,
-  mcpSettingsPane,
   sessionConfigPane,
   settingsNavPane,
   sidebarPane,
@@ -56,7 +55,7 @@ const INFO_LABEL = L.map((l) => l.common.info)
 /** MCP 页内置 database 那一行展开区里「已保存的连接」那一节（种了 16 条，页面够长，锚点滚得出视野） */
 const DB_TITLE = L.map((l) => l.settings.toolDbTitle)
 const DB_DESC = L.map((l) => l.settings.toolDbDesc)
-const MCP_TAB = L.map((l) => l.settings.tabMcp)
+const REMOTE_RESOURCES_TAB = L.map((l) => l.settings.tabRemoteResources)
 const ABOUT_TAB = L.map((l) => l.settings.tabAbout)
 const CHECK_UPDATE = L.map((l) => l.about.checkUpdate)
 /** 会话设置弹窗里的扩展能力卡（说明走 SettingsSection 的 footer，同样收进问号） */
@@ -96,10 +95,9 @@ function gapToAnchor(shot: InfoHintShot, anchor: { top: number; bottom: number }
   )
 }
 
-/** 切到 MCP 页、展开内置 database 那一行（已保存的连接挂在它的展开区里；已展开时不动） */
+/** 切到「远程资源」页（默认激活「数据库」子 tab，已保存的连接就在里面） */
 async function openDbSection(): Promise<void> {
-  await nav.selectTab(MCP_TAB)
-  await mcpSettingsPane(settings).setExpanded('database', true)
+  await nav.selectTab(REMOTE_RESOURCES_TAB)
   await hints.waitRow(DB_TITLE)
 }
 

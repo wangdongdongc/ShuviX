@@ -256,6 +256,7 @@ export function CalendarView({
                   <div
                     key={key}
                     data-day={key}
+                    data-selected={isSelected ? 'true' : undefined}
                     className={`flex items-center justify-center h-10 ${
                       hasSessions ? 'rdp-has-sessions' : ''
                     } ${hasReport ? 'rdp-has-report' : ''}`}

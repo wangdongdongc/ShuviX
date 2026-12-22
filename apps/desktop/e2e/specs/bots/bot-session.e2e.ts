@@ -140,17 +140,17 @@ describe('bot 会话的权限表：自己那份 bot 文件可写', () => {
     app.main.eval<string>(`window.api.session.create(${JSON.stringify(params)}).then((s) => s.id)`)
 
   it('PS-4 绑定了在的 bot：恰一行可写的 bot 行，目标是 md 的真实路径；普通 / 笔记本形态 / 名字不在：没有', async () => {
-    const file = writeBotMd(app, 'ledger', { body: 'LEDGER BODY.' })
+    writeBotMd(app, 'ledger', { body: 'LEDGER BODY.' })
 
     const bound = await create({ title: 'ps4-bound', bot: 'ledger' })
     const rows = await botRowsOf(bound)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({
-      kind: 'path',
+      kind: 'resource',
       source: 'bot',
       sourceKey: '',
       access: 'write',
-      target: realpathSync(file)
+      target: 'shuvix://bot/ledger'
     })
     // 它只是那一个文件：bots 目录本身不在表里
     const targets = (await aclOf(bound)).map((r) => r.target)

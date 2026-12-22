@@ -214,7 +214,7 @@ describe('会话产物：版本 + 会话面板的产物页', () => {
             id: 'call_edit_e2',
             name: 'edit',
             args: JSON.stringify({
-              path: file,
+              path: `shuvix://artifact/${FILE_NAME}`,
               oldText: '<rect width="10" height="20" fill="var(--viz-1)"/>',
               newText:
                 '<rect width="10" height="20" fill="var(--viz-1)"/><rect x="15" width="10" height="12" fill="var(--viz-2)"/>'
