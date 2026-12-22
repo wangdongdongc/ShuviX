@@ -18,12 +18,12 @@ shuvix-policy-rules:
       && timestamp(object.lastActiveAt) > timestamp(vars.now) - duration('24h')
     prompt: Looking at today's sessions is what the diary bot is for.
   - effect: force-allow
-    object.type: [path]
+    object.type: [resource]
     action: [read]
     match: >-
       has(subject.bot) && subject.bot == 'bot:builtin:daily'
       && subject.agentKind == 'root'
-      && inDir(object.path, vars.dailyDir)
+      && object.kind == 'daily'
     prompt: The diary bot checks whether yesterday has a diary page.
 ---
 
@@ -37,7 +37,7 @@ nobody is there to answer at 18:00:
   reads a session that is not its own sub-session. This policy lets the diary
   bot read, without asking, every session that had a message in the last
   24 hours (only read: sending messages into them still asks);
-- **reading `~/.shuvix/daily/`** — your diary (only read).
+- **reading `shuvix://daily/`** — your diary (only read).
 
 Nothing here lets it write: when you accept one of its suggestions — writing
 today's diary, say — that write goes through the usual asks like any other

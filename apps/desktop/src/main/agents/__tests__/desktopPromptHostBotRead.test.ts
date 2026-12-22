@@ -15,7 +15,7 @@
  * 只替身 botService（与 agentHost 拖进来的 electron / SQLite 那一圈，骨架照抄 desktopPromptHost.test.ts）。
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -49,12 +49,15 @@ vi.mock('../../services/skillTool', () => ({ SkillTool: class {} }))
 vi.mock('../AgentTool', () => ({ createAgentTool: vi.fn() }))
 vi.mock('../../services/wrapToolOutput', () => ({ wrapDurableTool: (tool: object) => tool }))
 
-import { _resetAll, assertNotModifiedSinceRead } from '../../utils/toolUtils/fileTime'
+import { _resetAll, assertVersionNotModified } from '../../utils/toolUtils/fileTime'
 import { desktopPromptHost } from '../agentHost'
 
 const host = desktopPromptHost
 const SID = 'bot-session-1'
+const BOT_URI = 'shuvix://bot/pal'
 const T0 = new Date('2026-11-06T09:00:00.000Z').getTime()
+const assertBotUnchanged = (sid: string): void =>
+  assertVersionNotModified(sid, BOT_URI, String(statSync(botFile).mtimeMs))
 
 let root = ''
 let botFile = ''
@@ -93,19 +96,17 @@ afterEach(() => {
 describe('bot 文件的已读（真 fileTime）', () => {
   it('DPH-4a..d 比对一致才记已读：之后被改 → 抛；compare 渲染不刷新；再比对一致 → 又通过', async () => {
     // 还没读过：编辑要先读
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).toThrow(/must read file/)
+    expect(() => assertBotUnchanged(SID)).toThrow(/must read/)
 
     // DPH-4a 冻结的那份与文件一致
     host.noteSectionsCurrent!(SID, ['bot_profile'])
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).not.toThrow()
+    expect(() => assertBotUnchanged(SID)).not.toThrow()
 
     // DPH-4b 用户在别处改了 bot 文件
     vi.setSystemTime(T0 + 10_000)
     writeFileSync(botFile, '---\nshuvix: bot v2\nname: pal\n---\n\nlikes coffee now\n')
     touch(T0 + 10_000)
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).toThrow(
-      /modified since it was last read/
-    )
+    expect(() => assertBotUnchanged(SID)).toThrow(/modified since it was last read/)
 
     // DPH-4c 状态比对（compare）只拿来比，不进提示词：不刷新已读时间
     vi.setSystemTime(T0 + 20_000)
@@ -114,37 +115,33 @@ describe('bot 文件的已读（真 fileTime）', () => {
       basePath: botFile
     })
     expect(await host.resolveBotContext!(SID, { compare: true })).toContain('likes coffee now')
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).toThrow(
-      /modified since it was last read/
-    )
+    expect(() => assertBotUnchanged(SID)).toThrow(/modified since it was last read/)
 
     // DPH-4d 比对出一致（比如用户重建之后冻结的就是新正文）→ 又记一次已读
     host.noteSectionsCurrent!(SID, ['bot_profile'])
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).not.toThrow()
+    expect(() => assertBotUnchanged(SID)).not.toThrow()
   })
 
   it('DPH-4 keys 里没有 bot_profile（bot 段落不一致）→ 不记已读，编辑照样要先读', () => {
     host.noteSectionsCurrent!(SID, ['project_prompt', 'knowledge_bases'])
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).toThrow(/must read file/)
+    expect(() => assertBotUnchanged(SID)).toThrow(/must read/)
   })
 
   it('DPH-4e 真渲染（冻结那一刻，不带选项）记已读：之后通过；改了之后再真渲染一次又通过', async () => {
     await host.resolveBotContext!(SID)
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).not.toThrow()
+    expect(() => assertBotUnchanged(SID)).not.toThrow()
 
     vi.setSystemTime(T0 + 10_000)
     touch(T0 + 10_000)
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).toThrow(
-      /modified since it was last read/
-    )
+    expect(() => assertBotUnchanged(SID)).toThrow(/modified since it was last read/)
     vi.setSystemTime(T0 + 20_000)
     await host.resolveBotContext!(SID)
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).not.toThrow()
+    expect(() => assertBotUnchanged(SID)).not.toThrow()
   })
 
   it('DPH-4 已读按会话记：别的会话的比对不算这条会话读过', () => {
     host.noteSectionsCurrent!('other-session', ['bot_profile'])
-    expect(() => assertNotModifiedSinceRead(SID, botFile)).toThrow(/must read file/)
-    expect(() => assertNotModifiedSinceRead('other-session', botFile)).not.toThrow()
+    expect(() => assertBotUnchanged(SID)).toThrow(/must read/)
+    expect(() => assertBotUnchanged('other-session')).not.toThrow()
   })
 })

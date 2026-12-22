@@ -342,6 +342,7 @@ export {
   type ChannelObjectInput,
   type WidgetObjectInput,
   type LibraryObjectInput,
+  type ResourceObjectInput,
   urlObjectOf,
   type SecurityRule,
   type SecurityDecision,
@@ -1126,3 +1127,18 @@ export {
   type ReplicatedStateListener
 } from './sync/replicatedState'
 export { legacySessionView, type LegacyTranscript, type SyncView } from './sync/services'
+// 内部资源统一抽象（shuvix://<kind>/...）：ResourceProvider / ResourceGateway / ResourceError
+export {
+  ResourceError,
+  isResourceError,
+  type ResourceErrorCode,
+  type ResourceCallContext,
+  type ResourceDirEntry,
+  type ResourceGateway,
+  type ResourceGrepMatch,
+  type ResourceGrepResult,
+  type ResourceProvider,
+  type ResourceSecurityFacts,
+  type ResourceStat,
+  type ResourceWriteReceipt
+} from './resources'

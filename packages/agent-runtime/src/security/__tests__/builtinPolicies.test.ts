@@ -96,10 +96,10 @@ const makeBareProvider = (): SecurityHostProvider => ({
 })
 
 describe('buildBuiltinPolicies', () => {
-  it('BP-1 不 throw；恰 10 份、按装配序；名字与 SPECS 一致且互异', () => {
+  it('BP-1 不 throw；恰 11 份、按装配序；名字与 SPECS 一致且互异', () => {
     expect(() => buildBuiltinPolicies({ readMd: INLINE_POLICY_MD })).not.toThrow()
     const policies = buildBuiltinPolicies({ readMd: INLINE_POLICY_MD })
-    expect(policies).toHaveLength(10)
+    expect(policies).toHaveLength(11)
     expect(policies.map((p) => p.name)).toEqual(BUILTIN_POLICY_SPECS.map((s) => s.name))
     expect(policies.map((p) => p.name)).toEqual([
       'ask-on-external-path',
@@ -107,18 +107,19 @@ describe('buildBuiltinPolicies', () => {
       'ask-on-session-access',
       'ask-on-widget-access',
       'ask-on-library-access',
+      'ask-on-resource-access',
       'ask-on-extension',
       'ask-on-settings',
       'network-admission',
       'daily-bot-access',
       'redact-sensitive'
     ])
-    expect(new Set(policies.map((p) => p.name)).size).toBe(10)
+    expect(new Set(policies.map((p) => p.name)).size).toBe(11)
   })
 
-  it('SP-01 出厂安全策略守卫：BUILTIN_POLICY_SPECS 仅含既有 10 份，不含任何针对 browser 或 database 的新增出厂策略', () => {
+  it('SP-01 出厂安全策略守卫：BUILTIN_POLICY_SPECS 仅含既有 11 份，不含任何针对 browser 或 database 的新增出厂策略', () => {
     const names = BUILTIN_POLICY_SPECS.map((s) => s.name)
-    expect(names).toHaveLength(10)
+    expect(names).toHaveLength(11)
     for (const name of names) {
       expect(name).not.toMatch(/browser|database/i)
     }
@@ -249,6 +250,8 @@ describe('buildBuiltinPolicies', () => {
       ['ask-on-widget-access#0', 'ask'],
       ['ask-on-widget-access#1', 'ask'],
       ['ask-on-library-access#0', 'ask'],
+      ['ask-on-resource-access#0', 'ask'],
+      ['ask-on-resource-access#1', 'ask'],
       ['ask-on-extension#0', 'ask'],
       ['ask-on-settings#0', 'ask'],
       ['network-admission#0', 'deny'],
@@ -3087,6 +3090,8 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
       ...DESKTOP_VARS,
       now: NOW,
       dailyDir: `${SHUVIX_HOME}/daily`,
+      aclResourceRead: [],
+      aclResourceWrite: [],
       trackingDir: TRACKING,
       aclSessionRead: [],
       aclSessionWrite: []
@@ -3204,8 +3209,8 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
         },
         {
           effect: 'force-allow',
-          conditions: { 'object.type': ['path'], action: ['read'] },
-          match: `${guard} && inDir(object.path, vars.dailyDir)`
+          conditions: { 'object.type': ['resource'], action: ['read'] },
+          match: `${guard} && object.kind == 'daily'`
         }
       ]
       expect(policy.rules.map(withoutPrompt)).toEqual(expected)
@@ -3363,8 +3368,17 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
       expect(sinks.logWarn).not.toHaveBeenCalled()
     })
 
-    it('BP-D9 档位序：用户对 vars.dailyDir 读的 force-ask 照问、deny 照拒 —— 都压过内置的 force-allow #1', () => {
-      const file = `${SHUVIX_HOME}/daily/2026-10-24.md`
+    it('BP-D9 档位序：用户对 daily 资源读的 force-ask 照问、deny 照拒 —— 都压过内置的 force-allow #1', () => {
+      const diaryRes = {
+        type: 'resource',
+        uri: 'shuvix://daily/2026-10-24.md',
+        kind: 'daily',
+        target: '2026-10-24.md',
+        relPath: '',
+        readonly: false,
+        owned: false,
+        enabled: false
+      }
       const userGate = (effect: 'force-ask' | 'deny'): ParsedPolicyFile => ({
         name: `guard-diary-${effect}`,
         displayName: 'Guard diary',
@@ -3372,14 +3386,14 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
         rules: [
           {
             effect,
-            conditions: { 'object.type': ['path'] },
-            match: 'inDir(object.path, vars.dailyDir)'
+            conditions: { 'object.type': ['resource'] },
+            match: "object.kind == 'daily'"
           }
         ],
         body: ''
       })
       const sinks = warnSinks()
-      const forceAsk = decideAs('read', at(file), {
+      const forceAsk = decideAs('read', diaryRes, {
         provider: dailyProvider({
           logger: sinks.logger,
           getUserPolicies: () => [userGate('force-ask')]
@@ -3390,12 +3404,12 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
         effect: 'ask',
         tier: 'force-ask',
         winning: 'guard-diary-force-ask#0',
-        matched: ['guard-diary-force-ask#0', 'daily-bot-access#1', 'ask-on-external-path#0']
+        matched: ['guard-diary-force-ask#0', 'daily-bot-access#1', 'ask-on-resource-access#0']
       })
       // force-ask 胜出：不给「允许并记住」
       expect(forceAsk.ask).not.toHaveProperty('rememberEntry')
 
-      const deny = decideAs('read', at(file), {
+      const deny = decideAs('read', diaryRes, {
         provider: dailyProvider({
           logger: sinks.logger,
           getUserPolicies: () => [userGate('deny')]
@@ -3406,12 +3420,12 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
         effect: 'deny',
         tier: 'deny',
         winning: 'guard-diary-deny#0',
-        matched: ['guard-diary-deny#0', 'daily-bot-access#1', 'ask-on-external-path#0']
+        matched: ['guard-diary-deny#0', 'daily-bot-access#1', 'ask-on-resource-access#0']
       })
       expect(sinks.evalWarn).not.toHaveBeenCalled()
     })
 
-    it('BP-D10 钉住：宿主没给 vars.trackingDir → 没有一条内置规则读它：读写跟踪项照问 #0 / #1、读日记照由 #1 放行、读最近的会话照由 #0 放行，求值与装配两侧都零告警', () => {
+    it('BP-D10 钉住：宿主没给 vars.trackingDir → 没有一条内置规则读它：读写跟踪项照问 #0 / #1、读日记资源照由 #1 放行、读最近的会话照由 #0 放行，求值与装配两侧都零告警', () => {
       const sinks = warnSinks()
       const provider = dailyProvider({
         logger: sinks.logger,
@@ -3421,9 +3435,18 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
       const file = `${TRACKING}/a.md`
       expectShape('缺 trackingDir · 读', 'read', file, decideAs('read', at(file), opts), '#0')
       expectShape('缺 trackingDir · 写', 'write', file, decideAs('write', at(file), opts), '#1')
-      const diary = `${SHUVIX_HOME}/daily/2026-10-24.md`
-      expectForceAllowed('缺 trackingDir · 读日记', decideAs('read', at(diary), opts), 1, [
-        'ask-on-external-path#0'
+      const diaryRes = {
+        type: 'resource',
+        uri: 'shuvix://daily/2026-10-24.md',
+        kind: 'daily',
+        target: '2026-10-24.md',
+        relPath: '',
+        readonly: false,
+        owned: false,
+        enabled: false
+      }
+      expectForceAllowed('缺 trackingDir · 读日记', decideAs('read', diaryRes, opts), 1, [
+        'ask-on-resource-access#0'
       ])
       expectForceAllowed(
         '缺 trackingDir · 读最近的会话',
@@ -3535,44 +3558,75 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
       expect(sinks.evalWarn).not.toHaveBeenCalled()
     })
 
-    // ── 日记那条（#1；2026-10-25 加进来时是 #2）：日记 bot 的根 agent 读 vars.dailyDir 不问 ─────────
-    const DIARY = `${SHUVIX_HOME}/daily`
-    const DIARY_PATHS = [`${DIARY}/2026-10-24.md`, DIARY, `${DIARY}/sub/x`]
+    // ── 日记那条（#1）：日记 bot 的根 agent 读 kind == 'daily' 内部资源不问 ─────────
+    const diaryRes = (uri: string): Record<string, unknown> => ({
+      type: 'resource',
+      uri,
+      kind: 'daily',
+      target: uri.slice('shuvix://daily/'.length),
+      relPath: '',
+      readonly: false,
+      owned: false,
+      enabled: false
+    })
+    const DIARY_URIS = ['shuvix://daily/2026-10-24.md', 'shuvix://daily']
 
-    it('BP-D15 日记那条：日记 bot 的根 agent 读日记目录里（含目录本身、子目录）→ #1 放行（压过外部目录门 #0），零告警', () => {
+    it('BP-D15 日记那条：日记 bot 的根 agent 读 shuvix://daily 资源 → #1 放行（压过 ask-on-resource-access#0），零告警', () => {
       const sinks = warnSinks()
       const opts: DailyOpts = {
         provider: dailyProvider({ logger: sinks.logger }),
         warn: sinks.evalWarn
       }
-      for (const path of DIARY_PATHS) {
-        expectForceAllowed(`read ${path}`, decideAs('read', at(path), opts), 1, [
-          'ask-on-external-path#0'
+      for (const uri of DIARY_URIS) {
+        expectForceAllowed(`read ${uri}`, decideAs('read', diaryRes(uri), opts), 1, [
+          'ask-on-resource-access#0'
         ])
       }
       expect(sinks.evalWarn).not.toHaveBeenCalled()
       expect(sinks.logWarn).not.toHaveBeenCalled()
     })
 
-    it('BP-D16 日记只读：写同样那几处（采纳建议后写日记也一样）→ 照问 ask-on-external-path#1，#1 不命中', () => {
+    it('BP-D16 日记只读：写同样那几处（采纳建议后写日记也一样）→ 照问 ask-on-resource-access#1，#1 不命中', () => {
       const sinks = warnSinks()
       const opts: DailyOpts = {
         provider: dailyProvider({ logger: sinks.logger }),
         warn: sinks.evalWarn
       }
-      for (const path of DIARY_PATHS) {
-        const decision = decideAs('write', at(path), opts)
-        expectShape(`write ${path}`, 'write', path, decision, '#1')
-        expect(decision.matched, path).not.toContain('daily-bot-access#1')
+      for (const uri of DIARY_URIS) {
+        const decision = decideAs('write', diaryRes(uri), opts)
+        expect(decision.effect).toBe('ask')
+        expect(decision.winning).toBe('ask-on-resource-access#1')
+        expect(decision.matched, uri).not.toContain('daily-bot-access#1')
       }
       expect(sinks.evalWarn).not.toHaveBeenCalled()
     })
 
-    it('BP-D17 日记那条按路径段比：dailyX/a.md、bots/daily.md 照问 #0', () => {
+    it('BP-D17 非 daily 种类（tracking / bot）与物理路径照问，#1 不命中', () => {
       const sinks = warnSinks()
       const opts: DailyOpts = {
         provider: dailyProvider({ logger: sinks.logger }),
         warn: sinks.evalWarn
+      }
+      for (const [kind, uri] of [
+        ['tracking', 'shuvix://tracking/a.md'],
+        ['bot', 'shuvix://bot/daily']
+      ] as const) {
+        const decision = decideAs(
+          'read',
+          {
+            type: 'resource',
+            uri,
+            kind,
+            target: 'a',
+            relPath: '',
+            readonly: false,
+            owned: false,
+            enabled: false
+          },
+          opts
+        )
+        expect(decision.effect).toBe('ask')
+        expect(decision.matched).not.toContain('daily-bot-access#1')
       }
       for (const path of [`${SHUVIX_HOME}/dailyX/a.md`, `${SHUVIX_HOME}/bots/daily.md`]) {
         expectShape(`read ${path}`, 'read', path, decideAs('read', at(path), opts), '#0')
@@ -3580,10 +3634,10 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
       expect(sinks.evalWarn).not.toHaveBeenCalled()
     })
 
-    it('BP-D18 日记那条只给日报 bot 的根 agent：派发出的子 agent、别的 bot、没有 attrs 的主体读日记 → 照问 #0，零告警', () => {
+    it('BP-D18 日记那条只给日报 bot 的根 agent：派发出的子 agent、别的 bot、没有 attrs 的主体读日记 → 照问，零告警', () => {
       const sinks = warnSinks()
       const provider = dailyProvider({ logger: sinks.logger })
-      const file = `${DIARY}/2026-10-24.md`
+      const obj = diaryRes('shuvix://daily/2026-10-24.md')
       const cases: Array<[string, DailyOpts]> = [
         ['spawned', { agentKind: 'spawned' }],
         ['bot:other', { bot: 'bot:other' }],
@@ -3591,81 +3645,35 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
         ['无 attrs', { bot: null }]
       ]
       for (const [label, extra] of cases) {
-        expectShape(
-          label,
-          'read',
-          file,
-          decideAs('read', at(file), { ...extra, provider, warn: sinks.evalWarn }),
-          '#0'
-        )
+        const decision = decideAs('read', obj, { ...extra, provider, warn: sinks.evalWarn })
+        expect(decision.effect, label).toBe('ask')
+        expect(decision.matched, label).not.toContain('daily-bot-access#1')
       }
       expect(sinks.evalWarn).not.toHaveBeenCalled()
       expect(sinks.logWarn).not.toHaveBeenCalled()
     })
 
-    it('BP-D19 钉住：宿主没给 vars.dailyDir → 日记的读落回外部目录门 #0，每次一条点名 daily-bot-access#1 的告警；读跟踪项照问 #0，#1 也求值了一次、告警一条；写跟踪项照问 #1、不求值 #1（action 不符）；别的 bot 读日记在 subject.bot 那里短路、零告警', () => {
+    it('BP-D19 钉住：不依赖 vars.dailyDir —— 宿主没给 vars.dailyDir 时读 daily 资源照样放行、零告警', () => {
       const sinks = warnSinks()
       const provider = dailyProvider({
         logger: sinks.logger,
         getVars: () => withoutKeys(DAILY_VARS, ['dailyDir'])
       })
       const opts: DailyOpts = { provider, warn: sinks.evalWarn }
-      const file = `${DIARY}/2026-10-24.md`
-      expectShape('缺 dailyDir · 读日记', 'read', file, decideAs('read', at(file), opts), '#0')
-      expectShape(
-        '缺 dailyDir · 读日记目录',
-        'read',
-        DIARY,
-        decideAs('read', at(DIARY), opts),
-        '#0'
-      )
-      expect(sinks.evalWarn).toHaveBeenCalledTimes(2)
-      for (const [message] of sinks.evalWarn.mock.calls) {
-        expect(message).toMatch(
-          /^security rule 'daily-bot-access#1': match evaluation failed \(No such key: dailyDir\b[\s\S]*\), treating as not matched$/
-        )
-      }
-
-      sinks.evalWarn.mockClear()
-      const tracked = `${TRACKING}/a.md`
-      expectShape(
-        '缺 dailyDir · 读跟踪项',
-        'read',
-        tracked,
-        decideAs('read', at(tracked), opts),
-        '#0'
-      )
-      expect(sinks.evalWarn).toHaveBeenCalledTimes(1)
-      expect(sinks.evalWarn.mock.calls[0]![0]).toContain("'daily-bot-access#1'")
-
-      sinks.evalWarn.mockClear()
-      expectShape(
-        '缺 dailyDir · 写跟踪项',
-        'write',
-        tracked,
-        decideAs('write', at(tracked), opts),
-        '#1'
+      expectForceAllowed(
+        '缺 dailyDir · 读日记资源',
+        decideAs('read', diaryRes('shuvix://daily/2026-10-24.md'), opts),
+        1,
+        ['ask-on-resource-access#0']
       )
       expect(sinks.evalWarn).not.toHaveBeenCalled()
       expect(sinks.logWarn).not.toHaveBeenCalled()
-
-      // 不是日记 bot 的主体：&& 在 has(subject.bot) / subject.bot 那里就短路了，求值走不到 inDir —— 零告警
-      const other = warnSinks()
-      decideAs('read', at(file), {
-        bot: 'bot:other',
-        provider: dailyProvider({
-          logger: other.logger,
-          getVars: () => withoutKeys(DAILY_VARS, ['dailyDir'])
-        }),
-        warn: other.evalWarn
-      })
-      expect(other.evalWarn).not.toHaveBeenCalled()
     })
 
-    it('BP-D20 extension 宿主 → #1 不命中；停用 daily-bot-access → 日记 bot 读日记照问 #0', () => {
-      const file = `${DIARY}/2026-10-24.md`
+    it('BP-D20 extension 宿主 → #1 不命中；停用 daily-bot-access → 日记 bot 读日记照问 ask-on-resource-access#0', () => {
+      const obj = diaryRes('shuvix://daily/2026-10-24.md')
       const sinks = warnSinks()
-      const ext = decideAs('read', at(file), {
+      const ext = decideAs('read', obj, {
         host: 'extension',
         provider: dailyProvider({ logger: sinks.logger }),
         warn: sinks.evalWarn
@@ -3676,13 +3684,9 @@ describe('内置策略行为判定（assembleRules + evaluate 端到端）', () 
 
       const ID = builtinObjectId('policy', 'daily-bot-access')
       const disabled = dailyProvider({ isPolicyDisabled: (policy) => policy.objectId === ID })
-      expectShape(
-        '停用 · 读日记',
-        'read',
-        file,
-        decideAs('read', at(file), { provider: disabled }),
-        '#0'
-      )
+      const decision = decideAs('read', obj, { provider: disabled })
+      expect(decision.effect).toBe('ask')
+      expect(decision.winning).toBe('ask-on-resource-access#0')
     })
   })
 })

@@ -27,6 +27,17 @@ import { applyWrite } from '../fileTools/write'
 import { applyEdit } from '../fileTools/edit'
 import { reviewShuvixMdWrite } from '../shuvixMdWrite'
 import type { AccessMode, SecurityContext } from '../security/types'
+import { isShuvixUri } from '@shuvix/chat-protocol/resourceUri'
+import type { ResourceGateway } from '../resources'
+import {
+  checkResourceDelete,
+  checkResourceMove,
+  editResourceContent,
+  enforceResourceSecurity,
+  readResourceContent,
+  resolveResourceUriOrThrow,
+  writeResourceContent
+} from './resourceFileOps'
 import { urlObjectOf } from '../security/urlObject'
 
 type ReadResult = ToolResult<ReadToolDetails>
@@ -185,6 +196,10 @@ export interface FileToolDeps {
   decoders?: ReadDecoders
   /** 文件库链接（只 read 用；见 LibraryReadDeps） */
   library?: LibraryReadDeps
+  /** 内部资源统一网关（`shuvix://<kind>/...`；read / write / edit / move / delete 均在本地路径解析前拦截） */
+  resources?: ResourceGateway
+  /** 写入/读取内部资源后记录版本戳（供陈旧检测使用，支持本地 mtimeMs 与远端 ETag） */
+  recordResourceVersion?: (uri: string, version: string) => void
   /** 取消错误文案（缺省 'Aborted'） */
   abortError?: string
   /** move / delete 缺省 'Move' / 'Delete'（只有登记了这两个工具的宿主才需要给） */
@@ -466,6 +481,30 @@ abstract class FileToolBase<
       )
       return
     }
+    // 其他 shuvix:// 内部资源：在 resolvePath 与 URL 解析前拦截，走 object.type: 'resource' 守卫
+    if (isShuvixUri(params.path)) {
+      const parsed = resolveResourceUriOrThrow(this.deps.resources, params.path)
+      if (this.deferAskToApply) {
+        const facts = await this.deps.resources!.describe(parsed, call)
+        if (!facts) {
+          throw new Error(`Resource target not found or not writable: ${parsed.uri}`)
+        }
+        if (facts.readonly) {
+          throw new Error(`Cannot modify read-only resource: ${parsed.uri}`)
+        }
+        return
+      }
+      if (this.name === 'delete') {
+        await checkResourceDelete(this.deps, parsed, call)
+      }
+      await enforceResourceSecurity(this.deps, this.mode, parsed, {
+        toolCallId,
+        toolName: this.name,
+        signal,
+        call
+      })
+      return
+    }
     // read 的 URL 分支不走文件系统询问，走地址判定：它可能在隐藏页面里运行这个页面的脚本。缺省没有策略，直接放行
     if (this.mode === 'read' && this.isUrl(params.path)) {
       await this.deps.security.enforceUrl(urlObjectOf(params.path), {
@@ -594,7 +633,8 @@ class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
   protected async executeInternal(
     _toolCallId: string,
     params: { path: string; offset?: number; limit?: number },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    call?: ToolCallScope
   ): Promise<ReadResult> {
     if (signal?.aborted) throw new Error(this.abortError)
     const { port, guards } = this.deps
@@ -613,6 +653,10 @@ class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
 
     // 文件库链接：解成库里那件当前版本的文件，之后与普通文件同一条读法（图片、富文本、文本）
     const libraryId = this.deps.library?.match(params.path) ?? null
+    if (libraryId === null && isShuvixUri(params.path)) {
+      const parsed = resolveResourceUriOrThrow(this.deps.resources, params.path)
+      return await readResourceContent(this.deps, parsed, params, signal, call)
+    }
     let portPath: string
     if (libraryId !== null && this.deps.library) {
       const resolved = this.deps.library.resolve(libraryId)
@@ -730,6 +774,17 @@ class WriteFileTool extends FileToolBase<typeof WriteParamsSchema> {
     call?: ToolCallScope
   ): Promise<ToolResult<WriteToolDetails>> {
     if (signal?.aborted) throw new Error(this.abortError)
+    if (isShuvixUri(params.path)) {
+      const parsed = resolveResourceUriOrThrow(this.deps.resources, params.path)
+      const { result, note } = await writeResourceContent(this.deps, parsed, {
+        toolCallId,
+        toolName: this.name,
+        content: params.content,
+        signal,
+        call
+      })
+      return withNote(result, note)
+    }
     const { result, note } = await writeFileContent(this.deps, {
       toolCallId,
       toolName: this.name,
@@ -766,6 +821,18 @@ class EditFileTool extends FileToolBase<typeof EditParamsSchema> {
     call?: ToolCallScope
   ): Promise<ToolResult<EditToolDetails>> {
     if (signal?.aborted) throw new Error(this.abortError)
+    if (isShuvixUri(params.path)) {
+      const parsed = resolveResourceUriOrThrow(this.deps.resources, params.path)
+      const { result, note } = await editResourceContent(this.deps, parsed, {
+        toolCallId,
+        toolName: this.name,
+        oldText: params.oldText,
+        newText: params.newText,
+        signal,
+        call
+      })
+      return withNote(result, note)
+    }
     const portPath = this.deps.resolvePath(params.path, 'write')
     const res = await applyEdit(
       this.deps.port,
@@ -848,7 +915,7 @@ class MoveFileTool extends BaseTool<typeof MoveParamsSchema> {
   }
 
   async preExecute(): Promise<void> {
-    if (!this.deps.port.rename) {
+    if (!this.deps.port.rename && !this.deps.resources) {
       throw new Error('move is not available here: this host cannot move or rename files.')
     }
   }
@@ -864,6 +931,34 @@ class MoveFileTool extends BaseTool<typeof MoveParamsSchema> {
     call?: ToolCallScope
   ): Promise<void> {
     if (signal?.aborted) throw new Error(this.abortError)
+    if (isShuvixUri(params.from) || isShuvixUri(params.to)) {
+      if (!isShuvixUri(params.from) || !isShuvixUri(params.to)) {
+        throw new Error(
+          `Not moved: cannot move between a local filesystem path and an internal resource URI (${params.from} → ${params.to}).`
+        )
+      }
+      const fromParsed = resolveResourceUriOrThrow(this.deps.resources, params.from)
+      const toParsed = resolveResourceUriOrThrow(this.deps.resources, params.to)
+      if (fromParsed.kind !== toParsed.kind) {
+        throw new Error(
+          `Not moved: cannot move across different resource kinds (${fromParsed.kind} → ${toParsed.kind}).`
+        )
+      }
+      await checkResourceMove(this.deps.resources!, fromParsed, toParsed, call)
+      await enforceResourceSecurity(this.deps, 'write', fromParsed, {
+        toolCallId,
+        toolName: this.name,
+        signal,
+        call
+      })
+      await enforceResourceSecurity(this.deps, 'write', toParsed, {
+        toolCallId,
+        toolName: this.name,
+        signal,
+        call
+      })
+      return
+    }
     const from = this.deps.resolvePath(params.from, 'write')
     const to = this.deps.resolvePath(params.to, 'write')
     const ends: Array<[string, string]> = [
@@ -896,6 +991,28 @@ class MoveFileTool extends BaseTool<typeof MoveParamsSchema> {
   ): Promise<ToolResult> {
     if (signal?.aborted) throw new Error(this.abortError)
     const { port, guards } = this.deps
+    if (isShuvixUri(params.from) || isShuvixUri(params.to)) {
+      const fromParsed = resolveResourceUriOrThrow(this.deps.resources, params.from)
+      const toParsed = resolveResourceUriOrThrow(this.deps.resources, params.to)
+      const resources = this.deps.resources!
+      await withTwoLocks(guards, fromParsed.uri, toParsed.uri, async () => {
+        const source = await checkResourceMove(resources, fromParsed, toParsed, call)
+        const carryRead =
+          !source.isDirectory &&
+          guards.hasReadTime(fromParsed.uri) &&
+          (await stillAsRead(guards, fromParsed.uri))
+        await resources.move(fromParsed, toParsed, call)
+        if (carryRead) {
+          const moved = await resources.stat(toParsed, call)
+          if (moved) this.deps.recordResourceVersion?.(toParsed.uri, moved.version)
+          guards.recordRead(toParsed.uri)
+        }
+      })
+      return {
+        content: [{ type: 'text', text: `Moved ${fromParsed.uri} → ${toParsed.uri}` }],
+        details: undefined
+      }
+    }
     const from = this.deps.resolvePath(params.from, 'write')
     const to = this.deps.resolvePath(params.to, 'write')
     const isDirectory = await withTwoLocks(guards, from, to, async () => {
@@ -963,7 +1080,7 @@ class DeleteFileTool extends FileToolBase<typeof DeleteParamsSchema> {
   }
 
   async preExecute(): Promise<void> {
-    if (!this.deps.port.remove) {
+    if (!this.deps.port.remove && !this.deps.resources) {
       throw new Error('delete is not available here: this host cannot delete files.')
     }
   }
@@ -979,6 +1096,25 @@ class DeleteFileTool extends FileToolBase<typeof DeleteParamsSchema> {
     call?: ToolCallScope
   ): Promise<ToolResult> {
     if (signal?.aborted) throw new Error(this.abortError)
+    if (isShuvixUri(params.path)) {
+      const parsed = resolveResourceUriOrThrow(this.deps.resources, params.path)
+      const isDirectory = await this.deps.guards.withFileLock(parsed.uri, async () => {
+        const st = await checkResourceDelete(this.deps, parsed, call)
+        await this.deps.resources!.delete(parsed, call)
+        return st.isDirectory
+      })
+      return {
+        content: [
+          {
+            type: 'text',
+            text: isDirectory
+              ? `Deleted the empty directory ${parsed.uri}`
+              : `Deleted ${parsed.uri}`
+          }
+        ],
+        details: undefined
+      }
+    }
     const portPath = this.deps.resolvePath(params.path, 'write')
     const isDirectory = await this.deps.guards.withFileLock(portPath, async () => {
       const st = await checkDelete(this.deps, params.path, portPath)

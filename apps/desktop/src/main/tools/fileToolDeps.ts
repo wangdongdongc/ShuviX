@@ -18,13 +18,17 @@ import {
   nodeFileSystemPort
 } from '../utils/toolUtils/nodeFileSystemPort'
 import { resolveReadPath, resolveToCwd } from '../utils/toolUtils/pathUtils'
+import { isShuvixUri } from '@shuvix/chat-protocol/resourceUri'
 import {
   getReadTime,
   assertNotModifiedSinceRead,
   assertNotModifiedSinceReadAsync,
+  assertVersionNotModified,
   recordRead,
+  recordReadVersion,
   withFileLock
 } from '../utils/toolUtils/fileTime'
+import { getDesktopResourceGateway } from '../services/resourceWiring'
 import { expectedToolRemoteCwd, resolveToolExecEnv, toolRuntimeEnvId } from './toolExecEnv'
 import {
   resolveProjectConfig,
@@ -102,17 +106,28 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
     remove: (p) => activePort().remove!(p)
   }
 
+  const resourceGateway = getDesktopResourceGateway(sid)
+
   return {
     port: dynamicPort,
     guards: {
       hasReadTime: (p) => !!getReadTime(sid, p),
-      assertNotModifiedSinceRead: (p) =>
-        isRemote()
-          ? assertNotModifiedSinceReadAsync(sid, p, async (path) => {
-              const st = await remotePort.stat(path)
-              return st ? st.mtimeMs : null
-            })
-          : assertNotModifiedSinceRead(sid, p),
+      assertNotModifiedSinceRead: async (p) => {
+        if (isShuvixUri(p)) {
+          const parsed = resourceGateway.parse(p)
+          const st = parsed ? await resourceGateway.stat(parsed) : null
+          assertVersionNotModified(sid, p, st?.version ?? null)
+          return
+        }
+        if (isRemote()) {
+          await assertNotModifiedSinceReadAsync(sid, p, async (path) => {
+            const st = await remotePort.stat(path)
+            return st ? st.mtimeMs : null
+          })
+          return
+        }
+        assertNotModifiedSinceRead(sid, p)
+      },
       recordRead: (p) => recordRead(sid, p),
       withFileLock: (p, fn) => withFileLock(p, fn)
     },
@@ -158,6 +173,8 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
       describe: (id) => describeLibraryItem(id, sid),
       resolve: (id) => libraryFileOf(id)?.path ?? null
     },
+    resources: resourceGateway,
+    recordResourceVersion: (uri, version) => recordReadVersion(sid, uri, version),
     abortError: TOOL_ABORTED,
     labels: {
       read: t('tool.readLabel'),

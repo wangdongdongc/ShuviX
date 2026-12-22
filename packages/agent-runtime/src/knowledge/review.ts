@@ -24,6 +24,7 @@
  * 管理员只能经这里调起（宿主专用档案，派发工具按名解析不到）。它的边界（只动库里的文件、不碰用户自己的笔记、
  * 不去库外核实事实）只写在它的提示词里 —— 不设硬卡点（2026-11-08 裁决）。
  */
+import { knowledgeResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { cleanIndexLine, KNOWLEDGE_FOLDER_DESCRIPTION_MAX } from './bundleIndex'
 import { parseOkfText } from './okfCodec'
 import { upsertFrontmatterMappings } from '../shuvixMdWrite'
@@ -317,7 +318,7 @@ export function buildKnowledgeAdminPrompt(
   return [
     'Record this submission in the knowledge base.',
     '',
-    `- Base: "${req.base}" (${req.label}) — directory ${req.bundleDir}`,
+    `- Base: "${req.base}" (${req.label}) — resource root ${knowledgeResourceUri(req.base)}/`,
     ...crowdedLine(req.crowded),
     ...undescribedLine(req.undescribed),
     `- Submitted by: ${req.submittedBy}`,
@@ -353,7 +354,7 @@ function buildKnowledgeMigrationPrompt(
   return [
     'Take these entries into the knowledge base. They are being migrated from another base: each one you take in is removed from there afterwards.',
     '',
-    `- Base: "${req.base}" (${req.label}) — directory ${req.bundleDir}`,
+    `- Base: "${req.base}" (${req.label}) — resource root ${knowledgeResourceUri(req.base)}/`,
     ...undescribedLine(req.undescribed),
     `- They come from: the base of ${migration.from}`,
     `- Migrated by: ${req.submittedBy}`,
@@ -380,7 +381,7 @@ function buildKnowledgeOrganizePrompt(req: KnowledgeSubmission): string {
   return [
     'Reorganize this knowledge base. Nothing is being submitted: go through everything it holds.',
     '',
-    `- Base: "${req.base}" (${req.label}) — directory ${req.bundleDir}`,
+    `- Base: "${req.base}" (${req.label}) — resource root ${knowledgeResourceUri(req.base)}/`,
     ...crowdedLine(req.crowded),
     ...undescribedLine(req.undescribed),
     `- Asked for by: ${req.submittedBy}`,

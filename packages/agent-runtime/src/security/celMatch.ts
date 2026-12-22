@@ -49,6 +49,7 @@
  *     求值错误/非布尔结果 throw，由调用方 fail-safe 处置。
  */
 import { Environment } from '@marcbachmann/cel-js'
+import { matchesResourcePrefix } from '@shuvix/chat-protocol/resourceUri'
 import { matchesPathEntry } from './allowEntries'
 import { ipInCidrs } from './cidr'
 import type { PolicyVarValue } from './types'
@@ -129,6 +130,15 @@ function environmentFor(sep: string): SepEnvironment {
       .registerFunction('inCidr(dyn, dyn): bool', (ip: unknown, cidrs: unknown): boolean =>
         ipInCidrs(ip, cidrs)
       )
+      .registerFunction(
+        'inResource(string, dyn): bool',
+        (uri: string, prefixes: unknown): boolean => {
+          const list = Array.isArray(prefixes) ? prefixes : [prefixes]
+          return list.some(
+            (prefix) => typeof prefix === 'string' && matchesResourcePrefix(prefix, uri)
+          )
+        }
+      )
     entry = { env, cache: new Map() }
     environments.set(sep, entry)
   }
@@ -194,7 +204,7 @@ export function inDirOnlyVarNames(expression: string): readonly string[] {
     if (
       node.op === 'call' &&
       Array.isArray(args) &&
-      args[0] === 'inDir' &&
+      (args[0] === 'inDir' || args[0] === 'inResource') &&
       Array.isArray(args[1])
     ) {
       const [pathArg, dirsArg] = args[1] as unknown[]

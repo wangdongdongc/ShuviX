@@ -204,6 +204,16 @@ function buildAskMaterials(
     const name = typeof object.name === 'string' && object.name ? `"${object.name}" ` : ''
     return { command: `Read library file ${name}(${object.itemId})` }
   }
+  // 内部资源（shuvix://<kind>/...）：优先展示人读标签，缺省展示规范 URI（永不泄露物理路径）
+  if (object.type === 'resource') {
+    const label =
+      typeof object.displayLabel === 'string' && object.displayLabel
+        ? object.displayLabel
+        : typeof object.uri === 'string' && object.uri
+          ? object.uri
+          : 'resource'
+    return { command: label }
+  }
   // 扩展：卡片按 preview（名称、来源、缓存）渲染，这条文本给决策日志和旧客户端。没有记忆条目：开启之后这台就在
   // 会话的选择里，选择本身就是记忆
   if (object.type === 'extension' && typeof object.server === 'string') {

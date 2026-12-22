@@ -5,7 +5,9 @@
  *
  * 跟着会话里勾的东西走，不是要人维护的白名单。读不到（库扫描失败之类）就少给 —— 多问，不放行。
  */
-import type { DerivedAclSource, PathAccess } from '@shuvix/chat-protocol/sessionAcl'
+import { basename } from 'path'
+import { botResourceUri, knowledgeResourceUri } from '@shuvix/chat-protocol/resourceUri'
+import type { AclKind, DerivedAclSource, PathAccess } from '@shuvix/chat-protocol/sessionAcl'
 import { createLogger } from '../../logger'
 import { WIDGET_ID_REGEX } from '../widget/widgetRegistry'
 import { getBuiltinSkillsDir, widgetDirPath } from '../../utils/paths'
@@ -38,6 +40,7 @@ export function setAclBotFile(source: (sessionId: string) => string | null): voi
 }
 
 export interface DerivedPathEntry {
+  kind?: AclKind
   source: DerivedAclSource
   sourceKey: string
   target: string
@@ -70,31 +73,44 @@ export function derivePathEntries(
     if (doc) out.push({ source: 'document', sourceKey: '', target: doc, access: 'write' })
   }
 
-  // bot 会话自己的 bot 文件：缺省可写 —— bot 边聊边往里记用户的偏好，每记一次都问就没法记。它在 ~/.shuvix/bots
-  // 里（工作目录以外），用户能在权限表里改成只读；同一目录里别的 bot 文件照旧询问
+  // bot 会话自己的 bot 档案：以逻辑资源 URI 派生（不再放进物理路径白名单与 bash 沙箱），缺省可写，
+  // 用户仍可在权限表里改成只读；其他 bot 档案照旧询问
   try {
     const botFile = botFileOf(sessionId)
-    const target = botFile ? settingDirForAcl(botFile) : null
-    if (target) out.push({ source: 'bot', sourceKey: '', target, access: 'write' })
+    if (botFile) {
+      const target = botFile.startsWith('shuvix://')
+        ? botFile
+        : settingDirForAcl(botFile)
+          ? botResourceUri(basename(botFile))
+          : null
+      if (target) {
+        out.push({ kind: 'resource', source: 'bot', sourceKey: '', target, access: 'write' })
+      }
+    }
   } catch (err) {
     log.warn(`bot file unavailable: ${(err as Error).message}`)
   }
   out.push(
     { source: 'system', sourceKey: 'tmp', target: own.tmp, access: 'write' },
-    { source: 'system', sourceKey: 'artifacts', target: own.artifacts, access: 'write' },
+    {
+      kind: 'resource',
+      source: 'system',
+      sourceKey: 'artifacts',
+      target: `shuvix://artifact/${sessionId}`,
+      access: 'write'
+    },
     { source: 'system', sourceKey: 'toolResults', target: own.toolResults, access: 'write' }
   )
 
-  // 勾选的知识库（项目库隐式在内）：可读写 —— 知识库的每次改动都提交进它自己的 git，可以回退；
+  // 勾选的知识库（项目库隐式在内）：以逻辑资源 URI 派生（不再放进物理路径白名单与 bash 沙箱）；
   // 只读的内置库只读
   try {
     for (const { name, target } of enabledTargets(sessionId)) {
-      const dir = settingDirForAcl(target.dir)
-      if (!dir) continue
       out.push({
+        kind: 'resource',
         source: 'knowledge',
         sourceKey: name,
-        target: dir,
+        target: knowledgeResourceUri(name),
         access: target.readonly ? 'read' : 'write'
       })
     }
@@ -134,7 +150,12 @@ export function derivePathEntries(
   })
 }
 
-/** 派生行的身份：来源 + 来源键 + 目标（与表上唯一索引同口径） */
-export function derivedKey(e: Pick<DerivedPathEntry, 'source' | 'sourceKey' | 'target'>): string {
-  return `${e.source}\u0000${e.sourceKey}\u0000${e.target}`
+/** 派生行的身份：种类 + 来源 + 来源键 + 目标（与表上唯一索引同口径） */
+export function derivedKey(
+  e: Pick<DerivedPathEntry, 'kind' | 'source' | 'sourceKey' | 'target'>
+): string {
+  const kind = e.kind ?? 'path'
+  return kind === 'path'
+    ? `${e.source}\u0000${e.sourceKey}\u0000${e.target}`
+    : `${kind}\u0000${e.source}\u0000${e.sourceKey}\u0000${e.target}`
 }

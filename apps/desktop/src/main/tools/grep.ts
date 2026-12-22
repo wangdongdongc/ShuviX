@@ -17,6 +17,11 @@ import type { ToolResult } from '@shuvix/agent-runtime'
 import type { GrepToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
 import { rgSearch, RgUsageError } from '../utils/toolUtils/ripgrep'
+import {
+  enforceDesktopResourceRead,
+  isShuvixUri,
+  parseDesktopResourceOrThrow
+} from './resourceToolHelpers'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { createLogger } from '../logger'
@@ -95,6 +100,16 @@ export class GrepTool extends BaseTool<typeof GrepParamsSchema> {
       throw new Error('pattern is required')
     }
 
+    if (params.path && isShuvixUri(params.path)) {
+      await enforceDesktopResourceRead(this.ctx, params.path, {
+        toolCallId,
+        toolName: 'grep',
+        signal,
+        call
+      })
+      return
+    }
+
     const config = resolveProjectConfig(this.ctx.sessionId)
     const searchPath = params.path
       ? resolve(config.workingDirectory, resolveToCwd(params.path, config.workingDirectory))
@@ -116,9 +131,64 @@ export class GrepTool extends BaseTool<typeof GrepParamsSchema> {
   protected async executeInternal(
     _toolCallId: string,
     params: { pattern: string; path?: string; include?: string },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    call?: ToolCallScope
   ): Promise<ToolResult<GrepToolDetails>> {
     if (signal?.aborted) throw new Error(TOOL_ABORTED)
+
+    if (params.path && isShuvixUri(params.path)) {
+      const { gateway, parsed } = parseDesktopResourceOrThrow(this.ctx.sessionId, params.path)
+      const st = await gateway.stat(parsed, call)
+      if (!st) throw new Error(`Resource not found: ${parsed.uri}`)
+      let found: Awaited<ReturnType<typeof gateway.grep>>
+      try {
+        found = await gateway.grep(
+          parsed,
+          { pattern: params.pattern, include: params.include, limit: LIMIT },
+          call
+        )
+      } catch (err) {
+        if (err instanceof RgUsageError) throw new Error(searchRejectedMessage(err.message))
+        throw err
+      }
+      const { matches, truncated } = found
+      if (matches.length === 0) {
+        return {
+          content: [{ type: 'text' as const, text: 'No matches found' }],
+          details: { type: 'grep', matches: 0, truncated: false },
+          structuredOutput: { matches: [], truncated: false }
+        }
+      }
+      const outputLines: string[] = [
+        `Found ${matches.length} matches${truncated ? ` (showing first ${LIMIT})` : ''}`
+      ]
+      const structuredMatches: Array<{ file: string; line: number; text: string }> = []
+      let currentFile = ''
+      for (const match of matches) {
+        if (currentFile !== match.uri) {
+          if (currentFile !== '') outputLines.push('')
+          currentFile = match.uri
+          outputLines.push(`${match.uri}:`)
+        }
+        const lineText =
+          match.text.length > MAX_LINE_LENGTH
+            ? match.text.substring(0, MAX_LINE_LENGTH) + '...'
+            : match.text
+        outputLines.push(`  Line ${match.line}: ${lineText}`)
+        structuredMatches.push({ file: match.uri, line: match.line, text: lineText })
+      }
+      if (truncated) {
+        outputLines.push('')
+        outputLines.push(
+          `(Results truncated: showing first ${LIMIT} matches. Use a more specific pattern or path.)`
+        )
+      }
+      return {
+        content: [{ type: 'text' as const, text: outputLines.join('\n') }],
+        details: { type: 'grep', matches: matches.length, truncated },
+        structuredOutput: { matches: structuredMatches, truncated }
+      }
+    }
 
     const config = resolveProjectConfig(this.ctx.sessionId)
     const execEnv = await resolveSessionExecEnv(this.ctx.sessionId)

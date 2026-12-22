@@ -43,7 +43,6 @@ import { sessionDao } from '../../../dao/sessionDao'
 import {
   builtinLangAt,
   builtinRootOf,
-  bundleAt,
   makeTempRoot,
   userRootOf
 } from '../../knowledge/__tests__/fixture'
@@ -88,9 +87,10 @@ afterEach(() => {
 describe('ACL-D1 隐式的内置说明书在权限表里', () => {
   it('ACL-D1 谁都没设过：有一行只读的 shuvix，没有 write；项目会话排在项目库之后，用户库不进表', () => {
     const manual = {
+      kind: 'resource',
       source: 'knowledge',
       sourceKey: 'shuvix',
-      target: builtinLangAt(root, 'shuvix', 'en'),
+      target: 'shuvix://knowledge/shuvix',
       access: 'read'
     }
 
@@ -101,9 +101,10 @@ describe('ACL-D1 隐式的内置说明书在权限表里', () => {
     vi.mocked(projectDao.findById).mockReturnValue(PROJECT)
     expect(knowledgeRows()).toEqual([
       {
+        kind: 'resource',
         source: 'knowledge',
         sourceKey: 'project',
-        target: bundleAt(root, 'projects/p1'),
+        target: 'shuvix://knowledge/project',
         access: 'write'
       },
       manual
@@ -111,11 +112,15 @@ describe('ACL-D1 隐式的内置说明书在权限表里', () => {
   })
 
   it('ACL-D1 显式的 [] 也有说明书那一行（只读）；勾上的用户库排在它前面', () => {
-    const manualTarget = builtinLangAt(root, 'shuvix', 'en')
-
     mockSession({ projectId: null, settings: { knowledgeBases: [] } })
     expect(knowledgeRows()).toEqual([
-      { source: 'knowledge', sourceKey: 'shuvix', target: manualTarget, access: 'read' }
+      {
+        kind: 'resource',
+        source: 'knowledge',
+        sourceKey: 'shuvix',
+        target: 'shuvix://knowledge/shuvix',
+        access: 'read'
+      }
     ])
 
     mockSession({ projectId: 'p1', settings: { knowledgeBases: [] } })
@@ -162,9 +167,10 @@ describe('ACL-B bot 自己的库在权限表里', () => {
       ['shuvix', 'read']
     ])
     expect(rows[1]).toEqual({
+      kind: 'resource',
       source: 'knowledge',
       sourceKey: 'bot',
-      target: join(root, 'bots', 'k1'),
+      target: 'shuvix://knowledge/bot',
       access: 'write'
     })
   })

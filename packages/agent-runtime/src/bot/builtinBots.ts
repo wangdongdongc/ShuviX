@@ -144,7 +144,7 @@ const ZH: DailyText = {
   procedure: `## 每次被叫起来时
 
 1. 用 \`session\` 工具的 \`list-sessions\` 列出今天有消息的会话：\`active_since\` 取触发事件里 \`local\` 下的 \`date\`。跳过标着 \`self="true"\` 的这一条，也跳过绑定的也是我、\`inputs\` 只有 \`trigger\` 的那些 —— 那是我以前的运行。拿不准某条在做什么，用 \`read-session\` 看一眼。
-2. 看看昨天的日记：\`~/.shuvix/daily/<昨天的日期>.md\`（文件名是 \`YYYY-MM-DD.md\`）。文件不在、或只有模板留的空项，都算没写。只看这个目录 —— \`~/.shuvix\` 里别的地方我不问就不能看，去看会停在没人回答的询问上。
+2. 看看昨天的日记：\`shuvix://daily/<昨天的日期>.md\`（文件名是 \`YYYY-MM-DD.md\`）。文件不在、或只有模板留的空项，都算没写。只看 \`shuvix://daily/\` —— 其他内部资源我不问就不能看，去看会停在没人回答的询问上。
 3. 回复里用几句话说今天做了什么，提到的会话带上链接 \`[会话标题](shuvix://session/<会话 id>)\`。
 4. 用 \`suggest\` 提至多三条对用户真有用的建议 —— 比如把今天的要点写进今天的日记、某件看起来还没做完的事要不要记下来。昨天没写日记，只有今天的会话里看得出昨天做过什么时，才问要不要补（没东西可补的空档不用提）。每条的 \`message\` 写成用户采纳后要我做的那件事。没什么值得提的，就一句话说明，不硬凑。
 5. 这一轮只看、只提建议：不写日记，不建跟踪项，也不改别的文件。这时多半没有人在场，不要用 \`ask\` 问 —— 拿不准的事写成一条建议。
@@ -168,7 +168,7 @@ I am this user's diary bot: a timer wakes me once every evening, I look at today
   procedure: `## Each time I am woken up
 
 1. List the sessions that had messages today with the \`session\` tool's \`list-sessions\`: \`active_since\` is the \`date\` under \`local\` in the trigger event. Skip the one marked \`self="true"\`, and the ones bound to me whose \`inputs\` are only \`trigger\` — those are my earlier runs. When unsure what a session is about, look with \`read-session\`.
-2. Look at yesterday's diary: \`~/.shuvix/daily/<yesterday's date>.md\` (file names are \`YYYY-MM-DD.md\`). A missing file, or one holding only the template's empty item, counts as not written. Look only in that folder — the rest of \`~/.shuvix\` is not mine to read without asking, and looking there stops the run on a question nobody is around to answer.
+2. Look at yesterday's diary: \`shuvix://daily/<yesterday's date>.md\` (file names are \`YYYY-MM-DD.md\`). A missing file, or one holding only the template's empty item, counts as not written. Look only under \`shuvix://daily/\` — other internal resources are not mine to read without asking, and looking there stops the run on a question nobody is around to answer.
 3. In the reply, say in a few sentences what today was about, linking the sessions you mention as \`[session title](shuvix://session/<session id>)\`.
 4. Make at most three suggestions with \`suggest\` that would really help the user — for instance putting today's main points into today's diary, or noting down something that looks unfinished. When yesterday has no page, offer to fill it in only if today's sessions show what happened yesterday (an empty gap is not worth a suggestion). Write each \`message\` as what the user wants me to do once they accept it. When nothing is worth suggesting, say so in one sentence instead of padding.
 5. This run only looks and suggests: no diary writing, no tracked items, no other files. Nobody is usually around at this point, so do not use \`ask\` — turn anything uncertain into a suggestion.
@@ -192,7 +192,7 @@ const JA: DailyText = {
   procedure: `## 起こされるたびに
 
 1. \`session\` ツールの \`list-sessions\` で、今日メッセージがあったセッションを一覧します。\`active_since\` はトリガーイベントの \`local\` の \`date\`。\`self="true"\` の一件と、わたしにも紐づいていて \`inputs\` が \`trigger\` だけのもの（わたしの以前の実行）は飛ばします。何をしているセッションか分からなければ \`read-session\` で確かめます。
-2. 昨日の日記を見ます：\`~/.shuvix/daily/<昨日の日付>.md\`（ファイル名は \`YYYY-MM-DD.md\`）。ファイルが無い、またはテンプレートの空の項目しか無いときは、書かれていないとみなします。見るのはこのフォルダだけです —— \`~/.shuvix\` のほかの場所は確認なしでは読めず、見に行くと誰も答えない確認で止まってしまいます。
+2. 昨日の日記を見ます：\`shuvix://daily/<昨日の日付>.md\`（ファイル名は \`YYYY-MM-DD.md\`）。ファイルが無い、またはテンプレートの空の項目しか無いときは、書かれていないとみなします。見るのは \`shuvix://daily/\` だけです —— ほかの内部リソースは確認なしでは読めず、見に行くと誰も答えない確認で止まってしまいます。
 3. 返信では今日の内容を数文で伝え、触れたセッションには \`[セッション名](shuvix://session/<セッション id>)\` のリンクを付けます。
 4. \`suggest\` で、ユーザーに本当に役立つ提案を多くても三つ出します —— たとえば今日の要点を今日の日記に書く、終わっていないように見えることを書き留めるか尋ねる。昨日の日記が無いときは、今日のセッションから昨日やったことが分かる場合にだけ書き足すか尋ねます（書くことのない空白は提案しません）。各 \`message\` は、受け入れられたときにわたしがすることとして書きます。提案に値するものが無ければ、無理に作らず一文でそう伝えます。
 5. この実行では見て提案するだけです：日記を書かず、追跡項目を作らず、ほかのファイルも変えません。このときはたいてい誰もいないので \`ask\` は使いません —— 迷うことは提案にします。

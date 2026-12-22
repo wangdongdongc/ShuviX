@@ -11,6 +11,9 @@ import { statSync } from 'node:fs'
 /** per-session 文件读取时间戳：Map<sessionId, Map<filePath, Date>> */
 const readTimes = new Map<string, Map<string, Date>>()
 
+/** per-session 内部资源版本戳（mtimeMs / ETag）：Map<sessionId, Map<uri, string>> */
+const readVersions = new Map<string, Map<string, string>>()
+
 /** per-file 写锁（Promise 链式锁，串行化并发写操作） */
 const fileLocks = new Map<string, Promise<void>>()
 
@@ -119,13 +122,67 @@ export async function withFileLock<T>(filePath: string, fn: () => Promise<T>): P
   }
 }
 
+/** 记录内部资源的版本戳（同时记入 readTimes，使 hasReadTime 返回 true） */
+export function recordReadVersion(sessionId: string, uri: string, version: string): void {
+  recordRead(sessionId, uri)
+  let session = readVersions.get(sessionId)
+  if (!session) {
+    session = new Map()
+    readVersions.set(sessionId, session)
+  }
+  session.set(uri, version)
+}
+
+/**
+ * 校验内部资源自上次读取后是否被外部修改（支持本地 mtimeMs 与远端 ETag）。
+ * currentVersion 为 null 表示资源当前不存在（可写入）。
+ */
+export function assertVersionNotModified(
+  sessionId: string,
+  uri: string,
+  currentVersion: string | null
+): void {
+  const time = getReadTime(sessionId, uri)
+  const recordedVersion = readVersions.get(sessionId)?.get(uri)
+  if (!time && recordedVersion === undefined) {
+    throw new Error(`You must read ${uri} before overwriting it. Use the read tool first.`)
+  }
+  if (currentVersion === null) return
+
+  if (recordedVersion !== undefined) {
+    if (recordedVersion !== currentVersion) {
+      // 若双方均为数字毫秒时间戳，允许 50ms 容差
+      const a = Number(recordedVersion)
+      const b = Number(currentVersion)
+      if (!Number.isFinite(a) || !Number.isFinite(b) || b > a + 50) {
+        throw new Error(
+          `Resource ${uri} has been modified since it was last read.\n\n` +
+            `Please read it again with the read tool before modifying it.`
+        )
+      }
+    }
+    return
+  }
+
+  // 仅通过 recordRead 记录了时间（无显式版本戳）：对数字时间戳走 50ms 容差校验
+  const mtimeMs = Number(currentVersion)
+  if (time && Number.isFinite(mtimeMs) && mtimeMs > time.getTime() + 50) {
+    throw new Error(
+      `Resource ${uri} has been modified since it was last read.\n\n` +
+        `Please read it again with the read tool before modifying it.`
+    )
+  }
+}
+
 /** 清理指定 session 的所有记录（Agent 销毁时调用） */
 export function clearSession(sessionId: string): void {
   readTimes.delete(sessionId)
+  readVersions.delete(sessionId)
 }
 
 /** 清理所有状态（仅用于测试） */
 export function _resetAll(): void {
   readTimes.clear()
+  readVersions.clear()
   fileLocks.clear()
 }

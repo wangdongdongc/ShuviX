@@ -189,17 +189,22 @@ describe('resolveBotContext', () => {
     basePath: '/b/pal.md'
   })
 
-  it('H11-60 绑定的 bot → 恰为 renderBotContext({name, displayName, file: basePath, body})，每次（不带选项）都记一次已读；文件没了 / 不是 bot 会话 → null、不记；改了正文下一次就是新的（PIN-16）', async () => {
+  it('H11-60 绑定的 bot → 恰为 renderBotContext({name, displayName, file: shuvix://bot/<name>, body})，每次（不带选项）都记一次已读；文件没了 / 不是 bot 会话 → null、不记；改了正文下一次就是新的（PIN-16）', async () => {
     mocks.forSession.mockReturnValue(bot(' hi '))
     expect(await host.resolveBotContext!('s1')).toBe(
-      renderBotContext({ name: 'pal', displayName: 'Pal', file: '/b/pal.md', body: ' hi ' })
+      renderBotContext({ name: 'pal', displayName: 'Pal', file: 'shuvix://bot/pal', body: ' hi ' })
     )
     expect(mocks.forSession).toHaveBeenCalledWith('s1')
-    expect(mocks.recordRead.mock.calls).toEqual([['s1', '/b/pal.md']])
+    expect(mocks.recordRead.mock.calls).toEqual([['s1', 'shuvix://bot/pal']])
 
     mocks.forSession.mockReturnValue(bot('edited'))
     expect(await host.resolveBotContext!('s1')).toBe(
-      renderBotContext({ name: 'pal', displayName: 'Pal', file: '/b/pal.md', body: 'edited' })
+      renderBotContext({
+        name: 'pal',
+        displayName: 'Pal',
+        file: 'shuvix://bot/pal',
+        body: 'edited'
+      })
     )
     expect(mocks.recordRead).toHaveBeenCalledTimes(2)
 
@@ -213,13 +218,18 @@ describe('resolveBotContext', () => {
     mocks.forSession.mockReturnValue(bot('likes tea'))
     const compared = await host.resolveBotContext!('s1', { compare: true })
     expect(compared).toBe(
-      renderBotContext({ name: 'pal', displayName: 'Pal', file: '/b/pal.md', body: 'likes tea' })
+      renderBotContext({
+        name: 'pal',
+        displayName: 'Pal',
+        file: 'shuvix://bot/pal',
+        body: 'likes tea'
+      })
     )
     expect(mocks.forSession).toHaveBeenCalledWith('s1')
     expect(mocks.recordRead).not.toHaveBeenCalled()
 
     expect(await host.resolveBotContext!('s1')).toBe(compared)
-    expect(mocks.recordRead.mock.calls).toEqual([['s1', '/b/pal.md']])
+    expect(mocks.recordRead.mock.calls).toEqual([['s1', 'shuvix://bot/pal']])
 
     mocks.recordRead.mockClear()
     mocks.forSession.mockReturnValue(null)
@@ -230,11 +240,11 @@ describe('resolveBotContext', () => {
   it('DPH-2 不带选项 / compare:false（要进提示词）→ 恰记一次已读，按调用的会话 id 记', async () => {
     mocks.forSession.mockReturnValue(bot('hi'))
     await host.resolveBotContext!('s7')
-    expect(mocks.recordRead.mock.calls).toEqual([['s7', '/b/pal.md']])
+    expect(mocks.recordRead.mock.calls).toEqual([['s7', 'shuvix://bot/pal']])
     await host.resolveBotContext!('s7', { compare: false })
     expect(mocks.recordRead.mock.calls).toEqual([
-      ['s7', '/b/pal.md'],
-      ['s7', '/b/pal.md']
+      ['s7', 'shuvix://bot/pal'],
+      ['s7', 'shuvix://bot/pal']
     ])
     await host.resolveBotContext!('s7', {})
     expect(mocks.recordRead).toHaveBeenCalledTimes(3)
@@ -244,16 +254,16 @@ describe('resolveBotContext', () => {
 describe('noteSectionsCurrent', () => {
   const bot = { file: { name: 'pal', displayName: 'Pal', body: 'b' }, basePath: '/b/pal.md' }
 
-  it('DPH-3 keys 含 bot_profile → 记一次已读（按会话 id、bot 文件）；与别的 key 一起也一样', () => {
+  it('DPH-3 keys 含 bot_profile → 记一次已读（按会话 id、bot URI）；与别的 key 一起也一样', () => {
     mocks.forSession.mockReturnValue(bot)
     host.noteSectionsCurrent!('s1', ['bot_profile'])
     expect(mocks.forSession).toHaveBeenCalledWith('s1')
-    expect(mocks.recordRead.mock.calls).toEqual([['s1', '/b/pal.md']])
+    expect(mocks.recordRead.mock.calls).toEqual([['s1', 'shuvix://bot/pal']])
 
     host.noteSectionsCurrent!('s2', ['project_prompt', 'knowledge_bases', 'bot_profile'])
     expect(mocks.recordRead.mock.calls).toEqual([
-      ['s1', '/b/pal.md'],
-      ['s2', '/b/pal.md']
+      ['s1', 'shuvix://bot/pal'],
+      ['s2', 'shuvix://bot/pal']
     ])
   })
 

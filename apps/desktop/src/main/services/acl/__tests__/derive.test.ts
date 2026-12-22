@@ -118,11 +118,11 @@ describe('derivePathEntries', () => {
     expect(rows()).toEqual([
       'workdir::/Users/u/proj:write',
       `system:tmp:${OWN.tmp}:write`,
-      `system:artifacts:${OWN.artifacts}:write`,
+      'system:artifacts:shuvix://artifact/s1:write',
       `system:toolResults:${OWN.toolResults}:write`,
-      'knowledge:project:real:/kb/project:write',
-      'knowledge:notes:real:/kb/notes:write',
-      'knowledge:shuvix:real:/app/kb/shuvix:read',
+      'knowledge:project:shuvix://knowledge/project:write',
+      'knowledge:notes:shuvix://knowledge/notes:write',
+      'knowledge:shuvix:shuvix://knowledge/shuvix:read',
       'skill:real:/app/skills/en:real:/app/skills/en:read',
       'skill:real:/Users/u/.shuvix/skills:real:/Users/u/.shuvix/skills:read',
       'skill:real:/ext/skills:real:/ext/skills:read'
@@ -145,9 +145,9 @@ describe('derivePathEntries', () => {
   })
 
   it('DR-4 被 settingDirForAcl 拒的目录不进表', () => {
-    state.rejected = new Set(['/kb/notes', '/ext/skills'])
-    expect(rows().join('\n')).not.toMatch(/notes|\/ext\/skills/)
-    expect(rows()).toContain('knowledge:project:real:/kb/project:write')
+    state.rejected = new Set(['/ext/skills'])
+    expect(rows().join('\n')).not.toMatch(/\/ext\/skills/)
+    expect(rows()).toContain('knowledge:project:shuvix://knowledge/project:write')
   })
 
   it('DR-5 知识库或技能读失败：那一类少给，其余照常', () => {
@@ -196,7 +196,7 @@ describe('derivePathEntries —— bot 文件（bot）', () => {
     const all = rows()
     expect(all.slice(0, 3)).toEqual([
       'workdir::/Users/u/proj:write',
-      `bot::real:${BOT_FILE}:write`,
+      'bot::shuvix://bot/scout:write',
       `system:tmp:${OWN.tmp}:write`
     ])
     expect(all.filter((r) => r.startsWith('bot:'))).toHaveLength(1)
@@ -209,7 +209,7 @@ describe('derivePathEntries —— bot 文件（bot）', () => {
     expect(rows().slice(0, 4)).toEqual([
       'workdir::/Users/u/proj:write',
       'document::real:/Users/u/proj/notes/plan.md:write',
-      `bot::real:${BOT_FILE}:write`,
+      'bot::shuvix://bot/scout:write',
       `system:tmp:${OWN.tmp}:write`
     ])
 
@@ -221,7 +221,7 @@ describe('derivePathEntries —— bot 文件（bot）', () => {
       workspaceUnsuitable: 'working directory covers the home folder'
     }
     expect(rows().slice(0, 2)).toEqual([
-      `bot::real:${BOT_FILE}:write`,
+      'bot::shuvix://bot/scout:write',
       `system:tmp:${OWN.tmp}:write`
     ])
   })

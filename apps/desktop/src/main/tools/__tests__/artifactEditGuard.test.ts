@@ -83,10 +83,11 @@ vi.mock('../../services/toolContext', async () => {
           home: joinPath(state.workspace, '.nonexistent-home'),
           sessionArtifactsDir: joinPath(state.root, ctx.sessionId),
           systemDirs: [],
-          // 会话权限表照生产的形状给：工作目录 + 本会话 artifacts（与 getSessionArtifactsDir 的 mock
-          // 同一个目录），都可写 —— ask-on-external-path 在这以外的写才问
-          aclRead: [state.workspace, joinPath(state.root, ctx.sessionId)],
-          aclWrite: [state.workspace, joinPath(state.root, ctx.sessionId)]
+          // 会话权限表照生产的形状给：工作目录 + 本会话 artifacts（逻辑资源 URI），都可写
+          aclRead: [state.workspace],
+          aclWrite: [state.workspace],
+          aclResourceRead: [`shuvix://artifact/${ctx.sessionId}`],
+          aclResourceWrite: [`shuvix://artifact/${ctx.sessionId}`]
         }),
         readBuiltinPolicyMd: INLINE_POLICY_MD,
         // AG-1…7 验的是陈旧守卫，询问链路在 writeAskWiring.test 里（这里的询问通道一律答允许）
@@ -150,12 +151,12 @@ const chart = (label: string, second = '30'): string =>
     '</svg>'
   ].join('\n')
 
-/** 认领当前转写里最后一张图，返回落盘路径 */
-const adopt = async (): Promise<string> => {
+/** 认领当前转写里最后一张图，返回逻辑 URI 与落盘物理路径 */
+const adopt = async (): Promise<{ uri: string; diskPath: string }> => {
   const res = await executeTool(new ArtifactTool(ctx()), 'c1', { action: 'adopt' } as never)
   const name = (res.details as { name?: string }).name
   expect(name, textOf(res)).toBeDefined()
-  return join(state.root, sid, name!)
+  return { uri: `shuvix://artifact/${name!}`, diskPath: join(state.root, sid, name!) }
 }
 
 /** 把 mtime 推到 read 基线之后 —— 模拟「用户在认领之后自己改了这张图」 */
@@ -193,65 +194,65 @@ beforeEach(() => {
 describe('认领 → edit', () => {
   it('AG-1 认领之后基线就在（陈旧检测已开启）', async () => {
     state.messages = [said(['```svg', chart('Bar chart'), '```'].join('\n'))]
-    const path = await adopt()
-    expect(getReadTime(sid, path)).toBeInstanceOf(Date)
+    const { uri } = await adopt()
+    expect(getReadTime(sid, uri)).toBeInstanceOf(Date)
   })
 
   it('AG-2 认领 → 用户手改（mtime 推后）→ 模型的 edit 被拒（不闷头覆盖）', async () => {
     state.messages = [said(['```svg', chart('Bar chart'), '```'].join('\n'))]
-    const path = await adopt()
+    const { uri, diskPath } = await adopt()
     const userEdited = chart('Bar chart', '30').replace('<rect x="0"', '<rect id="mine" x="0"')
-    writeFileSync(path, userEdited, 'utf-8')
-    touchLater(path)
+    writeFileSync(diskPath, userEdited, 'utf-8')
+    touchLater(diskPath)
 
     const edit = makeEditTool(ctx())
     expect(
       await failureText(
-        executeTool(edit, 'c2', { path, oldText: 'height="30"', newText: 'height="12"' } as never)
+        executeTool(edit, 'c2', {
+          path: uri,
+          oldText: 'height="30"',
+          newText: 'height="12"'
+        } as never)
       )
     ).toMatch(/has been modified since it was last read/)
     // 用户那一笔一个字都没丢
-    expect(readFileSync(path, 'utf-8')).toBe(userEdited)
+    expect(readFileSync(diskPath, 'utf-8')).toBe(userEdited)
   })
 
   it('AG-3 认领 → 直接 edit（没人动过盘）⇒ 外科手术式改动落盘，不必重画', async () => {
     state.messages = [said(['```svg', chart('Bar chart'), '```'].join('\n'))]
-    const path = await adopt()
+    const { uri, diskPath } = await adopt()
     const res = await executeTool(makeEditTool(ctx()), 'c2', {
-      path,
+      path: uri,
       oldText: 'height="30"',
       newText: 'height="12"'
     } as never)
     expect(textOf(res)).toContain('Successfully edited')
-    const after = readFileSync(path, 'utf-8')
+    const after = readFileSync(diskPath, 'utf-8')
     expect(after).toBe(chart('Bar chart', '12'))
     // 只有那一处变了：其余行逐字保持转写里的样子
     expect(after.split('\n')).toHaveLength(4)
   })
 
   it('AG-4 前提本身：**没读过不拦** —— 抹掉基线后，同一次用户手改不再拦得住 edit', async () => {
-    // 「删掉 recordRead 则 edit 失败」是个错误的论证：edit 只在本会话读过时才校验陈旧
-    // （它自己的注释：「必须先 read 一遍」只是仪式性约束）。这里是 AG-2 的反事实 ——
-    // 同一件 artifact、同一次用户手改，只把基线抹掉，edit 就跑通了。
-    //
-    // 为什么这里不用 touchLater 而是真等一会儿再写：没有基线时，edit 会把它内部那次整读
-    // 登记为基线，随后**询问之后还有一次二次校验**（见 AG-7）—— 一个在未来的 mtime 照样
-    // 过不去。要表达的「没读过不拦」只对**前置**校验成立，所以 mtime 必须是「晚于旧基线、
-    // 但仍在过去」的真实时刻。
     state.messages = [said(['```svg', chart('Bar chart'), '```'].join('\n'))]
-    const path = await adopt()
+    const { uri, diskPath } = await adopt()
     _resetAll() // = artifact 工具没有那一笔 recordRead
     await pastTolerance()
-    writeFileSync(path, chart('Bar chart').replace('<rect x="0"', '<rect id="mine" x="0"'), 'utf-8')
-    expect(getReadTime(sid, path)).toBeUndefined()
+    writeFileSync(
+      diskPath,
+      chart('Bar chart').replace('<rect x="0"', '<rect id="mine" x="0"'),
+      'utf-8'
+    )
+    expect(getReadTime(sid, uri)).toBeUndefined()
 
     const res = await executeTool(makeEditTool(ctx()), 'c2', {
-      path,
+      path: uri,
       oldText: 'height="30"',
       newText: 'height="12"'
     } as never)
     expect(textOf(res)).toContain('Successfully edited')
-    expect(readFileSync(path, 'utf-8')).toContain('height="12"')
+    expect(readFileSync(diskPath, 'utf-8')).toContain('height="12"')
   })
 
   it('AG-7 现状：没有基线时，询问之后的二次校验仍会拦下 mtime 在未来的文件', async () => {
@@ -273,27 +274,25 @@ describe('认领 → edit', () => {
     expect(readFileSync(path, 'utf-8')).toBe(chart('Never read'))
   })
 
-  it('AG-5 中文标题：slug 的 NFC 归一与 edit 的路径解析算出同一个字符串', async () => {
-    // slugify 做 NFC 归一，而读路径解析会试 NFD 变体 —— 两侧对不上时，认领完的文件
-    // 立刻就 edit 不动（报「文件不存在」或「没读过」）
+  it('AG-5 中文标题：slug 的 NFC 归一与 edit 的 URI 解析算出同一个字符串', async () => {
     state.messages = [said(['```svg', chart('各档请求量'), '```'].join('\n'))]
-    const path = await adopt()
-    expect(path).toBe(join(state.root, sid, '各档请求量.svg'))
-    expect(getReadTime(sid, path)).toBeInstanceOf(Date)
+    const { uri, diskPath } = await adopt()
+    expect(uri).toBe('shuvix://artifact/各档请求量.svg')
+    expect(getReadTime(sid, uri)).toBeInstanceOf(Date)
     const res = await executeTool(makeEditTool(ctx()), 'c2', {
-      path,
+      path: uri,
       oldText: 'height="30"',
       newText: 'height="12"'
     } as never)
     expect(textOf(res)).toContain('Successfully edited')
-    expect(readFileSync(path, 'utf-8')).toBe(chart('各档请求量', '12'))
+    expect(readFileSync(diskPath, 'utf-8')).toBe(chart('各档请求量', '12'))
   })
 
   it('AG-6 认领 → edit → 再认领 ⇒ 拿回被编辑过的那件（幂等与陈旧检测合起来的主线）', async () => {
     state.messages = [said(['```svg', chart('Bar chart'), '```'].join('\n'))]
-    const path = await adopt()
+    const { uri, diskPath } = await adopt()
     await executeTool(makeEditTool(ctx()), 'c2', {
-      path,
+      path: uri,
       oldText: 'height="30"',
       newText: 'height="12"'
     } as never)
@@ -301,36 +300,36 @@ describe('认领 → edit', () => {
     const again = await executeTool(new ArtifactTool(ctx()), 'c3', { action: 'adopt' } as never)
     expect(textOf(again)).toContain('was already adopted')
     // 新建的话这里会是转写里的原始源码（height="30"），用户看到的是「我的修改被撤销了」
-    expect(readFileSync(path, 'utf-8')).toBe(chart('Bar chart', '12'))
+    expect(readFileSync(diskPath, 'utf-8')).toBe(chart('Bar chart', '12'))
     expect(readdirSync(join(state.root, sid)).sort()).toEqual(['bar-chart.svg'])
   })
 
-  it('AG-8 认领之后的 edit 不弹卡（本会话 artifacts 免询问）；对照：别的会话目录里的同样一次 edit 弹一张 ask 卡', async () => {
+  it('AG-8 认领之后的 edit 不弹卡（本会话 artifacts 免询问）；对照：别的会话的 artifact 弹一张 ask 卡', async () => {
     state.messages = [said(['```svg', chart('Sales'), '```'].join('\n'))]
-    const path = await adopt()
+    const { uri, diskPath } = await adopt()
 
     const res = await executeTool(makeEditTool(ctx()), 'c2', {
-      path,
+      path: uri,
       oldText: 'height="30"',
       newText: 'height="35"'
     } as never)
     expect(textOf(res)).toContain('Successfully edited')
-    expect(readFileSync(path, 'utf-8')).toContain('height="35"')
+    expect(readFileSync(diskPath, 'utf-8')).toContain('height="35"')
     expect(state.requests).toEqual([])
 
-    // 对照：同一个会话去改别的会话目录里的文件 —— ask-on-external-path 照问（桩答允许，改动随后落盘）
+    // 对照：同一个会话去改别的会话的 artifact —— ask-on-resource-access 照问（桩答允许，改动随后落盘）
     const otherDir = join(state.root, 'other-session')
     mkdirSync(otherDir, { recursive: true })
-    const other = join(otherDir, 'x.svg')
-    writeFileSync(other, chart('X'), 'utf-8')
+    const otherDisk = join(otherDir, 'x.svg')
+    writeFileSync(otherDisk, chart('X'), 'utf-8')
     const otherRes = await executeTool(makeEditTool(ctx()), 'c3', {
-      path: other,
+      path: 'shuvix://artifact/other-session/x.svg',
       oldText: 'height="30"',
       newText: 'height="35"'
     } as never)
     expect(state.requests).toHaveLength(1)
     expect(state.requests[0]).toMatchObject({ kind: 'ask', toolName: 'edit' })
     expect(textOf(otherRes)).toContain('Successfully edited')
-    expect(readFileSync(other, 'utf-8')).toContain('height="35"')
+    expect(readFileSync(otherDisk, 'utf-8')).toContain('height="35"')
   })
 })

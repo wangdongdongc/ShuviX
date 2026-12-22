@@ -17,6 +17,13 @@ import type { ToolResult } from '@shuvix/agent-runtime'
 import type { GlobToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
 import { rgFilesList } from '../utils/toolUtils/ripgrep'
+import {
+  enforceDesktopResourceRead,
+  isShuvixUri,
+  listResourceFilesRecursive,
+  matchSimpleGlob,
+  parseDesktopResourceOrThrow
+} from './resourceToolHelpers'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { createLogger } from '../logger'
@@ -79,6 +86,16 @@ export class GlobTool extends BaseTool<typeof GlobParamsSchema> {
       throw new Error('pattern is required')
     }
 
+    if (params.path && isShuvixUri(params.path)) {
+      await enforceDesktopResourceRead(this.ctx, params.path, {
+        toolCallId,
+        toolName: 'glob',
+        signal,
+        call
+      })
+      return
+    }
+
     const config = resolveProjectConfig(this.ctx.sessionId)
     const searchPath = params.path
       ? resolve(config.workingDirectory, resolveToCwd(params.path, config.workingDirectory))
@@ -100,9 +117,51 @@ export class GlobTool extends BaseTool<typeof GlobParamsSchema> {
   protected async executeInternal(
     _toolCallId: string,
     params: { pattern: string; path?: string },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    call?: ToolCallScope
   ): Promise<ToolResult<GlobToolDetails>> {
     if (signal?.aborted) throw new Error(TOOL_ABORTED)
+
+    if (params.path && isShuvixUri(params.path)) {
+      const { gateway, parsed } = parseDesktopResourceOrThrow(this.ctx.sessionId, params.path)
+      const st = await gateway.stat(parsed, call)
+      if (!st) throw new Error(`Resource not found: ${parsed.uri}`)
+      if (!st.isDirectory) throw new Error(`${parsed.uri} is not a directory`)
+      const { files: allFiles, truncated } = await listResourceFilesRecursive(
+        gateway,
+        parsed,
+        LIMIT * 4,
+        call
+      )
+      const base = parsed.uri.replace(/\/+$/, '')
+      const matched = allFiles
+        .filter((f) => matchSimpleGlob(params.pattern, f))
+        .slice(0, LIMIT)
+        .map((f) => `${base}/${f}`)
+      if (matched.length === 0) {
+        return {
+          content: [{ type: 'text' as const, text: 'No files found' }],
+          details: { type: 'glob', count: 0, truncated: false },
+          structuredOutput: { files: [], truncated: false }
+        }
+      }
+      const outputLines = [...matched]
+      if (truncated || matched.length >= LIMIT) {
+        outputLines.push('')
+        outputLines.push(
+          `(Results truncated: showing first ${LIMIT} results. Use a more specific path or pattern.)`
+        )
+      }
+      return {
+        content: [{ type: 'text' as const, text: outputLines.join('\n') }],
+        details: {
+          type: 'glob',
+          count: matched.length,
+          truncated: truncated || matched.length >= LIMIT
+        },
+        structuredOutput: { files: matched, truncated: truncated || matched.length >= LIMIT }
+      }
+    }
 
     const config = resolveProjectConfig(this.ctx.sessionId)
     const execEnv = await resolveSessionExecEnv(this.ctx.sessionId)

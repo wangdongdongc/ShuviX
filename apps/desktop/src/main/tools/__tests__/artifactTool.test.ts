@@ -49,8 +49,8 @@ vi.mock('../../utils/paths', () => ({
 vi.mock('../../services/toolContext', () => ({
   TOOL_ABORTED: 'Aborted',
   getDesktopSecurityContext: () => ({
-    enforcePath: async (mode: string, path: string, opts: { toolName?: string }) => {
-      state.gates.push({ mode, path, toolName: opts.toolName })
+    enforceResource: async (mode: string, obj: { uri: string }, opts: { toolName?: string }) => {
+      state.gates.push({ mode, path: obj.uri, toolName: opts.toolName })
       if (state.deny) throw new Error('Blocked by policy')
     }
   })
@@ -177,7 +177,7 @@ describe('list —— 已有哪些 + 转写里还有哪些可认领', () => {
     const out = textOf(await run({ action: 'list' }))
     expect(out).toContain('Artifacts (1)')
     expect(out).toContain('draft.md — Draft doc')
-    expect(out).toContain(join(state.root, sid, 'draft.md'))
+    expect(out).toContain('shuvix://artifact/draft.md')
     expect(out).toContain('Figures in the transcript not yet adopted (1):')
     expect(out).toContain('[1] Requests by tier')
   })
@@ -240,7 +240,7 @@ describe('create —— 内容经参数写盘（给本来就是文件的产物�
   it('AT-10 成功回执含绝对路径 + 文件名 + ```artifact 围栏示例', async () => {
     const res = await run({ action: 'create', title: 'Bar chart', ext: 'svg', content: '<svg/>' })
     const out = textOf(res)
-    const path = join(state.root, sid, 'bar-chart.svg')
+    const path = 'shuvix://artifact/bar-chart.svg'
     expect(out).toContain('Created bar-chart.svg.')
     expect(out).toContain(path)
     // 围栏示例是「怎么把它展示出来」的唯一教学面
@@ -285,7 +285,7 @@ describe('adopt —— 失败文案与幂等文案', () => {
   it('AT-13 成功回执同样含路径 + 文件名 + 围栏示例', async () => {
     state.messages = [said(fenced(svg('Latency p99')))]
     const out = textOf(await run({ action: 'adopt' }))
-    expect(out).toContain(join(state.root, sid, 'latency-p99.svg'))
+    expect(out).toContain('shuvix://artifact/latency-p99.svg')
     expect(out).toContain('```artifact\nlatency-p99.svg\n```')
   })
 })
@@ -294,14 +294,14 @@ describe('recordRead / 会话粒度', () => {
   it('AT-14 create 与 adopt 都对**返回的那个 path** 记了一笔（开启陈旧检测）', async () => {
     state.messages = [said(fenced(svg('Figure')))]
     const adopted = await run({ action: 'adopt' })
-    const adoptedPath = join(state.root, sid, 'figure.svg')
+    const adoptedPath = 'shuvix://artifact/figure.svg'
     expect((adopted.details as { name: string }).name).toBe('figure.svg')
     expect(getReadTime(sid, adoptedPath)).toBeInstanceOf(Date)
 
     const created = await run({ action: 'create', title: 'Doc', ext: 'md', content: '# Doc' })
     expect((created.details as { name: string }).name).toBe('doc.md')
-    expect(getReadTime(sid, join(state.root, sid, 'doc.md'))).toBeInstanceOf(Date)
-    // 记的键是会话 id + 绝对路径：换一场会话问就没有
+    expect(getReadTime(sid, 'shuvix://artifact/doc.md')).toBeInstanceOf(Date)
+    // 记的键是会话 id + 资源 URI：换一场会话问就没有
     expect(getReadTime('other-session', adoptedPath)).toBeUndefined()
   })
 
@@ -311,7 +311,7 @@ describe('recordRead / 会话粒度', () => {
     const child = `${sid}-child`
     state.messages = [said(fenced(svg('Child figure')))]
     const res = await executeTool(toolFor(child), 'c', { action: 'adopt' } as never)
-    expect(textOf(res)).toContain(join(state.root, child, 'child-figure.svg'))
+    expect(textOf(res)).toContain('shuvix://artifact/child-figure.svg')
     expect(entries(child)).toEqual(['child-figure.svg'])
     expect(entries(sid)).toBeNull()
   })
@@ -335,7 +335,7 @@ describe('「模型零重发」不变式（双哨兵）', () => {
     const out = textOf(res)
     expect(out).not.toContain(A)
     expect(out).not.toContain('<svg')
-    expect(out).toContain(join(state.root, sid, 'sentinel.svg'))
+    expect(out).toContain('shuvix://artifact/sentinel.svg')
     expect(out).toContain('```artifact\nsentinel.svg\n```')
   })
 
@@ -345,7 +345,7 @@ describe('「模型零重发」不变式（双哨兵）', () => {
     const out = textOf(await run({ action: 'create', title: 'Draft', ext: 'md', content: body }))
     expect(readFileSync(join(state.root, sid, 'draft.md'), 'utf-8')).toBe(body)
     expect(out).not.toContain(C)
-    expect(out).toContain(join(state.root, sid, 'draft.md'))
+    expect(out).toContain('shuvix://artifact/draft.md')
     expect(out).toContain('```artifact\ndraft.md\n```')
   })
 
@@ -389,7 +389,7 @@ describe('```interactive —— 认领成 .html、list 按种类判、create 收
     state.messages = [said(interactiveFenced(block('Growth')))]
     const res = await run({ action: 'adopt' })
     const out = textOf(res)
-    const path = join(state.root, sid, 'growth.html')
+    const path = 'shuvix://artifact/growth.html'
     expect(out).toContain('Adopted "Growth" as growth.html.')
     expect(out).toContain(path)
     expect(out).toContain('```artifact\ngrowth.html\n```')
@@ -445,7 +445,7 @@ describe('AT-23 落盘过会话权限表', () => {
 
     await run({ action: 'create', title: 'Gate', ext: 'md', content: 'x' }, gateSid)
     expect(state.gates).toEqual([
-      { mode: 'write', path: `${state.root}/${gateSid}`, toolName: 'artifact' }
+      { mode: 'write', path: `shuvix://artifact/${gateSid}`, toolName: 'artifact' }
     ])
 
     state.deny = true

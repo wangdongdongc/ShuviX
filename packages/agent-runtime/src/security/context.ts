@@ -463,6 +463,24 @@ export function createSecurityContext(
       )
     },
 
+    async enforceResource(mode, object, opts): Promise<void> {
+      await enforce(
+        mode,
+        {
+          type: 'resource',
+          uri: object.uri,
+          kind: object.kind,
+          target: object.target,
+          relPath: object.relPath ?? '',
+          readonly: object.readonly,
+          owned: object.owned,
+          enabled: object.enabled,
+          ...(object.displayLabel ? { displayLabel: object.displayLabel } : {})
+        },
+        { ...opts, onOther: 'throw' }
+      )
+    },
+
     async enforceExtension(object, opts): Promise<void> {
       await enforce(
         'enable',

@@ -1,0 +1,1042 @@
+/**
+ * 桌面内部资源提供者装配（扁平编排层）—— 将 Knowledge / Artifact / File Library 等
+ * 宿主服务注册为 ResourceProvider，挂入 services/resources 单例注册表。
+ *
+ * 严格遵守 eslint-plugin-boundaries：services/resources/ 子目录不反向依赖平铺服务，
+ * 所有与 knowledge / artifacts / fileLibrary 的衔接都在本文件完成。
+ */
+import { existsSync } from 'node:fs'
+import i18next from 'i18next'
+import {
+  artifactResourceUri,
+  botResourceUri,
+  dailyResourceUri,
+  knowledgeResourceUri,
+  registryResourceUri,
+  trackingResourceUri,
+  type ParsedResourceUri
+} from '@shuvix/chat-protocol/resourceUri'
+import {
+  builtinMdFileNames,
+  ResourceError,
+  reviewShuvixMdWrite,
+  type ResourceCallContext,
+  type ResourceDirEntry,
+  type ResourceGateway,
+  type ResourceProvider,
+  type ResourceSecurityFacts,
+  type ResourceStat,
+  type ResourceWriteReceipt
+} from '@shuvix/agent-runtime'
+import {
+  getBuiltinAgentsDir,
+  getBuiltinHooksDir,
+  getBuiltinPoliciesDir,
+  getDefaultAgentsDir,
+  getDefaultBotsDir,
+  getDefaultDailyDir,
+  getDefaultHooksDir,
+  getDefaultPoliciesDir,
+  getDefaultTrackingDir,
+  getSessionArtifactsDir,
+  isSafeSessionId
+} from '../utils/paths'
+import type { SessionBundleTarget } from './knowledge'
+import { withStandaloneCsp } from './artifacts/store'
+import {
+  localDelete,
+  localGrep,
+  localListDir,
+  localMove,
+  localReadBytes,
+  localReadTextLines,
+  localStat,
+  localWriteFile,
+  resourceRegistry,
+  safeSubPath
+} from './resources'
+import { agentActorOf } from './toolAgent'
+
+let wired = false
+
+// 按需加载重依赖模块（knowledge / fileLibrary 带 dao / sqlite / git 依赖，避免拖进轻量文件工具单测）
+let knowledgeMod: Promise<typeof import('./knowledge')> | null = null
+function loadKnowledge(): Promise<typeof import('./knowledge')> {
+  knowledgeMod ??= import('./knowledge').catch((err: unknown) => {
+    knowledgeMod = null
+    throw err
+  })
+  return knowledgeMod
+}
+
+let fileLibraryMod: Promise<typeof import('./fileLibrary')> | null = null
+function loadFileLibrary(): Promise<typeof import('./fileLibrary')> {
+  fileLibraryMod ??= import('./fileLibrary').catch((err: unknown) => {
+    fileLibraryMod = null
+    throw err
+  })
+  return fileLibraryMod
+}
+
+let botServiceMod: Promise<typeof import('./botService')> | null = null
+function loadBotService(): Promise<typeof import('./botService')> {
+  botServiceMod ??= import('./botService').catch((err: unknown) => {
+    botServiceMod = null
+    throw err
+  })
+  return botServiceMod
+}
+
+let botScheduleHintMod: Promise<typeof import('./botScheduleHint')> | null = null
+function loadBotScheduleHint(): Promise<typeof import('./botScheduleHint')> {
+  botScheduleHintMod ??= import('./botScheduleHint').catch((err: unknown) => {
+    botScheduleHintMod = null
+    throw err
+  })
+  return botScheduleHintMod
+}
+
+let policyCheckHintMod: Promise<typeof import('./policyCheckHint')> | null = null
+function loadPolicyCheckHint(): Promise<typeof import('./policyCheckHint')> {
+  policyCheckHintMod ??= import('./policyCheckHint').catch((err: unknown) => {
+    policyCheckHintMod = null
+    throw err
+  })
+  return policyCheckHintMod
+}
+
+let policyBotAccessHintMod: Promise<typeof import('./botAccessHint')> | null = null
+function loadPolicyBotAccessHint(): Promise<typeof import('./botAccessHint')> {
+  policyBotAccessHintMod ??= import('./botAccessHint').catch((err: unknown) => {
+    policyBotAccessHintMod = null
+    throw err
+  })
+  return policyBotAccessHintMod
+}
+
+function localToday(): string {
+  const d = new Date()
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+// ─── Knowledge Provider ──────────────────────────────────────────
+
+async function resolveKnowledgeTarget(
+  sessionId: string,
+  base: string
+): Promise<SessionBundleTarget | null> {
+  if (!base) return null
+  const kb = await loadKnowledge()
+  const res = await kb.resolveBase(sessionId, base)
+  return 'error' in res ? null : res
+}
+
+function createKnowledgeProvider(): ResourceProvider {
+  return {
+    kind: 'knowledge',
+
+    describe: async (
+      uri: ParsedResourceUri,
+      ctx: ResourceCallContext
+    ): Promise<ResourceSecurityFacts | null> => {
+      // 列根目录 shuvix://knowledge → 列出本会话启用的库
+      if (!uri.target) {
+        return {
+          kind: 'knowledge',
+          uri: uri.uri,
+          target: '',
+          readonly: true,
+          owned: false,
+          enabled: true,
+          displayLabel: 'Knowledge bases'
+        }
+      }
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) {
+        return {
+          kind: 'knowledge',
+          uri: uri.uri,
+          target: uri.target,
+          ...(uri.relPath ? { relPath: uri.relPath } : {}),
+          readonly: false,
+          owned: false,
+          enabled: false,
+          displayLabel: uri.uri
+        }
+      }
+      return {
+        kind: 'knowledge',
+        uri: uri.uri,
+        target: uri.target,
+        ...(uri.relPath ? { relPath: uri.relPath } : {}),
+        readonly: !!target.readonly,
+        owned: false,
+        enabled: true,
+        displayLabel: uri.relPath ? `${target.label} / ${uri.relPath}` : target.label
+      }
+    },
+
+    stat: async (
+      uri: ParsedResourceUri,
+      ctx: ResourceCallContext
+    ): Promise<ResourceStat | null> => {
+      if (!uri.target) {
+        return { isDirectory: true, size: 0, version: '0', readonly: true }
+      }
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) return null
+      const abs = safeSubPath(target.dir, uri.relPath, uri.uri)
+      const st = await localStat(abs, !!target.readonly)
+      // 项目库/bot 库目录首次写入前可能尚未在磁盘建出，查询根时视为空目录
+      if (!st && !uri.relPath) {
+        return { isDirectory: true, size: 0, version: '0', readonly: !!target.readonly }
+      }
+      return st
+    },
+
+    readTextLines: async function* (uri, ctx) {
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Knowledge base not found: ${uri.uri}`)
+      }
+      const abs = safeSubPath(target.dir, uri.relPath, uri.uri)
+      yield* localReadTextLines(abs)
+    },
+
+    readBytes: async (uri, ctx) => {
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Knowledge base not found: ${uri.uri}`)
+      }
+      const abs = safeSubPath(target.dir, uri.relPath, uri.uri)
+      return await localReadBytes(abs)
+    },
+
+    resolveLocalPath: async (uri, ctx) => {
+      if (!uri.target) return null
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) return null
+      return safeSubPath(target.dir, uri.relPath, uri.uri)
+    },
+
+    list: async (uri, ctx): Promise<ResourceDirEntry[]> => {
+      if (!uri.target) {
+        const kb = await loadKnowledge()
+        const bases = await kb.listBases(ctx.sessionId)
+        return bases.map((b) => ({ name: b.base, isDirectory: true }))
+      }
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Knowledge base not found: ${uri.uri}`)
+      }
+      const abs = safeSubPath(target.dir, uri.relPath, uri.uri)
+      return await localListDir(abs)
+    },
+
+    grep: async (uri, opts, ctx) => {
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Knowledge base not found: ${uri.uri}`)
+      }
+      const abs = safeSubPath(target.dir, uri.relPath, uri.uri)
+      return await localGrep(target.dir, abs, (rel) => knowledgeResourceUri(uri.target, rel), opts)
+    },
+
+    write: async (uri, content, ctx): Promise<ResourceWriteReceipt> => {
+      if (!uri.target || !uri.relPath) {
+        throw new ResourceError(
+          'VALIDATION',
+          uri.uri,
+          `Knowledge write requires a file path inside a base: ${uri.uri}`
+        )
+      }
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Knowledge base not found: ${uri.uri}`)
+      }
+      if (target.readonly) {
+        throw new ResourceError(
+          'READ_ONLY',
+          uri.uri,
+          `Cannot modify read-only knowledge base: ${uri.uri}`
+        )
+      }
+      const abs = safeSubPath(target.dir, uri.relPath, uri.uri)
+      let version = await localWriteFile(abs, content)
+
+      let note: string | null = null
+      const actor = agentActorOf({ agent: undefined })
+      if (/\.(md|markdown|mdx)$/i.test(uri.relPath)) {
+        try {
+          const fileName = uri.relPath.split('/').pop() ?? uri.relPath
+          const reviewed = reviewShuvixMdWrite(content, fileName, {
+            sessionId: ctx.sessionId,
+            today: localToday(),
+            knowledge: { rel: uri.relPath, actor, now: new Date().toISOString() }
+          })
+          if (reviewed) {
+            if (reviewed.content !== null) {
+              version = await localWriteFile(abs, reviewed.content)
+            }
+            note = reviewed.note
+          }
+        } catch {
+          /* 校验/盖章异常不影响已完成的写入 */
+        }
+      }
+
+      const kb = await loadKnowledge()
+      kb.notifyKnowledgeFileChanged(abs, { kind: 'write', actor })
+      return { version, note }
+    },
+
+    move: async (from, to, ctx): Promise<void> => {
+      if (!from.target || !from.relPath || !to.target || !to.relPath) {
+        throw new ResourceError(
+          'VALIDATION',
+          from.uri,
+          `Knowledge move requires source and destination paths inside a base.`
+        )
+      }
+      if (from.target !== to.target) {
+        throw new ResourceError(
+          'VALIDATION',
+          from.uri,
+          `Cannot move across different knowledge bases (${from.target} → ${to.target}).`
+        )
+      }
+      const target = await resolveKnowledgeTarget(ctx.sessionId, from.target)
+      if (!target) {
+        throw new ResourceError('NOT_FOUND', from.uri, `Knowledge base not found: ${from.uri}`)
+      }
+      if (target.readonly) {
+        throw new ResourceError(
+          'READ_ONLY',
+          from.uri,
+          `Cannot move inside read-only knowledge base: ${from.uri}`
+        )
+      }
+      const fromAbs = safeSubPath(target.dir, from.relPath, from.uri)
+      const toAbs = safeSubPath(target.dir, to.relPath, to.uri)
+      const st = await localStat(fromAbs, false)
+      await localMove(fromAbs, toAbs, to.uri)
+      const actor = agentActorOf({ agent: undefined })
+      const dir = st?.isDirectory ? { isDirectory: true } : {}
+      const kb = await loadKnowledge()
+      kb.notifyKnowledgeFileChanged(fromAbs, { kind: 'delete', actor, ...dir })
+      kb.notifyKnowledgeFileChanged(toAbs, { kind: 'write', actor, ...dir })
+    },
+
+    delete: async (uri, ctx): Promise<void> => {
+      if (!uri.target || !uri.relPath) {
+        throw new ResourceError(
+          'VALIDATION',
+          uri.uri,
+          `Cannot delete a knowledge base root: ${uri.uri}`
+        )
+      }
+      const target = await resolveKnowledgeTarget(ctx.sessionId, uri.target)
+      if (!target) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Knowledge base not found: ${uri.uri}`)
+      }
+      if (target.readonly) {
+        throw new ResourceError(
+          'READ_ONLY',
+          uri.uri,
+          `Cannot delete from read-only knowledge base: ${uri.uri}`
+        )
+      }
+      const abs = safeSubPath(target.dir, uri.relPath, uri.uri)
+      const st = await localStat(abs, false)
+      await localDelete(abs)
+      const actor = agentActorOf({ agent: undefined })
+      const kb = await loadKnowledge()
+      kb.notifyKnowledgeFileChanged(abs, {
+        kind: 'delete',
+        actor,
+        ...(st?.isDirectory ? { isDirectory: true } : {})
+      })
+    },
+
+    refuseUnreadOverwrite: () => true
+  }
+}
+
+// ─── Artifact Provider ──────────────────────────────────────────
+
+/**
+ * 解析 artifact URI 的归属会话与文件名：
+ * - `shuvix://artifact` → 当前会话目录
+ * - `shuvix://artifact/<name>` → 当前会话的 <name>
+ * - `shuvix://artifact/<sessionId>/<name>` → 指定会话的 <name>
+ */
+function resolveArtifactTarget(
+  uri: ParsedResourceUri,
+  currentSessionId: string
+): { sessionId: string; name?: string } | null {
+  if (!uri.target) {
+    return isSafeSessionId(currentSessionId) ? { sessionId: currentSessionId } : null
+  }
+  if (uri.relPath) {
+    if (!isSafeSessionId(uri.target)) return null
+    return { sessionId: uri.target, name: uri.relPath }
+  }
+  if (!isSafeSessionId(currentSessionId)) return null
+  return { sessionId: currentSessionId, name: uri.target }
+}
+
+function createArtifactProvider(): ResourceProvider {
+  return {
+    kind: 'artifact',
+
+    describe: async (uri, ctx): Promise<ResourceSecurityFacts | null> => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved) return null
+      const owned = resolved.sessionId === ctx.sessionId
+      // 规范化后带上 sessionId，便于匹配 ACL 里的 `shuvix://artifact/<sessionId>` 前缀
+      const canonicalUri = resolved.name
+        ? artifactResourceUri(resolved.name, resolved.sessionId)
+        : `shuvix://artifact/${resolved.sessionId}`
+      return {
+        kind: 'artifact',
+        uri: canonicalUri,
+        target: resolved.sessionId,
+        ...(resolved.name ? { relPath: resolved.name } : {}),
+        readonly: false,
+        owned,
+        enabled: owned,
+        displayLabel: resolved.name
+          ? `artifact ${resolved.name}`
+          : `artifacts (${resolved.sessionId})`
+      }
+    },
+
+    stat: async (uri, ctx) => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved) return null
+      const root = getSessionArtifactsDir(resolved.sessionId)
+      const abs = safeSubPath(root, resolved.name, uri.uri)
+      const st = await localStat(abs, false)
+      if (!st && !resolved.name) {
+        return { isDirectory: true, size: 0, version: '0', readonly: false }
+      }
+      return st
+    },
+
+    readTextLines: async function* (uri, ctx) {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved?.name) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Artifact path is a directory: ${uri.uri}`)
+      }
+      const abs = safeSubPath(getSessionArtifactsDir(resolved.sessionId), resolved.name, uri.uri)
+      yield* localReadTextLines(abs)
+    },
+
+    readBytes: async (uri, ctx) => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved?.name) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Artifact path is a directory: ${uri.uri}`)
+      }
+      const abs = safeSubPath(getSessionArtifactsDir(resolved.sessionId), resolved.name, uri.uri)
+      return await localReadBytes(abs)
+    },
+
+    resolveLocalPath: async (uri, ctx) => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved) return null
+      return safeSubPath(getSessionArtifactsDir(resolved.sessionId), resolved.name, uri.uri)
+    },
+
+    list: async (uri, ctx) => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved) return []
+      const abs = safeSubPath(getSessionArtifactsDir(resolved.sessionId), resolved.name, uri.uri)
+      return await localListDir(abs)
+    },
+
+    grep: async (uri, opts, ctx) => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved) return { matches: [], truncated: false }
+      const root = getSessionArtifactsDir(resolved.sessionId)
+      const abs = safeSubPath(root, resolved.name, uri.uri)
+      return await localGrep(
+        root,
+        abs,
+        (rel) =>
+          resolved.sessionId === ctx.sessionId
+            ? artifactResourceUri(rel)
+            : artifactResourceUri(rel, resolved.sessionId),
+        opts
+      )
+    },
+
+    write: async (uri, content, ctx) => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved?.name) {
+        throw new ResourceError(
+          'VALIDATION',
+          uri.uri,
+          `Artifact write requires a file name: ${uri.uri}`
+        )
+      }
+      const abs = safeSubPath(getSessionArtifactsDir(resolved.sessionId), resolved.name, uri.uri)
+      const body = /\.html$/i.test(resolved.name) ? withStandaloneCsp(content) : content
+      const version = await localWriteFile(abs, body)
+      return { version }
+    },
+
+    move: async (from, to, ctx) => {
+      const fromRes = resolveArtifactTarget(from, ctx.sessionId)
+      const toRes = resolveArtifactTarget(to, ctx.sessionId)
+      if (!fromRes?.name || !toRes?.name || fromRes.sessionId !== toRes.sessionId) {
+        throw new ResourceError(
+          'VALIDATION',
+          from.uri,
+          `Artifact move must stay within the same session.`
+        )
+      }
+      const root = getSessionArtifactsDir(fromRes.sessionId)
+      await localMove(
+        safeSubPath(root, fromRes.name, from.uri),
+        safeSubPath(root, toRes.name, to.uri),
+        to.uri
+      )
+    },
+
+    delete: async (uri, ctx) => {
+      const resolved = resolveArtifactTarget(uri, ctx.sessionId)
+      if (!resolved?.name) {
+        throw new ResourceError('VALIDATION', uri.uri, `Cannot delete artifacts root: ${uri.uri}`)
+      }
+      const abs = safeSubPath(getSessionArtifactsDir(resolved.sessionId), resolved.name, uri.uri)
+      await localDelete(abs)
+    }
+  }
+}
+
+// ─── File Library Provider（只读收编） ───────────────────────────
+
+function createFileLibraryProvider(): ResourceProvider {
+  return {
+    kind: 'file',
+
+    describe: async (uri, ctx): Promise<ResourceSecurityFacts | null> => {
+      const lib = await loadFileLibrary()
+      const info = lib.describeLibraryItem(uri.target, ctx.sessionId)
+      if (!info) return null
+      return {
+        kind: 'file',
+        uri: uri.uri,
+        target: uri.target,
+        ...(uri.relPath ? { relPath: uri.relPath } : {}),
+        readonly: true,
+        owned: info.linked,
+        enabled: info.linked,
+        displayLabel: `library file "${info.name}"`
+      }
+    },
+
+    stat: async (uri) => {
+      const lib = await loadFileLibrary()
+      const file = lib.libraryFileOf(uri.target)
+      if (!file) return null
+      return await localStat(file.path, true)
+    },
+
+    readTextLines: async function* (uri) {
+      const lib = await loadFileLibrary()
+      const file = lib.libraryFileOf(uri.target)
+      if (!file) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Library file not found: ${uri.uri}`)
+      }
+      yield* localReadTextLines(file.path)
+    },
+
+    readBytes: async (uri) => {
+      const lib = await loadFileLibrary()
+      const file = lib.libraryFileOf(uri.target)
+      if (!file) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Library file not found: ${uri.uri}`)
+      }
+      return await localReadBytes(file.path)
+    },
+
+    resolveLocalPath: async (uri) => {
+      const lib = await loadFileLibrary()
+      return lib.libraryFileOf(uri.target)?.path ?? null
+    }
+  }
+}
+
+// ─── Bot Provider ───────────────────────────────────────────────
+
+async function resolveBotPath(name: string, uri: string): Promise<string> {
+  const { botService } = await loadBotService()
+  const existing = botService.get(name)
+  if (existing) return existing.basePath
+  return safeSubPath(getDefaultBotsDir(), `${name}.md`, uri)
+}
+
+function createBotProvider(): ResourceProvider {
+  return {
+    kind: 'bot',
+
+    describe: async (uri, ctx): Promise<ResourceSecurityFacts | null> => {
+      if (!uri.target) {
+        return {
+          kind: 'bot',
+          uri: uri.uri,
+          target: '',
+          readonly: true,
+          owned: false,
+          enabled: false,
+          displayLabel: 'bots'
+        }
+      }
+      const { botService } = await loadBotService()
+      const own = botService.forSession(ctx.sessionId)
+      const owned = own?.file.name === uri.target
+      return {
+        kind: 'bot',
+        uri: botResourceUri(uri.target),
+        target: uri.target,
+        readonly: false,
+        owned,
+        enabled: owned,
+        displayLabel: `bot "${uri.target}"`
+      }
+    },
+
+    stat: async (uri) => {
+      if (!uri.target) {
+        return { isDirectory: true, size: 0, version: '0', readonly: true }
+      }
+      const abs = await resolveBotPath(uri.target, uri.uri)
+      return await localStat(abs, false)
+    },
+
+    readTextLines: async function* (uri) {
+      if (!uri.target) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Bot root is a directory: ${uri.uri}`)
+      }
+      const abs = await resolveBotPath(uri.target, uri.uri)
+      yield* localReadTextLines(abs)
+    },
+
+    readBytes: async (uri) => {
+      if (!uri.target) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Bot root is a directory: ${uri.uri}`)
+      }
+      const abs = await resolveBotPath(uri.target, uri.uri)
+      return await localReadBytes(abs)
+    },
+
+    list: async (uri) => {
+      if (uri.target) {
+        throw new ResourceError('NOT_DIRECTORY', uri.uri, `Not a directory: ${uri.uri}`)
+      }
+      const { botService } = await loadBotService()
+      return botService.listAll().map((b) => ({ name: b.file.name, isDirectory: false }))
+    },
+
+    grep: async (uri, opts) => {
+      const root = getDefaultBotsDir()
+      const searchAbs = uri.target ? await resolveBotPath(uri.target, uri.uri) : root
+      return await localGrep(
+        root,
+        searchAbs,
+        (rel) => botResourceUri(rel.replace(/\.md$/i, '')),
+        opts
+      )
+    },
+
+    write: async (uri, content, ctx): Promise<ResourceWriteReceipt> => {
+      if (!uri.target) {
+        throw new ResourceError('VALIDATION', uri.uri, `Bot write requires a bot name: ${uri.uri}`)
+      }
+      const abs = await resolveBotPath(uri.target, uri.uri)
+      let version = await localWriteFile(abs, content)
+      const notes: string[] = []
+      try {
+        const reviewed = reviewShuvixMdWrite(content, `${uri.target}.md`, {
+          sessionId: ctx.sessionId,
+          today: localToday()
+        })
+        if (reviewed) {
+          if (reviewed.content !== null) {
+            version = await localWriteFile(abs, reviewed.content)
+          }
+          if (reviewed.note) notes.push(reviewed.note)
+        }
+      } catch {
+        /* 校验回执异常不影响已完成的写入 */
+      }
+      try {
+        const { botScheduleHint } = await loadBotScheduleHint()
+        const hint = botScheduleHint(abs, content)
+        if (hint) notes.push(hint)
+      } catch {
+        /* 排期回执为增益能力 */
+      }
+      return { version, note: notes.length > 0 ? notes.join('\n\n') : null }
+    },
+
+    delete: async (uri) => {
+      if (!uri.target) {
+        throw new ResourceError('VALIDATION', uri.uri, `Cannot delete bots root: ${uri.uri}`)
+      }
+      const abs = await resolveBotPath(uri.target, uri.uri)
+      await localDelete(abs)
+    }
+  }
+}
+
+// ─── Daily & Tracking Providers ─────────────────────────────────
+
+function createFlatMdFolderProvider(
+  kind: 'daily' | 'tracking',
+  getDir: () => string,
+  labelPrefix: string,
+  toUri: (name?: string) => string
+): ResourceProvider {
+  return {
+    kind,
+
+    describe: async (uri): Promise<ResourceSecurityFacts> => ({
+      kind,
+      uri: uri.uri,
+      target: uri.target,
+      readonly: false,
+      owned: false,
+      enabled: false,
+      displayLabel: uri.target ? `${labelPrefix} ${uri.target}` : labelPrefix
+    }),
+
+    stat: async (uri) => {
+      const root = getDir()
+      const abs = safeSubPath(root, uri.target || undefined, uri.uri)
+      const st = await localStat(abs, false)
+      if (!st && !uri.target) {
+        return { isDirectory: true, size: 0, version: '0', readonly: false }
+      }
+      return st
+    },
+
+    readTextLines: async function* (uri) {
+      if (!uri.target) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Resource is a directory: ${uri.uri}`)
+      }
+      const abs = safeSubPath(getDir(), uri.target, uri.uri)
+      yield* localReadTextLines(abs)
+    },
+
+    readBytes: async (uri) => {
+      if (!uri.target) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Resource is a directory: ${uri.uri}`)
+      }
+      const abs = safeSubPath(getDir(), uri.target, uri.uri)
+      return await localReadBytes(abs)
+    },
+
+    list: async (uri) => {
+      if (uri.target) {
+        throw new ResourceError('NOT_DIRECTORY', uri.uri, `Not a directory: ${uri.uri}`)
+      }
+      return await localListDir(getDir())
+    },
+
+    grep: async (uri, opts) => {
+      const root = getDir()
+      const searchAbs = safeSubPath(root, uri.target || undefined, uri.uri)
+      return await localGrep(root, searchAbs, (rel) => toUri(rel), opts)
+    },
+
+    write: async (uri, content, ctx): Promise<ResourceWriteReceipt> => {
+      if (!uri.target) {
+        throw new ResourceError('VALIDATION', uri.uri, `Write requires a file name: ${uri.uri}`)
+      }
+      const abs = safeSubPath(getDir(), uri.target, uri.uri)
+      let version = await localWriteFile(abs, content)
+      let note: string | null = null
+      try {
+        const reviewed = reviewShuvixMdWrite(content, uri.target, {
+          sessionId: ctx.sessionId,
+          today: localToday()
+        })
+        if (reviewed) {
+          if (reviewed.content !== null) {
+            version = await localWriteFile(abs, reviewed.content)
+          }
+          note = reviewed.note
+        }
+      } catch {
+        /* 校验回执异常不影响已完成的写入 */
+      }
+      return { version, note }
+    },
+
+    move: async (from, to) => {
+      if (!from.target || !to.target) {
+        throw new ResourceError('VALIDATION', from.uri, `Move requires source and target names.`)
+      }
+      const root = getDir()
+      await localMove(
+        safeSubPath(root, from.target, from.uri),
+        safeSubPath(root, to.target, to.uri),
+        to.uri
+      )
+    },
+
+    delete: async (uri) => {
+      if (!uri.target) {
+        throw new ResourceError('VALIDATION', uri.uri, `Cannot delete root directory: ${uri.uri}`)
+      }
+      const abs = safeSubPath(getDir(), uri.target, uri.uri)
+      await localDelete(abs)
+    }
+  }
+}
+
+// ─── System Registry Providers (Agent / Policy / Hook) ──────────
+
+const BUILTIN_PREFIX = 'builtin:'
+
+function resolveRegistryFile(
+  target: string,
+  uri: string,
+  getUserDir: () => string,
+  getBuiltinDir: () => string
+): { abs: string; readonly: boolean; fileName: string } | null {
+  if (target.startsWith(BUILTIN_PREFIX)) {
+    const baseName = target.slice(BUILTIN_PREFIX.length)
+    if (!baseName) return null
+    const builtinDir = getBuiltinDir()
+    const candidates = builtinMdFileNames(baseName, i18next.language)
+    for (const fileName of candidates) {
+      const abs = safeSubPath(builtinDir, fileName, uri)
+      if (existsSync(abs)) {
+        return { abs, readonly: true, fileName }
+      }
+    }
+    return null
+  }
+  const fileName = `${target}.md`
+  return { abs: safeSubPath(getUserDir(), fileName, uri), readonly: false, fileName }
+}
+
+function createRegistryProvider(
+  kind: 'agent' | 'policy' | 'hook',
+  getUserDir: () => string,
+  getBuiltinDir: () => string
+): ResourceProvider {
+  return {
+    kind,
+
+    describe: async (uri): Promise<ResourceSecurityFacts> => {
+      if (!uri.target) {
+        return {
+          kind,
+          uri: uri.uri,
+          target: '',
+          readonly: true,
+          owned: false,
+          enabled: false,
+          displayLabel: `${kind}s`
+        }
+      }
+      const isBuiltin = uri.target.startsWith(BUILTIN_PREFIX)
+      return {
+        kind,
+        uri: registryResourceUri(kind, uri.target),
+        target: uri.target,
+        readonly: isBuiltin,
+        owned: false,
+        enabled: false,
+        displayLabel: `${kind} "${uri.target}"`
+      }
+    },
+
+    stat: async (uri) => {
+      if (!uri.target) {
+        return { isDirectory: true, size: 0, version: '0', readonly: true }
+      }
+      const resolved = resolveRegistryFile(uri.target, uri.uri, getUserDir, getBuiltinDir)
+      if (!resolved) return null
+      return await localStat(resolved.abs, resolved.readonly)
+    },
+
+    readTextLines: async function* (uri) {
+      if (!uri.target) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Resource is a directory: ${uri.uri}`)
+      }
+      const resolved = resolveRegistryFile(uri.target, uri.uri, getUserDir, getBuiltinDir)
+      if (!resolved) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Resource not found: ${uri.uri}`)
+      }
+      yield* localReadTextLines(resolved.abs)
+    },
+
+    readBytes: async (uri) => {
+      if (!uri.target) {
+        throw new ResourceError('IS_DIRECTORY', uri.uri, `Resource is a directory: ${uri.uri}`)
+      }
+      const resolved = resolveRegistryFile(uri.target, uri.uri, getUserDir, getBuiltinDir)
+      if (!resolved) {
+        throw new ResourceError('NOT_FOUND', uri.uri, `Resource not found: ${uri.uri}`)
+      }
+      return await localReadBytes(resolved.abs)
+    },
+
+    list: async (uri) => {
+      if (uri.target) {
+        throw new ResourceError('NOT_DIRECTORY', uri.uri, `Not a directory: ${uri.uri}`)
+      }
+      const out: ResourceDirEntry[] = []
+      const seen = new Set<string>()
+      const userEntries = await localListDir(getUserDir())
+      for (const e of userEntries) {
+        if (e.isDirectory || !/\.md$/i.test(e.name)) continue
+        const name = e.name.replace(/\.md$/i, '')
+        if (!seen.has(name)) {
+          seen.add(name)
+          out.push({ name, isDirectory: false })
+        }
+      }
+      const builtinEntries = await localListDir(getBuiltinDir())
+      for (const e of builtinEntries) {
+        if (e.isDirectory || !/\.md$/i.test(e.name)) continue
+        const stem = e.name.replace(/\.(?:zh|ja|en)\.md$/i, '').replace(/\.md$/i, '')
+        const key = `${BUILTIN_PREFIX}${stem}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          out.push({ name: key, isDirectory: false })
+        }
+      }
+      return out
+    },
+
+    grep: async (uri, opts) => {
+      if (uri.target) {
+        const resolved = resolveRegistryFile(uri.target, uri.uri, getUserDir, getBuiltinDir)
+        if (!resolved) return { matches: [], truncated: false }
+        const dir = uri.target.startsWith(BUILTIN_PREFIX) ? getBuiltinDir() : getUserDir()
+        return await localGrep(dir, resolved.abs, () => registryResourceUri(kind, uri.target), opts)
+      }
+      const userRes = await localGrep(
+        getUserDir(),
+        getUserDir(),
+        (rel) => registryResourceUri(kind, rel.replace(/\.md$/i, '')),
+        opts
+      )
+      const remaining = opts.limit - userRes.matches.length
+      if (remaining <= 0) return { matches: userRes.matches, truncated: true }
+      const builtinRes = await localGrep(
+        getBuiltinDir(),
+        getBuiltinDir(),
+        (rel) =>
+          registryResourceUri(
+            kind,
+            `${BUILTIN_PREFIX}${rel.replace(/\.(?:zh|ja|en)\.md$/i, '').replace(/\.md$/i, '')}`
+          ),
+        { ...opts, limit: remaining }
+      )
+      return {
+        matches: [...userRes.matches, ...builtinRes.matches],
+        truncated: userRes.truncated || builtinRes.truncated
+      }
+    },
+
+    write: async (uri, content, ctx): Promise<ResourceWriteReceipt> => {
+      if (!uri.target) {
+        throw new ResourceError('VALIDATION', uri.uri, `Write requires a ${kind} name: ${uri.uri}`)
+      }
+      if (uri.target.startsWith(BUILTIN_PREFIX)) {
+        throw new ResourceError(
+          'READ_ONLY',
+          uri.uri,
+          `Cannot modify read-only builtin ${kind}: ${uri.uri}`
+        )
+      }
+      const abs = safeSubPath(getUserDir(), `${uri.target}.md`, uri.uri)
+      let version = await localWriteFile(abs, content)
+      const notes: string[] = []
+      try {
+        const reviewed = reviewShuvixMdWrite(content, `${uri.target}.md`, {
+          sessionId: ctx.sessionId,
+          today: localToday()
+        })
+        if (reviewed) {
+          if (reviewed.content !== null) {
+            version = await localWriteFile(abs, reviewed.content)
+          }
+          if (reviewed.note) notes.push(reviewed.note)
+        }
+      } catch {
+        /* 校验回执异常不影响已完成的写入 */
+      }
+      if (kind === 'policy') {
+        try {
+          const [{ policyCheckHint }, { policyBotAccessHint }] = await Promise.all([
+            loadPolicyCheckHint(),
+            loadPolicyBotAccessHint()
+          ])
+          const rawCheck = policyCheckHint(abs, content)
+          // 脱敏：把回执里的物理路径替换为逻辑 shuvix:// URI，避免泄露 ~/.shuvix/policies/...
+          const checkNote = rawCheck ? rawCheck.split(abs).join(uri.uri) : null
+          const rawAccess = policyBotAccessHint(abs, content)
+          const accessNote = rawAccess ? rawAccess.split(abs).join(uri.uri) : null
+          if (checkNote) notes.push(checkNote)
+          if (accessNote) notes.push(accessNote)
+        } catch {
+          /* 策略回执为增益能力 */
+        }
+      }
+      return { version, note: notes.length > 0 ? notes.join('\n\n') : null }
+    },
+
+    delete: async (uri) => {
+      if (!uri.target) {
+        throw new ResourceError('VALIDATION', uri.uri, `Cannot delete ${kind} root: ${uri.uri}`)
+      }
+      if (uri.target.startsWith(BUILTIN_PREFIX)) {
+        throw new ResourceError(
+          'READ_ONLY',
+          uri.uri,
+          `Cannot delete read-only builtin ${kind}: ${uri.uri}`
+        )
+      }
+      const abs = safeSubPath(getUserDir(), `${uri.target}.md`, uri.uri)
+      await localDelete(abs)
+    }
+  }
+}
+
+/** 幂等注册桌面端全部内部资源 Provider（Phase 1–3: Knowledge / Artifact / File / Bot / Daily / Tracking / Agent / Policy / Hook） */
+export function ensureDesktopResourcesRegistered(): void {
+  if (wired) return
+  wired = true
+  resourceRegistry.register(createKnowledgeProvider())
+  resourceRegistry.register(createArtifactProvider())
+  resourceRegistry.register(createFileLibraryProvider())
+  resourceRegistry.register(createBotProvider())
+  resourceRegistry.register(
+    createFlatMdFolderProvider('daily', getDefaultDailyDir, 'diary', dailyResourceUri)
+  )
+  resourceRegistry.register(
+    createFlatMdFolderProvider('tracking', getDefaultTrackingDir, 'tracking', trackingResourceUri)
+  )
+  resourceRegistry.register(
+    createRegistryProvider('agent', getDefaultAgentsDir, getBuiltinAgentsDir)
+  )
+  resourceRegistry.register(
+    createRegistryProvider('policy', getDefaultPoliciesDir, getBuiltinPoliciesDir)
+  )
+  resourceRegistry.register(createRegistryProvider('hook', getDefaultHooksDir, getBuiltinHooksDir))
+}
+
+/** 获取指定会话的 ResourceGateway（自动确保默认 Provider 已注册） */
+export function getDesktopResourceGateway(sessionId: string): ResourceGateway {
+  ensureDesktopResourcesRegistered()
+  return resourceRegistry.gatewayFor(sessionId)
+}

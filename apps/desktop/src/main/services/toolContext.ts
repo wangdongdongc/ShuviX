@@ -501,6 +501,8 @@ export function makeDesktopSecurityProvider(
       const sessions = sessionAcl.sessionView(ctx.sessionId)
       // 组件种类的行（ask-on-widget-access 读 aclWidgetRead / aclWidgetWrite）：这条会话可以只读 / 读写的组件
       const widgets = sessionAcl.widgetView(ctx.sessionId)
+      // 内部资源种类的行（ask-on-resource-access 读 aclResourceRead / aclResourceWrite）
+      const resources = sessionAcl.resourceView(ctx.sessionId)
       return {
         ...hostPolicyVars(ctx.sessionId, workingDirectory),
         aclRead: acl.read,
@@ -508,7 +510,9 @@ export function makeDesktopSecurityProvider(
         aclSessionRead: sessions.read,
         aclSessionWrite: sessions.write,
         aclWidgetRead: widgets.read,
-        aclWidgetWrite: widgets.write
+        aclWidgetWrite: widgets.write,
+        aclResourceRead: resources.read,
+        aclResourceWrite: resources.write
       }
     },
     // 仅影响内置策略的人读面（description/body/规则 prompt）；规则的判定字段恒取 en
@@ -653,6 +657,8 @@ export function getDesktopSecurityContext(
     enforceWidget: (mode, object, opts) =>
       forCall(opts).enforceWidget(mode, object, withRestored(opts)),
     enforceLibrary: (object, opts) => forCall(opts).enforceLibrary(object, withRestored(opts)),
+    enforceResource: (mode, object, opts) =>
+      forCall(opts).enforceResource(mode, object, withRestored(opts)),
     enforceExtension: (object, opts) => forCall(opts).enforceExtension(object, withRestored(opts)),
     enforceChannel: (object, opts) => forCall(opts).enforceChannel(object, withRestored(opts)),
     enforceInvocation: (opts) => forCall(opts).enforceInvocation(withRestored(opts))
@@ -766,7 +772,9 @@ export function getDesktopBotRunTrial(
     aclSessionRead: [],
     aclSessionWrite: [],
     aclWidgetRead: [],
-    aclWidgetWrite: []
+    aclWidgetWrite: [],
+    aclResourceRead: [],
+    aclResourceWrite: []
   }
   const base = makeDesktopSecurityProvider({ sessionId: '' }, () => ({
     workingDirectory: run.workingDirectory

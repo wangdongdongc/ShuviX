@@ -31,11 +31,13 @@ import {
   isDerivedAclSource,
   needsSandboxRootCheck,
   pathAclView,
+  resourceAclView,
   sessionAclView,
   widgetAclView,
   type AclEntry,
   type AclKind,
   type PathAccess,
+  type ResourceAccess,
   type SessionAccess,
   type WidgetAccess
 } from '@shuvix/chat-protocol/sessionAcl'
@@ -162,6 +164,11 @@ export const sessionAcl = {
     return pathAclView(this.entries(sessionId))
   },
 
+  /** 内部资源的可读 / 可写 URI 前缀表（策略的 `vars.aclResourceRead` / `vars.aclResourceWrite`；写隐含读） */
+  resourceView(sessionId: string): { read: string[]; write: string[] } {
+    return resourceAclView(this.entries(sessionId))
+  },
+
   /**
    * 会话种类的行（这条会话免询问查看 / 对话的别的会话）。它们都是授予的，不用先对账派生行 —— 直接读存储
    */
@@ -227,6 +234,13 @@ export const sessionAcl = {
       opts.source ?? 'user',
       opts.sourceKey ?? ''
     )
+  },
+
+  /** 授予一条内部资源 URI 前缀（来源 user；同一前缀合并访问方式） */
+  grantResource(sessionId: string, targetUri: string, access: ResourceAccess): AclEntry | null {
+    const store = sync(sessionId)
+    if (!store || !targetUri.toLowerCase().startsWith('shuvix://')) return null
+    return grant(store, sessionId, 'resource', targetUri, access, 'user', '')
   },
 
   /**

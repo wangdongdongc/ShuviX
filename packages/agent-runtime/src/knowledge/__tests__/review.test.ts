@@ -207,7 +207,7 @@ describe('KR-4..KR-6 派给管理员的任务文本', () => {
     expect(buildKnowledgeAdminPrompt(REQ).split('\n')).toEqual([
       'Record this submission in the knowledge base.',
       '',
-      '- Base: "notes" (knowledge base "notes") — directory /u/notes',
+      '- Base: "notes" (knowledge base "notes") — resource root shuvix://knowledge/notes/',
       `- Submitted by: ${S}`,
       '',
       'Submission:',
@@ -226,7 +226,7 @@ describe('KR-4..KR-6 派给管理员的任务文本', () => {
     expect(lines).toEqual([
       'Record this submission in the knowledge base.',
       '',
-      '- Base: "notes" (knowledge base "notes") — directory /u/notes',
+      '- Base: "notes" (knowledge base "notes") — resource root shuvix://knowledge/notes/',
       `- Submitted by: ${S}`,
       ENTRY_LINE,
       WORKDIR_LINE,
@@ -253,7 +253,7 @@ describe('KR-4..KR-6 派给管理员的任务文本', () => {
     const lines = buildKnowledgeAdminPrompt({ ...REQ, ...extra }).split('\n')
     expect(lines.slice(4, lines.indexOf('Submission:') - 1)).toEqual(expected)
     const text = lines.join('\n')
-    if (!expected.includes(SESSION_LINE)) expect(text).not.toContain('shuvix://')
+    if (!expected.includes(SESSION_LINE)) expect(text).not.toContain('shuvix://session/')
     if (!expected.includes(WORKDIR_LINE)) expect(text).not.toContain('Working directory')
     if (!expected.includes(ENTRY_LINE)) expect(text).not.toContain('corrects or extends')
   })
@@ -417,7 +417,7 @@ describe('KR-28..KR-30 整理（organize）', () => {
     expect(buildKnowledgeAdminPrompt(REQ).split('\n')).toEqual([
       'Reorganize this knowledge base. Nothing is being submitted: go through everything it holds.',
       '',
-      '- Base: "project" (project "Acme") — directory /kb/p1',
+      '- Base: "project" (project "Acme") — resource root shuvix://knowledge/project/',
       `- Asked for by: ${S}`
     ])
     const asked = buildKnowledgeAdminPrompt({
@@ -508,13 +508,13 @@ describe('KR-31..KR-32 挤了的文件夹', () => {
     const LINE = '- Folders with more than 12 entries: the top level (27), /pay (14)'
     const submit = buildKnowledgeAdminPrompt({ ...base, content: 'x', crowded }).split('\n')
     expect(submit.slice(2, 5)).toEqual([
-      '- Base: "project" (project "Acme") — directory /kb/p1',
+      '- Base: "project" (project "Acme") — resource root shuvix://knowledge/project/',
       LINE,
       `- Submitted by: ${S}`
     ])
     const organize = buildKnowledgeAdminPrompt({ ...base, content: '', organize: true, crowded })
     expect(organize.split('\n').slice(2, 5)).toEqual([
-      '- Base: "project" (project "Acme") — directory /kb/p1',
+      '- Base: "project" (project "Acme") — resource root shuvix://knowledge/project/',
       LINE,
       `- Asked for by: ${S}`
     ])

@@ -37,8 +37,8 @@ import { listArtifacts, writeArtifact } from '../services/artifacts/store'
 import { adoptFigure, figureArtifactName, listAdoptableFigures } from '../services/artifacts/adopt'
 import { messageService } from '../services/messageService'
 import { recordRead } from '../utils/toolUtils/fileTime'
+import { artifactResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { getDesktopSecurityContext, TOOL_ABORTED, type ToolContext } from '../services/toolContext'
-import { getSessionArtifactsDir } from '../utils/paths'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 
@@ -105,15 +105,27 @@ export class ArtifactTool extends BaseTool<typeof ArtifactParamsSchema> {
   ): Promise<void> {
     const action = (params.action || '').trim().toLowerCase()
     if (action !== 'create' && action !== 'adopt') return
-    const dir = getSessionArtifactsDir(this.ctx.sessionId)
-    await getDesktopSecurityContext(this.ctx).enforcePath('write', dir, {
-      toolCallId,
-      ...callOwnerOf(call),
-      toolName: this.name,
-      displayPath: dir,
-      abortError: TOOL_ABORTED,
-      signal
-    })
+    const uri = `shuvix://artifact/${this.ctx.sessionId}`
+    await getDesktopSecurityContext(this.ctx).enforceResource(
+      'write',
+      {
+        uri,
+        kind: 'artifact',
+        target: this.ctx.sessionId,
+        readonly: false,
+        owned: true,
+        enabled: true,
+        displayLabel: 'session artifacts'
+      },
+      {
+        toolCallId,
+        ...callOwnerOf(call),
+        toolName: this.name,
+        displayPath: uri,
+        abortError: TOOL_ABORTED,
+        signal
+      }
+    )
   }
 
   protected async executeInternal(
@@ -134,7 +146,7 @@ export class ArtifactTool extends BaseTool<typeof ArtifactParamsSchema> {
       )
       const lines = [
         owned.length
-          ? `Artifacts (${owned.length}) — change these with \`edit\`, show them with an \`\`\`artifact fence:\n${owned.map((a) => `  ${a.name} — ${a.title}\n    ${a.path}`).join('\n')}`
+          ? `Artifacts (${owned.length}) — change these with \`edit\`, show them with an \`\`\`artifact fence:\n${owned.map((a) => `  ${a.name} — ${a.title}\n    ${artifactResourceUri(a.name)}`).join('\n')}`
           : 'Artifacts: none yet.',
         figures.length
           ? `Figures in the transcript not yet adopted (${figures.length}):\n${figures.map((f) => `  [${f.index}] ${f.title}`).join('\n')}`
@@ -154,7 +166,8 @@ export class ArtifactTool extends BaseTool<typeof ArtifactParamsSchema> {
             : 'There is no ```svg figure or ```interactive block in this conversation to adopt. Draw one first, or use action "create".'
         )
       }
-      recordRead(sessionId, result.artifact.path)
+      const uri = artifactResourceUri(result.artifact.name)
+      recordRead(sessionId, uri)
       return {
         content: [
           {
@@ -163,7 +176,7 @@ export class ArtifactTool extends BaseTool<typeof ArtifactParamsSchema> {
               result.existing
                 ? `"${result.figure.title}" was already adopted as ${result.artifact.name} — reusing it, so any earlier edits are intact.`
                 : `Adopted "${result.figure.title}" as ${result.artifact.name}.`,
-              result.artifact.path,
+              uri,
               '',
               'Change it with `edit` on that path (it counts as already read), then show the new version with:',
               '```artifact',
@@ -193,14 +206,15 @@ export class ArtifactTool extends BaseTool<typeof ArtifactParamsSchema> {
       } catch (e) {
         return text(e instanceof Error ? e.message : String(e))
       }
-      recordRead(sessionId, made.path)
+      const uri = artifactResourceUri(made.name)
+      recordRead(sessionId, uri)
       return {
         content: [
           {
             type: 'text' as const,
             text: [
               `Created ${made.name}.`,
-              made.path,
+              uri,
               '',
               'Change it with `edit` on that path; show it with:',
               '```artifact',

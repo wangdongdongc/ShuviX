@@ -847,6 +847,29 @@ export interface LibraryObjectInput {
 }
 
 /**
+ * enforceResource 的入参（对应 {type:'resource'} 客体的属性）—— agent 访问 ShuviX 托管的内部资源
+ * （`shuvix://<kind>/...`，docs/internal-resource-uri-design.md）。
+ */
+export interface ResourceObjectInput {
+  /** 规范化 URI，如 `shuvix://knowledge/project/arch/auth.md` */
+  uri: string
+  /** 资源种类（knowledge / artifact / bot / daily / tracking / agent / policy / hook / file） */
+  kind: string
+  /** 第一段逻辑目标（库名 / artifact 名或会话 id / bot 名等） */
+  target: string
+  /** 资源内相对路径（无则空串） */
+  relPath?: string
+  /** 只读资源（内置库/内置档案/只读远端） */
+  readonly: boolean
+  /** 是否归属本会话（本会话 artifact、绑定的 bot、关联的文件库条目） */
+  owned: boolean
+  /** 是否在本会话已启用（勾选的知识库、隐式项目/bot/shuvix 库） */
+  enabled: boolean
+  /** 询问卡片展示的人读名称（不含物理路径） */
+  displayLabel?: string
+}
+
+/**
  * enforceExtension 的入参（对应 {type:'extension'} 客体的属性）—— `tool_search` 要开启的那台 MCP 服务器。
  */
 export interface ExtensionObjectInput {
@@ -943,6 +966,12 @@ export interface SecurityContext {
    * 拒绝 / 取消 / 反馈时抛错，同 enforcePath。
    */
   enforceLibrary(object: LibraryObjectInput, opts: EnforceOpts): Promise<void>
+  /**
+   * 内部资源守卫（`shuvix://<kind>/...`）：客体 = `{type:'resource'}`，action = read / write。
+   * 出厂的 ask-on-resource-access 在资源不归属本会话、未启用且不在 `vars.aclResourceRead/Write` 时询问。
+   * 拒绝 / 取消 / 反馈时抛错，同 enforcePath。
+   */
+  enforceResource(mode: AccessMode, object: ResourceObjectInput, opts: EnforceOpts): Promise<void>
   /**
    * 开启扩展守卫（`tool_search` 要开启一台这条会话还没选的 MCP 服务器）：客体 = `{type:'extension'}`，
    * action = 'enable'。出厂的 ask-on-extension 每次都问，只由用户回答（auto-review 的 `when` 把它排除在外）；

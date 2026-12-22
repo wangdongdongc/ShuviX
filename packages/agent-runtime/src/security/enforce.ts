@@ -79,6 +79,9 @@ function summarizeObject(request: SecurityRequest): string {
   if (object.type === 'library' && typeof object.itemId === 'string') {
     return `library ${object.itemId}`
   }
+  if (object.type === 'resource' && typeof object.uri === 'string') {
+    return object.uri
+  }
   if (object.type === 'channel' && typeof object.channel === 'string') {
     return `channel ${object.channel}`
   }
@@ -123,6 +126,12 @@ function displayName(request: SecurityRequest, opts: EnforceOpts): string {
   if (object.type === 'library' && typeof object.name === 'string' && object.name) {
     return `library file "${object.name}" (${String(object.itemId)})`
   }
+  if (object.type === 'resource') {
+    if (typeof object.displayLabel === 'string' && object.displayLabel) {
+      return object.displayLabel
+    }
+    if (typeof object.uri === 'string' && object.uri) return object.uri
+  }
   // 这段文字会落进给模型的拒绝结果：名字过滤一下，日志（summarizeObject）留原样
   if (object.type === 'extension' && typeof object.server === 'string') {
     return `extension ${safeExtensionName(object.server)}`
@@ -134,6 +143,7 @@ function displayName(request: SecurityRequest, opts: EnforceOpts): string {
 function deniedMessage(request: SecurityRequest, display: string): string {
   switch (request.object.type) {
     case 'path':
+    case 'resource':
       return `User denied access to ${display}`
     case 'command':
       return 'User denied execution of this command'

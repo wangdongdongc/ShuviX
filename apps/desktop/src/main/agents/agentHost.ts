@@ -70,6 +70,7 @@ import type { ModelCapabilities } from '@shuvix/chat-protocol/types/provider'
 import { existsSync, realpathSync } from 'fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir, type as osType, release as osRelease, platform } from 'os'
+import { botResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { app } from 'electron'
 import i18next from 'i18next'
 import { getPlatformBuiltinToolEntries } from '../services/toolRegistry'
@@ -845,18 +846,19 @@ export const desktopPromptHost: PromptHost = {
   resolveBotContext: (sessionId, options) => {
     const bot = botService.forSession(sessionId)
     if (!bot) return null
-    if (options?.compare !== true) recordRead(sessionId, bot.basePath)
+    const uri = botResourceUri(bot.file.name)
+    if (options?.compare !== true) recordRead(sessionId, uri)
     return renderBotContext({
       name: bot.file.name,
       displayName: bot.file.displayName,
-      file: bot.basePath,
+      file: uri,
       body: bot.file.body
     })
   },
   noteSectionsCurrent: (sessionId, keys) => {
     if (!keys.includes('bot_profile')) return
     const bot = botService.forSession(sessionId)
-    if (bot) recordRead(sessionId, bot.basePath)
+    if (bot) recordRead(sessionId, botResourceUri(bot.file.name))
   }
 }
 

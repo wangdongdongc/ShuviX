@@ -195,7 +195,7 @@ describe('BB —— 随应用提供的日记 bot', () => {
         '`inputs`',
         '`trigger`',
         '`read-session`',
-        '~/.shuvix/daily/',
+        'shuvix://daily/',
         dailyFileName('YYYY-MM-DD'),
         sessionResource(''),
         '`suggest`',

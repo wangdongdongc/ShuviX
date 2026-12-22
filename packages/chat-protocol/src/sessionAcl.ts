@@ -34,17 +34,19 @@
  *                 现在只从组件的读写授权派生）
  */
 
-/** 客体种类：路径、会话与组件；表结构留着放别的种类 */
-export const ACL_KINDS = ['path', 'session', 'widget'] as const
+/** 客体种类：路径、会话、组件与内部资源；表结构留着放别的种类 */
+export const ACL_KINDS = ['path', 'session', 'widget', 'resource'] as const
 export type AclKind = (typeof ACL_KINDS)[number]
 
-/** 访问方式：write 隐含 read（路径 = 读 / 读写；会话 = 查看 / 对话） */
+/** 访问方式：write 隐含 read（路径 = 读 / 读写；会话 = 查看 / 对话；资源 = 读 / 读写） */
 export const PATH_ACCESSES = ['read', 'write'] as const
 export type PathAccess = (typeof PATH_ACCESSES)[number]
 /** 会话种类的访问方式：read = 查看，write = 对话（隐含查看）。与路径同一对值 */
 export type SessionAccess = PathAccess
 /** 组件种类的访问方式：read = 调读操作，write = 读写操作都能调、也能改组件。与路径同一对值 */
 export type WidgetAccess = PathAccess
+/** 内部资源种类的访问方式：read = 读，write = 读写。与路径同一对值 */
+export type ResourceAccess = PathAccess
 
 /** 宿主按设置对账的来源 */
 export const DERIVED_ACL_SOURCES = [
@@ -185,6 +187,24 @@ export function widgetAclView(entries: readonly Pick<AclEntry, 'kind' | 'target'
   const write = new Set<string>()
   for (const entry of entries) {
     if (entry.kind !== 'widget' || !entry.target) continue
+    read.add(entry.target)
+    if (entry.access === 'write') write.add(entry.target)
+  }
+  return { read: [...read], write: [...write] }
+}
+
+/**
+ * 内部资源条目归成「可读」与「可写」两张 URI 前缀表（策略的 `vars.aclResourceRead` / `vars.aclResourceWrite`）。
+ * 写隐含读：可写的也在可读表里。去重、保持首次出现的顺序。
+ */
+export function resourceAclView(entries: readonly Pick<AclEntry, 'kind' | 'target' | 'access'>[]): {
+  read: string[]
+  write: string[]
+} {
+  const read = new Set<string>()
+  const write = new Set<string>()
+  for (const entry of entries) {
+    if (entry.kind !== 'resource' || !entry.target) continue
     read.add(entry.target)
     if (entry.access === 'write') write.add(entry.target)
   }

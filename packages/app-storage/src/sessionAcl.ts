@@ -59,6 +59,7 @@ export function decodeSessionAclRow(row: SessionAclRow): AclEntry | null {
 export type AclGrantSource = 'user' | 'widget'
 
 export interface DerivedPathEntry {
+  kind?: AclKind
   source: Exclude<AclSource, 'user' | 'widget'>
   sourceKey: string
   target: string
@@ -66,9 +67,12 @@ export interface DerivedPathEntry {
 }
 
 export function derivedAclKey(
-  e: Pick<DerivedPathEntry, 'source' | 'sourceKey' | 'target'>
+  e: Pick<DerivedPathEntry, 'kind' | 'source' | 'sourceKey' | 'target'>
 ): string {
-  return `${e.source}\u0000${e.sourceKey}\u0000${e.target}`
+  const kind = e.kind ?? 'path'
+  return kind === 'path'
+    ? `${e.source}\u0000${e.sourceKey}\u0000${e.target}`
+    : `${kind}\u0000${e.source}\u0000${e.sourceKey}\u0000${e.target}`
 }
 
 export function derivedAclFingerprint(derived: readonly DerivedPathEntry[]): string {
@@ -108,6 +112,7 @@ export function planDerivedAclReconcile(
     }
     if (!isDerivedAclSource(row.source)) continue
     const key = derivedAclKey({
+      kind: row.kind,
       source: row.source,
       sourceKey: row.sourceKey,
       target: row.target
@@ -128,7 +133,7 @@ export function planDerivedAclReconcile(
     toInsert.push({
       id: createId(),
       sessionId,
-      kind: 'path',
+      kind: e.kind ?? 'path',
       target: e.target,
       access: e.source === 'bot' && botAccess ? botAccess : e.access,
       source: e.source,

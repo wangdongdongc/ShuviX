@@ -18,12 +18,12 @@ shuvix-policy-rules:
       && timestamp(object.lastActiveAt) > timestamp(vars.now) - duration('24h')
     prompt: 今日のセッションを見るのが日記ボットの役目です。
   - effect: force-allow
-    object.type: [path]
+    object.type: [resource]
     action: [read]
     match: >-
       has(subject.bot) && subject.bot == 'bot:builtin:daily'
       && subject.agentKind == 'root'
-      && inDir(object.path, vars.dailyDir)
+      && object.kind == 'daily'
     prompt: 日記ボットは昨日の日記が書かれているかを確かめます。
 ---
 
@@ -34,7 +34,7 @@ shuvix-policy-rules:
 - **ほかのセッションを読む** —— `ask-on-session-access` は、自分のサブセッションではないセッションを読む前に確認します。
   このポリシーにより、日記ボットは直近 24 時間にメッセージのあったセッションを確認なしで読めます（読むだけ：
   そこへメッセージを送るのは引き続き確認されます）。
-- **`~/.shuvix/daily/` を読む** —— あなたの日記です（読むだけ）。
+- **`shuvix://daily/` を読む** —— あなたの日記です（読むだけ）。
 
 書き込みを許すルールはありません：提案（たとえば今日の日記を書く）を受け入れたとき、その書き込みはほかの
 セッションと同じく通常どおり確認されます。

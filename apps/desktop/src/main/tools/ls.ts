@@ -17,6 +17,13 @@ import type { LsToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { BaseTool, buildTree, callOwnerOf, type ToolCallScope } from '@shuvix/agent-runtime'
 import { resolveToCwd } from '../utils/toolUtils/pathUtils'
 import { rgFilesList } from '../utils/toolUtils/ripgrep'
+import {
+  enforceDesktopResourceRead,
+  isShuvixUri,
+  listResourceFilesRecursive,
+  matchSimpleGlob,
+  parseDesktopResourceOrThrow
+} from './resourceToolHelpers'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { t } from '../i18n'
 import { createLogger } from '../logger'
@@ -74,6 +81,16 @@ export class ListTool extends BaseTool<typeof LsParamsSchema> {
   ): Promise<void> {
     if (signal?.aborted) throw new Error(TOOL_ABORTED)
 
+    if (params.path && isShuvixUri(params.path)) {
+      await enforceDesktopResourceRead(this.ctx, params.path, {
+        toolCallId,
+        toolName: 'ls',
+        signal,
+        call
+      })
+      return
+    }
+
     const config = resolveProjectConfig(this.ctx.sessionId)
     const searchPath = params.path
       ? resolve(config.workingDirectory, resolveToCwd(params.path, config.workingDirectory))
@@ -95,9 +112,39 @@ export class ListTool extends BaseTool<typeof LsParamsSchema> {
   protected async executeInternal(
     _toolCallId: string,
     params: { path?: string; ignore?: string[] },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    call?: ToolCallScope
   ): Promise<ToolResult<LsToolDetails>> {
     if (signal?.aborted) throw new Error(TOOL_ABORTED)
+
+    if (params.path && isShuvixUri(params.path)) {
+      const { gateway, parsed } = parseDesktopResourceOrThrow(this.ctx.sessionId, params.path)
+      const st = await gateway.stat(parsed, call)
+      if (!st) throw new Error(`Resource not found: ${parsed.uri}`)
+      if (!st.isDirectory) throw new Error(`${parsed.uri} is not a directory`)
+      const { files: rawFiles, truncated } = await listResourceFilesRecursive(
+        gateway,
+        parsed,
+        LIMIT,
+        call
+      )
+      const ignore = params.ignore ?? []
+      const files =
+        ignore.length > 0
+          ? rawFiles.filter((f) => !ignore.some((pat) => matchSimpleGlob(pat, f)))
+          : rawFiles
+      files.sort()
+      const tree = buildTree(files)
+      let output = `${parsed.uri}/\n${files.length > 0 ? tree : '(no files)\n'}`
+      if (truncated) {
+        output += `\n[Results truncated, showing first ${LIMIT} files. Use the glob tool to filter by pattern, or narrow the directory scope.]`
+      }
+      return {
+        content: [{ type: 'text' as const, text: output }],
+        details: { type: 'ls', path: parsed.uri, count: files.length, truncated },
+        structuredOutput: { path: parsed.uri, files, truncated }
+      }
+    }
 
     const config = resolveProjectConfig(this.ctx.sessionId)
     const execEnv = await resolveSessionExecEnv(this.ctx.sessionId)
