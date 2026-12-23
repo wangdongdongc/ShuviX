@@ -227,7 +227,7 @@ describe('renderServerExtra —— 行展开区里的宿主附加设置', () => 
     await toggle('browser')
     expect(api.getTools).toHaveBeenCalledWith(BROWSER.id)
     const area = expandedArea('browser')
-    expect(area.textContent).toContain(i18n.t('settings.mcpStatusDisconnected'))
+    expect(area.textContent).toContain(i18n.t('settings.mcpNoToolsCached'))
     const extra = extraOf('browser')
     expect(extra).not.toBeNull()
     expect(extra!.textContent).toBe('Site data')
@@ -243,7 +243,7 @@ describe('renderServerExtra —— 行展开区里的宿主附加设置', () => 
     await toggle('browser')
     expect(extraOf('browser')).toBeNull()
     // 展开区里只有状态那一句
-    expect(expandedArea('browser').textContent).toBe(i18n.t('settings.mcpStatusDisconnected'))
+    expect(expandedArea('browser').textContent).toBe(i18n.t('settings.mcpNoToolsCached'))
   })
 
   it('E-5 只对展开的那一行调用、拿到的是那一行的 McpServerInfo；收起后附加区跟着消失', async () => {
@@ -452,7 +452,7 @@ describe('实验标签：内置 server 行目前都不带', () => {
     expect(api.getTools).toHaveBeenCalledWith(SSH.id)
     expect(extraOf('ssh')).toBeNull()
     expect(container.querySelector('[data-mcp-server-extra]')).toBeNull()
-    expect(expandedArea('ssh').textContent).toBe(i18n.t('settings.mcpStatusDisconnected'))
+    expect(expandedArea('ssh').textContent).toBe(i18n.t('settings.mcpNoToolsCached'))
   })
 })
 

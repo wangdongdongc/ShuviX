@@ -70,6 +70,8 @@ export {
   McpManager,
   LAZY_CONNECT_TIMEOUT_MS,
   STDERR_TAIL_CHARS,
+  type ExecMcpClientPort,
+  type ExecMcpServerSpec,
   type McpStore,
   type McpStderrSource,
   type McpCallMeta,

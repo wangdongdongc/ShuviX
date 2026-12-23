@@ -3,8 +3,6 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { InMemoryMcpServerDao, SettingsStore } from '@shuvix/app-storage'
 import { McpManager } from '@shuvix/agent-runtime'
 import {
@@ -26,7 +24,11 @@ const mocks = vi.hoisted(() => {
     getStatus: vi.fn<() => SandboxStatus>(() => ({ ...status })),
     ensureClient: vi.fn(async () => {
       status = { phase: 'running' }
-      return {}
+      return {
+        mcpListTools: vi.fn(async () => ({ tools: [] })),
+        mcpCallTool: vi.fn(async () => ({ content: [], is_error: false })),
+        mcpDisconnect: vi.fn(async () => ({ ok: true }))
+      }
     }),
     stop: vi.fn(async () => {
       status = { phase: 'idle' }
@@ -206,7 +208,7 @@ describe('Host capabilities matrix (TC-CAP-01 .. TC-CAP-02)', () => {
     expect(DEFAULT_HOST_CAPABILITIES.projectExtensions).toBe(true)
 
     expect(IOS_HOST_CAPABILITIES.mcpExternal).toBe(true)
-    expect(IOS_HOST_CAPABILITIES.mcpStdio).toBe(false)
+    expect(IOS_HOST_CAPABILITIES.mcpStdio).toBe(true)
     expect(IOS_HOST_CAPABILITIES.projectExtensions).toBe(true)
   })
 
@@ -271,7 +273,7 @@ describe('IosMcpRuntime (TC-RT-01 .. TC-RT-05)', () => {
     }
   })
 
-  it('TC-RT-03: connect() rejects stdio transport with a desktop-only error message', async () => {
+  it('TC-RT-03: connect() delivers stdio server spec on-demand to shuvix-execd and caches discovered tools', async () => {
     const store = new InMemoryMcpServerDao()
     await store.insert(
       makeServer({
@@ -279,51 +281,79 @@ describe('IosMcpRuntime (TC-RT-01 .. TC-RT-05)', () => {
         name: 'local-cli',
         type: 'stdio',
         command: 'npx',
+        args: JSON.stringify(['-y', '@demo/mcp']),
         url: ''
       })
     )
-    const runtime = new IosMcpRuntime(store)
+    const mcpListTools = vi.fn().mockResolvedValue({
+      tools: [
+        {
+          name: 'ping',
+          description: 'ping tool',
+          inputSchema: { type: 'object', properties: {} }
+        }
+      ]
+    })
+    const mcpCallTool = vi.fn().mockResolvedValue({
+      content: [{ type: 'text', text: 'pong' }],
+      is_error: false
+    })
+    const mcpDisconnect = vi.fn().mockResolvedValue({ ok: true })
+    const runtime = new IosMcpRuntime(store, {
+      getExecClient: async () => ({ mcpListTools, mcpCallTool, mcpDisconnect })
+    })
     await runtime.initialize()
 
     const res = await runtime.connect('mcp-stdio')
-    expect(runtime.manager.getStatus('mcp-stdio')).toBe('error')
-    expect(runtime.manager.getError('mcp-stdio')).toMatch(/local process|desktop/i)
-    expect(res.success).toBe(false)
-    expect(res.error).toMatch(/local process|desktop/i)
+    expect(res).toEqual({ success: true })
+    expect(mcpListTools).toHaveBeenCalledWith(
+      expect.objectContaining({
+        server: expect.objectContaining({
+          id: 'mcp-stdio',
+          name: 'local-cli',
+          transport: 'stdio',
+          command: 'npx',
+          args: ['-y', '@demo/mcp']
+        }),
+        force_refresh: true
+      })
+    )
+    expect(runtime.listInfo()[0].toolCount).toBe(1)
+
+    // callTool routes on-demand through shuvix-execd without host-side transport
+    const callRes = await runtime.manager.callTool('mcp-stdio', 'ping', { msg: 'hi' })
+    expect(callRes).toEqual({ content: [{ type: 'text', text: 'pong' }], isError: false })
+    expect(mcpCallTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        server: expect.objectContaining({ id: 'mcp-stdio', transport: 'stdio' }),
+        tool_name: 'ping',
+        arguments: { msg: 'hi' }
+      }),
+      undefined
+    )
   })
 
-  it('TC-RT-04: update() syncs memory cache & disconnects; deleteById() disconnects, retires, and removes from store & cache; rememberTransport updates cache', async () => {
+  it('TC-RT-04: update() syncs memory cache & disconnects on execd; deleteById() disconnects, retires, and removes from store & cache', async () => {
     const store = new InMemoryMcpServerDao()
     await store.insert(
       makeServer({
         id: 'mcp-1',
         name: 'alpha',
         url: 'https://alpha.example.com/mcp',
-        metadata: JSON.stringify({ customKey: 1 })
+        metadata: JSON.stringify({ customKey: 1, transport: 'sse' })
       })
     )
-    const runtime = new IosMcpRuntime(store)
+    const mcpListTools = vi.fn().mockResolvedValue({ tools: [] })
+    const mcpCallTool = vi.fn().mockResolvedValue({ content: [], is_error: false })
+    const mcpDisconnect = vi.fn().mockResolvedValue({ ok: true })
+    const runtime = new IosMcpRuntime(store, {
+      getExecClient: async () => ({ mcpListTools, mcpCallTool, mcpDisconnect })
+    })
     await runtime.initialize()
-
-    // rememberTransport syncs memory cache & store when falling back from Streamable HTTP (405) to SSE
-    const connectSpy = vi
-      .spyOn(Client.prototype, 'connect')
-      .mockRejectedValueOnce(new StreamableHTTPError(405, 'Method Not Allowed'))
-      .mockResolvedValueOnce(undefined)
-    const listToolsSpy = vi
-      .spyOn(Client.prototype, 'listTools')
-      .mockResolvedValue({ tools: [] } as Awaited<ReturnType<Client['listTools']>>)
-    const closeSpy = vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined)
 
     const connRes = await runtime.connect('mcp-1')
     expect(connRes).toEqual({ success: true })
-    expect(JSON.parse(runtime.findById('mcp-1')!.metadata)).toEqual({
-      customKey: 1,
-      transport: 'sse'
-    })
-    connectSpy.mockRestore()
-    listToolsSpy.mockRestore()
-    closeSpy.mockRestore()
+    expect(mcpListTools).toHaveBeenCalledTimes(1)
 
     const disconnectSpy = vi.spyOn(runtime.manager, 'disconnect')
     const retireSpy = vi.spyOn(runtime.manager, 'retireServer')
@@ -338,6 +368,7 @@ describe('IosMcpRuntime (TC-RT-01 .. TC-RT-05)', () => {
     expect(runtime.findById('mcp-1')?.url).toBe('https://beta.example.com/mcp')
     expect(JSON.parse(runtime.findById('mcp-1')!.metadata)).toEqual({ customKey: 1 })
     expect(disconnectSpy).toHaveBeenCalledWith('mcp-1')
+    expect(mcpDisconnect).toHaveBeenCalledWith({ server_id: 'mcp-1' })
 
     // findByName is case-insensitive
     expect(runtime.findByName('BETA')?.id).toBe('mcp-1')
@@ -439,17 +470,22 @@ describe('createIosWindowApi window.api.mcp CRUD & guards (TC-MCP-01 .. TC-MCP-0
     expect((await api.mcp.list()).some((s) => s.id === added.id)).toBe(false)
   })
 
-  it('TC-MCP-02: mcp.add and mcp.update reject non-http transports (stdio / inproc) without persisting', async () => {
+  it('TC-MCP-02: mcp.add and mcp.update allow both http and stdio (via shuvix-execd) while rejecting inproc', async () => {
     const api = await createApi()
     const beforeCount = (await api.mcp.list()).length
 
-    const addStdio = await api.mcp.add({ name: 'bad-stdio', type: 'stdio', command: 'node' })
-    expect(addStdio).toMatchObject({ success: false, error: expect.stringMatching(/.+/) })
-
     const addInproc = await api.mcp.add({ name: 'bad-inproc', type: 'inproc' })
     expect(addInproc).toMatchObject({ success: false, error: expect.stringMatching(/.+/) })
-
     expect(await api.mcp.list()).toHaveLength(beforeCount)
+
+    const addStdio = await api.mcp.add({
+      name: 'local-stdio',
+      type: 'stdio',
+      command: 'node',
+      args: ['server.js'],
+      cwd: '/data/workspace'
+    })
+    expect(addStdio.success).toBe(true)
 
     const ok = await api.mcp.add({
       name: 'valid-http',
@@ -458,14 +494,20 @@ describe('createIosWindowApi window.api.mcp CRUD & guards (TC-MCP-01 .. TC-MCP-0
     })
     expect(ok.success).toBe(true)
 
-    const updStdio = await api.mcp.update({ id: ok.id, type: 'stdio' })
-    expect(updStdio).toMatchObject({ success: false, error: expect.stringMatching(/.+/) })
-
     const updInproc = await api.mcp.update({ id: ok.id, type: 'inproc' })
     expect(updInproc).toMatchObject({ success: false, error: expect.stringMatching(/.+/) })
 
     const stored = (await api.mcp.list()).find((s) => s.id === ok.id)
     expect(stored?.type).toBe('http')
+
+    const storedStdio = (await api.mcp.list()).find((s) => s.id === addStdio.id)
+    expect(storedStdio).toMatchObject({
+      name: 'local-stdio',
+      type: 'stdio',
+      command: 'node',
+      args: JSON.stringify(['server.js']),
+      metadata: JSON.stringify({ cwd: '/data/workspace' })
+    })
   })
 
   it('TC-MCP-03: mcp.add validates names (empty, whitespace, __, widget-* prefix, duplicates incl. case-insensitive & builtin ssh) and trims valid names', async () => {

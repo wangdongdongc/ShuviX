@@ -58,7 +58,7 @@ export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
 
 export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   mcpExternal: true,
-  mcpStdio: false,
+  mcpStdio: true,
   networkServer: false,
   localVoice: false,
   triggers: false,

@@ -159,14 +159,14 @@ beforeEach(() => {
 })
 
 describe('IOS-CAP-01: IOS_HOST_CAPABILITIES matrix', () => {
-  it('enables remote resources and HTTP MCP while keeping desktop-only capabilities false', () => {
+  it('enables remote resources and unified execd MCP while keeping desktop-only capabilities false', () => {
     expect(IOS_HOST_CAPABILITIES.dbCredentials).toBe(true)
     expect(IOS_HOST_CAPABILITIES.sshCredentials).toBe(true)
     expect(IOS_HOST_CAPABILITIES.mcpExternal).toBe(true)
+    expect(IOS_HOST_CAPABILITIES.mcpStdio).toBe(true)
     expect(IOS_HOST_CAPABILITIES.projectExtensions).toBe(true)
 
     const desktopOnlyKeys = [
-      'mcpStdio',
       'networkServer',
       'localVoice',
       'triggers',

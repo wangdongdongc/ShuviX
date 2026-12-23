@@ -12,6 +12,7 @@ import {
   type SysInfo
 } from '@shuvix/exec-client'
 import { createLogger } from '../../logger'
+import { buildSpawnEnv } from '../paths'
 import { resolveHostExecdPath } from './execdBinary'
 import { createChildStdioDuplex } from './nodeTransports'
 
@@ -50,6 +51,7 @@ class LocalExecManager {
     const psk = generateExecdPskHex()
     const child = spawn(binPath, ['--stdio', '--psk-stdin-line'], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: buildSpawnEnv(),
       windowsHide: true
     })
     if (process.env.VITEST) {

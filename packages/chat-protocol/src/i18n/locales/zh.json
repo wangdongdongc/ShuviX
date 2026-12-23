@@ -1168,6 +1168,8 @@
     "mcpEnable": "启用",
     "mcpDisable": "停用",
     "mcpReconnect": "重连",
+    "mcpRefreshTools": "测试并刷新工具",
+    "mcpNoToolsCached": "暂无缓存工具，点击刷新或在对话中使用后自动发现。",
     "mcpDelete": "删除",
     "mcpDeleteConfirm": "确定要删除 MCP Server「{{name}}」吗？",
     "mcpBuiltin": "内置",

@@ -208,9 +208,14 @@ describe('SettingsPanel & McpSettings host capability wiring (TC-UI-01 .. TC-UI-
     await renderEl(createElement(McpSettings, { key: 'default' }))
     expect(rec.mcpPanel.at(-1)?.caps).toEqual({ allowStdio: true })
 
-    // iOS capability (mcpStdio: false)
+    // iOS capability (mcpStdio: true via shuvix-execd)
     setHostApi(IOS_HOST_CAPABILITIES)
     await renderEl(createElement(McpSettings, { key: 'ios' }))
+    expect(rec.mcpPanel.at(-1)?.caps).toEqual({ allowStdio: true })
+
+    // Explicit mcpStdio: false still disables stdio in McpClientPanel
+    setHostApi({ ...DEFAULT_HOST_CAPABILITIES, mcpStdio: false })
+    await renderEl(createElement(McpSettings, { key: 'no-stdio' }))
     expect(rec.mcpPanel.at(-1)?.caps).toEqual({ allowStdio: false })
   })
 })

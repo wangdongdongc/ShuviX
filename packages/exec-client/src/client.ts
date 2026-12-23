@@ -214,6 +214,71 @@ export interface SshDisconnectExecResult {
   closed: string[]
 }
 
+export interface ExecMcpServerSpec {
+  id: string
+  name: string
+  transport: 'stdio' | 'http'
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  url?: string
+  headers?: Record<string, string>
+}
+
+export interface ExecMcpToolDef {
+  name: string
+  description?: string
+  inputSchema: {
+    type: 'object'
+    properties?: Record<string, object>
+    required?: string[]
+    [key: string]: unknown
+  }
+  annotations?: {
+    readOnlyHint?: boolean
+    destructiveHint?: boolean
+    idempotentHint?: boolean
+    openWorldHint?: boolean
+  }
+}
+
+export interface ExecMcpListToolsParams {
+  server: ExecMcpServerSpec
+  force_refresh?: boolean
+  timeout_ms?: number
+}
+
+export interface ExecMcpListToolsResult {
+  tools: ExecMcpToolDef[]
+}
+
+export interface ExecMcpCallToolParams {
+  server: ExecMcpServerSpec
+  tool_name: string
+  arguments?: Record<string, unknown>
+  timeout_ms?: number
+}
+
+export interface ExecMcpCallToolResult {
+  content: Array<{
+    type: string
+    text?: string
+    data?: string
+    mimeType?: string
+    resource?: { text?: string; uri?: string }
+  }>
+  is_error: boolean
+}
+
+export interface ExecMcpDisconnectParams {
+  server_id?: string
+}
+
+export interface ExecMcpDisconnectResult {
+  ok: boolean
+}
+
 export interface ExecClientOptions {
   authToken?: string
   maxFrameBytes?: number
@@ -790,6 +855,39 @@ export class ExecClient {
 
   async sshDisconnect(params: SshDisconnectExecParams): Promise<SshDisconnectExecResult> {
     const { result } = await this.request<SshDisconnectExecResult>('ssh.disconnect', params)
+    return result
+  }
+
+  // ─── mcp.* ─────────────────────────────────────────────────────────
+
+  async mcpListTools(
+    params: ExecMcpListToolsParams,
+    signal?: AbortSignal
+  ): Promise<ExecMcpListToolsResult> {
+    const { result } = await this.request<ExecMcpListToolsResult>(
+      'mcp.list_tools',
+      params,
+      undefined,
+      signal
+    )
+    return result
+  }
+
+  async mcpCallTool(
+    params: ExecMcpCallToolParams,
+    signal?: AbortSignal
+  ): Promise<ExecMcpCallToolResult> {
+    const { result } = await this.request<ExecMcpCallToolResult>(
+      'mcp.call_tool',
+      params,
+      undefined,
+      signal
+    )
+    return result
+  }
+
+  async mcpDisconnect(params: ExecMcpDisconnectParams): Promise<ExecMcpDisconnectResult> {
+    const { result } = await this.request<ExecMcpDisconnectResult>('mcp.disconnect', params)
     return result
   }
 

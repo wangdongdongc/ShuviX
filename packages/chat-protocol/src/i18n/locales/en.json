@@ -1168,6 +1168,8 @@
     "mcpEnable": "Enable",
     "mcpDisable": "Disable",
     "mcpReconnect": "Reconnect",
+    "mcpRefreshTools": "Test & refresh tools",
+    "mcpNoToolsCached": "No cached tools yet. Run a test or use in a chat to discover tools.",
     "mcpDelete": "Delete",
     "mcpDeleteConfirm": "Are you sure you want to delete MCP Server \"{{name}}\"?",
     "mcpBuiltin": "Built-in",

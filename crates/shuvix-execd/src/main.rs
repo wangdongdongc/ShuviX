@@ -1,6 +1,7 @@
 mod crypto;
 mod exec_ops;
 mod fs_ops;
+mod mcp_ops;
 mod protocol;
 mod pty_ops;
 mod server;

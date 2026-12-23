@@ -1168,6 +1168,8 @@
     "mcpEnable": "有効化",
     "mcpDisable": "無効化",
     "mcpReconnect": "再接続",
+    "mcpRefreshTools": "テストしてツールを更新",
+    "mcpNoToolsCached": "キャッシュされたツールはありません。更新するか会話で使用すると自動検出されます。",
     "mcpDelete": "削除",
     "mcpDeleteConfirm": "MCP Server「{{name}}」を削除しますか？",
     "mcpBuiltin": "組み込み",

@@ -86,10 +86,41 @@ export interface McpTransportOptions {
   sse?: boolean
 }
 
+/** 按需下发给 `shuvix-execd` 的外部 MCP 服务器配置（stdio / http） */
+export interface ExecMcpServerSpec {
+  id: string
+  name: string
+  transport: 'stdio' | 'http'
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  url?: string
+  headers?: Record<string, string>
+}
+
+/** `shuvix-execd` 侧 MCP 执行端口（由桌面 / iOS 宿主注入 `ExecClient`） */
+export interface ExecMcpClientPort {
+  mcpListTools(
+    params: { server: ExecMcpServerSpec; force_refresh?: boolean; timeout_ms?: number },
+    signal?: AbortSignal
+  ): Promise<{ tools: McpDiscoveredTool[] }>
+  mcpCallTool(
+    params: {
+      server: ExecMcpServerSpec
+      tool_name: string
+      arguments?: Record<string, unknown>
+      timeout_ms?: number
+    },
+    signal?: AbortSignal
+  ): Promise<{ content: unknown[]; is_error: boolean }>
+  mcpDisconnect(params: { server_id?: string }): Promise<{ ok: boolean }>
+}
+
 export interface McpManagerOptions {
   store: McpStore
   /**
-   * 按 server 造 transport（桌面 stdio + http + 旧版 SSE + inproc）。
+   * 按 server 造 transport（`inproc` 内置能力服务器，或未配置 `getExecClient` 时的回退）。
    *
    * `scope` 只在 `type: 'inproc'` 的内置能力服务器上有值 —— 它们按会话实例化，工厂据此把
    * server side 接到这条会话自己的实例上（见 builtinMcpRegistry）。返回值允许是 Promise：
@@ -102,6 +133,12 @@ export interface McpManagerOptions {
     scope?: BuiltinMcpScope,
     opts?: McpTransportOptions
   ) => Transport | Promise<Transport>
+  /**
+   * 可选执行环境 MCP 后端（`shuvix-execd`）。
+   * 提供后，所有外部 MCP（`stdio` 与 `http`）统一按需下发配置到对应运行环境的 `shuvix-execd`
+   * 执行，`inproc` 内置服务器仍经 `createTransport` 留在宿主进程内。
+   */
+  getExecClient?: (scope?: BuiltinMcpScope) => Promise<ExecMcpClientPort>
   /**
    * 宿主造得出旧版 HTTP+SSE transport（createTransport 认 `{ sse: true }`）。给了，`type: 'http'`
    * 的 server 握手被回 404/405 时换旧版 SSE 再试一次（见 connectClient）；不给 = 只有 Streamable
@@ -117,6 +154,8 @@ interface McpConnection {
   tools: McpDiscoveredTool[]
   status: McpServerStatus
   error?: string
+  /** 外部服务器经 `shuvix-execd` 执行（宿主不持有本地 Client/Transport） */
+  execd?: boolean
   /** 配置行 id —— 连接键可能带会话后缀，所以身份记在连接上，不靠解析键 */
   serverId: string
   /** 配置行名（工具名前缀 `mcp__<name>__*` 取它） */
@@ -486,12 +525,14 @@ export class McpManager {
   private closedSessions = new Set<string>()
   private store: McpStore
   private createTransport: McpManagerOptions['createTransport']
+  private getExecClient?: McpManagerOptions['getExecClient']
   private legacySse: boolean
   private log: NonNullable<McpManagerOptions['logger']>
 
   constructor(opts: McpManagerOptions) {
     this.store = opts.store
     this.createTransport = opts.createTransport
+    this.getExecClient = opts.getExecClient
     this.legacySse = opts.legacySse === true
     this.log = opts.logger ?? noopLog
   }
@@ -634,6 +675,43 @@ export class McpManager {
     if (missingKey) {
       this.log.warn(`skip ${server.name}: env variable ${missingKey} is not set`)
       return fail(`Missing required env variable: ${missingKey}`)
+    }
+
+    // 外部服务器（stdio / http）走 shuvix-execd 按需下发配置执行：宿主不持有本地子进程或 HTTP 连接
+    if (this.getExecClient && server.type !== 'inproc') {
+      conn.execd = true
+      const spec = this.serverToExecSpec(resolved)
+      const execScope: BuiltinMcpScope | undefined = sessionId ? { sessionId } : undefined
+      try {
+        const execClient = await this.getExecClient(execScope)
+        const listRes = await execClient.mcpListTools({
+          server: spec,
+          force_refresh: timeoutMs === undefined,
+          ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {})
+        })
+        if (this.connections.get(key) !== conn) {
+          return { ok: false }
+        }
+        conn.tools = listRes.tools as McpDiscoveredTool[]
+        conn.status = 'connected'
+        conn.error = undefined
+        this.store.updateCachedTools(
+          serverId,
+          JSON.stringify(
+            conn.tools.map((t) => ({
+              name: t.name,
+              description: t.description ?? '',
+              inputSchema: t.inputSchema
+            }))
+          )
+        )
+        this.log.info(`connected via execd: ${server.name} (${conn.tools.length} tools)`)
+        return { ok: true }
+      } catch (err: unknown) {
+        const message = errorText(err)
+        this.log.error(`execd connect failed: ${server.name} ${message}`)
+        return fail(message)
+      }
     }
 
     const scope: BuiltinMcpScope | undefined =
@@ -781,6 +859,19 @@ export class McpManager {
    * 顺序反了失败原因就被它抹掉了。
    */
   private async closeConnection(conn: McpConnection, label: string): Promise<void> {
+    if (conn.execd) {
+      if (this.getExecClient) {
+        try {
+          const client = await this.getExecClient(
+            conn.sessionId ? { sessionId: conn.sessionId } : undefined
+          )
+          await client.mcpDisconnect({ server_id: conn.serverId })
+        } catch {
+          // best-effort disconnect on execd
+        }
+      }
+      return
+    }
     if (conn.transport) {
       conn.transport.onclose = undefined
       conn.transport.onerror = undefined
@@ -937,13 +1028,42 @@ export class McpManager {
    * 连接与配置行都没了，报错里只剩它还叫得出名字。
    */
   private async callToolOn(
-    target: { key: string; name?: string },
+    target: { key: string; name?: string; sessionId?: string },
     toolName: string,
     args: Record<string, unknown>,
     signal: AbortSignal | undefined,
     meta: McpCallMeta | undefined
   ): Promise<{ content: unknown[]; isError?: boolean }> {
     const connKey = target.key
+    if (this.getExecClient) {
+      const { serverId, sessionId: keySessionId } = parseConnKey(connKey)
+      const server = this.store.findById(serverId)
+      if (server && server.type !== 'inproc') {
+        if (server.isEnabled !== 1) {
+          throw new Error(`MCP server "${server.name}" is not connected`)
+        }
+        if (signal?.aborted) throw new Error('Aborted')
+        const { resolved, missingKey } = this.resolveTemplates(server)
+        if (missingKey) {
+          throw new Error(`Missing required env variable: ${missingKey}`)
+        }
+        const effectiveSessionId = target.sessionId ?? keySessionId
+        const execClient = await this.getExecClient(
+          effectiveSessionId ? { sessionId: effectiveSessionId } : undefined
+        )
+        const spec = this.serverToExecSpec(resolved)
+        const res = await execClient.mcpCallTool(
+          {
+            server: spec,
+            tool_name: toolName,
+            arguments: args,
+            timeout_ms: 5 * 60 * 1000
+          },
+          signal
+        )
+        return { content: res.content, isError: res.is_error }
+      }
+    }
     const conn = await this.usableConnection(target, signal)
     try {
       return await this.sendToolCall(conn, toolName, args, signal, meta)
@@ -1152,7 +1272,8 @@ export class McpManager {
     route: () => string | undefined,
     serverName: string,
     decl: McpToolDeclaration,
-    opts: McpRegistrationOptions | undefined
+    opts: McpRegistrationOptions | undefined,
+    sessionId?: string
   ): McpToolRegistration {
     const a = decl.annotations
     const trusted = decl.trusted
@@ -1185,7 +1306,7 @@ export class McpManager {
             const key = route()
             if (key === undefined) throw new Error(`MCP server "${serverName}" is not connected`)
             result = await this.callToolOn(
-              { key, name: serverName },
+              { key, name: serverName, sessionId },
               decl.name,
               args as Record<string, unknown>,
               signal,
@@ -1231,7 +1352,11 @@ export class McpManager {
    * 某条连接（连接键）的所有工具转 durable 注册项。没连上 = 空表。
    * 选项见 McpRegistrationOptions（调用方身份按每次调用的对话现问）。
    */
-  serverToRegistrations(connKey: string, opts?: McpRegistrationOptions): McpToolRegistration[] {
+  serverToRegistrations(
+    connKey: string,
+    opts?: McpRegistrationOptions,
+    sessionId?: string
+  ): McpToolRegistration[] {
     const conn = this.connections.get(connKey)
     if (!conn || conn.status !== 'connected') return []
     return conn.tools.map((t) =>
@@ -1239,7 +1364,8 @@ export class McpManager {
         () => connKey,
         conn.serverName,
         this.declarationOf(t, conn.trusted),
-        opts
+        opts,
+        sessionId ?? conn.sessionId
       )
     )
   }
@@ -1285,7 +1411,7 @@ export class McpManager {
     opts?: McpRegistrationOptions
   ): McpToolRegistration[] {
     const key = this.liveKeyByName(serverName, sessionId)
-    return key === undefined ? [] : this.serverToRegistrations(key, opts)
+    return key === undefined ? [] : this.serverToRegistrations(key, opts, sessionId)
   }
 
   /**
@@ -1319,11 +1445,41 @@ export class McpManager {
       return server ? connKeyOf(server, sessionId) : undefined
     }
     return declarations.map((decl) =>
-      this.mcpToolToRegistration(route, serverName, jsonCopy<McpToolDeclaration>(decl), opts)
+      this.mcpToolToRegistration(
+        route,
+        serverName,
+        jsonCopy<McpToolDeclaration>(decl),
+        opts,
+        sessionId
+      )
     )
   }
 
   // ─── 内部 ───
+
+  private serverToExecSpec(server: McpServer): ExecMcpServerSpec {
+    let args: string[] = []
+    try {
+      const parsed: unknown = JSON.parse(server.args || '[]')
+      if (Array.isArray(parsed)) args = parsed.map((v) => String(v))
+    } catch {
+      args = []
+    }
+    const env = parseJsonObject(server.env)
+    const headers = parseJsonObject(server.headers)
+    const cwd = parseMcpServerMetadata(server.metadata).cwd
+    return {
+      id: server.id,
+      name: server.name,
+      transport: server.type === 'stdio' ? 'stdio' : 'http',
+      ...(server.command ? { command: server.command } : {}),
+      ...(args.length > 0 ? { args } : {}),
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+      ...(typeof cwd === 'string' && cwd.trim() ? { cwd: cwd.trim() } : {}),
+      ...(server.url ? { url: server.url } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {})
+    }
+  }
 
   /** url/headers 做 {{ENV_VAR}} 模板替换（内置 + 自定义都支持，值取自 server.env）；
    *  含 {{VAR}} 但引用的 env 为空 → 回传 missingKey，调用方跳过连接并提示。

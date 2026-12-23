@@ -40,7 +40,7 @@ export interface McpApi {
   add: (params: McpServerAddParams) => Promise<{ success: boolean; error?: string }>
   update: (params: McpServerUpdateParams) => Promise<{ success: boolean; error?: string }>
   delete: (id: string) => Promise<{ success: boolean }>
-  connect: (id: string) => Promise<{ success: boolean }>
+  connect: (id: string) => Promise<{ success: boolean; error?: string }>
   disconnect: (id: string) => Promise<{ success: boolean }>
   getTools: (id: string) => Promise<McpToolInfo[]>
 }
@@ -54,18 +54,6 @@ export interface McpClientPanelProps {
    * 设置跟着能力走，而不是散落在别的页面。
    */
   renderServerExtra?: (server: McpServerInfo) => React.ReactNode
-}
-
-function StatusDot({ status }: { status: string }): React.JSX.Element {
-  const color =
-    status === 'connected'
-      ? 'bg-green-500'
-      : status === 'connecting'
-        ? 'bg-yellow-500 animate-pulse'
-        : status === 'error'
-          ? 'bg-red-500'
-          : 'bg-gray-400'
-  return <span className={`inline-block w-2 h-2 rounded-full ${color}`} />
 }
 
 function ToolDescItem({ tool }: { tool: McpToolInfo }): React.JSX.Element {
@@ -86,21 +74,6 @@ function ToolDescItem({ tool }: { tool: McpToolInfo }): React.JSX.Element {
       </div>
     </div>
   )
-}
-
-function statusText(status: string, t: (key: string) => string): string {
-  switch (status) {
-    case 'connected':
-      return t('settings.mcpStatusConnected')
-    case 'disconnected':
-      return t('settings.mcpStatusDisconnected')
-    case 'connecting':
-      return t('settings.mcpStatusConnecting')
-    case 'error':
-      return t('settings.mcpStatusError')
-    default:
-      return status
-  }
 }
 
 function jsonEnvToPairs(json: string): Array<{ key: string; value: string }> {
@@ -154,15 +127,15 @@ export function McpClientPanel({
   const [dialogOpen, setDialogOpen] = useState(false)
   const [dialogEditId, setDialogEditId] = useState<string | null>(null)
   const [deletingServer, setDeletingServer] = useState<McpServerInfo | null>(null)
+  const [testingIds, setTestingIds] = useState<Set<string>>(() => new Set())
+  const [testErrors, setTestErrors] = useState<Record<string, string>>({})
 
   const loadServers = useCallback(async () => {
     setServers(sortServersForDisplay(await api.list()))
   }, [api])
 
   useEffect(() => {
-    void loadServers() // eslint-disable-line react-hooks/set-state-in-effect
-    const timer = setInterval(() => void loadServers(), 3000)
-    return () => clearInterval(timer)
+    void loadServers()
   }, [loadServers])
 
   const toggleExpand = async (id: string): Promise<void> => {
@@ -255,9 +228,35 @@ export function McpClientPanel({
     await loadServers()
   }
 
-  const handleReconnect = async (id: string): Promise<void> => {
-    await api.connect(id)
-    await loadServers()
+  const handleTestRefresh = async (id: string): Promise<void> => {
+    setTestingIds((prev) => new Set(prev).add(id))
+    setTestErrors((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    try {
+      const res = await api.connect(id)
+      if (!res.success && res.error) {
+        setTestErrors((prev) => ({ ...prev, [id]: res.error! }))
+      }
+      await loadServers()
+      if (expandedId === id) {
+        setTools(await api.getTools(id))
+      }
+    } catch (err) {
+      setTestErrors((prev) => ({
+        ...prev,
+        [id]: err instanceof Error ? err.message : String(err)
+      }))
+    } finally {
+      setTestingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+    }
   }
 
   return (
@@ -284,7 +283,8 @@ export function McpClientPanel({
         ) : (
           servers.map((s) => {
             const expanded = expandedId === s.id
-            const showError = s.status === 'error' && !!s.error
+            const isTesting = testingIds.has(s.id)
+            const errorMsg = testErrors[s.id] ?? (s.status === 'error' ? s.error : undefined)
             const toggleTitle = s.isEnabled ? t('settings.mcpDisable') : t('settings.mcpEnable')
             // 内置 server 以本地化名字为主，标识名（工具名前缀、档案里写的那个）并排留着
             const copy = s.isBuiltin === 1 ? builtinMcpCopy(s.name, t) : undefined
@@ -298,7 +298,6 @@ export function McpClientPanel({
                   >
                     {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   </button>
-                  <StatusDot status={s.status} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-[13px] text-text-primary truncate">
@@ -327,29 +326,24 @@ export function McpClientPanel({
                         {copy.hint}
                       </div>
                     )}
-                    <div
-                      className={`text-[11px] mt-0.5 ${
-                        s.status === 'error' ? 'text-red-400' : 'text-text-tertiary'
-                      }`}
-                    >
-                      {statusText(s.status, t)}
-                      {s.status === 'connected' &&
-                        ` · ${t('settings.mcpToolCount', { count: s.toolCount })}`}
-                    </div>
+                    {s.toolCount > 0 && (
+                      <div className="text-[11px] mt-0.5 text-text-tertiary">
+                        {t('settings.mcpToolCount', { count: s.toolCount })}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {/* inproc 没有「从设置页连一下」这回事：它由用到它的会话实例化，
-                        这里点下去只会得到一个没有原因的失败 */}
-                    {s.type !== 'inproc' &&
-                      (s.status === 'error' || s.status === 'disconnected') && (
-                        <button
-                          onClick={() => handleReconnect(s.id)}
-                          className="p-1 text-text-tertiary hover:text-accent transition-colors"
-                          title={t('settings.mcpReconnect')}
-                        >
-                          <RefreshCw size={12} />
-                        </button>
-                      )}
+                    {/* 外部服务器：一次性测试并刷新工具列表（经当前运行环境的 shuvix-execd 探测） */}
+                    {s.type !== 'inproc' && (
+                      <button
+                        onClick={() => void handleTestRefresh(s.id)}
+                        disabled={isTesting}
+                        className="p-1 text-text-tertiary hover:text-accent disabled:opacity-50 transition-colors"
+                        title={t('settings.mcpRefreshTools')}
+                      >
+                        <RefreshCw size={12} className={isTesting ? 'animate-spin' : ''} />
+                      </button>
+                    )}
                     {s.type !== 'inproc' && (
                       <button
                         onClick={() => openEditDialog(s)}
@@ -375,26 +369,22 @@ export function McpClientPanel({
                     >
                       <Trash2 size={12} />
                     </button>
-                    {/* 启用开关。它改的是 isEnabled ——「这台服务器能不能被会话勾选」，
-                        是**状态**而不是动作，所以用 Provider 那一版的开关而非电源键：
-                        电源键读起来像「启动/停止服务」，可服务器是惰性的，按它并不连任何东西。
-                        位置也跟 Provider 对齐（行尾）；删除因此内移一格 —— 这个方向是安全的，
-                        原先最右是删除，现在最右换成无害的开关，而不是反过来。 */}
+                    {/* 启用开关。它改的是 isEnabled ——「这台服务器能不能被会话勾选」 */}
                     <span className="ml-1 shrink-0" title={toggleTitle}>
                       <Toggle on={!!s.isEnabled} onClick={() => void handleToggle(s)} />
                     </span>
                   </div>
                 </div>
 
-                {showError && (
-                  <div className="px-4 py-2 text-[11px] text-red-400 bg-red-500/5">{s.error}</div>
+                {errorMsg && (
+                  <div className="px-4 py-2 text-[11px] text-red-400 bg-red-500/5">{errorMsg}</div>
                 )}
 
                 {expanded && (
                   <div className="px-4 py-3 bg-bg-tertiary/15">
                     {tools.length === 0 ? (
                       <p className="text-[11px] text-text-tertiary">
-                        {s.status === 'connected' ? 'No tools discovered' : statusText(s.status, t)}
+                        {t('settings.mcpNoToolsCached')}
                       </p>
                     ) : (
                       <div className="space-y-1">

@@ -17,6 +17,7 @@ import {
 import { requestUserInputFor } from './userInputBroker'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { resolveSessionExecEnv, sessionRuntimeEnvId } from './sessionExecEnv'
+import { getLocalExecClient } from '../utils/execd/localExecDriver'
 import { chatFrontendRegistry } from '../frontend/core/ChatFrontendRegistry'
 import type { DesktopBuiltinMcpScope } from './builtinMcp/types'
 import type { ToolAgentIdentity } from './toolAgent'
@@ -150,6 +151,13 @@ export const mcpService = new McpManager({
     rememberTransport: (id, transport) => mcpDao.mergeMetadata(id, { transport })
   },
   createTransport,
+  getExecClient: async (scope) => {
+    if (scope?.sessionId) {
+      const env = await resolveSessionExecEnv(scope.sessionId)
+      return env.client
+    }
+    return await getLocalExecClient()
+  },
   legacySse: true,
   logger: {
     info: (m) => log.info(m),

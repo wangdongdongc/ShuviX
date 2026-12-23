@@ -3,6 +3,9 @@ use crate::fs_ops::{
     self, GrepParams, ListFilesParams, ReadBytesParams, ReadLinkParams, ReadStreamParams,
     ReaddirParams, RealpathParams, RemoveParams, RenameParams, StatParams, WriteBytesParams,
 };
+use crate::mcp_ops::{
+    McpCallToolParams, McpDisconnectParams, McpListToolsParams, McpManager,
+};
 use crate::protocol::{
     read_frame, write_frame, CreditMeta, Frame, FrameKind, PingMeta, ReqMeta, SepError,
     StreamRegistry, DEFAULT_MAX_FRAME_BYTES,
@@ -101,6 +104,7 @@ where
     let exec_mgr = ExecManager::new();
     let pty_mgr = PtyManager::new();
     let ssh_mgr = SshManager::new();
+    let mcp_mgr = McpManager::new();
     let pool = WorkerPool::new(4);
     let shutdown_flag = Arc::new(AtomicBool::new(false));
 
@@ -192,6 +196,7 @@ where
                         exec_mgr.kill_disconnect_children(true);
                         pty_mgr.kill_all();
                         ssh_mgr.close_all();
+                        mcp_mgr.close_all();
                     }
                     let _ = tx.send(Frame::res_ok(
                         frame.stream_id,
@@ -212,6 +217,7 @@ where
                     Arc::clone(&exec_mgr),
                     Arc::clone(&pty_mgr),
                     Arc::clone(&ssh_mgr),
+                    Arc::clone(&mcp_mgr),
                     &pool,
                 );
             }
@@ -224,6 +230,7 @@ where
     exec_mgr.kill_disconnect_children(false);
     pty_mgr.kill_all();
     ssh_mgr.close_all();
+    mcp_mgr.close_all();
 
     drop(tx);
     let _ = writer_handle.join();
@@ -241,9 +248,42 @@ fn dispatch_request(
     exec_mgr: Arc<ExecManager>,
     pty_mgr: Arc<PtyManager>,
     ssh_mgr: Arc<SshManager>,
+    mcp_mgr: Arc<McpManager>,
     pool: &WorkerPool,
 ) {
     let method = req.method.as_str();
+
+    // MCP operations run on dedicated threads so slow server startups/tool calls never starve fs/grep pool.
+    if method.starts_with("mcp.") {
+        let streams_clone = Arc::clone(&streams);
+        let (cancel, _credit) = streams.register(stream_id, false);
+        thread::spawn(move || {
+            let response = match req.method.as_str() {
+                "mcp.list_tools" => parse_and_run::<McpListToolsParams, _>(req.params, |p| {
+                    mcp_mgr.list_tools(p, Arc::clone(&cancel))
+                })
+                .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+                "mcp.call_tool" => parse_and_run::<McpCallToolParams, _>(req.params, |p| {
+                    mcp_mgr.call_tool(p, Arc::clone(&cancel))
+                })
+                .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+                "mcp.disconnect" => {
+                    parse_and_run::<McpDisconnectParams, _>(req.params, |p| {
+                        Ok(mcp_mgr.disconnect(p))
+                    })
+                    .map(|r| Frame::res_ok(stream_id, &r, Vec::new()))
+                }
+                other => Err(SepError::new("UNSUPPORTED", format!("unknown method: {other}"))),
+            };
+            let frame = match response {
+                Ok(f) => f,
+                Err(e) => Frame::res_err(stream_id, &e),
+            };
+            let _ = tx.send(frame);
+            streams_clone.remove(stream_id);
+        });
+        return;
+    }
 
     // SSH operations run on dedicated threads so long-running remote commands/transfers never starve fs/grep pool.
     if method.starts_with("ssh.") {

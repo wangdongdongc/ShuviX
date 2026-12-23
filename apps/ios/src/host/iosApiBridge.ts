@@ -3392,11 +3392,11 @@ class IosAppHost {
       mcp: {
         list: () => this.mcpRuntime.listInfo(),
         add: async (params) => {
-          if (params.type !== 'http') {
+          if (params.type !== 'http' && params.type !== 'stdio') {
             return {
               success: false,
               id: '',
-              error: `MCP transport "${params.type}" is only supported on desktop; iOS supports remote HTTP/SSE servers`
+              error: `Unsupported MCP transport "${params.type}"`
             }
           }
           const name = params.name.trim()
@@ -3415,16 +3415,17 @@ class IosAppHost {
           }
           const now = Date.now()
           const id = makeId('mcp')
+          const cwd = params.cwd?.trim()
           await this.mcpRuntime.insert({
             id,
             name,
-            type: 'http',
-            command: '',
-            args: '[]',
+            type: params.type,
+            command: params.command ?? '',
+            args: JSON.stringify(params.args ?? []),
             env: JSON.stringify(params.env ?? {}),
             url: params.url ?? '',
             headers: JSON.stringify(params.headers ?? {}),
-            metadata: '{}',
+            metadata: cwd ? JSON.stringify({ cwd }) : '{}',
             isEnabled: 1,
             isBuiltin: 0,
             cachedTools: '[]',
@@ -3438,10 +3439,10 @@ class IosAppHost {
           if (!existing) return { success: false, error: 'MCP server not found' }
           const isBuiltin = existing.isBuiltin === 1
           if (!isBuiltin) {
-            if (params.type !== undefined && params.type !== 'http') {
+            if (params.type !== undefined && params.type !== 'http' && params.type !== 'stdio') {
               return {
                 success: false,
-                error: `MCP transport "${params.type}" is only supported on desktop; iOS supports remote HTTP/SSE servers`
+                error: `Unsupported MCP transport "${params.type}"`
               }
             }
             if (params.name !== undefined) {
@@ -3461,15 +3462,29 @@ class IosAppHost {
               }
             }
           }
-          const urlMoved = !isBuiltin && params.url !== undefined && params.url !== existing.url
+          const urlMoved =
+            !isBuiltin &&
+            ((params.url !== undefined && params.url !== existing.url) ||
+              (params.type !== undefined && params.type !== existing.type))
+          const metadataPatch: { cwd?: string; transport?: undefined } = {}
+          if (!isBuiltin && params.cwd !== undefined) {
+            metadataPatch.cwd = params.cwd.trim() || undefined
+          }
+          if (urlMoved) {
+            metadataPatch.transport = undefined
+          }
           await this.mcpRuntime.update(params.id, {
             ...(!isBuiltin && params.name !== undefined ? { name: params.name.trim() } : {}),
             ...(!isBuiltin && params.type !== undefined ? { type: params.type } : {}),
+            ...(!isBuiltin && params.command !== undefined ? { command: params.command } : {}),
+            ...(!isBuiltin && params.args !== undefined
+              ? { args: JSON.stringify(params.args) }
+              : {}),
             ...(!isBuiltin && params.url !== undefined ? { url: params.url } : {}),
             ...(params.env !== undefined ? { env: JSON.stringify(params.env) } : {}),
             ...(params.headers !== undefined ? { headers: JSON.stringify(params.headers) } : {}),
             ...(params.isEnabled !== undefined ? { isEnabled: params.isEnabled ? 1 : 0 } : {}),
-            ...(urlMoved ? { metadata: { transport: undefined } } : {})
+            ...(Object.keys(metadataPatch).length > 0 ? { metadata: metadataPatch } : {})
           })
           return { success: true }
         },

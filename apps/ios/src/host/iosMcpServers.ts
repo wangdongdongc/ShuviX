@@ -2,12 +2,10 @@
  * iOS MCP Runtime — wires `@shuvix/agent-runtime`'s shared `McpManager` over `@shuvix/app-storage`'s
  * `AsyncMcpServerStore` (`shuvix.db.mcp_servers` on native, `InMemoryMcpServerDao` on preview).
  *
- * Supports remote Streamable HTTP and legacy HTTP+SSE transports natively in WKWebView (`fetch` /
- * `EventSource`). Local `stdio` subprocesses are honestly rejected as desktop-only.
+ * External MCP servers (`stdio` and `http`) execute inside the runtime environment's `shuvix-execd`
+ * with on-demand config delivery; `inproc` builtins (such as `ssh`) stay in-process.
  */
 import { Capacitor } from '@capacitor/core'
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import {
   BuiltinMcpRegistry,
@@ -16,6 +14,7 @@ import {
   resolveCodemodeMcpCallers,
   type BuiltinMcpFactory,
   type BuiltinMcpScope,
+  type ExecMcpClientPort,
   type McpToolDeclaration
 } from '@shuvix/agent-runtime'
 import {
@@ -27,18 +26,12 @@ import {
 } from '@shuvix/app-storage'
 import type { McpServer, McpServerInfo, McpToolInfo } from '@shuvix/chat-protocol/types/mcp'
 import { optedOutTools } from '@shuvix/chat-protocol/toolSelection'
+import { iosUnkernelExecDriver } from '../runtime/iosUnkernelExecDriver'
 import { openIosAppDatabase } from './iosAppDatabase'
 
-function parseHeaders(json: string): Record<string, string> {
-  try {
-    const parsed: unknown = JSON.parse(json || '{}')
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, string>
-    }
-  } catch {
-    // ignore malformed headers JSON
-  }
-  return {}
+export interface IosMcpRuntimeOptions {
+  /** 可选自定义 `shuvix-execd` 客户端工厂（单测注入用）；缺省走 `iosUnkernelExecDriver.ensureClient()` */
+  getExecClient?: () => Promise<ExecMcpClientPort>
 }
 
 export class IosMcpRuntime {
@@ -46,7 +39,11 @@ export class IosMcpRuntime {
   private readonly builtinRegistry = new BuiltinMcpRegistry<BuiltinMcpScope>()
   readonly manager: McpManager
 
-  constructor(private readonly store: AsyncMcpServerStore) {
+  constructor(
+    private readonly store: AsyncMcpServerStore,
+    options: IosMcpRuntimeOptions = {}
+  ) {
+    const getExecClient = options.getExecClient ?? (() => iosUnkernelExecDriver.ensureClient())
     this.manager = new McpManager({
       store: {
         findById: (id) => this.cache.get(id),
@@ -72,25 +69,16 @@ export class IosMcpRuntime {
           }
         }
       },
-      createTransport: (server, scope, opts) => {
+      createTransport: (server, scope) => {
         if (server.type === 'inproc') {
           if (!scope) {
             throw new Error(`Builtin MCP server "${server.name}" requires session scope`)
           }
           return this.builtinRegistry.createClientTransport(server.name, scope)
         }
-        if (server.type !== 'http') {
-          throw new Error(
-            `MCP transport "${server.type}" requires a local process and is only supported on desktop`
-          )
-        }
-        const headers = parseHeaders(server.headers)
-        const url = new URL(server.url)
-        return opts?.sse
-          ? new SSEClientTransport(url, { requestInit: { headers } })
-          : new StreamableHTTPClientTransport(url, { requestInit: { headers } })
+        throw new Error(`Unexpected direct transport creation for external MCP "${server.name}"`)
       },
-      legacySse: true
+      getExecClient: () => getExecClient()
     })
   }
 
@@ -311,11 +299,13 @@ export class IosMcpRuntime {
   }
 }
 
-export async function createIosMcpRuntime(): Promise<IosMcpRuntime> {
+export async function createIosMcpRuntime(
+  options: IosMcpRuntimeOptions = {}
+): Promise<IosMcpRuntime> {
   const store: AsyncMcpServerStore = Capacitor.isNativePlatform()
     ? new AsyncMcpServerSqliteDao(await openIosAppDatabase())
     : new InMemoryMcpServerDao()
-  const runtime = new IosMcpRuntime(store)
+  const runtime = new IosMcpRuntime(store, options)
   await runtime.initialize()
   return runtime
 }
