@@ -123,6 +123,13 @@ import {
   type ApiTransport,
   type WebApi
 } from '../../../desktop/src/shared/buildApi'
+import type {
+  DirectoryListing,
+  ListDirectoriesParams,
+  LocateFolderParams
+} from '../../../desktop/src/shared/serverFs'
+import { requestDirectoryPick } from '../../../desktop/src/renderer/src/web/webDirectoryPick'
+import { showServerPath } from '../../../desktop/src/renderer/src/web/webPathNotice'
 import { closeIosCodemodeSandbox, getIosCodemodeSandbox } from '../runtime/iosCodemodeSandbox'
 import { createIosSshBackend, testIosSshCredentialConnection } from '../runtime/iosSshBackend'
 import { iosUnkernelExecDriver, type SandboxStatus } from '../runtime/iosUnkernelExecDriver'
@@ -189,6 +196,7 @@ import { createIosSecurityContext, wrapIosTool } from './iosSecurity'
 
 interface ShuviXSystemPlugin {
   openExternal(opts: { url: string }): Promise<{ success: boolean }>
+  openDocumentsFolder?(opts: { relPath: string }): Promise<{ success: boolean; path?: string }>
 }
 
 const ShuviXSystem = registerPlugin<ShuviXSystemPlugin>('ShuviXSystem')
@@ -400,12 +408,13 @@ interface RequiredCoreIosHandlers {
   >
   terminal: Pick<InvokeMethodsOf<'terminal'>, 'create' | 'destroy'>
   files: Pick<InvokeMethodsOf<'files'>, 'scan' | 'scanDir' | 'read'>
-  subAgent: Pick<InvokeMethodsOf<'subAgent'>, 'list' | 'openBuiltinNote'>
-  policy: Pick<InvokeMethodsOf<'policy'>, 'list' | 'getSource' | 'openBuiltinNote'>
-  hook: Pick<InvokeMethodsOf<'hook'>, 'list' | 'getSource' | 'openBuiltinNote'>
+  fs: Pick<InvokeMethodsOf<'fs'>, 'listDirectories' | 'locateFolder'>
+  subAgent: Pick<InvokeMethodsOf<'subAgent'>, 'list' | 'openBuiltinNote' | 'openFolder'>
+  policy: Pick<InvokeMethodsOf<'policy'>, 'list' | 'getSource' | 'openBuiltinNote' | 'openFolder'>
+  hook: Pick<InvokeMethodsOf<'hook'>, 'list' | 'getSource' | 'openBuiltinNote' | 'openFolder'>
   skill: Pick<InvokeMethodsOf<'skill'>, 'list' | 'listGrouped' | 'openNote'>
-  bot: Pick<InvokeMethodsOf<'bot'>, 'list' | 'openNote'>
-  knowledge: Pick<InvokeMethodsOf<'knowledge'>, 'list' | 'openNote'>
+  bot: Pick<InvokeMethodsOf<'bot'>, 'list' | 'openNote' | 'openFolder'>
+  knowledge: Pick<InvokeMethodsOf<'knowledge'>, 'list' | 'openNote' | 'openFolder'>
   appLog: Pick<InvokeMethodsOf<'appLog'>, 'info' | 'tail'>
 }
 
@@ -601,7 +610,7 @@ class IosAppHost {
   private readonly eventListeners = new Map<string, Set<(...payload: unknown[]) => void>>()
   private readonly syncFrameListeners = new Set<(link: string, frame: JsonValue) => void>()
   private readonly syncLinks = new Map<string, FrameLink>()
-  private readonly ptys = new Map<string, PtyHandle>()
+  private readonly ptys = new Map<string, { handle: PtyHandle; cleanup: () => void }>()
   private oauthCoordinator!: ProviderOAuthCoordinator
   private readonly oauthOwnerId = makeId('ios-bridge')
   private persistInFlight: Promise<void> | null = null
@@ -620,6 +629,99 @@ class IosAppHost {
       if (project?.path) return project.path
     }
     return session.settings?.workingDirectory || SANDBOX_CWD
+  }
+
+  private async openIosRegistryFolder(
+    channel: string,
+    relPath: string
+  ): Promise<{ success: boolean }> {
+    const fallbackPath = `Documents/shuvix/${relPath}`
+    if (Capacitor.isNativePlatform() && typeof ShuviXSystem.openDocumentsFolder === 'function') {
+      try {
+        const res = await ShuviXSystem.openDocumentsFolder({ relPath })
+        if (res?.success) return { success: true }
+        showServerPath({
+          channel,
+          path: res?.path || fallbackPath,
+          target: 'folder'
+        })
+        return { success: true }
+      } catch (err) {
+        iosAppLog.append('warn', 'app', `openDocumentsFolder(${relPath}) failed: ${String(err)}`)
+      }
+    }
+    showServerPath({ channel, path: fallbackPath, target: 'folder' })
+    return { success: true }
+  }
+
+  private locateIosFolder(params: LocateFolderParams): { path: string | null } {
+    if (!params || typeof params !== 'object') return { path: null }
+    if (params.kind === 'knowledgeEntry') {
+      const clean = typeof params.path === 'string' ? params.path.replace(/^\/+/, '').trim() : ''
+      if (!clean || clean.includes('\\') || clean.split('/').some((seg) => seg === '..')) {
+        return { path: null }
+      }
+      return { path: `Documents/shuvix/knowledge/${clean}` }
+    }
+    if (
+      params.kind === 'agents' ||
+      params.kind === 'policies' ||
+      params.kind === 'hooks' ||
+      params.kind === 'bots' ||
+      params.kind === 'knowledge'
+    ) {
+      return { path: `Documents/shuvix/${params.kind}` }
+    }
+    return { path: null }
+  }
+
+  private async listSandboxDirectories(params?: ListDirectoriesParams): Promise<DirectoryListing> {
+    const MAX_DIR_ENTRIES = 500
+    const raw = typeof params?.path === 'string' ? params.path.trim() : ''
+    let target: string
+    if (!raw || raw === '~') {
+      target = SANDBOX_CWD
+    } else if (raw.startsWith('~/')) {
+      target = resolvePosixPath(SANDBOX_CWD, raw.slice(2))
+    } else {
+      target = resolvePosixPath(SANDBOX_CWD, raw)
+    }
+    const parent =
+      target === '/'
+        ? null
+        : (() => {
+            const slash = target.lastIndexOf('/')
+            return slash <= 0 ? '/' : target.slice(0, slash)
+          })()
+    try {
+      const client = await iosUnkernelExecDriver.ensureClient()
+      const rawEntries = await client.readdir(target)
+      const dirs = rawEntries
+        .filter((e) => e.is_dir && (params?.showHidden || !e.name.startsWith('.')))
+        .sort((a, b) => a.name.localeCompare(b.name))
+      const truncated = dirs.length > MAX_DIR_ENTRIES
+      const entries = dirs.slice(0, MAX_DIR_ENTRIES).map((e) => ({
+        name: e.name,
+        path: target === '/' ? `/${e.name}` : `${target}/${e.name}`
+      }))
+      return {
+        path: target,
+        parent,
+        home: SANDBOX_CWD,
+        entries,
+        ...(truncated ? { truncated: true } : {})
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const codeMatch = /\b(ENOENT|ENOTDIR|EACCES|EPERM)\b/.exec(msg)
+      return {
+        path: target,
+        parent,
+        home: SANDBOX_CWD,
+        entries: [],
+        error: codeMatch ? codeMatch[1] : msg
+      }
+    }
   }
 
   private aclFor(sessionId: string, workspaceOverride?: string): AclEntry[] {
@@ -1969,18 +2071,26 @@ class IosAppHost {
       return
     }
     if (channel === 'terminal:write') {
-      const p = args[0] as { id?: string; data?: string } | undefined
-      if (p?.id && typeof p.data === 'string') {
-        const pty = this.ptys.get(p.id)
-        if (pty) void pty.write(encodeUtf8(p.data)).catch(() => undefined)
+      const p = args[0] as { terminalId?: string; id?: string; data?: string } | undefined
+      const targetId = p?.terminalId ?? p?.id
+      if (targetId && typeof p?.data === 'string') {
+        const pty = this.ptys.get(targetId)
+        if (pty) void pty.handle.write(encodeUtf8(p.data)).catch(() => undefined)
       }
       return
     }
     if (channel === 'terminal:resize') {
-      const p = args[0] as { id?: string; cols?: number; rows?: number } | undefined
-      if (p?.id && p.cols && p.rows) {
-        const pty = this.ptys.get(p.id)
-        if (pty) void pty.resize(p.cols, p.rows).catch(() => undefined)
+      const p = args[0] as
+        | { terminalId?: string; id?: string; cols?: number; rows?: number }
+        | undefined
+      const targetId = p?.terminalId ?? p?.id
+      if (targetId && p?.cols && p?.rows) {
+        const pty = this.ptys.get(targetId)
+        if (pty) {
+          const cols = Math.max(10, Math.min(500, Math.round(p.cols)))
+          const rows = Math.max(4, Math.min(200, Math.round(p.rows)))
+          void pty.handle.resize(cols, rows).catch(() => undefined)
+        }
       }
     }
   }
@@ -2025,11 +2135,21 @@ class IosAppHost {
         },
         openSessionWithDraft: () => ({ success: true }),
         takeSessionDraft: () => null,
-        openFolder: () => ({ success: true }),
-        revealPath: () => ({ success: true }),
+        openFolder: (folderPath) => {
+          const trimmed = typeof folderPath === 'string' ? folderPath.trim() : ''
+          if (!trimmed) return { success: false }
+          showServerPath({ channel: 'app:open-folder', path: trimmed, target: 'folder' })
+          return { success: true }
+        },
+        revealPath: (filePath) => {
+          const trimmed = typeof filePath === 'string' ? filePath.trim() : ''
+          if (!trimmed) return { success: false }
+          showServerPath({ channel: 'app:reveal-path', path: trimmed, target: 'file' })
+          return { success: true }
+        },
         adjustWindowWidth: () => undefined,
         setBrowserOffset: () => undefined,
-        openDirectoryDialog: () => null
+        openDirectoryDialog: () => requestDirectoryPick()
       },
 
       settings: {
@@ -2816,32 +2936,78 @@ class IosAppHost {
 
       terminal: {
         create: async (params) => {
-          const cols = params?.cols ?? 80
-          const rows = params?.rows ?? 24
+          const cols = Math.max(10, Math.min(500, Math.round(params?.cols ?? 80)))
+          const rows = Math.max(4, Math.min(200, Math.round(params?.rows ?? 24)))
           const client = await iosUnkernelExecDriver.ensureClient()
+          let cwd = SANDBOX_CWD
+          const requestedCwd = typeof params?.cwd === 'string' ? params.cwd.trim() : ''
+          if (requestedCwd.startsWith('/')) {
+            try {
+              const st = await client.stat(requestedCwd)
+              if (st.is_dir) cwd = requestedCwd
+            } catch {
+              // Fall back to default sandbox workspace when requested cwd does not exist in Alpine
+            }
+          }
           const handle = await client.ptyOpen({
             argv: ['/bin/sh'],
-            cwd: SANDBOX_CWD,
+            cwd,
+            env: { TERM: 'xterm-256color' },
             cols,
             rows
           })
           const id = String(handle.ptyId)
-          this.ptys.set(id, handle)
-          handle.onData((chunk) => {
-            this.emit('terminal:data', { id, data: decodeUtf8(chunk) })
+          const decoder = new TextDecoder('utf-8')
+          let exited = false
+          let unsubData: (() => void) | undefined
+          let unsubExit: (() => void) | undefined
+          const cleanup = (): void => {
+            unsubData?.()
+            unsubData = undefined
+            unsubExit?.()
+            unsubExit = undefined
+          }
+          const entry = { handle, cleanup }
+          this.ptys.set(id, entry)
+          unsubData = handle.onData((chunk) => {
+            if (exited) return
+            const data = decoder.decode(chunk, { stream: true })
+            if (data) {
+              this.emit('terminal:data', { terminalId: id, data })
+            }
           })
-          handle.onExit((ev) => {
-            this.ptys.delete(id)
-            this.emit('terminal:exit', { id, exitCode: ev.exit_code ?? 0 })
+          unsubExit = handle.onExit((ev) => {
+            if (exited) return
+            exited = true
+            const tail = decoder.decode()
+            if (tail) {
+              this.emit('terminal:data', { terminalId: id, data: tail })
+            }
+            if (this.ptys.get(id) === entry) this.ptys.delete(id)
+            cleanup()
+            this.emit('terminal:exit', {
+              terminalId: id,
+              exitCode: ev.exit_code ?? (ev.signal ? 128 : 0)
+            })
           })
+          if (exited) {
+            if (this.ptys.get(id) === entry) this.ptys.delete(id)
+            cleanup()
+          }
           return { terminalId: id }
         },
         destroy: async (terminalId) => {
           const pty = this.ptys.get(terminalId)
           this.ptys.delete(terminalId)
-          await pty?.kill().catch(() => undefined)
+          pty?.cleanup()
+          await pty?.handle.kill().catch(() => undefined)
           return { success: true }
         }
+      },
+
+      fs: {
+        listDirectories: (params) => this.listSandboxDirectories(params),
+        locateFolder: (params) => this.locateIosFolder(params)
       },
 
       files: {
@@ -2936,6 +3102,7 @@ class IosAppHost {
             `${IOS_BUILTIN_NOTE_PREFIX}bot/${params.fileName.replace(/\.md$/, '')}`,
             params.title || params.fileName.replace(/\.md$/, '')
           ),
+        openFolder: () => this.openIosRegistryFolder('bot:openFolder', 'bots'),
         listArchived: () => []
       },
       knowledge: {
@@ -2947,6 +3114,7 @@ class IosAppHost {
               : `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${params.path}`,
             params.title || params.path.split('/').pop()?.replace(/\.md$/, '') || 'Guide'
           ),
+        openFolder: () => this.openIosRegistryFolder('knowledge:openFolder', 'knowledge'),
         createBase: async (params) => {
           const res = await this.knowledgeManager.createBase(params.name)
           if (res.success) this.emitAppEvent({ type: 'knowledge.changed' })
@@ -3328,6 +3496,7 @@ class IosAppHost {
             `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.name}`,
             params.title || params.name
           ),
+        openFolder: () => this.openIosRegistryFolder('subAgent:openFolder', 'agents'),
         listInvalid: () => this.userRegistries.listInvalidAgents(this.mdMeta),
         deleteByFile: async (params) => {
           const res = await this.userRegistries.deleteUserFile('agent', params.fileName)
@@ -3355,6 +3524,7 @@ class IosAppHost {
             `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.name}`,
             params.title || params.name
           ),
+        openFolder: () => this.openIosRegistryFolder('policy:openFolder', 'policies'),
         listInvalid: () => this.userRegistries.listInvalidPolicies(),
         deleteByFile: async (params) => {
           const res = await this.userRegistries.deleteUserFile('policy', params.fileName)
@@ -3379,6 +3549,7 @@ class IosAppHost {
             `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.name}`,
             params.title || params.name
           ),
+        openFolder: () => this.openIosRegistryFolder('hook:openFolder', 'hooks'),
         listInvalid: () => this.userRegistries.listInvalidHooks(),
         deleteByFile: async (params) => {
           const res = await this.userRegistries.deleteUserFile('hook', params.fileName)

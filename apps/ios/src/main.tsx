@@ -31,15 +31,25 @@ async function start(): Promise<void> {
   settleFirstPaintBackground()
   installIosAppearanceBridge(api.events.subscribe)
 
-  const [{ StrictMode }, { createRoot }, { default: App }] = await Promise.all([
+  const [
+    { StrictMode },
+    { createRoot },
+    { default: App },
+    { WebDirectoryPicker },
+    { ServerPathCard }
+  ] = await Promise.all([
     import('react'),
     import('react-dom/client'),
-    import('@renderer/App')
+    import('@renderer/App'),
+    import('@renderer/web/WebDirectoryPicker'),
+    import('@renderer/web/WebStatusLayer')
   ])
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />
+      <ServerPathCard />
+      <WebDirectoryPicker />
     </StrictMode>
   )
 }

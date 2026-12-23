@@ -83,7 +83,7 @@ export function WebStatusLayer({
 const COPIED_MS = 1500
 
 /** 「在文件管理器中打开 / 显示」在浏览器里的样子：显示服务端路径 + 复制 */
-function ServerPathCard(): React.JSX.Element | null {
+export function ServerPathCard(): React.JSX.Element | null {
   const { t } = useTranslation()
   const notice = useSyncExternalStore(subscribeServerPath, currentServerPath)
   /** 复制结果（按通知 id 记，换了一条就回到初始） */

@@ -824,6 +824,7 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "ShuviXSystem"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openDocumentsFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getLayoutMetrics", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setVerticalRail", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAppearance", returnType: CAPPluginReturnPromise),
@@ -841,6 +842,42 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
             UIApplication.shared.open(url, options: [:]) { ok in
                 call.resolve(["success": ok])
             }
+        }
+    }
+
+    /// Open `Documents/shuvix/<relPath>` in the native iOS Files app via `shareddocuments://`.
+    @objc func openDocumentsFolder(_ call: CAPPluginCall) {
+        let relPath = (call.getString("relPath") ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        do {
+            let docs = try FileManager.default.url(
+                for: .documentDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            let root = docs.appendingPathComponent("shuvix", isDirectory: true).standardizedFileURL
+            let target = relPath.isEmpty
+                ? root
+                : root.appendingPathComponent(relPath, isDirectory: true).standardizedFileURL
+            guard target.path == root.path || target.path.hasPrefix(root.path + "/") else {
+                call.resolve(["success": false])
+                return
+            }
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            var components = URLComponents()
+            components.scheme = "shareddocuments"
+            components.path = target.path
+            guard let filesUrl = components.url else {
+                call.resolve(["success": false, "path": target.path])
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(filesUrl, options: [:]) { ok in
+                    call.resolve(["success": ok, "path": target.path])
+                }
+            }
+        } catch {
+            call.resolve(["success": false])
         }
     }
 
