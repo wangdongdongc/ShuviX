@@ -327,13 +327,13 @@ export function McpServerDialog({
                     onChange={(e) => updateEnvPair(idx, 'key', e.target.value)}
                     disabled={isBuiltin}
                     placeholder={t('settings.mcpEnvKeyPlaceholder')}
-                    className="flex-1 appearance-none bg-bg-primary rounded-md px-2.5 py-1 text-[11px] font-mono text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary disabled:opacity-60 disabled:cursor-not-allowed"
+                    className="min-w-0 flex-1 appearance-none bg-bg-primary rounded-md px-2.5 py-1 text-[11px] font-mono text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                   <input
                     value={pair.value}
                     onChange={(e) => updateEnvPair(idx, 'value', e.target.value)}
                     placeholder={t('settings.mcpEnvValuePlaceholder')}
-                    className="flex-1 appearance-none bg-bg-primary rounded-md px-2.5 py-1 text-[11px] font-mono text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary"
+                    className="min-w-0 flex-1 appearance-none bg-bg-primary rounded-md px-2.5 py-1 text-[11px] font-mono text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary"
                   />
                   {!isBuiltin && (
                     <button

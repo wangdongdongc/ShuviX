@@ -288,7 +288,7 @@ export function SettingsRow({
           <div className="text-[12px] text-text-tertiary mt-0.5 leading-relaxed">{subtitle}</div>
         )}
       </div>
-      {control && <div className="shrink-0">{control}</div>}
+      {control && <div className="shrink-0 max-w-full">{control}</div>}
     </div>
   )
 }
@@ -380,7 +380,7 @@ export function InlineSelect({
   ariaLabel?: string
 }): React.JSX.Element {
   return (
-    <div className="relative inline-block" style={{ width }}>
+    <div className="relative inline-block max-w-full" style={{ width }}>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -439,7 +439,7 @@ export function InlineInput({
       min={min}
       max={max}
       style={{ width }}
-      className={`h-9 appearance-none bg-bg-primary rounded-lg px-3 text-[13px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary disabled:opacity-60 disabled:cursor-not-allowed${monospace ? ' font-mono' : ''}`}
+      className={`max-w-full h-9 appearance-none bg-bg-primary rounded-lg px-3 text-[13px] text-text-primary border border-border-secondary/50 transition-colors hover:border-border-secondary focus:outline-none focus:border-accent/60 placeholder:text-text-tertiary disabled:opacity-60 disabled:cursor-not-allowed${monospace ? ' font-mono' : ''}`}
     />
   )
 }
@@ -457,7 +457,7 @@ export function SegmentedControl<T extends string>({
   options: { value: T; label: ReactNode }[]
 }): React.JSX.Element {
   return (
-    <div className="inline-flex items-center rounded-lg bg-bg-tertiary/60 border border-border-secondary/50 p-0.5 gap-0.5">
+    <div className="inline-flex max-w-full items-center rounded-lg bg-bg-tertiary/60 border border-border-secondary/50 p-0.5 gap-0.5">
       {options.map((opt) => {
         const selected = opt.value === value
         return (

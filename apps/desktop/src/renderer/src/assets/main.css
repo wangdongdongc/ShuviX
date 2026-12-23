@@ -136,6 +136,26 @@ body:has([data-mobile-shell]) [data-context-menu] [role='menuitem'] {
   }
 }
 /*
+ * iPhone Duo 竖向控制轨形态（`data-vertical-bar-edge` = leading / trailing）：侧边 `safeLeft` / `safeRight`
+ * 是系统保留列（时钟/信号环与原生控制轨都在这一列）。`.dialog-overlay` 虽 `fixed inset-0` 铺满视口，但给
+ * 它加上安全区内边距后，flex 居中与面板 `max-width: 100%` 就都按扣除安全区后的内容盒计算，面板不会再钻进
+ * 侧边保留列被原生按钮和状态图标盖住；高度同理收在安全区内（面板内部自己滚动）。
+ */
+html[data-vertical-bar-edge='trailing'] .dialog-overlay,
+html[data-vertical-bar-edge='leading'] .dialog-overlay {
+  box-sizing: border-box;
+  padding-left: calc(var(--shuvix-safe-left, env(safe-area-inset-left, 0px)) + 12px);
+  padding-right: calc(var(--shuvix-safe-right, env(safe-area-inset-right, 0px)) + 12px);
+  padding-top: calc(var(--shuvix-safe-top, env(safe-area-inset-top, 0px)) + 12px);
+  padding-bottom: calc(var(--shuvix-safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px);
+}
+html[data-vertical-bar-edge='trailing'] .dialog-panel,
+html[data-vertical-bar-edge='leading'] .dialog-panel {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+}
+/*
  * 叠放设置里分区页的样子（2026-11-15，照 iOS 设置的分组列表）：每一节是一张没有边框的圆角卡片，组名是卡片上方
  * 的小灰字，行至少 44px 高。只换外观 —— 控件还是桌面那一套（分段、下拉、开关），放不下时照上面那条换行。
  */

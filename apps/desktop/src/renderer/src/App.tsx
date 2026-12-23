@@ -37,6 +37,7 @@ import { hostMediaResolver, isWebHost } from './host/hostMedia'
 import { useCompactLayout } from './mobile/useCompactLayout'
 import { useTopTrailingOnlyStatusBar, useVerticalBarEdge } from './mobile/useVerticalBarEdge'
 import { useSuppressNativeVerticalRail } from './mobile/nativeRailBridge'
+import { useDialogOverlay } from './components/browser/useDialogOverlay'
 import { MobileShell } from './mobile/MobileShell'
 import { installLongPressContextMenu } from './mobile/longPress'
 
@@ -135,7 +136,9 @@ function MainOrSettings(): React.JSX.Element {
   const noHover = useNoHover()
 
   const [settingsOverlayOpen, setSettingsOverlayOpen] = useState(false)
-  useSuppressNativeVerticalRail(settingsOverlayOpen)
+  // 任意 `.dialog-overlay` 弹窗开着时都临时隐藏原生控制轨，避免原生按钮浮在弹窗之上（或抢走弹窗内点击）
+  const dialogOverlayOpen = useDialogOverlay()
+  useSuppressNativeVerticalRail(settingsOverlayOpen || dialogOverlayOpen)
 
   // iOS 原生壳在非紧凑布局（如 iPhone Duo 展开态 / iPad）无法开独立窗口或新标签页：
   // 通过 `shuvix-open-settings-overlay` 在当前页内弹出设置面板（不影响桌面与浏览器）
