@@ -580,7 +580,9 @@ describe('iosApiBridge · 共享交互工具目录与 lock', () => {
     const api = await createApi()
     const definitions = await api.tools.definitions()
     const fallback = await api.agent.contextStatus('not-persisted')
-    expect(fallback.toolCount).toBe(definitions.length)
+    // definitions 额外含 codemode 只读展示项；contextStatus fallback 传的是 catalogTools（不含 codemode）的数量
+    expect(definitions.map((d) => d.name)).toContain('codemode')
+    expect(fallback.toolCount).toBe(definitions.filter((d) => d.name !== 'codemode').length)
     expect(fallback.toolCount).toBe(14)
 
     const { id } = await api.session.create({ title: 'Ensure only' })
@@ -593,7 +595,10 @@ describe('iosApiBridge · 共享交互工具目录与 lock', () => {
         .sort()
     )
     expect(mocks.requests).toHaveLength(0)
-    expect((await api.agent.contextStatus(id)).toolCount).toBe(info?.tools.length)
+    // 运行中的 contextStatus.toolCount 是运行时 lock 的实际工具数（含内置 SSH MCP 工具），与 agentInfo.tools 列表口径不同
+    expect((await api.agent.contextStatus(id)).toolCount).toBe(
+      mocks.currentSession(id).lock!.toolNames.length
+    )
   })
 
   it('真实 SessionHost 模型请求里的 ask fields schema 保留 key/label/type 及三者 required', async () => {
@@ -1155,12 +1160,15 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     const lock = mocks.currentSession('member').lock!
     const definitions = await api.tools.definitions()
     expect(lock.toolNames.filter((name) => name === 'bash')).toHaveLength(1)
-    expect([...lock.toolNames].sort()).toEqual(
+    // lock 里另有默认启用的内置 SSH MCP 工具；内置静态工具集合本身不因 legacy enabledTools 扩张
+    const lockBuiltinTools = [...lock.toolNames].filter((name) => !name.startsWith('mcp__')).sort()
+    expect(lockBuiltinTools).toEqual(
       definitions
         .map((tool) => tool.name)
         .filter((name) => name !== 'delete' && name !== 'move')
         .sort()
     )
+    expect(lock.toolNames).toContain('mcp__ssh__exec')
     expect((await api.agent.init({ sessionId: 'member' }))?.success).toBe(true)
   })
 

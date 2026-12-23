@@ -80,11 +80,70 @@ export function makeState(overrides: Record<string, unknown> = {}): Record<strin
 }
 
 export function writeStateFile(files: Map<string, string>, state: Record<string, unknown>): void {
-  const { sessions, ...rest } = state
+  // sessions 与 acl 已各有独立存储（ios-sessions.json / ios-acl.json），ios-state.json 只保留 pending 删除日志等元数据；
+  // unread 存在 session_unread（preview 为内存），由 seedUnread 在建好 api 后经 API 种入。
+  const { sessions, aclEntries, ...rest } = state
+  delete rest.unreadSessionIds
   files.set(STATE_FILE, JSON.stringify(rest))
   if (Array.isArray(sessions)) {
     files.set(SESSIONS_FILE, JSON.stringify(sessions, null, 2))
   }
+  if (Array.isArray(aclEntries)) {
+    files.set('ios-acl.json', JSON.stringify(aclEntries))
+  }
+}
+
+/** 经现行 grantAcl API 种入默认 user path ACL（与 makeAclEntry 默认 target/access 一致） */
+export async function seedUserAcl(
+  api: {
+    session: {
+      grantAcl: (params: { id: string; target: string; access: 'read' }) => Promise<unknown>
+    }
+  },
+  sessionIds: readonly string[]
+): Promise<void> {
+  for (const id of sessionIds) {
+    await api.session.grantAcl({ id, target: `/granted/${id}`, access: 'read' })
+  }
+}
+
+/** 指定会话集合上仍存在的用户 path ACL 所属 sessionId（去重） */
+export async function userAclSessionIds(
+  api: {
+    session: {
+      listAcl: (
+        id: string
+      ) => Promise<Array<{ sessionId: string; source?: string; target: string }>>
+    }
+  },
+  candidateIds: readonly string[]
+): Promise<string[]> {
+  const lists = await Promise.all(candidateIds.map((id) => api.session.listAcl(id)))
+  const out: string[] = []
+  for (const entry of lists.flat()) {
+    if (entry.source === 'user' || String(entry.target).startsWith('/granted/')) {
+      if (!out.includes(entry.sessionId)) out.push(entry.sessionId)
+    }
+  }
+  return out
+}
+
+/** 当前真正未读的 sessionId（session.unread() 含带 readAt 的已读历史行） */
+export async function activeUnreadIds(api: {
+  session: { unread: () => Promise<Record<string, { readAt?: number } | undefined>> }
+}): Promise<string[]> {
+  const all = await api.session.unread()
+  return Object.entries(all)
+    .filter(([, u]) => u && u.readAt === undefined)
+    .map(([id]) => id)
+}
+
+/** 在会话行已就绪后通过现行 unread API 种入未读（替代旧 ios-state.unreadSessionIds 种子） */
+export async function seedUnread(
+  api: { session: { markUnread: (sessionId: string) => Promise<unknown> } },
+  ids: readonly string[]
+): Promise<void> {
+  for (const id of ids) await api.session.markUnread(id)
 }
 
 export function readSessionsFile(files: Map<string, string>): Array<Record<string, unknown>> {
@@ -261,13 +320,8 @@ export function unsupportedProjectParams(): Array<{
   params: Record<string, unknown>
   error: string
 }> {
-  const extensionsError = 'Project extensions are not supported by the iOS runtime yet'
+  // knowledgeBases 与项目扩展（enabledTools）现已在 iOS 支持；仍拒绝的是高级 tool 设置与非 work 的 defaultAgent
   return [
-    {
-      label: 'knowledgeBases',
-      params: { knowledgeBases: ['kb'] },
-      error: 'Project knowledge bases are not supported by the iOS runtime yet'
-    },
     {
       label: 'tool.envVars',
       params: { tool: { envVars: [{ key: 'K', value: 'v', sensitive: false }] } },
@@ -277,31 +331,6 @@ export function unsupportedProjectParams(): Array<{
       label: 'defaultAgent:coding',
       params: { defaultAgent: 'coding' },
       error: 'Unsupported iOS project agent: coding'
-    },
-    {
-      label: 'enabledTools:bash',
-      params: { enabledTools: ['bash'] },
-      error: extensionsError
-    },
-    {
-      label: 'enabledTools:read',
-      params: { enabledTools: ['read'] },
-      error: extensionsError
-    },
-    {
-      label: 'enabledTools:browser',
-      params: { enabledTools: ['browser'] },
-      error: extensionsError
-    },
-    {
-      label: 'enabledTools:mcp:github',
-      params: { enabledTools: ['mcp:github'] },
-      error: extensionsError
-    },
-    {
-      label: 'enabledTools:-mcp:github',
-      params: { enabledTools: ['-mcp:github'] },
-      error: extensionsError
     }
   ]
 }

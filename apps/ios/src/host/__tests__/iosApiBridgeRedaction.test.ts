@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => {
   const sessions = new Map<string, DurableSession>()
   const sendCalls: SendCall[] = []
   const timeline: string[] = []
+  const hookCalls: Array<{ point: string; event: Record<string, unknown> }> = []
   let status: SandboxStatus = { phase: 'idle' }
 
   const client: ClientWithRealPath = {
@@ -78,6 +79,7 @@ const mocks = vi.hoisted(() => {
     sessions,
     sendCalls,
     timeline,
+    hookCalls,
     client,
     driver,
     faux: undefined as unknown as FauxProviderHandle,
@@ -89,6 +91,7 @@ const mocks = vi.hoisted(() => {
       sessions.clear()
       sendCalls.length = 0
       timeline.length = 0
+      hookCalls.length = 0
       status = { phase: 'idle' }
       this.failSeal = false
       this.faux = undefined as unknown as FauxProviderHandle
@@ -128,6 +131,25 @@ vi.mock('@shuvix/agent-runtime', async (importOriginal) => {
       registry.mutable.setProvider(faux.provider)
       mocks.faux = faux
       return registry
+    }),
+    // 单测不跑真实 titler 子代理（会抢 faux 队列响应）；记录 fire 调用以验证标题埋点时机与脱敏文本
+    createHookRunner: vi.fn((options: Parameters<typeof actual.createHookRunner>[0]) => {
+      const runner = actual.createHookRunner({
+        ...options,
+        listHooks: () => options.listHooks().filter((entry) => entry.file.name !== 'auto-title')
+      })
+      const origFire = runner.fire.bind(runner)
+      return {
+        ...runner,
+        fire(id: Parameters<typeof runner.fire>[0], payload: Parameters<typeof runner.fire>[1]) {
+          mocks.hookCalls.push({
+            point: String(id),
+            event: payload as unknown as Record<string, unknown>
+          })
+          if (id === 'session.prompt-accepted') mocks.timeline.push('title-hook')
+          return origFire(id, payload)
+        }
+      }
     }),
     createRedactionCrypto: vi.fn((options: Parameters<typeof actual.createRedactionCrypto>[0]) => {
       const host = actual.createRedactionCrypto(options)
@@ -238,8 +260,9 @@ function seedFauxState(): void {
       'general.defaultModel': 'faux-1'
     })
   )
+  // providers / models 现由共享 ProviderService 读写 ios-providers.json，不再从 ios-state.json 导入
   mocks.files.set(
-    STATE_FILE,
+    'ios-providers.json',
     JSON.stringify({
       providers: [
         {
@@ -254,7 +277,8 @@ function seedFauxState(): void {
           isEnabled: 1,
           sortOrder: 0,
           createdAt: now,
-          updatedAt: now
+          updatedAt: now,
+          oauth: ''
         }
       ],
       models: [
@@ -267,6 +291,12 @@ function seedFauxState(): void {
           capabilities: '{}'
         }
       ],
+      settings: {}
+    })
+  )
+  mocks.files.set(
+    STATE_FILE,
+    JSON.stringify({
       sessions: [],
       aclEntries: []
     })
@@ -350,17 +380,10 @@ describe('iosApiBridge · prompt/steer/followUp composer 转发', () => {
     }
   )
 
-  it('标题只在真实受理回调后产生，且持久化与标题事件只用脱敏文本', async () => {
+  it('标题触发埋点只在真实受理后发出，且交给标题生成器的 promptText 已脱敏', async () => {
     seedFauxState()
     const api = await createApi()
     const { id } = await api.session.create({ title: 'New Chat' })
-    const events: ChatEvent[] = []
-    const off = api.agent.onEvent((event) => {
-      if ((event.type as string) === 'session_title_updated') {
-        mocks.timeline.push('title')
-        events.push(event)
-      }
-    })
     queueAnswer()
 
     const result = await api.agent.prompt({
@@ -370,15 +393,15 @@ describe('iosApiBridge · prompt/steer/followUp composer 转发', () => {
     })
 
     expect(result).toEqual({ success: true })
-    expect(mocks.timeline).toEqual(['admitted', 'title'])
-    const session = await api.session.getById(id)
-    expect(session?.title).toMatch(/^\{\{REDACTED_SECRET_[a-z2-7]{8}\}\}$/)
-    expect(session?.title).not.toContain(SECRET)
-    expect(events).toHaveLength(1)
-    expect(JSON.stringify(events)).not.toContain(SECRET)
+    expect(mocks.timeline).toEqual(['admitted', 'title-hook'])
+    const titleHooks = mocks.hookCalls.filter((c) => c.point === 'session.prompt-accepted')
+    expect(titleHooks).toHaveLength(1)
+    expect(titleHooks[0].event.sessionId).toBe(id)
+    expect(typeof titleHooks[0].event.promptText).toBe('string')
+    expect(String(titleHooks[0].event.promptText)).toMatch(/\{\{REDACTED_SECRET_[a-z2-7]{8}\}\}/)
+    expect(String(titleHooks[0].event.promptText)).not.toContain(SECRET)
+    expect(JSON.stringify(mocks.hookCalls)).not.toContain(SECRET)
     expect(persistedRaw()).not.toContain(SECRET)
-    expect(persistedState().sessions.find((row) => row.id === id)?.title).toBe(session?.title)
-    off()
   })
 
   it('加密封装失败时不提交 composer、不写 secret 到 ios-state，也不发标题事件', async () => {

@@ -26,7 +26,9 @@ import {
   parseStateText,
   readSessionsFile,
   writeProjectsFile,
-  writeStateFile
+  writeStateFile,
+  activeUnreadIds,
+  userAclSessionIds
 } from './support/iosProjectFixtures'
 
 const mocks = vi.hoisted(() => {
@@ -149,6 +151,13 @@ vi.mock('@shuvix/agent-runtime', async (importOriginal) => {
       const registry = actual.createModelRegistry(options)
       vi.spyOn(registry.models, 'getModels').mockReturnValue([])
       return registry
+    }),
+    createHookRunner: vi.fn((options: Parameters<typeof actual.createHookRunner>[0]) => {
+      // 目录/事件单测不跑后台 titler 子代理（避免额外 LLM 请求与异步标题写入干扰时序断言）
+      return actual.createHookRunner({
+        ...options,
+        listHooks: () => options.listHooks().filter((entry) => entry.file.name !== 'auto-title')
+      })
     }),
     createSessionHost: vi.fn((deps: Parameters<typeof actual.createSessionHost>[0]) => {
       mocks.sessionDeps = deps
@@ -403,14 +412,9 @@ describe('iOS session API · catalog parity（preview）', () => {
     const beforeRejected = mocks.files.get(SESSIONS_FILE)
     const writesBefore = sessionWrites().length
     await expect(api.session.create({ parentId: 'p1' })).rejects.toThrow(
-      /Sub-sessions are not supported/
+      /Parent session is unavailable/
     )
-    await expect(api.session.create({ bot: 'helper' })).rejects.toThrow(
-      /Bot sessions are not supported/
-    )
-    await expect(api.session.create({ workProject: 'p1' })).rejects.toThrow(
-      /Bot work projects are not supported/
-    )
+    // bot 与 workProject 会话现已在 iOS 支持；此处只钉仍拒绝的无效父会话与直建 notebook 会话
     await expect(api.session.create({ notebookPath: '/n.md' })).rejects.toThrow(
       /Notebook sessions are only opened/
     )
@@ -522,7 +526,10 @@ describe('iOS session API · catalog parity（preview）', () => {
     expect(s2?.settings.runtimeEnvId).toBe('ios-alpine')
     expect(s2?.settings.enabledTools).toEqual([])
     expect(s2?.updatedAt).toBe(7000)
-    expect(configEvents(events).filter((event) => event.type === 'session.configChanged')).toEqual([
+    // updateEnabledTools 的 reconfigureAgent 可能异步触发 onLockChange 追加一次幂等 configChanged；前三次顺序固定
+    const cfg = configEvents(events).filter((event) => event.type === 'session.configChanged')
+    expect(cfg.length).toBeGreaterThanOrEqual(3)
+    expect(cfg.slice(0, 3)).toEqual([
       { type: 'session.configChanged', sessionId: 's1' },
       { type: 'session.configChanged', sessionId: 's2' },
       { type: 'session.configChanged', sessionId: 's2' }
@@ -767,16 +774,12 @@ describe('iOS session activity · lastActiveAt 与自动标题（preview）', ()
     expect((await api.session.getById('s1'))?.updatedAt).toBe(1000)
   })
 
-  it('IOS-TIME-02 自动标题只在 admitted 后写一次且不覆盖用户标题；排队期间标题先更新、落下不重复写', async () => {
+  it('IOS-TIME-02 受理只更新一次 lastActiveAt 且不动 updatedAt，标题不在本地截断生成；autoTitleIfDefault 仅写默认标题且不覆盖用户标题', async () => {
     writeStateFile(
       mocks.files,
       makeState({
         sessions: [
-          makeSession('auto', {
-            title: 'New Chat',
-            lastActiveAt: 1000,
-            updatedAt: 1000
-          }),
+          makeSession('auto', { title: 'New Chat', lastActiveAt: 1000, updatedAt: 1000 }),
           makeSession('user', {
             title: 'My Title',
             lastActiveAt: 1000,
@@ -790,17 +793,14 @@ describe('iOS session activity · lastActiveAt 与自动标题（preview）', ()
     vi.setSystemTime(4000)
     const api = await createApi()
     const host = mocks.hosts.at(-1)!
-    const titleEvents: unknown[] = []
-    const off = api.agent.onEvent((event) => {
-      if ((event.type as string) === 'session_title_updated') titleEvents.push(event)
-    })
 
     let queuedOptions: any
     vi.spyOn(host, 'open').mockResolvedValue(
       fakeDurableSession({
         submitUser: vi.fn(async (_input: unknown, options: any) => {
           queuedOptions = options
-          options.onAdmitted?.({})
+          options.onAdmitted?.({ entryId: 101 })
+          options.onPlaced?.({ entryId: 101 })
           return {}
         })
       })
@@ -810,58 +810,42 @@ describe('iOS session activity · lastActiveAt 与自动标题（preview）', ()
     await expect(api.agent.prompt({ sessionId: 'auto', text: '  fix bug  ' })).resolves.toEqual({
       success: true
     })
-    let auto = await api.session.getById('auto')
-    expect(auto).toMatchObject({
-      title: 'fix bug',
-      lastActiveAt: 1000,
-      updatedAt: 4000,
-      settings: { titleOrigin: 'auto' }
+    await settle()
+    expect(await api.session.getById('auto')).toMatchObject({
+      title: 'New Chat',
+      lastActiveAt: 4000,
+      updatedAt: 1000
     })
     expect(sessionWrites()).toHaveLength(1)
-    expect(titleEvents).toEqual([
-      { type: 'session_title_updated', sessionId: 'auto', title: 'fix bug' }
-    ])
 
-    // 排队条目落下：只更新活跃时间，不重复写自动标题
+    // 同一轮后续的 placed 回调不重复更新 lastActiveAt
     vi.setSystemTime(5000)
     mocks.write.mockClear()
-    queuedOptions.onPlaced({ entryId: 9 })
+    queuedOptions.onPlaced({ entryId: 102 })
     await settle()
-    expect((await api.session.getById('auto'))?.lastActiveAt).toBe(5000)
-    queuedOptions.onPlaced({ entryId: 10 })
-    await settle()
-    expect((await api.session.getById('auto'))?.lastActiveAt).toBe(5000)
-    expect((await api.session.getById('auto'))?.updatedAt).toBe(4000)
-    expect(titleEvents).toHaveLength(1)
-    expect(sessionWrites()).toHaveLength(1)
+    expect((await api.session.getById('auto'))?.lastActiveAt).toBe(4000)
+    expect(sessionWrites()).toHaveLength(0)
 
-    // 用户手动改名后，后续自动标题不得覆盖
+    // 用户手动改名保持 titleOrigin=user
     vi.setSystemTime(6000)
     await expect(api.session.updateTitle({ id: 'user', title: 'Mine' })).resolves.toEqual({
       success: true
     })
-    vi.setSystemTime(7000)
-    vi.spyOn(host, 'open').mockResolvedValue(
-      fakeDurableSession({
-        submitUser: vi.fn(async (_input: unknown, options: any) => {
-          options.onAdmitted?.({ entryId: 11 })
-          options.onPlaced?.({ entryId: 11 })
-          return {}
-        })
-      })
-    )
-    await expect(
-      api.agent.prompt({ sessionId: 'user', text: 'should not title' })
-    ).resolves.toEqual({ success: true })
-    const user = await api.session.getById('user')
-    expect(user).toMatchObject({
-      title: 'Mine',
-      lastActiveAt: 7000,
-      updatedAt: 6000,
-      settings: { titleOrigin: 'user' }
+
+    // 现行自动标题由 auto-title hook 经 autoTitleIfDefault 落库：只给默认标题写 auto 来源
+    vi.useRealTimers()
+    const { createIosSessionCatalog } = await import('../iosSessions')
+    const catalog = await createIosSessionCatalog({
+      membership: { admitMembership: () => () => {} }
     })
-    expect(titleEvents).toHaveLength(1)
-    off()
+    expect(await catalog.autoTitleIfDefault('auto', 'fix bug')).toBe(true)
+    expect(catalog.getById('auto')).toMatchObject({
+      title: 'fix bug',
+      settings: { titleOrigin: 'auto' }
+    })
+    expect(await catalog.autoTitleIfDefault('auto', 'other')).toBe(false)
+    expect(await catalog.autoTitleIfDefault('user', 'other')).toBe(false)
+    expect(catalog.getById('user')?.title).toBe('Mine')
   })
 })
 
@@ -889,6 +873,7 @@ describe('iOS session deletion · pending 与 scope（preview）', () => {
       mocks.storageNames.add(`shuvix-ios-session-${id}`)
     }
     const api = await createApi()
+    for (const id of ['root', 'child', 'grand', 'other']) await api.session.markUnread(id)
 
     await expect(api.session.delete('root')).resolves.toEqual({ success: true })
     expect(mocks.sessionDeletes).toEqual(['grand', 'child', 'root'])
@@ -898,12 +883,9 @@ describe('iOS session deletion · pending 与 scope（preview）', () => {
       'shuvix-ios-session-root'
     ])
     expect(readSessionsFile(mocks.files).map((row) => row.id)).toEqual(['other'])
-    const state = rawState()
-    expect(state.unreadSessionIds).toEqual(['other'])
-    expect((state.aclEntries as Array<{ sessionId: string }>).map((row) => row.sessionId)).toEqual([
-      'other'
-    ])
-    expect(state.pendingSessionDeletions).toBeUndefined()
+    expect(await activeUnreadIds(api)).toEqual(['other'])
+    expect(await userAclSessionIds(api, ['root', 'child', 'grand', 'other'])).toEqual(['other'])
+    expect(rawState().pendingSessionDeletions).toBeUndefined()
     expect(await api.session.getById('root')).toBeNull()
     expect(await api.session.getById('child')).toBeNull()
     expect(await api.session.getById('grand')).toBeNull()
@@ -1030,12 +1012,9 @@ describe('iOS session deletion · pending 与 scope（preview）', () => {
     const second = await createApi()
     expect(mocks.sessionDeletes).toEqual(['child', 'root'])
     expect(readSessionsFile(mocks.files).map((row) => row.id)).toEqual(['keep'])
-    const state = rawState()
-    expect(state.pendingSessionDeletions).toBeUndefined()
-    expect(state.unreadSessionIds).toEqual(['keep'])
-    expect((state.aclEntries as Array<{ sessionId: string }>).map((row) => row.sessionId)).toEqual([
-      'keep'
-    ])
+    expect(rawState().pendingSessionDeletions).toBeUndefined()
+    expect(await activeUnreadIds(second)).toEqual([])
+    expect(await userAclSessionIds(second, ['root', 'child', 'keep'])).toEqual(['keep'])
     expect(await second.session.getById('root')).toBeNull()
     expect((await second.session.getById('keep'))?.title).toBe('Kept')
   })
@@ -1068,12 +1047,10 @@ describe('iOS session deletion · pending 与 scope（preview）', () => {
 
     expect(mocks.sessionDeletes).toEqual(['child', 'root'])
     expect(readSessionsFile(mocks.files).map((row) => row.id)).toEqual(['cross'])
-    const state = rawState()
-    expect(state.pendingSessionDeletions).toBeUndefined()
-    expect(state.unreadSessionIds).toEqual(['cross'])
-    expect((state.aclEntries as Array<{ sessionId: string }>).map((row) => row.sessionId)).toEqual([
-      'cross'
-    ])
+    expect(rawState().pendingSessionDeletions).toBeUndefined()
+    // preview unread 为内存存储（跨实例为空）；ACL 由 ios-acl.json 恢复并清理到仅剩跨项目行
+    expect(await activeUnreadIds(api)).toEqual([])
+    expect(await userAclSessionIds(api, ['root', 'child', 'cross'])).toEqual(['cross'])
     expect((await api.session.getById('cross'))?.title).toBe('Cross')
     await expect(api.session.updateTitle({ id: 'cross', title: 'Cross kept' })).resolves.toEqual({
       success: true
@@ -1165,6 +1142,8 @@ describe('iOS session writes · 落盘确认（preview）', () => {
       })
     )
     const api = await createApi()
+    await api.session.markUnread('s1')
+    await api.session.markUnread('s2')
     const originalWrite = mocks.write.getMockImplementation()!
 
     // (1) pending 记录写失败：不清理运行时、不封存、磁盘不变
@@ -1201,10 +1180,9 @@ describe('iOS session writes · 落盘确认（preview）', () => {
       success: false
     })
     expect((await api.session.getById('s1'))?.title).toBe('S1')
-    expect(rawState().unreadSessionIds).toContain('s1')
-    expect(
-      (rawState().aclEntries as Array<{ sessionId: string }>).some((row) => row.sessionId === 's1')
-    ).toBe(true)
+    // 清理阶段已先行移除 s1 的 ACL/unread，随后行删除失败保留 pending 与封存目录行；重试只做最终提交
+    expect(await activeUnreadIds(api)).toEqual(['s2'])
+    expect(await userAclSessionIds(api, ['s1', 's2'])).toEqual(['s2'])
 
     failSessions = false
     mocks.sessionDeletes.length = 0
@@ -1213,10 +1191,8 @@ describe('iOS session writes · 落盘确认（preview）', () => {
     expect(readSessionsFile(mocks.files).map((row) => row.id)).toEqual(['s2'])
     const after = rawState()
     expect(after.pendingSessionDeletions).toBeUndefined()
-    expect(after.unreadSessionIds).toEqual(['s2'])
-    expect((after.aclEntries as Array<{ sessionId: string }>).map((row) => row.sessionId)).toEqual([
-      's2'
-    ])
+    expect(await activeUnreadIds(api)).toEqual(['s2'])
+    expect(await userAclSessionIds(api, ['s1', 's2'])).toEqual(['s2'])
     expect(await api.session.getById('s1')).toBeNull()
   })
 })

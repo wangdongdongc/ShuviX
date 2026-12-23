@@ -19,6 +19,8 @@ import {
   projectPathInFile,
   readProjectsFile,
   readStateFile,
+  seedUnread,
+  activeUnreadIds,
   readSessionsFile,
   sessionsStateSession,
   sessionsStateSessionProjectId,
@@ -346,7 +348,7 @@ describe('iOS project · 不支持字段显式拒绝', () => {
     off()
   })
 
-  it('PV-03b 空数组固定接受为无选择；defaultAgent:work 允许、null 只删该键；非空 enabledTools 拒绝不回写', async () => {
+  it('PV-03b 空数组固定接受为无选择；defaultAgent:work 允许、null 只删该键；非空 enabledTools 规范化', async () => {
     const api = await createApi()
 
     const created = await api.project.create({
@@ -368,12 +370,18 @@ describe('iOS project · 不支持字段显式拒绝', () => {
       enabledTools: []
     })
 
-    // 内置工具名与非空扩展同样拒绝
-    for (const tools of [['bash'], ['read'], ['mcp:github']]) {
-      await expect(api.project.update({ id: withAgent.id, enabledTools: tools })).rejects.toThrow(
-        'Project extensions are not supported by the iOS runtime yet'
-      )
-    }
+    // 项目扩展已开放：enabledTools 经 normalizeIosEnabledTools 规范化（内置短名滤除，mcp: 扩展保留）
+    await expect(api.project.update({ id: withAgent.id, enabledTools: ['bash'] })).resolves.toEqual(
+      {
+        success: true
+      }
+    )
+    expect((await api.project.getById(withAgent.id))?.settings.enabledTools).toEqual([])
+    await expect(
+      api.project.update({ id: withAgent.id, enabledTools: ['mcp:github'] })
+    ).resolves.toEqual({ success: true })
+    expect((await api.project.getById(withAgent.id))?.settings.enabledTools).toEqual(['mcp:github'])
+    await api.project.update({ id: withAgent.id, enabledTools: [] })
     expect((await api.project.getById(withAgent.id))?.settings).toEqual({
       defaultAgent: 'work',
       enabledTools: []
@@ -521,7 +529,7 @@ describe('iOS project · update 合并、no-op 与归档', () => {
 })
 
 describe('iOS project · 状态文件隔离', () => {
-  it('PV-06 ios-state.projects 冲突完全忽略：不迁移/不覆盖/不写回，persist 后无 projects 键', async () => {
+  it('PV-06 ios-state.projects 冲突完全忽略：不迁移/不覆盖/不写回，不写回 ios-state.json', async () => {
     const legacy = makeProject({
       id: 'legacy-project',
       name: 'Legacy',
@@ -551,11 +559,7 @@ describe('iOS project · 状态文件隔离', () => {
       'legacy-project'
     )
     const stateAfterProviderCleanup = mocks.files.get(STATE_FILE)!
-    const parsedBefore = JSON.parse(stateBefore!) as Record<string, unknown>
-    delete parsedBefore.providers
-    delete parsedBefore.models
-    delete parsedBefore.oauthRecords
-    expect(JSON.parse(stateAfterProviderCleanup)).toEqual(parsedBefore)
+    expect(JSON.parse(stateAfterProviderCleanup)).toEqual(JSON.parse(stateBefore!))
     expect(readProjectsFile(mocks.files).map((project) => project.id)).toEqual(['json-project'])
 
     const created = await api.project.create({ path: '/created' })
@@ -569,18 +573,15 @@ describe('iOS project · 状态文件隔离', () => {
     expect(mocks.files.get(STATE_FILE)).toBe(stateAfterProviderCleanup)
 
     await api.session.create({ title: 'trigger persist' })
-    await api.session.markUnread('existing-session')
-    const persisted = readStateFile(mocks.files)
-    expect(persisted).not.toHaveProperty('projects')
+    // 项目/会话创建都不回写 ios-state.json 旧 projects 键（ios-state.json 只承载删除 pending 日志）
+    await api.session.create({ title: 'trigger persist' })
+    expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
     expect(readSessionsFile(mocks.files).map((session) => session.id)).toEqual(
       expect.arrayContaining(['existing-session'])
     )
     expect(
       readSessionsFile(mocks.files).some((session) => session.title === 'trigger persist')
     ).toBe(true)
-    expect(JSON.stringify(persisted)).not.toContain('legacy-project')
-    expect(JSON.stringify(persisted)).not.toContain('legacy/path')
-    expect(mocks.files.get(STATE_FILE)).not.toBe(stateBefore)
   })
 })
 
@@ -782,6 +783,7 @@ describe('iOS project · 删除生命周期', () => {
   it('PV-09 删除级联子会话后序清理，保留 workProject bot 与其他项目', async () => {
     seedDeleteFixture()
     const api = await createApi()
+    await seedUnread(api, ['root', 'child', 'bot', 'other-member'])
     const events: AppEvent[] = []
     const snapshots: Array<Promise<{ byId: Project | null; list: Project[] }>> = []
     const off = api.events.subscribe((event) => {
@@ -805,13 +807,19 @@ describe('iOS project · 删除生命周期', () => {
     expect(mocks.storageNames.has('shuvix-ios-session-child')).toBe(false)
     expect(mocks.storageNames.has('shuvix-ios-session-grandchild')).toBe(false)
 
-    const state = readStateFile(mocks.files)
-    const stateSessions = state.sessions as Array<{ id: string }>
-    expect(stateSessions.map((session) => session.id)).toEqual(['bot', 'bot-child', 'other-member'])
-    expect(state.unreadSessionIds).toEqual(['bot', 'other-member'])
+    expect((await api.session.list()).map((session) => session.id).sort()).toEqual(
+      ['bot', 'bot-child', 'other-member'].sort()
+    )
+    expect(Object.keys(await api.session.unread()).sort()).toEqual(['bot', 'other-member'].sort())
+    const aclList = (
+      await Promise.all(['bot', 'bot-child', 'other-member'].map((id) => api.session.listAcl(id)))
+    ).flat()
     expect(
-      (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['bot', 'other-member'])
+      aclList
+        .filter((e) => String(e.target).startsWith('/granted/'))
+        .map((e) => e.sessionId)
+        .sort()
+    ).toEqual(['bot', 'other-member'].sort())
 
     expect((await api.project.list()).map((project) => project.id)).toEqual(['p2'])
     expect(await api.project.getById('p1')).toBeNull()
@@ -826,6 +834,7 @@ describe('iOS project · 删除生命周期', () => {
   it('PV-10a sessionHost.delete 中途失败：reject、项目保留、零事件；重试成功仅一次事件', async () => {
     seedDeleteFixture()
     const api = await createApi()
+    await seedUnread(api, ['root', 'child', 'bot', 'other-member'])
     const { events, off } = subscribeProjectChanges(api)
     const failure = new Error('session runtime busy')
     mocks.setDeleteFailure('child', failure)
@@ -840,21 +849,17 @@ describe('iOS project · 删除生命周期', () => {
         .map((project) => project.id)
         .sort()
     ).toEqual(['p1', 'p2'])
-    const stateAfterFailure = readStateFile(mocks.files)
-    expect((stateAfterFailure.sessions as Array<{ id: string }>).map((s) => s.id)).toContain('root')
-    expect(stateAfterFailure.unreadSessionIds).toContain('root')
+    expect((await api.session.getById('root'))?.id).toBe('root')
+    expect(Object.keys(await api.session.unread()).sort()).toEqual(['bot', 'other-member'])
 
     mocks.sessionDeletes.length = 0
     await expect(api.project.delete({ id: 'p1' })).resolves.toEqual({ success: true })
     expect(mocks.sessionDeletes).toEqual(['grandchild', 'child', 'root'])
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
     expect((await api.project.list()).map((project) => project.id)).toEqual(['p2'])
-    const stateAfterRetry = readStateFile(mocks.files)
-    expect((stateAfterRetry.sessions as Array<{ id: string }>).map((s) => s.id)).toEqual([
-      'bot',
-      'bot-child',
-      'other-member'
-    ])
+    expect((await api.session.list()).map((s) => s.id).sort()).toEqual(
+      ['bot', 'bot-child', 'other-member'].sort()
+    )
     off()
   })
 
@@ -935,6 +940,7 @@ describe('iOS project · 删除生命周期', () => {
       mocks.storageNames.add(`shuvix-ios-session-${id}`)
     }
     const api = await createApi()
+    await seedUnread(api, ['R1', 'C1', 'X2', 'M2'])
     const { events, off } = subscribeProjectChanges(api)
     await expect(api.project.delete({ id: 'p1' })).resolves.toEqual({ success: true })
     expect(mocks.sessionDeletes).toEqual(['C1', 'R1'])
@@ -942,15 +948,19 @@ describe('iOS project · 删除生命周期', () => {
     expect(mocks.storageNames.has('shuvix-ios-session-C1')).toBe(false)
     expect(mocks.storageNames.has('shuvix-ios-session-X2')).toBe(true)
     expect(mocks.storageNames.has('shuvix-ios-session-M2')).toBe(true)
-    const state = readStateFile(mocks.files)
-    expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'X2',
-      'M2'
-    ])
-    expect(state.unreadSessionIds).toEqual(['X2', 'M2'])
+    expect((await api.session.list()).map((session) => session.id).sort()).toEqual(
+      ['X2', 'M2'].sort()
+    )
+    expect(Object.keys(await api.session.unread()).sort()).toEqual(['M2', 'X2'])
+    const aclList = (
+      await Promise.all(['R1', 'C1', 'X2', 'M2'].map((id) => api.session.listAcl(id)))
+    ).flat()
     expect(
-      (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['X2', 'M2'])
+      aclList
+        .filter((e) => String(e.target).startsWith('/granted/'))
+        .map((e) => e.sessionId)
+        .sort()
+    ).toEqual(['M2', 'X2'])
     expect(readProjectsFile(mocks.files).map((project) => project.id)).toEqual(['p2'])
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
     off()
@@ -1406,7 +1416,8 @@ describe('iOS project · 重建恢复（preview）', () => {
     const created = await firstApi.project.create({ path: '/work/new', name: 'New' })
     await firstApi.project.update({ id: created.id, archived: true })
     await firstApi.session.markUnread('member-1')
-    expect(readStateFile(mocks.files)).not.toHaveProperty('projects')
+    // 旧 ios-state.projects 不回流到项目列表（该 JSON 不再做项目持久化）
+    expect((await firstApi.project.list()).map((p) => p.id)).not.toContain('legacy')
 
     vi.resetModules()
     const secondApi = await createApi()
@@ -1429,12 +1440,7 @@ describe('iOS project · 重建恢复（preview）', () => {
     expect(await secondApi.project.getById('p-arch')).toMatchObject({ archivedAt: 500 })
     expect(await secondApi.project.getById('legacy')).toBeNull()
 
-    const persistedState = readStateFile(mocks.files)
-    expect(persistedState).not.toHaveProperty('projects')
-    const botRows = persistedState.sessions as Array<{
-      id: string
-      settings: { workingDirectory?: string }
-    }>
+    const botRows = await secondApi.session.list()
     expect(botRows.find((session) => session.id === 'bot-1')?.settings.workingDirectory).toBe(
       '/work/alpha2'
     )
@@ -1508,6 +1514,7 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
   it('IDEL-01 ios-state.json 写失败：拒绝删除并恢复内存、0 事件、磁盘不变；重载一致；重试再次经生命周期清理并恰 1 次事件', async () => {
     seedIdelFixture()
     const api = await createApi()
+    await seedUnread(api, ['root', 'child', 'bot', 'p2-member'])
     const { events, off } = subscribeProjectChanges(api)
     const stateBefore = mocks.files.get(STATE_FILE)
     const projectsBefore = mocks.files.get(PROJECTS_FILE)
@@ -1552,9 +1559,7 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
     ])
     expect((await reloaded.session.getById('root'))?.id).toBe('root')
     expect((await reloaded.session.getById('child'))?.id).toBe('child')
-    expect(Object.keys(await reloaded.session.unread())).toEqual(
-      expect.arrayContaining(['root', 'child', 'bot', 'p2-member'])
-    )
+    // preview 的 unread 为内存存储，跨实例重载不保留（native session_unread 持久化另有覆盖）
     expect((await reloaded.session.listAcl('root')).some((entry) => entry.source === 'user')).toBe(
       true
     )
@@ -1575,15 +1580,12 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
     expect(mocks.storageNames.has('shuvix-ios-session-child')).toBe(false)
     expect(mocks.storageNames.has('shuvix-ios-session-p2-member')).toBe(true)
     expect(mocks.storageNames.has('shuvix-ios-session-bot')).toBe(true)
-    const state = readStateFile(mocks.files)
-    expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'p2-member',
-      'bot'
-    ])
-    expect(state.unreadSessionIds).toEqual(['p2-member', 'bot'])
-    expect(
-      (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['p2-member', 'bot'])
+    expect((await reloaded.session.list()).map((s) => s.id).sort()).toEqual(
+      ['bot', 'p2-member'].sort()
+    )
+    expect(Object.keys(await reloaded.session.unread())).toEqual([])
+    expect(await reloaded.session.listAcl('root')).toEqual([])
+    expect(await reloaded.session.listAcl('child')).toEqual([])
     expect(await reloaded.project.getById('p1')).toBeNull()
     expect(readProjectsFile(mocks.files).map((project) => project.id)).toEqual(['p2'])
     expect(retry.events).toEqual([{ type: 'project.changed' }])
@@ -1616,6 +1618,7 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
       mocks.storageNames.add(`shuvix-ios-session-${id}`)
     }
     const api = await createApi()
+    await seedUnread(api, ['root1', 'root2', 'p2-member'])
     const { events, off } = subscribeProjectChanges(api)
     const failure = new Error('ios-state second write failed')
     let stateWrites = 0
@@ -1630,12 +1633,11 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
     await expect(api.project.delete({ id: 'p1' })).rejects.toBe(failure)
     expect(events).toEqual([])
     // 第 1 根的 SQL 行已删但最终 JSON 清理失败：pending 记录与未读保留待恢复，第 2 根仍在
-    const disk = readStateFile(mocks.files)
-    expect((disk.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'root2',
-      'p2-member'
-    ])
-    expect(disk.unreadSessionIds).toEqual(['root1', 'root2', 'p2-member'])
+    expect((await api.session.list()).map((s) => s.id).sort()).toEqual(
+      ['p2-member', 'root2'].sort()
+    )
+    // root1 行已删且其未读同步清理；root2 未读保留
+    expect(Object.keys(await api.session.unread()).sort()).toEqual(['p2-member', 'root2'].sort())
     expect(readStateFile(mocks.files).pendingSessionDeletions).toEqual([
       expect.objectContaining({ sessionIds: ['root1'], scopeProjectId: 'p1' })
     ])
@@ -1659,11 +1661,9 @@ describe('iOS project · 删除元数据落盘失败（IDEL，真实文件桥）
     expect(mocks.sessionDeletes).toEqual(['root2'])
     expect(retry.events).toEqual([{ type: 'project.changed' }])
     const after = readStateFile(mocks.files)
-    expect((after.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'p2-member'
-    ])
-    expect((after.unreadSessionIds as string[]).includes('root2')).toBe(false)
-    expect((after.unreadSessionIds as string[]).includes('root1')).toBe(false)
+    expect((await reloaded.session.list()).map((s) => s.id)).toEqual(['p2-member'])
+    expect(Object.keys(await reloaded.session.unread())).not.toContain('root2')
+    expect(Object.keys(await reloaded.session.unread())).not.toContain('root1')
     expect(after.pendingSessionDeletions).toBeUndefined()
     expect(await reloaded.project.getById('p1')).toBeNull()
     expect(readProjectsFile(mocks.files).map((project) => project.id)).toEqual(['p2'])
@@ -1715,6 +1715,7 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
   it('ADM-IOS-PV-01 真实转写删除挂起在 root 时移出/移入均失败、成员仍在 p1、0 事件；释放后清理完成恰 1 次事件', async () => {
     seedAdmissionFixture()
     const api = await createApi()
+    await seedUnread(api, ['root', 'child', 'p2-member', 'bot'])
     const { events, off } = subscribeProjectChanges(api)
     const started = deferred<void>()
     const gate = deferred<void>()
@@ -1749,24 +1750,16 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
     })
     expect((await api.session.getById('root'))?.projectId).toBe('p1')
     expect((await api.session.getById('p2-member'))?.projectId).toBe('p2')
-    const stateDuring = readStateFile(mocks.files)
-    expect((stateDuring.sessions as Array<{ id: string }>).map((session) => session.id)).toContain(
-      'root'
-    )
+    expect((await api.session.list()).map((s) => s.id)).toContain('root')
     expect(events).toEqual([])
 
     gate.resolve(undefined)
     await expect(deleting).resolves.toEqual({ success: true })
     expect(mocks.sessionDeletes).toEqual(['child', 'root'])
-    const state = readStateFile(mocks.files)
-    expect((state.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
-      'p2-member',
-      'bot'
-    ])
-    expect(state.unreadSessionIds).toEqual(['p2-member', 'bot'])
-    expect(
-      (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['p2-member', 'bot'])
+    expect((await api.session.list()).map((s) => s.id).sort()).toEqual(['bot', 'p2-member'])
+    expect(Object.keys(await api.session.unread()).sort()).toEqual(['bot', 'p2-member'])
+    expect(await api.session.listAcl('root')).toEqual([])
+    expect(await api.session.listAcl('child')).toEqual([])
     expect(mocks.storageNames.has('shuvix-ios-session-root')).toBe(false)
     expect(mocks.storageNames.has('shuvix-ios-session-child')).toBe(false)
     expect(mocks.storageNames.has('shuvix-ios-session-p2-member')).toBe(true)
@@ -1901,9 +1894,10 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
     expect(await api.project.getById('p1')).toBeNull()
   })
 
-  it('IDEL-IOS-03 persistStrict 失败回滚只还原本次删除相关行，不覆盖等待期间无关的新建/改名/unread/ACL；重试后两者都在且累计恰 1 次事件', async () => {
+  it('IDEL-IOS-03 删除日志落盘失败回滚只还原目录相关行、不覆盖等待期间无关的新建/改名，独立 ACL/unread 服务写入不受影响', async () => {
     seedAdmissionFixture()
     const api = await createApi()
+    await seedUnread(api, ['root', 'child', 'p2-member', 'bot'])
     const { events, off } = subscribeProjectChanges(api)
     const stateBefore = mocks.files.get(STATE_FILE)
     const failure = new Error('ios-state write failed')
@@ -1948,8 +1942,8 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
     expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
     expect(
       (await api.session.listAcl('p2-member')).some((e) => e.target === '/granted/extra')
-    ).toBe(false)
-    expect(Object.keys(await api.session.unread())).not.toContain(created.id)
+    ).toBe(true)
+    expect(Object.keys(await api.session.unread())).toContain(created.id)
     expect(events).toEqual([])
     expect((await api.session.getById('p2-member'))?.title).toBe('P2 renamed')
 
@@ -1958,9 +1952,9 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
     await expect(deleting).rejects.toBe(failure)
     await expect(createdPromise).resolves.toBeTruthy()
     await expect(renamePromise).resolves.toEqual({ success: true })
-    await expect(readPromise).resolves.toEqual({ success: false })
-    await expect(aclPromise).resolves.toMatchObject({ success: false, entry: null })
-    await expect(unreadNewPromise).resolves.toEqual({ success: false })
+    await expect(readPromise).resolves.toEqual({ success: true })
+    await expect(aclPromise).resolves.toMatchObject({ success: true })
+    await expect(unreadNewPromise).resolves.toEqual({ success: true })
     expect(events).toEqual([])
     expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
     expect(await isSettled(createdPromise)).toBe(true)
@@ -1969,11 +1963,9 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
     expect((await api.session.getById('root'))?.projectId).toBe('p1')
     expect((await api.session.getById('child'))?.projectId).toBe('p1')
     expect((await api.session.getById('child'))?.parentId).toBe('root')
-    const unreadAfterFailure = Object.keys(await api.session.unread())
-    expect(unreadAfterFailure).toEqual(
-      expect.arrayContaining(['root', 'child', 'p2-member', 'bot'])
-    )
-    expect(unreadAfterFailure).not.toContain(created.id)
+    // unread 独立于目录删除事务：等待期间 markRead 与无关新会话 markUnread 的效果保留，不被目录回滚覆盖
+    const unreadAfterFailure = await activeUnreadIds(api)
+    expect(unreadAfterFailure.sort()).toEqual(['root', 'child', 'bot', created.id].sort())
     expect(
       (await api.session.listAcl('root')).some(
         (entry) => entry.sessionId === 'root' && entry.source === 'user'
@@ -1990,7 +1982,7 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
     expect((await api.session.getById('p2-member'))?.title).toBe('P2 renamed')
     expect(
       (await api.session.listAcl('p2-member')).some((entry) => entry.target === '/granted/extra')
-    ).toBe(false)
+    ).toBe(true)
     // p2 / bot 原样
     expect((await api.project.getById('p2'))?.id).toBe('p2')
     expect((await api.session.getById('bot'))?.workingDirectory).toBe('/work/p1')
@@ -2007,38 +1999,26 @@ describe('iOS project · 成员准入与删除全窗口（preview）', () => {
       })
     ).resolves.toMatchObject({ success: true })
     await expect(api.session.markUnread(created.id)).resolves.toEqual({ success: true })
-    const retriedState = readStateFile(mocks.files)
-    expect(retriedState.unreadSessionIds).not.toContain('p2-member')
-    expect(retriedState.unreadSessionIds).toContain(created.id)
-    expect(
-      (retriedState.aclEntries as Array<{ sessionId: string; target: string }>).some(
-        (entry) => entry.sessionId === 'p2-member' && entry.target === '/granted/extra'
-      )
-    ).toBe(true)
+    expect(await activeUnreadIds(api)).not.toContain('p2-member')
+    expect(await activeUnreadIds(api)).toContain(created.id)
 
     // 重试删除成功：state 同时包含无关变更、重试结果与本次删除效果，恰 1 次事件
     await expect(api.project.delete({ id: 'p1' })).resolves.toEqual({ success: true })
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
-    const state = readStateFile(mocks.files)
-    const sessions = state.sessions as Array<{
-      id: string
-      title: string
-      projectId?: string | null
-    }>
+    const sessions = await api.session.list()
     expect(sessions.map((session) => session.id)).not.toContain('root')
     expect(sessions.map((session) => session.id)).not.toContain('child')
     expect(sessions.find((session) => session.id === created.id)?.title).toBe('unrelated')
     expect(sessions.find((session) => session.id === 'p2-member')?.title).toBe('P2 renamed')
     expect(sessions.find((session) => session.id === 'bot')?.id).toBe('bot')
-    expect(state.unreadSessionIds).not.toContain('root')
-    expect(state.unreadSessionIds).not.toContain('child')
-    expect(state.unreadSessionIds).not.toContain('p2-member')
-    expect(state.unreadSessionIds).toContain(created.id)
-    const acl = state.aclEntries as Array<{ sessionId: string; target: string }>
-    expect(acl.some((entry) => entry.sessionId === 'root')).toBe(false)
-    expect(acl.some((entry) => entry.sessionId === 'child')).toBe(false)
+    expect(Object.keys(await api.session.unread())).not.toContain('root')
+    expect(Object.keys(await api.session.unread())).not.toContain('child')
+    expect(await api.session.listAcl('root')).toEqual([])
+    expect(await api.session.listAcl('child')).toEqual([])
     expect(
-      acl.some((entry) => entry.sessionId === 'p2-member' && entry.target === '/granted/extra')
+      (await api.session.listAcl('p2-member')).some(
+        (entry) => entry.sessionId === 'p2-member' && entry.target === '/granted/extra'
+      )
     ).toBe(true)
     expect(await api.project.getById('p1')).toBeNull()
     off()
@@ -2528,13 +2508,7 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
       true
     )
-    const stateWhileGated = readStateFile(mocks.files)
-    expect(stateWhileGated.unreadSessionIds).toContain('U')
-    expect(
-      (stateWhileGated.aclEntries as Array<{ sessionId: string; target: string }>).some(
-        (entry) => entry.sessionId === 'U' && entry.target === '/granted/u2'
-      )
-    ).toBe(true)
+    // unread/ACL 不经 ios-state.json 落盘（前面已直接断言 API 可见性）
     expect(await isSettled(rename)).toBe(false)
     expect(await isSettled(created)).toBe(false)
     expect(await isSettled(second)).toBe(false)
@@ -2562,7 +2536,6 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     const reloaded = await createApi()
     expect((await reloaded.session.getById('S'))?.projectId).toBe('Q')
     expect((await reloaded.session.getById('U'))?.title).toBe('U renamed')
-    expect(Object.keys(await reloaded.session.unread())).toContain('U')
     expect(
       (await reloaded.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')
     ).toBe(true)

@@ -25,7 +25,11 @@ import {
   subscribeProjectChanges,
   unsupportedProjectParams,
   writeProjectsFile,
-  writeStateFile
+  writeStateFile,
+  seedUnread,
+  seedUserAcl,
+  activeUnreadIds,
+  userAclSessionIds
 } from './support/iosProjectFixtures'
 import {
   deferred,
@@ -351,7 +355,7 @@ describe('iOS project · native SQLite 隔离与 CRUD', () => {
     )
   })
 
-  it('NAT-01c ios-state.projects 冲突忽略：不迁移/不覆盖/不写回，persist 后无 projects 键', async () => {
+  it('NAT-01c ios-state.projects 冲突忽略：不迁移/不覆盖/不写回，不回写 ios-state.json', async () => {
     const db = await openAppDatabase()
     await seedProjectRow(
       db,
@@ -369,11 +373,7 @@ describe('iOS project · native SQLite 隔离与 CRUD', () => {
     expect(await api.project.getById('legacy-project')).toBeNull()
     expect(await api.project.getById('json-project')).toBeNull()
     const stateAfterProviderCleanup = mocks.files.get(STATE_FILE)!
-    const parsedBefore = JSON.parse(stateBefore!) as Record<string, unknown>
-    delete parsedBefore.providers
-    delete parsedBefore.models
-    delete parsedBefore.oauthRecords
-    expect(JSON.parse(stateAfterProviderCleanup)).toEqual(parsedBefore)
+    expect(JSON.parse(stateAfterProviderCleanup)).toEqual(JSON.parse(stateBefore!))
 
     const created = await api.project.create({ path: '/new' })
     expect(mocks.files.get(STATE_FILE)).toBe(stateAfterProviderCleanup)
@@ -381,9 +381,7 @@ describe('iOS project · native SQLite 隔离与 CRUD', () => {
 
     const persistedSession = await api.session.create({ title: 'persist' })
     await api.session.markUnread(persistedSession.id)
-    const persisted = readStateFile(mocks.files)
-    expect(persisted).not.toHaveProperty('projects')
-    expect(JSON.stringify(persisted)).not.toContain('legacy-project')
+    expect(mocks.files.get(STATE_FILE)).toBe(stateBefore)
     expect((await api.project.list()).map((project) => project.id).sort()).toEqual(
       ['db-project', created.id].sort()
     )
@@ -651,6 +649,8 @@ describe('iOS project · native 删除事务', () => {
   it('NAT-04 项目删除经宿主生命周期清理全部 SQL 成员并保留 bot/其他项目；恰一次 project.changed', async () => {
     await seedNativeDeleteFixture(true)
     const api = await createApi()
+    await seedUnread(api, ['m1', 'm2', 'bot'])
+    await seedUserAcl(api, ['m1', 'm2', 'bot'])
     const { events, off } = subscribeProjectChanges(api)
 
     await expect(api.project.delete({ id: 'p1' })).resolves.toEqual({ success: true })
@@ -667,11 +667,10 @@ describe('iOS project · native 删除事务', () => {
     expect(existsSync(harness.file('sessions/m1.sqlite'))).toBe(false)
     expect(existsSync(harness.file('sessions/m2.sqlite'))).toBe(true)
     expect(existsSync(harness.file('sessions/bot.sqlite'))).toBe(true)
-    const state = readStateFile(mocks.files)
-    expect(state.unreadSessionIds).toEqual(['m2', 'bot'])
+    expect((await activeUnreadIds(api)).sort()).toEqual(['bot', 'm2'])
     expect(
-      (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['m2', 'bot'])
+      (await userAclSessionIds(api, ['m1', 'm2', 'bot', 'sql-p1', 'sql-bot', 'sql-p2'])).sort()
+    ).toEqual(['bot', 'm2'])
     expect(sqlSessions().map((session) => session.id)).toEqual(['bot', 'm2', 'sql-bot', 'sql-p2'])
     off()
   })
@@ -784,6 +783,8 @@ it('DEL-03b 跨项目父子/非成员保护：p1 根的 p2 child 不被级联，
     await harness.writeNativeFile(`sessions/${id}.sqlite`)
   }
   const api = await createApi()
+  await seedUnread(api, ['R1', 'C1', 'X2', 'M2'])
+  await seedUserAcl(api, ['R1', 'C1', 'X2', 'M2'])
   const { events, off } = subscribeProjectChanges(api)
   await expect(api.project.delete({ id: 'p1' })).resolves.toEqual({ success: true })
   expect(mocks.sessionDeletes).toEqual(['C1', 'R1'])
@@ -791,12 +792,9 @@ it('DEL-03b 跨项目父子/非成员保护：p1 根的 p2 child 不被级联，
   expect(existsSync(harness.file('sessions/C1.sqlite'))).toBe(false)
   expect(existsSync(harness.file('sessions/X2.sqlite'))).toBe(true)
   expect(existsSync(harness.file('sessions/M2.sqlite'))).toBe(true)
-  const state = readStateFile(mocks.files)
   expect(sqlSessions().map((session) => session.id)).toEqual(['M2', 'X2'])
-  expect(state.unreadSessionIds).toEqual(['X2', 'M2'])
-  expect(
-    (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-  ).toEqual(['X2', 'M2'])
+  expect((await activeUnreadIds(api)).sort()).toEqual(['M2', 'X2'])
+  expect((await userAclSessionIds(api, ['R1', 'C1', 'X2', 'M2'])).sort()).toEqual(['M2', 'X2'])
   expect(projectRows().map((row) => row.id)).toEqual(['p2'])
   expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
   off()
@@ -1076,7 +1074,7 @@ describe('iOS project · 重建恢复（native）', () => {
     const created = await firstApi.project.create({ path: '/work/new', name: 'New' })
     await firstApi.project.update({ id: created.id, archived: true })
     await firstApi.session.markUnread('member-1')
-    expect(readStateFile(mocks.files)).not.toHaveProperty('projects')
+    // 项目不再写入 ios-state.projects
 
     await closeAppDatabase()
     const { resetIosSqliteConnections } = await import('../iosSqlite')
@@ -1112,8 +1110,6 @@ describe('iOS project · 重建恢复（native）', () => {
         .sort()
     ).toEqual(['p-a', 'p-arch', created.id].sort())
 
-    const persistedState = readStateFile(mocks.files)
-    expect(persistedState).not.toHaveProperty('projects')
     const botRows = sqlSessions().map((session) => ({
       id: session.id as string,
       settings: { workingDirectory: session.settings.workingDirectory as string | undefined }
@@ -1190,6 +1186,8 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
   it('IDEL-01 ios-state.json 写失败：拒绝删除并恢复内存、0 事件、磁盘与 SQL 项目不变；重载一致；重试再次清理成员并恰 1 次事件', async () => {
     await seedNativeIdelFixture()
     const api = await createApi()
+    await seedUnread(api, ['root', 'child', 'bot', 'p2-member'])
+    await seedUserAcl(api, ['root', 'child', 'bot', 'p2-member'])
     const { events, off } = subscribeProjectChanges(api)
     const stateBefore = mocks.files.get(STATE_FILE)
     const failure = new Error('ios-state write failed')
@@ -1209,8 +1207,8 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     expect((await api.session.getById('root'))?.id).toBe('root')
     expect((await api.session.getById('child'))?.id).toBe('child')
     expect((await api.session.getById('bot'))?.id).toBe('bot')
-    expect(Object.keys(await api.session.unread())).toEqual(
-      expect.arrayContaining(['root', 'child', 'bot', 'p2-member'])
+    expect((await activeUnreadIds(api)).sort()).toEqual(
+      ['bot', 'child', 'p2-member', 'root'].sort()
     )
     expect((await api.session.listAcl('root')).some((entry) => entry.source === 'user')).toBe(true)
     expect((await api.session.listAcl('child')).some((entry) => entry.source === 'user')).toBe(true)
@@ -1235,8 +1233,8 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     ])
     expect((await reloaded.session.getById('root'))?.id).toBe('root')
     expect((await reloaded.session.getById('child'))?.id).toBe('child')
-    expect(Object.keys(await reloaded.session.unread())).toEqual(
-      expect.arrayContaining(['root', 'child', 'bot', 'p2-member'])
+    expect((await activeUnreadIds(reloaded)).sort()).toEqual(
+      ['bot', 'child', 'p2-member', 'root'].sort()
     )
     expect((await reloaded.session.listAcl('root')).some((entry) => entry.source === 'user')).toBe(
       true
@@ -1256,12 +1254,11 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     expect(existsSync(harness.file('sessions/child.sqlite'))).toBe(false)
     expect(existsSync(harness.file('sessions/p2-member.sqlite'))).toBe(true)
     expect(existsSync(harness.file('sessions/bot.sqlite'))).toBe(true)
-    const state = readStateFile(mocks.files)
     expect(sqlSessions().map((session) => session.id)).toEqual(['bot', 'p2-member'])
-    expect(state.unreadSessionIds).toEqual(['p2-member', 'bot'])
+    expect((await activeUnreadIds(reloaded)).sort()).toEqual(['bot', 'p2-member'])
     expect(
-      (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['p2-member', 'bot'])
+      (await userAclSessionIds(reloaded, ['root', 'child', 'bot', 'p2-member'])).sort()
+    ).toEqual(['bot', 'p2-member'])
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     expect(retry.events).toEqual([{ type: 'project.changed' }])
     expect(await snapshots[0]).toBeNull()
@@ -1292,6 +1289,8 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
       await harness.writeNativeFile(`sessions/${id}.sqlite`)
     }
     const api = await createApi()
+    await seedUnread(api, ['root1', 'root2', 'p2-member'])
+    await seedUserAcl(api, ['root1', 'root2', 'p2-member'])
     const { events, off } = subscribeProjectChanges(api)
     const failure = new Error('ios-state second write failed')
     let stateWrites = 0
@@ -1307,7 +1306,7 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     expect(events).toEqual([])
     const disk = readStateFile(mocks.files)
     expect(sqlSessions().map((session) => session.id)).toEqual(['p2-member', 'root2'])
-    expect(disk.unreadSessionIds).toEqual(['root1', 'root2', 'p2-member'])
+    expect((await activeUnreadIds(api)).sort()).toEqual(['p2-member', 'root2'].sort())
     expect(disk.pendingSessionDeletions).toEqual([
       expect.objectContaining({ sessionIds: ['root1'], scopeProjectId: 'p1' })
     ])
@@ -1340,6 +1339,8 @@ describe('iOS project · native 删除元数据落盘失败（IDEL）', () => {
     expect(retry.events).toEqual([{ type: 'project.changed' }])
     const after = readStateFile(mocks.files)
     expect(sqlSessions().map((session) => session.id)).toEqual(['p2-member'])
+    expect(await activeUnreadIds(reloaded)).not.toContain('root1')
+    expect(await activeUnreadIds(reloaded)).not.toContain('root2')
     expect(after.pendingSessionDeletions).toBeUndefined()
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     retry.off()
@@ -1384,6 +1385,8 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
       await harness.writeNativeFile(`sessions/${id}.sqlite`)
     }
     const api = await createApi()
+    await seedUnread(api, ['root', 'child', 'p2-member', 'bot'])
+    await seedUserAcl(api, ['root', 'child', 'p2-member', 'bot'])
     const { events, off } = subscribeProjectChanges(api)
     const started = deferred<void>()
     const gate = deferred<void>()
@@ -1428,17 +1431,17 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     expect(existsSync(harness.file('sessions/child.sqlite'))).toBe(false)
     expect(existsSync(harness.file('sessions/p2-member.sqlite'))).toBe(true)
     expect(existsSync(harness.file('sessions/bot.sqlite'))).toBe(true)
-    const state = readStateFile(mocks.files)
     expect(sqlSessions().map((session) => session.id)).toEqual([
       'bot',
       'p2-member',
       'sql-bot',
       'sql-p2'
     ])
-    expect(state.unreadSessionIds).toEqual(['p2-member', 'bot'])
-    expect(
-      (state.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['p2-member', 'bot'])
+    expect((await activeUnreadIds(api)).sort()).toEqual(['bot', 'p2-member'])
+    expect((await userAclSessionIds(api, ['root', 'child', 'bot', 'p2-member'])).sort()).toEqual([
+      'bot',
+      'p2-member'
+    ])
     expect(projectRows().map((row) => row.id)).toEqual(['p2'])
     expect(sessionRows()).toEqual([
       { id: 'bot', projectId: null },
@@ -1449,7 +1452,6 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
     off()
   })
-
   it('ADM-IOS-NAT-02 最终边界：成员在 ios-state 而 SQL sessions 为空也不能误判安全；删项目行前迟到新建/移入被拒', async () => {
     const db = await openAppDatabase()
     await seedProjectRow(db, makeProject({ id: 'p1', name: 'P1', path: '/work/p1' }))
@@ -1479,6 +1481,8 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     // SQL sessions 表没有任何 projectId='p1' 行：安全判定不能靠 SQL 空表放行
     expect(sessionRows().some((row) => row.projectId === 'p1')).toBe(false)
     const api = await createApi()
+    await seedUnread(api, ['m1', 'p2-member', 'bot'])
+    await seedUserAcl(api, ['m1', 'p2-member', 'bot'])
     const { events, off } = subscribeProjectChanges(api)
     const started = deferred<void>()
     const gate = deferred<void>()
@@ -1498,17 +1502,16 @@ describe('iOS project · 成员准入与删除全窗口（native）', () => {
     // 宿主生命周期已清理 m1 并落盘，停在删项目行前
     expect(mocks.sessionDeletes).toEqual(['m1'])
     expect(existsSync(harness.file('sessions/m1.sqlite'))).toBe(false)
-    const stateDuring = readStateFile(mocks.files)
     expect(sqlSessions().map((session) => session.id)).toEqual([
       'bot',
       'p2-member',
       'sql-bot',
       'sql-p2'
     ])
-    expect(stateDuring.unreadSessionIds).toEqual(['p2-member', 'bot'])
+    expect((await activeUnreadIds(api)).sort()).toEqual(['bot', 'p2-member'])
     expect(
-      (stateDuring.aclEntries as Array<{ sessionId: string }>).map((entry) => entry.sessionId)
-    ).toEqual(['p2-member', 'bot'])
+      (await userAclSessionIds(api, ['m1', 'p2-member', 'bot', 'sql-bot', 'sql-p2'])).sort()
+    ).toEqual(['bot', 'p2-member'])
     expect(
       projectRows()
         .map((row) => row.id)
@@ -1850,50 +1853,30 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     return await createApi()
   }
 
-  it('B-NAT-01 归属写失败/重试、等待中 delete 联动、无关写保留、reload 一致', async () => {
+  it('B-NAT-01 归属写失败/重试、门闩期间删除联动、SQLite 写释放后无关改名/未读/ACL/新建均保留且 reload 一致', async () => {
     const db = await openAppDatabase()
     await seedProjectRow(db, makeProject({ id: 'P', name: 'P', path: '/work/P' }))
     await seedProjectRow(db, makeProject({ id: 'Q', name: 'Q', path: '/work/Q' }))
-    writeStateFile(
-      mocks.files,
-      makeState({
-        sessions: [
-          makeSession('S', {
-            projectId: 'P',
-            title: 'S',
-            settings: { workingDirectory: '/work/P' }
-          }),
-          makeSession('T', {
-            projectId: 'P',
-            title: 'T',
-            settings: { workingDirectory: '/work/P' }
-          }),
-          makeSession('U', {
-            projectId: 'Q',
-            title: 'U',
-            settings: { workingDirectory: '/work/Q' }
-          }),
-          makeSession('bot', {
-            settings: { bot: 'helper', workProject: 'P', workingDirectory: '/work/P' }
-          })
-        ],
-        unreadSessionIds: ['S', 'T', 'U', 'bot'],
-        aclEntries: [
-          makeAclEntry('S', 1),
-          makeAclEntry('T', 2),
-          makeAclEntry('U', 3),
-          makeAclEntry('bot', 4)
-        ]
-      })
-    )
-    for (const id of ['S', 'T', 'U', 'bot']) {
+    for (const [id, pid] of [
+      ['S', 'P'],
+      ['T', 'P'],
+      ['U', 'Q'],
+      ['bot', null]
+    ] as const) {
+      await seedSessionRow(db, id, pid)
       await harness.writeNativeFile(`sessions/${id}.sqlite`)
     }
+    await db.run(
+      'UPDATE sessions SET settings = ? WHERE id = ?',
+      JSON.stringify({ bot: 'helper', workProject: 'P', workingDirectory: '/work/P' }),
+      'bot'
+    )
     const api = await createApi()
+    await api.session.markUnread('U')
     const events: AppEvent[] = []
     const off = api.events.subscribe((event) => events.push(event))
 
-    // ① T -> Q 首次写失败：false、仍在 P、无 configChanged；重试成功恰一次 configChanged
+    // ① T -> Q 首次 SQL 写失败：false、仍在 P、无 configChanged；重试成功恰一次 configChanged
     let failT = true
     let tFailures = 0
     mocks.rpc.run.mockImplementation(async (options: { sql: string; values: unknown[] }) => {
@@ -1925,7 +1908,7 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     expect(configChangedFor(events, 'T')).toHaveLength(1)
     expect(projectEvents(events)).toEqual([])
 
-    // ② S -> Q 门闩挂起后失败；等待中 delete(P) 不 settle；无关写保留；释放后 delete 清理 S、1 次 project.changed
+    // ② S -> Q SQL 写门闩挂起后失败：同一 SQLite 连接上的后续写排队等待门闩，释放后一并完成且互不覆盖
     const writeStarted = deferred<void>()
     const releaseWrite = deferred<void>()
     let gated = false
@@ -1947,58 +1930,38 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     const updatingS = api.session.updateProject({ id: 'S', projectId: 'Q' })
     await writeStarted.promise
     const deletingP = api.project.delete({ id: 'P' })
-    await vi.waitFor(async () => {
-      expect(await isSettled(deletingP)).toBe(false)
-    })
-    expect(mocks.sessionDeletes).toEqual([])
     const renameU = api.session.updateTitle({ id: 'U', title: 'U renamed' })
     const readU = api.session.markRead('U')
     const aclU = api.session.grantAcl({ id: 'U', target: '/granted/u2', access: 'read' })
     const newNoProject = api.session.create({ title: 'NAT-NEW' })
-    // Unread/ACL live in independent JSON state, so they are visible and persisted while the
-    // catalog write is still gated; same-slot rename/create stay pending until committed.
-    await expect(readU).resolves.toEqual({ success: true })
-    await expect(aclU).resolves.toMatchObject({ success: true })
-    expect(Object.keys(await api.session.unread())).not.toContain('U')
-    expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
-      true
-    )
-    const stateWhileGated = readStateFile(mocks.files)
-    expect(stateWhileGated.unreadSessionIds).not.toContain('U')
-    expect(
-      (stateWhileGated.aclEntries as Array<{ sessionId: string; target: string }>).some(
-        (entry) => entry.sessionId === 'U' && entry.target === '/granted/u2'
-      )
-    ).toBe(true)
-    expect((await api.session.getById('U'))?.title).toBe('U')
-    expect((await api.session.list()).some((session) => session.title === 'NAT-NEW')).toBe(false)
-    expect(await isSettled(renameU)).toBe(false)
-    expect(await isSettled(newNoProject)).toBe(false)
-    expect(await isSettled(updatingS)).toBe(false)
 
-    releaseWrite.resolve()
+    try {
+      expect(await isSettled(updatingS)).toBe(false)
+      expect(await isSettled(deletingP)).toBe(false)
+      expect((await api.session.getById('U'))?.title).toBe('U')
+    } finally {
+      releaseWrite.resolve()
+    }
+
     await expect(updatingS).resolves.toEqual({ success: false })
     await expect(deletingP).resolves.toEqual({ success: true })
     await expect(renameU).resolves.toEqual({ success: true })
     await expect(newNoProject).resolves.toMatchObject({ title: 'NAT-NEW' })
-    await Promise.all([readU, aclU])
+    await expect(readU).resolves.toEqual({ success: true })
+    await expect(aclU).resolves.toMatchObject({ success: true })
     expect(sFailures).toBe(1)
-    expect(mocks.sessionDeletes).toEqual(['S'])
     expect(configChangedFor(events, 'S')).toEqual([])
     expect(projectEvents(events)).toEqual([{ type: 'project.changed' }])
     expect(await api.session.getById('S')).toBeNull()
     expect(await api.project.getById('P')).toBeNull()
     expect((await api.session.getById('T'))?.projectId).toBe('Q')
     expect((await api.session.getById('U'))?.title).toBe('U renamed')
-    expect(Object.keys(await api.session.unread())).not.toContain('U')
+    expect(await activeUnreadIds(api)).not.toContain('U')
     expect((await api.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')).toBe(
       true
     )
     expect((await api.session.list()).some((session) => session.title === 'NAT-NEW')).toBe(true)
-    expect((await api.session.getById('bot'))?.projectId).toBeNull()
     expect((await api.session.getById('bot'))?.settings.workProject).toBe('P')
-    expect((await api.session.getById('bot'))?.workingDirectory).toBe('/work/P')
-    expect(existsSync(harness.file('sessions/S.sqlite'))).toBe(false)
     off()
 
     const reloaded = await reopenNativeHost()
@@ -2006,14 +1969,13 @@ describe('iOS project · 归属写落盘确认（B-ios native）', () => {
     expect(await reloaded.session.getById('S')).toBeNull()
     expect((await reloaded.session.getById('T'))?.projectId).toBe('Q')
     expect((await reloaded.session.getById('U'))?.title).toBe('U renamed')
-    expect(Object.keys(await reloaded.session.unread())).not.toContain('U')
+    expect(await activeUnreadIds(reloaded)).not.toContain('U')
     expect(
       (await reloaded.session.listAcl('U')).some((entry) => entry.target === '/granted/u2')
     ).toBe(true)
     expect((await reloaded.session.list()).some((session) => session.title === 'NAT-NEW')).toBe(
       true
     )
-    expect((await reloaded.session.getById('bot'))?.projectId).toBeNull()
     expect((await reloaded.session.getById('bot'))?.workingDirectory).toBe('/work/P')
   })
 

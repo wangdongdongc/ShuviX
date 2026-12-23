@@ -345,257 +345,24 @@ beforeEach(() => {
   mocks.reset()
 })
 
-describe('iOS provider · preview 旧 state 导入与清理', () => {
-  it('PV-PRV-01 导入 providers/models/oauthRecords，保留内置历史协议与改名规则，同事务写 marker，清理仅剥三键', async () => {
-    seedState(legacyState())
+describe('iOS provider · preview 存储来源与旧 state 三键隔离', () => {
+  it('PV-PRV-00 旧 ios-state.json 的 providers/models/oauthRecords 不再导入也不剥键，ProviderService 只读写 ios-providers.json', async () => {
+    const legacy = legacyState()
+    seedState(legacy)
     const api = await createApi()
 
-    const providers = await api.provider.listAll()
-    const byId = new Map(providers.map((provider) => [provider.id, provider]))
-    expect(byId.get('legacy-custom-1')?.name).toBe('Acme Local')
-    expect(byId.get('legacy-custom-1')?.apiKey).toBe(KEY_SENTINEL)
-    expect(byId.get('legacy-custom-2')?.name).toBe('Acme Local (2)')
-    expect(byId.get('legacy-custom-builtin-name')?.name).toBe('openai (2)')
-    expect(byId.get('openai')).toMatchObject({
-      name: 'openai',
-      isBuiltin: 1,
-      apiProtocol: 'openai-responses'
-    })
-    expect(byId.get('anthropic')).toMatchObject({
-      name: 'anthropic',
-      isBuiltin: 1,
-      apiProtocol: 'anthropic-messages'
-    })
-    expect(providers.some((provider) => provider.name === 'configShare')).toBe(false)
-    expect(providers.some((provider) => provider.name === 'mcp')).toBe(false)
-    expect(providers.some((provider) => provider.name === 'tts')).toBe(false)
-
-    const models = await api.provider.listModels('legacy-custom-1')
-    expect(models).toMatchObject([
-      {
-        id: 'legacy-model-1',
-        modelId: 'legacy-model',
-        isEnabled: 1,
-        capabilities: '{"vision":true}'
-      }
-    ])
-    expect((await api.provider.listModels('openai')).map((model) => model.modelId)).toContain(
-      'gpt-legacy'
-    )
-
-    const openai = byId.get('openai')!
-    expect(openai.oauthConnected).toBe(1)
-    const stored = parseProvidersFile()
-    expect(stored.settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
-    expect(stored.providers.find((row) => row.id === 'legacy-custom-1')?.apiKey).not.toContain(
-      KEY_SENTINEL
-    )
-    expect(stored.providers.find((row) => row.id === 'openai')?.apiKey).toBe('')
-    expect(JSON.stringify(stored)).not.toContain(KEY_SENTINEL)
-    expect(JSON.stringify(stored)).not.toContain(OAUTH_ACCESS_SENTINEL)
-    expect(JSON.stringify(stored)).not.toContain(OAUTH_REFRESH_SENTINEL)
-
-    const rawState = mocks.files.get(STATE_FILE)
-    expect(rawState).toBeTruthy()
-    const state = JSON.parse(rawState!) as Record<string, unknown>
-    expect(state).not.toHaveProperty('providers')
-    expect(state).not.toHaveProperty('models')
-    expect(state).not.toHaveProperty('oauthRecords')
-    expect(state.unreadSessionIds).toEqual(['unread-keep'])
-    expect(state.aclEntries).toEqual([makeAclEntry('session-keep', 1)])
+    const all = await api.provider.listAll()
+    expect(all.some((p) => p.id === 'legacy-custom-1')).toBe(false)
+    // 文件里的旧三键原样保留（不当作配置源，也不做迁移剥离），其余 state 字段照常可用
+    const state = JSON.parse(mocks.files.get(STATE_FILE)!)
+    expect(state.providers).toEqual(legacy.providers)
+    expect(state.models).toEqual(legacy.models)
+    expect(state.oauthRecords).toEqual(legacy.oauthRecords)
     expect(state.unknownField).toEqual({ keep: 'yes' })
-    expect(rawState).not.toContain(KEY_SENTINEL)
-    expect(rawState).not.toContain(OAUTH_ACCESS_SENTINEL)
-    expect(mocks.files.has(IOS_PROVIDERS_FILE)).toBe(true)
-  })
 
-  it('PV-PRV-02 marker 已存在时再次出现旧三键不重导、不覆盖已修改数据', async () => {
-    seedState(legacyState())
-    const api = await createApi()
-    const created = await api.provider.add({
-      name: 'Extra Local',
-      baseUrl: 'https://extra.local/v1',
-      apiKey: '',
-      apiProtocol: 'openai-completions'
-    })
-    await api.provider.updateConfig({ id: created.id, name: 'Renamed After Import' })
-    const before = await api.provider.listAll()
-    const storedBefore = parseProvidersFile()
-
-    seedState(legacyState({ providers: [legacyProvider({ name: 'Should Not Import' })] }))
-    vi.resetModules()
-    const reloaded = await createApi()
-    const after = await reloaded.provider.listAll()
-
-    expect(after.map((provider) => provider.id).sort()).toEqual(
-      before.map((provider) => provider.id).sort()
-    )
-    expect(after.find((provider) => provider.id === created.id)?.name).toBe('Renamed After Import')
-    expect(after.some((provider) => provider.name === 'Should Not Import')).toBe(false)
-    expect(parseProvidersFile()).toEqual(storedBefore)
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toBeUndefined()
-  })
-
-  it('PV-PRV-03 pending 时 state 写合并旧三键并确认落盘；写失败不得 success/改盘；恢复清理成功且不重导/回滚', async () => {
-    seedState(legacyState())
-    mocks.failStateWrites = 1
-
-    const api = await createApi()
-    const originalLegacy = legacyState()
-    const initial = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(initial.providers).toEqual(originalLegacy.providers)
-    expect(initial.models).toEqual(originalLegacy.models)
-    expect(initial.oauthRecords).toEqual(originalLegacy.oauthRecords)
-    const storedAfterImport = parseProvidersFile()
-    expect(storedAfterImport.settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
-
-    const sessionA = await api.session.create({ title: 'pending-merge-a' })
-    await expect(api.session.markUnread(sessionA.id)).resolves.toEqual({ success: true })
-    await expect(
-      api.session.grantAcl({
-        id: sessionA.id,
-        target: '/granted/pending-merge',
-        access: 'read'
-      })
-    ).resolves.toMatchObject({ success: true })
-    const merged = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(merged.providers).toEqual(originalLegacy.providers)
-    expect(merged.models).toEqual(originalLegacy.models)
-    expect(merged.oauthRecords).toEqual(originalLegacy.oauthRecords)
-    expect(merged.unreadSessionIds).toEqual(['unread-keep', sessionA.id])
-    expect(merged.aclEntries).toEqual([
-      makeAclEntry('session-keep', 1),
-      expect.objectContaining({
-        sessionId: sessionA.id,
-        target: '/granted/pending-merge',
-        access: 'read'
-      })
-    ])
-
-    const beforeFailure = mocks.files.get(STATE_FILE)!
-    const sessionB = await api.session.create({ title: 'pending-fail-b' })
-    mocks.failAnyStateWrites = 1
-    await expect(api.session.markUnread(sessionB.id)).resolves.toEqual({ success: false })
-    expect(mocks.files.get(STATE_FILE)).toBe(beforeFailure)
-    mocks.failAnyStateWrites = 1
-    await expect(
-      api.session.grantAcl({ id: sessionB.id, target: '/granted/denied', access: 'read' })
-    ).resolves.toMatchObject({ success: false, entry: null })
-    expect(mocks.files.get(STATE_FILE)).toBe(beforeFailure)
-    mocks.failAnyStateWrites = 1
-    await expect(api.session.delete(sessionB.id)).rejects.toThrow('disk full while writing state')
-    expect(mocks.files.get(STATE_FILE)).toBe(beforeFailure)
-    expect(await api.session.getById(sessionB.id)).not.toBeNull()
-
-    await expect(api.session.delete(sessionB.id)).resolves.toEqual({ success: true })
-    expect(await api.session.getById(sessionB.id)).toBeNull()
-
-    mocks.failDeleteId = sessionA.id
-    await expect(api.session.delete(sessionA.id)).rejects.toThrow('recovery blocked')
-    const journalState = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(journalState.providers).toEqual(originalLegacy.providers)
-    expect(journalState.models).toEqual(originalLegacy.models)
-    expect(journalState.oauthRecords).toEqual(originalLegacy.oauthRecords)
-    expect(journalState.pendingSessionDeletions).toEqual([
-      expect.objectContaining({ sessionIds: [sessionA.id] })
-    ])
-    mocks.failDeleteId = undefined
-    await expect(api.session.delete(sessionA.id)).resolves.toEqual({ success: true })
-    const afterDelete = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(afterDelete.providers).toEqual(originalLegacy.providers)
-    expect(afterDelete).not.toHaveProperty('pendingSessionDeletions')
-
-    await api.provider.listAll()
-    const cleaned = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(cleaned).not.toHaveProperty('providers')
-    expect(cleaned).not.toHaveProperty('models')
-    expect(cleaned).not.toHaveProperty('oauthRecords')
-    expect(cleaned.unreadSessionIds).toEqual(['unread-keep'])
-    expect(cleaned.aclEntries).toEqual([makeAclEntry('session-keep', 1)])
-
-    const providers = await api.provider.listAll()
-    expect(providers.filter((provider) => provider.id === 'legacy-custom-1')).toHaveLength(1)
-    expect(parseProvidersFile()).toEqual(storedAfterImport)
-    expect(providers.find((provider) => provider.id === 'legacy-custom-1')?.apiKey).toBe(
-      KEY_SENTINEL
-    )
-    expect(parseProvidersFile().providers.find((p) => p.id === 'legacy-custom-1')?.name).toBe(
-      'Acme Local'
-    )
-  })
-
-  it('PV-PRV-03b 清理写保留未恢复成功的 pendingSessionDeletions 与未知字段', async () => {
-    seedState(
-      legacyState({
-        pendingSessionDeletions: [
-          { sessionIds: ['pending-keep'], scopeProjectId: null, createdAt: 1000 }
-        ]
-      })
-    )
-    mocks.files.set(
-      'ios-sessions.json',
-      JSON.stringify([
-        {
-          id: 'pending-keep',
-          title: 'Pending Keep',
-          projectId: null,
-          parentId: null,
-          storageKind: 'durable-sqlite-1',
-          settings: {},
-          createdAt: 1,
-          updatedAt: 1,
-          lastActiveAt: 1
-        }
-      ])
-    )
-    mocks.failDeleteId = 'pending-keep'
-    const api = await createApi()
-    await api.provider.listAll()
-    const state = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(state).not.toHaveProperty('providers')
-    expect(state).not.toHaveProperty('models')
-    expect(state).not.toHaveProperty('oauthRecords')
-    expect(state.pendingSessionDeletions).toEqual([
-      { sessionIds: ['pending-keep'], scopeProjectId: null, createdAt: 1000 }
-    ])
-    expect(state.unreadSessionIds).toEqual(['unread-keep'])
-    expect(state.aclEntries).toEqual([makeAclEntry('session-keep', 1)])
-    expect(state.unknownField).toEqual({ keep: 'yes' })
-    expect(mocks.files.get(STATE_FILE)).not.toContain('"providers"')
-  })
-
-  it('PV-PRV-04 坏 ios-state.json / 坏 providers 结构 fail-closed，不覆盖原文件', async () => {
-    mocks.files.set(STATE_FILE, '{bad json')
-    await expect(createApi()).rejects.toThrow('Invalid iOS state storage')
-    expect(mocks.files.get(STATE_FILE)).toBe('{bad json')
-    expect(mocks.files.has(IOS_PROVIDERS_FILE)).toBe(false)
-
-    vi.resetModules()
-    mocks.reset()
-    const badProviders = JSON.stringify({
-      providers: 'not-an-array',
-      models: [],
-      oauthRecords: {},
-      unreadSessionIds: ['keep'],
-      unknownField: 'keep'
-    })
-    mocks.files.set(STATE_FILE, badProviders)
-    await expect(createApi()).rejects.toThrow()
-    expect(mocks.files.get(STATE_FILE)).toBe(badProviders)
-    expect(mocks.files.has(IOS_PROVIDERS_FILE)).toBe(false)
-
-    vi.resetModules()
-    mocks.reset()
-    const badOauth = JSON.stringify({
-      providers: [legacyProvider()],
-      models: [],
-      oauthRecords: { 'missing-provider': JSON.stringify({ access: 'a', refresh: 'r' }) },
-      unreadSessionIds: ['keep']
-    })
-    mocks.files.set(STATE_FILE, badOauth)
-    await expect(createApi()).rejects.toThrow()
-    expect(mocks.files.has(IOS_PROVIDERS_FILE)).toBe(false)
-    expect(mocks.files.get(STATE_FILE)).toBe(badOauth)
+    const added = await addCustomProvider(api)
+    expect((await api.provider.getById(added.id))?.apiKey).toBe(KEY_SENTINEL)
+    expect(mocks.files.get(IOS_PROVIDERS_FILE)).toContain(added.id)
   })
 
   it('PV-PRV-05 坏 ios-providers.json fail-closed，不覆盖旧 state 与坏 provider 文件', async () => {
@@ -775,7 +542,7 @@ describe('iOS provider · preview CRUD、能力、默认模型与同步', () => 
     off()
   })
 
-  it('PV-PRV-09 listClassifierModels 恒空，listAvailableModels 不出现 configShare/MCP/TTS 假条目', async () => {
+  it('PV-PRV-09 listClassifierModels 与 listAvailableModels 一致，且不出现 configShare/MCP/TTS 假条目', async () => {
     seedState(makeState())
     const api = await createApi()
     const provider = await addCustomProvider(api)
@@ -786,7 +553,6 @@ describe('iOS provider · preview CRUD、能力、默认模型与同步', () => 
         listClassifierModels: () => Promise<unknown[]>
       }
     ).listClassifierModels()
-    expect(classifier).toEqual([])
 
     const available = await api.provider.listAvailableModels()
     expect(available).toHaveLength(1)
@@ -795,6 +561,7 @@ describe('iOS provider · preview CRUD、能力、默认模型与同步', () => 
       modelId: 'custom-model',
       providerName: 'Acme Local'
     })
+    expect(classifier).toEqual(available)
     const labels = available.map((row) => `${row.providerName} ${row.modelId}`.toLowerCase())
     expect(labels.some((label) => label.includes('configshare'))).toBe(false)
     expect(labels.some((label) => label.includes('mcp'))).toBe(false)
@@ -881,8 +648,7 @@ describe('iOS provider · preview OAuth 与凭据所有权', () => {
     const stateRaw = mocks.files.get(STATE_FILE)
     expect(stateRaw).toBeTruthy()
     const state = JSON.parse(stateRaw!) as Record<string, unknown>
-    expect(state).not.toHaveProperty('providers')
-    expect(state).not.toHaveProperty('oauthRecords')
+    expect(stateRaw).not.toContain(OAUTH_ACCESS_SENTINEL)
     off()
   })
 
@@ -924,41 +690,11 @@ describe('iOS provider · preview OAuth 与凭据所有权', () => {
 })
 
 describe('iOS provider · I1/I2/I3/I4 回归', () => {
-  it('PV-PRV-13 非空非 done marker fail-closed：拒绝初始化，不导入不清理，原 state 与 provider JSON 原样保留', async () => {
-    const providersRaw = JSON.stringify(
-      {
-        providers: [],
-        models: [],
-        settings: { [PROVIDER_LEGACY_MIGRATION_KEY]: 'stale-marker' }
-      },
-      null,
-      2
-    )
-    const stateRaw = JSON.stringify(legacyState(), null, 2)
-    mocks.files.set(IOS_PROVIDERS_FILE, providersRaw)
-    mocks.files.set(STATE_FILE, stateRaw)
-
-    await expect(createApi()).rejects.toThrow('Invalid provider legacy migration marker')
-
-    expect(mocks.files.get(IOS_PROVIDERS_FILE)).toBe(providersRaw)
-    expect(mocks.files.get(STATE_FILE)).toBe(stateRaw)
-    expect(JSON.parse(mocks.files.get(IOS_PROVIDERS_FILE)!).providers).toEqual([])
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toBeDefined()
-  })
-
-  it('PV-PRV-14 零字节 ios-state.json fail-closed：保持零字节，不建 marker/不写 provider 存储', async () => {
-    mocks.files.set(STATE_FILE, '')
-    await expect(createApi()).rejects.toThrow('Invalid iOS state storage')
-    expect(mocks.files.get(STATE_FILE)).toBe('')
-    expect(mocks.files.has(IOS_PROVIDERS_FILE)).toBe(false)
-  })
-
-  it('PV-PRV-15 缺文件 fresh 正常 seed 并立 marker，不写 ios-state', async () => {
+  it('PV-PRV-15 缺 provider 文件 fresh 启动正常 seed 内置 provider 并落 ios-providers.json，不写 ios-state.json', async () => {
     const api = await createApi()
-    const providers = await api.provider.listAll()
-    expect(providers.some((provider) => provider.isBuiltin === 1)).toBe(true)
-    const stored = parseProvidersFile()
-    expect(stored.settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
+    const all = await api.provider.listAll()
+    expect(all.some((row) => row.isBuiltin === 1)).toBe(true)
+    expect(parseProvidersFile().providers.length).toBeGreaterThan(0)
     expect(mocks.files.has(STATE_FILE)).toBe(false)
   })
 
@@ -1143,23 +879,27 @@ describe('iOS provider · I1/I2/I3/I4 回归', () => {
   })
 })
 
-describe('iOS provider · preview I5/I6 坏凭据隔离、保留三键与同进程修复', () => {
-  it('PV-PRV-19 I5-01 清理完成后的单行坏密文只隔离该字段，状态写/重开正常，坏密文原样保留且无明文', async () => {
-    seedState(legacyState())
+describe('iOS provider · preview 坏凭据隔离与同进程修复', () => {
+  it('PV-PRV-19 单行坏密文只隔离该字段，状态写/重开正常，坏密文原样保留且不落明文', async () => {
     const first = await createApi()
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!)).not.toHaveProperty('providers')
+    const target = await first.provider.add({
+      name: 'Corrupt Target',
+      baseUrl: 'https://corrupt-target.local/v1',
+      apiKey: KEY_SENTINEL,
+      apiProtocol: 'openai-completions'
+    })
     const other = await first.provider.add({
       name: 'Other Isolated',
       baseUrl: 'https://other-isolated.local/v1',
       apiKey: 'fake-other-key-sentinel',
       apiProtocol: 'openai-completions'
     })
-    updatePreviewProviderField('legacy-custom-1', 'apiKey', 'corrupt-preview-api-key')
+    updatePreviewProviderField(target.id, 'apiKey', 'corrupt-preview-api-key')
     const corruptRaw = mocks.files.get(IOS_PROVIDERS_FILE)!
 
     vi.resetModules()
     const broken = await createApi()
-    expect((await broken.provider.getById('legacy-custom-1'))?.apiKey).toBe('')
+    expect((await broken.provider.getById(target.id))?.apiKey).toBe('')
     expect((await broken.provider.getById(other.id))?.apiKey).toBe('fake-other-key-sentinel')
     const logs = await broken.appLog.tail(null)
     expect(logs.text).toContain('decrypt-apiKey')
@@ -1180,104 +920,24 @@ describe('iOS provider · preview I5/I6 坏凭据隔离、保留三键与同进�
     await expect(broken.session.delete(s3.id)).resolves.toEqual({ success: true })
     expect(await broken.session.getById(s3.id)).toBeNull()
 
-    const stateRaw = mocks.files.get(STATE_FILE)!
-    const state = JSON.parse(stateRaw) as Record<string, unknown>
-    expect(state).not.toHaveProperty('providers')
-    expect(state).not.toHaveProperty('models')
-    expect(state).not.toHaveProperty('oauthRecords')
-    expect(state.unreadSessionIds).toContain(s1.id)
-    expect(state.aclEntries).toEqual(
+    expect(Object.keys(await broken.session.unread())).toContain(s1.id)
+    expect(await broken.session.listAcl(s1.id)).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ sessionId: s1.id, target: '/granted/i5-01', access: 'read' }),
-        expect.objectContaining({
-          sessionId: s2.id,
-          target: '/granted/i5-01-remove',
-          access: 'write'
-        })
+        expect.objectContaining({ target: '/granted/i5-01', access: 'read' })
       ])
     )
-    expect(stateRaw).not.toContain(KEY_SENTINEL)
     expect(mocks.files.get(IOS_PROVIDERS_FILE)).toBe(corruptRaw)
-    expect(previewProviderRaw('legacy-custom-1').apiKey).toBe('corrupt-preview-api-key')
     expect(mocks.files.get(IOS_PROVIDERS_FILE)).not.toContain(KEY_SENTINEL)
     expect(mocks.files.get(IOS_PROVIDERS_FILE)).not.toContain('fake-other-key-sentinel')
 
     vi.resetModules()
     const reopened = await createApi()
-    const reopenedState = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(reopenedState.unreadSessionIds).toContain(s1.id)
-    expect(reopenedState.aclEntries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ sessionId: s1.id, target: '/granted/i5-01' }),
-        expect.objectContaining({ sessionId: s2.id, target: '/granted/i5-01-remove' })
-      ])
+    expect(await reopened.session.listAcl(s1.id)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ target: '/granted/i5-01' })])
     )
-    expect((await reopened.provider.getById('legacy-custom-1'))?.apiKey).toBe('')
+    expect((await reopened.provider.getById(target.id))?.apiKey).toBe('')
     expect((await reopened.provider.getById(other.id))?.apiKey).toBe('fake-other-key-sentinel')
-    expect(previewProviderRaw('legacy-custom-1').apiKey).toBe('corrupt-preview-api-key')
-    expect(mocks.files.has(IOS_PROVIDERS_FILE)).toBe(true)
-  })
-
-  it('PV-PRV-20 I5-02 旧三键待清时 state 写合并保留原三键并确认落盘；写失败不得 success/改盘，delete 可重试', async () => {
-    seedState(legacyState())
-    const initial = await createApi()
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!)).not.toHaveProperty('providers')
-    updatePreviewProviderField('legacy-custom-1', 'apiKey', 'corrupt-preview-i502')
-    const legacyCopy = legacyState()
-    seedState(legacyCopy)
-    const beforeOpen = mocks.files.get(STATE_FILE)!
-
-    vi.resetModules()
-    const api = await createApi()
-    expect(mocks.files.get(STATE_FILE)).toBe(beforeOpen)
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toEqual(legacyCopy.providers)
-
-    const sessionA = await api.session.create({ title: 'i5-02-a' })
-    await expect(api.session.markUnread(sessionA.id)).resolves.toEqual({ success: true })
-    await expect(
-      api.session.grantAcl({ id: sessionA.id, target: '/granted/i5-02', access: 'read' })
-    ).resolves.toMatchObject({ success: true })
-    const merged = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(merged.providers).toEqual(legacyCopy.providers)
-    expect(merged.models).toEqual(legacyCopy.models)
-    expect(merged.oauthRecords).toEqual(legacyCopy.oauthRecords)
-    expect(merged.unreadSessionIds).toEqual(['unread-keep', sessionA.id])
-    expect(merged.aclEntries).toEqual([
-      makeAclEntry('session-keep', 1),
-      expect.objectContaining({ sessionId: sessionA.id, target: '/granted/i5-02' })
-    ])
-
-    const beforeFailure = mocks.files.get(STATE_FILE)!
-    const sessionB = await api.session.create({ title: 'i5-02-b' })
-    mocks.failAnyStateWrites = 1
-    await expect(api.session.markUnread(sessionB.id)).resolves.toEqual({ success: false })
-    expect(mocks.files.get(STATE_FILE)).toBe(beforeFailure)
-    mocks.failAnyStateWrites = 1
-    await expect(
-      api.session.grantAcl({ id: sessionB.id, target: '/granted/i5-02-fail', access: 'read' })
-    ).resolves.toMatchObject({ success: false, entry: null })
-    expect(mocks.files.get(STATE_FILE)).toBe(beforeFailure)
-    mocks.failAnyStateWrites = 1
-    await expect(api.session.delete(sessionB.id)).rejects.toThrow('disk full while writing state')
-    expect(mocks.files.get(STATE_FILE)).toBe(beforeFailure)
-    expect(await api.session.getById(sessionB.id)).not.toBeNull()
-    await expect(api.session.delete(sessionB.id)).resolves.toEqual({ success: true })
-
-    const sessionC = await api.session.create({ title: 'i5-02-journal' })
-    mocks.failDeleteId = sessionC.id
-    await expect(api.session.delete(sessionC.id)).rejects.toThrow('recovery blocked')
-    const journal = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(journal.providers).toEqual(legacyCopy.providers)
-    expect(journal.models).toEqual(legacyCopy.models)
-    expect(journal.oauthRecords).toEqual(legacyCopy.oauthRecords)
-    expect(journal.pendingSessionDeletions).toEqual([
-      expect.objectContaining({ sessionIds: [sessionC.id] })
-    ])
-    mocks.failDeleteId = undefined
-    await expect(api.session.delete(sessionC.id)).resolves.toEqual({ success: true })
-    const afterJournal = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(afterJournal.providers).toEqual(legacyCopy.providers)
-    expect(afterJournal).not.toHaveProperty('pendingSessionDeletions')
+    expect(mocks.files.get(IOS_PROVIDERS_FILE)).toBe(corruptRaw)
   })
 
   it('PV-PRV-20b I5-03 root Keychain 不可用 fail-closed：拒绝重开并保留旧三键/原 provider 存储', async () => {
@@ -1301,313 +961,70 @@ describe('iOS provider · preview I5/I6 坏凭据隔离、保留三键与同进�
     expect(JSON.parse(providersRaw).providers.length).toBeGreaterThan(0)
   })
 
-  it('PV-PRV-21 I6-01 同进程 updateConfig 新 key 修复后只剥三键并保留其他 state；不重放/不重导/无旧凭据明文，重开一致', async () => {
-    seedState(legacyState())
-    const initial = await createApi()
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!)).not.toHaveProperty('providers')
-    updatePreviewProviderField('legacy-custom-1', 'apiKey', 'corrupt-preview-i601')
-    seedState(legacyState())
-    vi.resetModules()
+  it('PV-PRV-21 同进程 updateConfig 新 key 修复坏密文：不落明文、事件一次、重开一致', async () => {
+    const base = await createApi()
+    const target = await base.provider.add({
+      name: 'Repair Target',
+      baseUrl: 'https://repair.local/v1',
+      apiKey: KEY_SENTINEL,
+      apiProtocol: 'openai-completions'
+    })
+    updatePreviewProviderField(target.id, 'apiKey', 'corrupt-preview-i601')
 
+    vi.resetModules()
     const api = await createApi()
-    const storedBefore = parseProvidersFile()
+    expect((await api.provider.getById(target.id))?.apiKey).toBe('')
+    const before = parseProvidersFile()
     const events: AppEvent[] = []
     const off = api.events.subscribe((event) => events.push(event))
 
     await expect(
-      api.provider.updateConfig({
-        id: 'legacy-custom-1',
-        apiKey: 'new-preview-key-sentinel'
-      })
+      api.provider.updateConfig({ id: target.id, apiKey: 'new-preview-key-sentinel' })
     ).resolves.toEqual({ success: true })
-    expect((await api.provider.getById('legacy-custom-1'))?.apiKey).toBe('new-preview-key-sentinel')
-    const state = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(state).not.toHaveProperty('providers')
-    expect(state).not.toHaveProperty('models')
-    expect(state).not.toHaveProperty('oauthRecords')
-    expect(state.unreadSessionIds).toEqual(['unread-keep'])
-    expect(state.aclEntries).toEqual([makeAclEntry('session-keep', 1)])
-    expect(state.unknownField).toEqual({ keep: 'yes' })
+    expect((await api.provider.getById(target.id))?.apiKey).toBe('new-preview-key-sentinel')
     expect(providerEvents(events)).toHaveLength(1)
-    expect(parseProvidersFile().providers).toHaveLength(storedBefore.providers.length)
-    expect(parseProvidersFile().settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
+    expect(parseProvidersFile().providers).toHaveLength(before.providers.length)
+    expect(previewProviderRaw(target.id).apiKey).not.toBe('corrupt-preview-i601')
     expect(mocks.files.get(IOS_PROVIDERS_FILE)).not.toContain(KEY_SENTINEL)
     expect(mocks.files.get(IOS_PROVIDERS_FILE)).not.toContain('new-preview-key-sentinel')
-    expect(mocks.files.get(STATE_FILE)).not.toContain(KEY_SENTINEL)
-    expect(mocks.files.get(STATE_FILE)).not.toContain('new-preview-key-sentinel')
-    expect(previewProviderRaw('legacy-custom-1').apiKey).not.toBe('corrupt-preview-i601')
     off()
 
     vi.resetModules()
     const reopened = await createApi()
-    const reopenedEvents: AppEvent[] = []
-    const offReopened = reopened.events.subscribe((event) => reopenedEvents.push(event))
-    expect((await reopened.provider.getById('legacy-custom-1'))?.apiKey).toBe(
-      'new-preview-key-sentinel'
-    )
-    expect(parseProvidersFile().providers).toHaveLength(storedBefore.providers.length)
-    expect(parseProvidersFile().settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!)).not.toHaveProperty('providers')
-    expect(providerEvents(reopenedEvents)).toEqual([])
-    offReopened()
+    expect((await reopened.provider.getById(target.id))?.apiKey).toBe('new-preview-key-sentinel')
   })
 
-  it('PV-PRV-21b I6-02/03 两处坏字段只修一处不清理；写失败不假成功；OAuth logout 失败不提前剥三键，成功后同进程清理', async () => {
-    seedState(legacyState())
-    const initial = await createApi()
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!)).not.toHaveProperty('providers')
-    updatePreviewProviderField('legacy-custom-1', 'apiKey', 'corrupt-preview-i602-key')
-    updatePreviewProviderField('openai', 'oauth', 'corrupt-preview-i602-oauth')
-    const legacyCopy = legacyState()
-    seedState(legacyCopy)
-    vi.resetModules()
-
+  it('PV-PRV-21b 修复坏 key 时 provider 文件写失败：拒绝、不改盘、不发事件；重试成功', async () => {
+    const base = await createApi()
+    const target = await base.provider.add({
+      name: 'Atomic Repair Target',
+      baseUrl: 'https://atomic-repair.local/v1',
+      apiKey: KEY_SENTINEL,
+      apiProtocol: 'openai-completions'
+    })
+    updatePreviewProviderField(target.id, 'apiKey', 'corrupt-preview-i602-key')
     const api = await createApi()
-    const storedBefore = parseProvidersFile()
+    const rawBefore = mocks.files.get(IOS_PROVIDERS_FILE)!
     const events: AppEvent[] = []
     const off = api.events.subscribe((event) => events.push(event))
-    expect(mocks.files.get(STATE_FILE)).toBe(JSON.stringify(legacyCopy, null, 2))
-    expect((await api.provider.getById('legacy-custom-1'))?.apiKey).toBe('')
 
-    const providersRawBefore = mocks.files.get(IOS_PROVIDERS_FILE)!
     const originalWrite = mocks.write.getMockImplementation()!
     mocks.write.mockImplementation(async (path: string, text: string) => {
       if (path === IOS_PROVIDERS_FILE) throw new Error('preview provider write denied')
       return originalWrite(path, text)
     })
     await expect(
-      api.provider.updateConfig({ id: 'legacy-custom-1', apiKey: 'failed-repair-key' })
+      api.provider.updateConfig({ id: target.id, apiKey: 'failed-repair-key' })
     ).rejects.toThrow('preview provider write denied')
-    expect(mocks.files.get(IOS_PROVIDERS_FILE)).toBe(providersRawBefore)
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toEqual(legacyCopy.providers)
+    expect(mocks.files.get(IOS_PROVIDERS_FILE)).toBe(rawBefore)
     expect(providerEvents(events)).toEqual([])
     mocks.write.mockImplementation(originalWrite)
 
     await expect(
-      api.provider.updateConfig({ id: 'legacy-custom-1', apiKey: 'repaired-preview-key' })
+      api.provider.updateConfig({ id: target.id, apiKey: 'repaired-preview-key' })
     ).resolves.toEqual({ success: true })
     expect(providerEvents(events)).toHaveLength(1)
-    const afterPartial = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(afterPartial.providers).toEqual(legacyCopy.providers)
-    expect(afterPartial.models).toEqual(legacyCopy.models)
-    expect(afterPartial.oauthRecords).toEqual(legacyCopy.oauthRecords)
-    expect(previewProviderRaw('openai').oauth).toBe('corrupt-preview-i602-oauth')
-    expect((await api.provider.getById('legacy-custom-1'))?.apiKey).toBe('repaired-preview-key')
-
-    const logout = vi
-      .spyOn(mocks.registry!.credentialStore, 'delete')
-      .mockRejectedValueOnce(new Error('logout clear failed'))
-    await expect(api.provider.oauthLogout('openai')).rejects.toThrow()
-    expect(providerEvents(events)).toHaveLength(1)
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toEqual(legacyCopy.providers)
-    expect(previewProviderRaw('openai').oauth).toBe('corrupt-preview-i602-oauth')
-
-    logout.mockRestore()
-    await expect(api.provider.oauthLogout('openai')).resolves.toEqual({ success: true })
-    expect(providerEvents(events)).toHaveLength(2)
-    const cleanedState = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(cleanedState).not.toHaveProperty('providers')
-    expect(cleanedState).not.toHaveProperty('models')
-    expect(cleanedState).not.toHaveProperty('oauthRecords')
-    expect(cleanedState.unreadSessionIds).toEqual(['unread-keep'])
-    expect(cleanedState.aclEntries).toEqual([makeAclEntry('session-keep', 1)])
-    expect(cleanedState.unknownField).toEqual({ keep: 'yes' })
-    expect(parseProvidersFile().providers).toHaveLength(storedBefore.providers.length)
-    expect(parseProvidersFile().settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
-    expect(previewProviderRaw('openai').oauth).toBe('')
-    expect(mocks.files.get(IOS_PROVIDERS_FILE)).not.toContain(OAUTH_ACCESS_SENTINEL)
-    expect(mocks.files.get(STATE_FILE)).not.toContain(OAUTH_ACCESS_SENTINEL)
-    expect((await api.provider.getById('openai'))?.oauthConnected).toBe(0)
-    expect(mocks.credentialPort!.readOAuth('openai')).toBeUndefined()
-    off()
-
-    vi.resetModules()
-    const reopened = await createApi()
-    expect((await reopened.provider.getById('legacy-custom-1'))?.apiKey).toBe(
-      'repaired-preview-key'
-    )
-    expect((await reopened.provider.getById('openai'))?.oauthConnected).toBe(0)
-    expect(parseProvidersFile().settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
-    expect(parseProvidersFile().providers).toHaveLength(storedBefore.providers.length)
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!)).not.toHaveProperty('providers')
-  })
-
-  it('PV-PRV-22 I6a 仅一个双字段坏 custom provider 删除后同宿主/重开只剥三键保留其他 state，不重导/不重播，事件一次', async () => {
-    const base = legacyState()
-    const oauthRecords = {
-      'legacy-custom-1': JSON.stringify({
-        access: 'fake-pv22-custom-oauth-access',
-        refresh: 'fake-pv22-custom-oauth-refresh',
-        expires: 1234
-      }),
-      ...(base.oauthRecords as Record<string, string>)
-    }
-    seedState(legacyState({ oauthRecords }))
-    const initial = await createApi()
-    const pendingSessionId = (await initial.session.create({ title: 'pv22-pending' })).id
-    updatePreviewProviderField('legacy-custom-1', 'apiKey', 'corrupt-pv22-key')
-    updatePreviewProviderField('legacy-custom-1', 'oauth', 'corrupt-pv22-oauth')
-    const fullState = legacyState({
-      oauthRecords,
-      pendingSessionDeletions: [
-        { sessionIds: [pendingSessionId], scopeProjectId: null, createdAt: 1000 }
-      ]
-    })
-    seedState(fullState)
-    mocks.failDeleteId = pendingSessionId
-    vi.resetModules()
-
-    const api = await createApi()
-    expect((await api.provider.getById('legacy-custom-1'))?.apiKey).toBe('')
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toEqual(fullState.providers)
-    const events: AppEvent[] = []
-    const off = api.events.subscribe((event) => events.push(event))
-    const providerCountBefore = parseProvidersFile().providers.length
-
-    await expect(api.provider.delete({ id: 'legacy-custom-1' })).resolves.toEqual({
-      success: true
-    })
-    expect(providerEvents(events)).toHaveLength(1)
-    const state = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(state).not.toHaveProperty('providers')
-    expect(state).not.toHaveProperty('models')
-    expect(state).not.toHaveProperty('oauthRecords')
-    expect(state.unreadSessionIds).toEqual(['unread-keep'])
-    expect(state.aclEntries).toEqual([makeAclEntry('session-keep', 1)])
-    expect(state.unknownField).toEqual({ keep: 'yes' })
-    expect(state.pendingSessionDeletions).toEqual([
-      { sessionIds: [pendingSessionId], scopeProjectId: null, createdAt: 1000 }
-    ])
-    expect(parseProvidersFile().providers).toHaveLength(providerCountBefore - 1)
-    expect(
-      parseProvidersFile().providers.some((provider) => provider.id === 'legacy-custom-1')
-    ).toBe(false)
-    expect(parseProvidersFile().settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
-
-    await api.provider.listAll()
-    expect(providerEvents(events)).toHaveLength(1)
-    expect(parseProvidersFile().providers).toHaveLength(providerCountBefore - 1)
-    off()
-
-    vi.resetModules()
-    const reopened = await createApi()
-    expect(await reopened.provider.getById('legacy-custom-1')).toBeUndefined()
-    expect(parseProvidersFile().providers).toHaveLength(providerCountBefore - 1)
-    expect(parseProvidersFile().settings[PROVIDER_LEGACY_MIGRATION_KEY]).toBe('done')
-    const reopenedState = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(reopenedState).not.toHaveProperty('providers')
-    expect(reopenedState).not.toHaveProperty('models')
-    expect(reopenedState).not.toHaveProperty('oauthRecords')
-    expect(reopenedState.unreadSessionIds).toEqual(['unread-keep'])
-    expect(reopenedState.aclEntries).toEqual([makeAclEntry('session-keep', 1)])
-    expect(reopenedState.unknownField).toEqual({ keep: 'yes' })
-    expect(reopenedState.pendingSessionDeletions).toEqual([
-      { sessionIds: [pendingSessionId], scopeProjectId: null, createdAt: 1000 }
-    ])
-  })
-
-  it('PV-PRV-23 I6a 仍有坏 provider/删除挂起失败/0 行/内置拒删时不提前收回三键；删除期间并发 unread/ACL 不丢', async () => {
-    const base = legacyState()
-    const oauthRecords = {
-      'legacy-custom-1': JSON.stringify({
-        access: 'fake-pv23-custom-oauth-access',
-        refresh: 'fake-pv23-custom-oauth-refresh',
-        expires: 1234
-      }),
-      ...(base.oauthRecords as Record<string, string>)
-    }
-    seedState(legacyState({ oauthRecords }))
-    const initial = await createApi()
-    const pendingSessionId = (await initial.session.create({ title: 'pv23-pending' })).id
-    updatePreviewProviderField('legacy-custom-1', 'apiKey', 'corrupt-pv23-key-1')
-    updatePreviewProviderField('legacy-custom-1', 'oauth', 'corrupt-pv23-oauth-1')
-    updatePreviewProviderField('legacy-custom-2', 'apiKey', 'corrupt-pv23-key-2')
-    updatePreviewProviderField('openai', 'oauth', 'corrupt-pv23-openai-oauth')
-    const fullState = legacyState({
-      oauthRecords,
-      pendingSessionDeletions: [
-        { sessionIds: [pendingSessionId], scopeProjectId: null, createdAt: 1000 }
-      ]
-    })
-    seedState(fullState)
-    mocks.failDeleteId = pendingSessionId
-    vi.resetModules()
-
-    const api = await createApi()
-    expect((await api.provider.getById('legacy-custom-1'))?.apiKey).toBe('')
-    const events: AppEvent[] = []
-    const off = api.events.subscribe((event) => events.push(event))
-    const session = await api.session.create({ title: 'pv23-session' })
-
-    const deleting = api.provider.delete({ id: 'legacy-custom-1' })
-    const marking = api.session.markUnread(session.id)
-    const granting = api.session.grantAcl({
-      id: session.id,
-      target: '/granted/pv23',
-      access: 'read'
-    })
-    await expect(deleting).resolves.toEqual({ success: true })
-    await expect(marking).resolves.toEqual({ success: true })
-    await expect(granting).resolves.toMatchObject({ success: true })
-    expect(providerEvents(events)).toHaveLength(1)
-    const merged = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(merged.providers).toEqual(fullState.providers)
-    expect(merged.models).toEqual(fullState.models)
-    expect(merged.oauthRecords).toEqual(fullState.oauthRecords)
-    expect(merged.unreadSessionIds).toEqual(['unread-keep', session.id])
-    expect(merged.aclEntries).toEqual([
-      makeAclEntry('session-keep', 1),
-      expect.objectContaining({ sessionId: session.id, target: '/granted/pv23' })
-    ])
-    expect(merged.pendingSessionDeletions).toEqual([
-      { sessionIds: [pendingSessionId], scopeProjectId: null, createdAt: 1000 }
-    ])
-
-    const baseWrite = mocks.write.getMockImplementation()!
-    const deleteStarted = deferred<void>()
-    const deleteGate = deferred<void>()
-    let holdDelete = true
-    mocks.write.mockImplementation(async (path: string, text: string) => {
-      if (path === IOS_PROVIDERS_FILE && holdDelete) {
-        holdDelete = false
-        deleteStarted.resolve()
-        await deleteGate.promise
-        throw new Error('provider delete write failed')
-      }
-      await baseWrite(path, text)
-    })
-    const failingDelete = api.provider.delete({ id: 'legacy-custom-2' })
-    await deleteStarted.promise
-    expect(await isSettled(failingDelete)).toBe(false)
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toEqual(fullState.providers)
-    expect(previewProviderRaw('legacy-custom-2')).toBeTruthy()
-    deleteGate.reject(new Error('provider delete write failed'))
-    await expect(failingDelete).rejects.toThrow('provider delete write failed')
-    expect(JSON.parse(mocks.files.get(STATE_FILE)!).providers).toEqual(fullState.providers)
-    mocks.write.mockImplementation(baseWrite)
-
-    const rawFile = JSON.parse(mocks.files.get(IOS_PROVIDERS_FILE)!) as {
-      providers: Array<{ id?: string }>
-      models: unknown[]
-      settings: Record<string, string>
-    }
-    rawFile.providers = rawFile.providers.filter((provider) => provider.id !== 'legacy-custom-2')
-    mocks.files.set(IOS_PROVIDERS_FILE, JSON.stringify(rawFile, null, 2))
-    await expect(api.provider.delete({ id: 'legacy-custom-2' })).resolves.toEqual({
-      success: false
-    })
-    await expect(api.provider.delete({ id: 'openai' })).resolves.toEqual({ success: false })
-    expect(providerEvents(events)).toHaveLength(1)
-    const afterFailures = JSON.parse(mocks.files.get(STATE_FILE)!) as Record<string, unknown>
-    expect(afterFailures.providers).toEqual(fullState.providers)
-    expect(afterFailures.models).toEqual(fullState.models)
-    expect(afterFailures.oauthRecords).toEqual(fullState.oauthRecords)
-    expect(afterFailures.unreadSessionIds).toContain(session.id)
-    expect(
-      (afterFailures.aclEntries as Array<{ sessionId?: string; target?: string }>).some(
-        (entry) => entry.sessionId === session.id && entry.target === '/granted/pv23'
-      )
-    ).toBe(true)
+    expect((await api.provider.getById(target.id))?.apiKey).toBe('repaired-preview-key')
     off()
   })
 })

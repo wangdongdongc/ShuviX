@@ -127,18 +127,28 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-describe('E · schema baseline stays at v44 (no v45)', () => {
-  it('APP_SCHEMA_VERSION=44、无后续迁移；migrateAppDatabase 建新库后 PRAGMA user_version=44', async () => {
+describe('E · frozen v44 baseline plus sequential post-baseline migrations', () => {
+  it('基线冻结在 v44，增量迁移从 v45 顺序衔接；migrateAppDatabase 升到最新版且幂等', async () => {
     expect(APP_SCHEMA_VERSION).toBe(44)
-    expect(APP_SCHEMA_MIGRATIONS).toEqual([])
+    expect(APP_SCHEMA_MIGRATIONS.map((m) => m.version)).toEqual(
+      APP_SCHEMA_MIGRATIONS.map((_, i) => APP_SCHEMA_VERSION + 1 + i)
+    )
+    const latest = APP_SCHEMA_MIGRATIONS.at(-1)?.version ?? APP_SCHEMA_VERSION
     const raw = new Database(':memory:')
     try {
       const version = await migrateAppDatabase(new AsyncAdapter(raw))
-      expect(version).toBe(44)
-      expect(raw.pragma('user_version', { simple: true })).toBe(44)
+      expect(version).toBe(latest)
+      expect(raw.pragma('user_version', { simple: true })).toBe(latest)
       expect(
         raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'").get()
       ).toBeDefined()
+      expect(
+        raw
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ssh_credentials'")
+          .get()
+      ).toBeDefined()
+      expect(await migrateAppDatabase(new AsyncAdapter(raw))).toBe(latest)
+      expect(raw.pragma('user_version', { simple: true })).toBe(latest)
     } finally {
       raw.close()
     }

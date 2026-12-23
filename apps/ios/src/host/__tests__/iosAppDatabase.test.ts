@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { APP_SCHEMA_BASELINE, APP_SCHEMA_VERSION } from '@shuvix/app-storage'
+import { APP_SCHEMA_BASELINE, APP_SCHEMA_MIGRATIONS, APP_SCHEMA_VERSION } from '@shuvix/app-storage'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { deferred, NodeSqliteRpcHarness } from './support/iosSqliteHarness'
 
@@ -9,6 +9,22 @@ const BASELINE_EXEC_SQL = [
   `PRAGMA user_version = ${APP_SCHEMA_VERSION}`,
   'COMMIT'
 ]
+
+const LATEST_SCHEMA_VERSION = APP_SCHEMA_MIGRATIONS.at(-1)?.version ?? APP_SCHEMA_VERSION
+
+async function expectedFullExecSql(): Promise<string[]> {
+  const out = [...BASELINE_EXEC_SQL]
+  for (const m of APP_SCHEMA_MIGRATIONS) {
+    const stmts: string[] = []
+    await m.up({
+      exec: async (sql: string) => {
+        stmts.push(sql)
+      }
+    } as never)
+    out.push('BEGIN IMMEDIATE', ...stmts, `PRAGMA user_version = ${m.version}`, 'COMMIT')
+  }
+  return out
+}
 
 const EXPECTED_TABLES = [
   'browser_history_urls',
@@ -37,6 +53,7 @@ const EXPECTED_TABLES = [
   'session_unread',
   'sessions',
   'settings',
+  'ssh_credentials',
   'telegram_bots',
   'trigger_logs',
   'web_search_keys'
@@ -92,15 +109,15 @@ afterEach(async () => {
   await harness.dispose()
 })
 
-describe('openIosAppDatabase · v44 中央库与外键契约', () => {
-  it('IA-1 fresh 只开 shuvix.db/foreignKeys=true，事务建完整 v44，外键级联且退役表不复活', async () => {
+describe('openIosAppDatabase · 中央库（v44 基线 + 增量迁移）与外键契约', () => {
+  it('IA-1 fresh 只开 shuvix.db/foreignKeys=true，建 v44 基线并迁移到最新版，外键级联且退役表不复活', async () => {
     const open = await loadOpen()
 
     const database = await open()
 
     expect(mocks.rpc.open).toHaveBeenCalledTimes(1)
     expect(mocks.rpc.open).toHaveBeenCalledWith({ path: 'shuvix.db', foreignKeys: true })
-    expect(execSql()).toEqual(BASELINE_EXEC_SQL)
+    expect(execSql()).toEqual(await expectedFullExecSql())
     await expect(database.get<{ foreign_keys: number }>('PRAGMA foreign_keys')).resolves.toEqual({
       foreign_keys: 1
     })
@@ -115,8 +132,7 @@ describe('openIosAppDatabase · v44 中央库与外键契约', () => {
       'widgets',
       'messages',
       'message_steps',
-      'chat_messages',
-      'ssh_credentials'
+      'chat_messages'
     ]) {
       expect(tables.map((row) => row.name)).not.toContain(retired)
     }
@@ -157,10 +173,12 @@ describe('openIosAppDatabase · v44 中央库与外键契约', () => {
     await database.close()
 
     expect(harness.readRows('shuvix.db', 'SELECT key, value FROM settings')).toEqual([])
-    expect(harness.readRows('shuvix.db', 'PRAGMA user_version')).toEqual([{ user_version: 44n }])
+    expect(harness.readRows('shuvix.db', 'PRAGMA user_version')).toEqual([
+      { user_version: BigInt(LATEST_SCHEMA_VERSION) }
+    ])
   })
 
-  it('IA-2 v0 已有 settings 行与其他表原样保留，同时补齐 v44 基线', async () => {
+  it('IA-2 v0 已有 settings 行与其他表原样保留，同时补齐基线与增量迁移', async () => {
     const seed = new DatabaseSync(harness.file('shuvix.db'))
     seed.exec(`
       CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -180,10 +198,12 @@ describe('openIosAppDatabase · v44 中央库与外键契约', () => {
     expect(await database.all('SELECT * FROM other_table')).toEqual([
       { id: 'row', value: 'untouched' }
     ])
-    expect(execSql()).toEqual(BASELINE_EXEC_SQL)
+    expect(execSql()).toEqual(await expectedFullExecSql())
     await database.close()
 
-    expect(harness.readRows('shuvix.db', 'PRAGMA user_version')).toEqual([{ user_version: 44n }])
+    expect(harness.readRows('shuvix.db', 'PRAGMA user_version')).toEqual([
+      { user_version: BigInt(LATEST_SCHEMA_VERSION) }
+    ])
   })
 
   it('IA-3 并发 open 共享同一 Promise/连接，原生 open 与完整基线都只执行一次', async () => {
@@ -208,7 +228,7 @@ describe('openIosAppDatabase · v44 中央库与外键契约', () => {
     expect(b).toBe(a)
     expect(c).toBe(a)
     expect(mocks.rpc.open).toHaveBeenCalledTimes(1)
-    expect(execSql()).toEqual(BASELINE_EXEC_SQL)
+    expect(execSql()).toEqual(await expectedFullExecSql())
     await a.close()
   })
 
@@ -223,7 +243,7 @@ describe('openIosAppDatabase · v44 中央库与外键契约', () => {
 
     const database = await open()
     expect(mocks.rpc.open).toHaveBeenCalledTimes(2)
-    expect(execSql()).toEqual(BASELINE_EXEC_SQL)
+    expect(execSql()).toEqual(await expectedFullExecSql())
     await database.close()
   })
 
@@ -247,7 +267,7 @@ describe('openIosAppDatabase · v44 中央库与外键契约', () => {
 
     const database = await open()
     expect(mocks.rpc.open).toHaveBeenCalledTimes(2)
-    expect(execSql().slice(3)).toEqual(BASELINE_EXEC_SQL)
+    expect(execSql().slice(3)).toEqual(await expectedFullExecSql())
     await expect(database.all('SELECT key, value FROM settings')).resolves.toEqual([])
     await expect(database.get<{ foreign_keys: number }>('PRAGMA foreign_keys')).resolves.toEqual({
       foreign_keys: 1
@@ -267,7 +287,7 @@ describe('openIosAppDatabase · v44 中央库与外键契约', () => {
       { key: 'persisted', value: '重启后可见' }
     ])
     expect(mocks.rpc.open).toHaveBeenCalledTimes(2)
-    expect(execSql()).toEqual(BASELINE_EXEC_SQL)
+    expect(execSql()).toEqual(await expectedFullExecSql())
     await reopened.close()
   })
 })

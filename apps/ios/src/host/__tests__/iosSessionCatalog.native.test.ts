@@ -144,6 +144,13 @@ vi.mock('@shuvix/agent-runtime', async (importOriginal) => {
       vi.spyOn(registry.models, 'getModels').mockReturnValue([])
       return registry
     }),
+    createHookRunner: vi.fn((options: Parameters<typeof actual.createHookRunner>[0]) => {
+      // 目录/事件单测不跑后台 titler 子代理（避免额外 LLM 请求与异步标题写入干扰时序断言）
+      return actual.createHookRunner({
+        ...options,
+        listHooks: () => options.listHooks().filter((entry) => entry.file.name !== 'auto-title')
+      })
+    }),
     createSessionHost: vi.fn((deps: Parameters<typeof actual.createSessionHost>[0]) => {
       mocks.sessionDeps = deps
       const host = actual.createSessionHost(deps)
@@ -526,7 +533,7 @@ describe('iOS session API · native parity', () => {
 })
 
 describe('iOS session activity · native 时间戳与自动标题', () => {
-  it('IOS-TIME-01/02 受理/落下更新 lastActiveAt 一次，自动标题写 settings.titleOrigin，run_state 不写目录', async () => {
+  it('IOS-TIME-01/02 受理/落下更新 lastActiveAt 一次且不动 updatedAt（标题由 auto-title hook 异步生成），run_state 不写目录', async () => {
     const db = await openAppDatabase()
     await seedSessionRow(db, 's1', {
       title: 'New Chat',
@@ -557,14 +564,11 @@ describe('iOS session activity · native 时间戳与自动标题', () => {
       api.agent.prompt({ sessionId: 's1', text: '  first question  ' })
     ).resolves.toEqual({ success: true })
     expect(sqlSession('s1')).toMatchObject({
-      title: 'first question',
+      title: 'New Chat',
       lastActiveAt: 4000,
-      updatedAt: 4000,
-      settings: { titleOrigin: 'auto' }
+      updatedAt: 1000
     })
-    expect(titleEvents).toEqual([
-      { type: 'session_title_updated', sessionId: 's1', title: 'first question' }
-    ])
+    expect(titleEvents).toEqual([])
 
     vi.setSystemTime(5000)
     const steer = vi.fn(async (_input: unknown, options: any) => {
@@ -585,10 +589,43 @@ describe('iOS session activity · native 时间戳与自动标题', () => {
     await settle()
     expect(mocks.rpc.run.mock.calls.length).toBe(runsBefore)
     expect(sqlSession('named')).toMatchObject({ lastActiveAt: 5000, updatedAt: 1000 })
-    expect(titleEvents).toHaveLength(1)
+    expect(titleEvents).toHaveLength(0)
     off()
   })
 })
+
+async function seedSqlUnreadAndAcl(ids: string[]): Promise<void> {
+  const db = await openAppDatabase()
+  for (const id of ids) {
+    await db.run(
+      'INSERT OR REPLACE INTO session_unread (sessionId, since, anchorAt, failed, manual, readAt) VALUES (?, ?, NULL, 0, 1, NULL)',
+      id,
+      1000
+    )
+    await db.run(
+      "INSERT OR REPLACE INTO session_acl (id, sessionId, kind, target, access, source, sourceKey, attrs, createdAt, updatedAt) VALUES (?, ?, 'path', ?, 'read', 'user', '', '{}', 1000, 1000)",
+      `seed-acl-${id}`,
+      id,
+      `/granted/${id}`
+    )
+  }
+}
+
+async function sqlUnreadIds(): Promise<string[]> {
+  const db = await openAppDatabase()
+  const rows = await db.all<{ sessionId: string }>(
+    'SELECT sessionId FROM session_unread WHERE readAt IS NULL ORDER BY sessionId'
+  )
+  return rows.map((r) => r.sessionId)
+}
+
+async function sqlUserAclIds(): Promise<string[]> {
+  const db = await openAppDatabase()
+  const rows = await db.all<{ sessionId: string }>(
+    "SELECT sessionId FROM session_acl WHERE source = 'user' AND target LIKE '/granted/%' ORDER BY sessionId"
+  )
+  return rows.map((r) => r.sessionId)
+}
 
 describe('iOS session deletion · pending 与 scope（native）', () => {
   it('IOS-DEL-03 pending 恢复失败保留封存与 pending，随后显式重试成功', async () => {
@@ -629,22 +666,19 @@ describe('iOS session deletion · pending 与 scope（native）', () => {
     await seedSessionRow(db, 'child', { projectId: 'p1', parentId: 'root', title: 'Child' })
     await seedSessionRow(db, 'cross', { projectId: 'p2', parentId: 'root', title: 'Cross' })
     seedStateRaw({
-      unreadSessionIds: ['root', 'child', 'cross'],
-      aclEntries: [makeAclEntry('root', 1), makeAclEntry('child', 2), makeAclEntry('cross', 3)],
       pendingSessionDeletions: [
         { sessionIds: ['child', 'root', 'cross'], scopeProjectId: 'p1', createdAt: 1000 }
       ]
     })
+    await seedSqlUnreadAndAcl(['root', 'child', 'cross'])
     const api = await createApi()
 
     expect(mocks.sessionDeletes).toEqual(['child', 'root'])
     expect(sqlSessions().map((row) => row.id)).toEqual(['cross'])
     const state = rawState()
     expect(state.pendingSessionDeletions).toBeUndefined()
-    expect(state.unreadSessionIds).toEqual(['cross'])
-    expect((state.aclEntries as Array<{ sessionId: string }>).map((row) => row.sessionId)).toEqual([
-      'cross'
-    ])
+    expect(await sqlUnreadIds()).toEqual(['cross'])
+    expect(await sqlUserAclIds()).toEqual(['cross'])
     expect(sqlSession('cross')).toMatchObject({ title: 'Cross' })
     await expect(api.session.updateTitle({ id: 'cross', title: 'Cross kept' })).resolves.toEqual({
       success: true
@@ -705,6 +739,7 @@ describe('iOS session writes · 落盘确认（native）', () => {
       aclEntries: [makeAclEntry('s1', 1)]
     })
     await harness.writeNativeFile('sessions/s1.sqlite')
+    await seedSqlUnreadAndAcl(['s1'])
     const api = await createApi()
     await db.exec(
       "CREATE TRIGGER ignore_s1_delete BEFORE DELETE ON sessions WHEN OLD.id = 's1' BEGIN SELECT RAISE(IGNORE); END"
@@ -722,8 +757,9 @@ describe('iOS session writes · 落盘确认（native）', () => {
       { sessionIds: ['s1'], scopeProjectId: null, createdAt: expect.any(Number) }
     ])
     expect(Object.keys(pending[0]!).sort()).toEqual(['createdAt', 'scopeProjectId', 'sessionIds'])
-    expect(state.unreadSessionIds).toEqual(['s1'])
-    expect(state.aclEntries).toHaveLength(1)
+    // 清理阶段已先行移除 s1 的未读与 ACL，行删除被 RAISE(IGNORE) 拦下后仅保留目录行与 pending 日志
+    expect(await sqlUnreadIds()).toEqual([])
+    expect(await sqlUserAclIds()).toEqual([])
     await expect(api.session.updateTitle({ id: 's1', title: 'Blocked' })).resolves.toEqual({
       success: false
     })
@@ -736,8 +772,8 @@ describe('iOS session writes · 落盘确认（native）', () => {
     expect(sqlSession('s1')).toBeUndefined()
     const after = rawState()
     expect(after.pendingSessionDeletions).toBeUndefined()
-    expect(after.unreadSessionIds).toEqual([])
-    expect(after.aclEntries).toEqual([])
+    expect(await sqlUnreadIds()).toEqual([])
+    expect(await sqlUserAclIds()).toEqual([])
   })
 })
 
