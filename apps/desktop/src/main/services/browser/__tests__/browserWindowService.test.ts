@@ -757,15 +757,17 @@ describe('证书错误：整页警告，从不弹框（BS-U11 … BS-U17）', ()
   }
 
   it.each(['none', 'hidden', 'unfocused', 'minimized', 'front'] as const)(
-    'BS-U11 浏览器窗口 %s：preventDefault 一次、同步 cb(false)、不弹框、谁都没被弄到眼前；记下了这次错误',
+    'BS-U11 浏览器窗口 %s：同步 preventDefault 一次、异步（setImmediate）cb(false)、不弹框、谁都没被弄到眼前；记下了这次错误',
     async (front) => {
       const { views, tabId, view } = await setup(front)
       const call = certError(view)
-      // 同步：处理函数返回时回调已经答了
-      expect(call.cb.mock.calls).toEqual([[false]])
       expect(call.event.preventDefault).toHaveBeenCalledTimes(1)
+      // 绝不同步或在微任务里调 callback（否则触发 Electron AllowCertificateError UAF 崩溃）
+      expect(call.cb).not.toHaveBeenCalled()
+      await Promise.resolve()
+      expect(call.cb).not.toHaveBeenCalled()
       await flush()
-      expect(call.cb).toHaveBeenCalledTimes(1)
+      expect(call.cb.mock.calls).toEqual([[false]])
       expect(fx.dialog.showMessageBox).not.toHaveBeenCalled()
       expect(fx.allSurfacing()).toEqual([])
       expect(views.certExceptionHosts()).toEqual([])
@@ -774,11 +776,13 @@ describe('证书错误：整页警告，从不弹框（BS-U11 … BS-U17）', ()
     }
   )
 
-  it('BS-U12 设置里开了「忽略证书错误」：cb(true)、不弹框、不记（继续前往无事可做）', async () => {
+  it('BS-U12 设置里开了「忽略证书错误」：异步 cb(true)、不弹框、不记（继续前往无事可做）', async () => {
     state.settings.set(IGNORE_KEY, 'true')
     const { views, tabId, view } = await setup('front')
     const call = certError(view)
     expect(call.event.preventDefault).toHaveBeenCalledTimes(1)
+    expect(call.cb).not.toHaveBeenCalled()
+    await flush()
     expect(call.cb.mock.calls).toEqual([[true]])
     expect(fx.dialog.showMessageBox).not.toHaveBeenCalled()
     expect(views.proceedPastCertError(tabId)).toBe(false)
@@ -788,15 +792,21 @@ describe('证书错误：整页警告，从不弹框（BS-U11 … BS-U17）', ()
   it("BS-U12 设置是 'false' 或别的值：照拦", async () => {
     state.settings.set(IGNORE_KEY, 'false')
     const { view } = await setup('front')
-    expect(certError(view).cb.mock.calls).toEqual([[false]])
+    const first = certError(view)
+    await flush()
+    expect(first.cb.mock.calls).toEqual([[false]])
     state.settings.set(IGNORE_KEY, 'yes')
-    expect(certError(view).cb.mock.calls).toEqual([[false]])
+    const second = certError(view)
+    await flush()
+    expect(second.cb.mock.calls).toEqual([[false]])
   })
 
-  it('BS-U13 子框架的证书错误：cb(false)、不记', async () => {
+  it('BS-U13 子框架的证书错误：异步 cb(false)、不记', async () => {
     const { views, tabId, view } = await setup('front')
     const call = certError(view, 'https://frame.example/embed', false)
     expect(call.event.preventDefault).toHaveBeenCalledTimes(1)
+    expect(call.cb).not.toHaveBeenCalled()
+    await flush()
     expect(call.cb.mock.calls).toEqual([[false]])
     expect(views.proceedPastCertError(tabId)).toBe(false)
   })
@@ -835,19 +845,27 @@ describe('证书错误：整页警告，从不弹框（BS-U11 … BS-U17）', ()
     expect(views.proceedPastCertError(tabId)).toBe(true)
 
     for (const url of [`https://${HOST}/`, `https://${HOST}:9443/other?x`, URL_A]) {
-      expect(certError(view, url).cb.mock.calls, url).toEqual([[true]])
+      const call = certError(view, url)
+      expect(call.cb).not.toHaveBeenCalled()
+      await flush()
+      expect(call.cb.mock.calls, url).toEqual([[true]])
     }
     const otherTab = views.createTab('https://second.example/')
     const otherView = fx.views[1]
-    expect(certError(otherView, `https://${HOST}:1234/z`).cb.mock.calls).toEqual([[true]])
+    const otherHost = certError(otherView, `https://${HOST}:1234/z`)
+    await flush()
+    expect(otherHost.cb.mock.calls).toEqual([[true]])
     // 放行的那几次没有记成新的错误
     expect(views.proceedPastCertError(tabId)).toBe(false)
     expect(views.proceedPastCertError(otherTab)).toBe(false)
 
     const other = certError(otherView, 'https://evil.example/')
+    await flush()
     expect(other.cb.mock.calls).toEqual([[false]])
     // 子域不是同一个主机
-    expect(certError(otherView, `https://sub.${HOST}/`).cb.mock.calls).toEqual([[false]])
+    const sub = certError(otherView, `https://sub.${HOST}/`)
+    await flush()
+    expect(sub.cb.mock.calls).toEqual([[false]])
     expect(views.certExceptionHosts()).toEqual([HOST])
   })
 
@@ -920,6 +938,8 @@ describe('证书错误：整页警告，从不弹框（BS-U11 … BS-U17）', ()
     const { views, tabId, view } = await setup('front')
     const call = certError(view, 'not a url')
     expect(call.event.preventDefault).toHaveBeenCalledTimes(1)
+    expect(call.cb).not.toHaveBeenCalled()
+    await flush()
     expect(call.cb.mock.calls).toEqual([[false]])
     expect(fx.dialog.showMessageBox).not.toHaveBeenCalled()
     expect(views.proceedPastCertError(tabId)).toBe(false)
@@ -935,7 +955,9 @@ describe('证书错误：整页警告，从不弹框（BS-U11 … BS-U17）', ()
 
     views.createTab('https://next.example/')
     const next = fx.views[1]
-    expect(certError(next, `https://${HOST}/again`).cb.mock.calls).toEqual([[true]])
+    const again = certError(next, `https://${HOST}/again`)
+    await flush()
+    expect(again.cb.mock.calls).toEqual([[true]])
     expect(views.certExceptionHosts()).toEqual([HOST])
   })
 
@@ -949,7 +971,9 @@ describe('证书错误：整页警告，从不弹框（BS-U11 … BS-U17）', ()
     expect(views.certExceptionHosts()).toEqual([])
     views.createTab('https://next.example/')
     const fresh = fx.views[fx.views.length - 1]
-    expect(certError(fresh, URL_A).cb.mock.calls).toEqual([[false]])
+    const blocked = certError(fresh, URL_A)
+    await flush()
+    expect(blocked.cb.mock.calls).toEqual([[false]])
   })
 })
 

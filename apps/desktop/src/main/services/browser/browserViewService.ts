@@ -561,28 +561,37 @@ export function createTab(
   // 证书有问题的主框架加载一律挡下（页面区显示「您的连接不是私密连接」）；用户在警告上点「继续前往（不安全）」
   // 才放行这个站点、直到退出（proceedPastCertError）。按钮在浏览器窗口外壳里，agent 点不到 —— agent 发起的
   // 导航既不会凭空弹出对话框，也不能替用户放行。设置里「忽略全部证书错误」打开时一律放行（内网自签名用）。
+  //
+  // 注意：Electron 的 AllowCertificateError 会先派发 webContents 的 certificate-error，再无条件以同一个
+  // `const GURL&` 引用派发 app 的 certificate-error。若在 webContents 监听器里同步（或经微任务——MakeCallback
+  // 返回前会排空微任务）调 callback，Chromium 的 SSLErrorHandler 会当场销毁并释放 request_url，随后
+  // app.emit 转 V8 字符串时触发 UAF 崩溃（Electron 45.7.0 实测，2026-12-23）。统一经 setImmediate 推迟到
+  // 下一轮事件循环再结算，保证两次 emit 全部返回后再交还给 Chromium。
   wc.on('certificate-error', (event, certUrl, _error, _cert, callback, isMainFrame) => {
     event.preventDefault()
+    const settle = (trusted: boolean): void => {
+      setImmediate(() => callback(trusted))
+    }
     // 照 Chrome，放行按主机名记（不含端口）
     let host: string
     try {
       host = new URL(certUrl).hostname
     } catch {
-      callback(false)
+      settle(false)
       return
     }
     if (!host) {
-      callback(false)
+      settle(false)
       return
     }
     const ignoreAll = settingsDao.findByKey('tool.browser.ignoreCertificateErrors') === 'true'
     if (ignoreAll || trustedHosts.has(host)) {
-      callback(true)
+      settle(true)
       return
     }
     if (isMainFrame) certBlocked.set(tabId, { host, url: certUrl })
     log.info(`Certificate error for ${host}: blocked (the page shows the warning)`)
-    callback(false)
+    settle(false)
   })
 
   // ====== 转发事件到 renderer（payload 均带 tabId） ======
