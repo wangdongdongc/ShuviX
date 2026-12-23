@@ -705,7 +705,7 @@ export class McpManager {
             }))
           )
         )
-        this.log.info(`connected via execd: ${server.name} (${conn.tools.length} tools)`)
+        this.log.info(`connected: ${server.name} (${conn.tools.length} tools) [execd]`)
         return { ok: true }
       } catch (err: unknown) {
         const message = errorText(err)
