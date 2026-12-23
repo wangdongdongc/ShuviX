@@ -154,7 +154,9 @@ export function GeneralSettings(): React.JSX.Element {
         }}
       />
 
-      {!isWebHost && <NotificationSettings />}
+      {(!isWebHost || window.api.app.capabilities?.taskNotifications === true) && (
+        <NotificationSettings />
+      )}
 
       <ModelDefaultsSettings
         availableModels={availableModels}

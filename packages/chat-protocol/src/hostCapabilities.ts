@@ -36,6 +36,8 @@ export interface HostCapabilities {
   projectExtensions: boolean
   /** 项目级知识库默认勾选 */
   projectKnowledgeBases: boolean
+  /** 系统任务通知（非 Electron 宿主默认不展示；iOS 原生壳显式开启） */
+  taskNotifications?: boolean
 }
 
 export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
@@ -71,7 +73,8 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   autoUpdate: false,
   widgets: false,
   projectExtensions: true,
-  projectKnowledgeBases: false
+  projectKnowledgeBases: false,
+  taskNotifications: true
 }
 
 export function getHostCapabilities(partial?: Partial<HostCapabilities>): HostCapabilities {

@@ -83,6 +83,10 @@ import enLocale from '@shuvix/chat-protocol/i18n/locales/en.json'
 import jaLocale from '@shuvix/chat-protocol/i18n/locales/ja.json'
 import zhLocale from '@shuvix/chat-protocol/i18n/locales/zh.json'
 import type { ChatEvent } from '@shuvix/chat-protocol/events'
+import {
+  notificationSettingKey,
+  type AgentNotificationKind
+} from '@shuvix/chat-protocol/notification'
 import { IOS_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
 import { KNOWLEDGE_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
@@ -143,6 +147,8 @@ import { addIosLibraryItem, createIosFileLibraryStore } from './iosLibrary'
 import { listIosArtifacts, readIosArtifact } from './iosArtifacts'
 import { IosKnowledgeManager } from './iosKnowledge'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
+import { createNoopBackgroundNativePort, IosBackgroundController } from './iosBackground'
+import { createIosBackgroundNativePort } from './iosBackgroundNative'
 import { createIosMcpRuntime, type IosMcpRuntime } from './iosMcpServers'
 import { createIosAuxiliaryStores, type IosAuxiliaryStores } from './iosAuxiliaryStores'
 import { createIosSessionTool } from './iosSessionTool'
@@ -646,6 +652,7 @@ class IosAppHost {
   private writeQueue: Promise<void> = Promise.resolve()
   private runningSessions = new Set<string>()
   private readonly pendingDeleteErrors = new Map<string, string>()
+  private backgroundController: IosBackgroundController | null = null
 
   /** Session workspace: project root for members, otherwise the session's path snapshot. */
   private workspaceDirForSession(sessionId: string): string {
@@ -1470,6 +1477,7 @@ class IosAppHost {
         void (async () => {
           const ds = this.sessionHost.get(sessionId) ?? (await this.sessionHost.peek(sessionId))
           if (!ds) return
+          await this.backgroundController?.signalsReady(sessionId)
           if (this.runningSessions.has(sessionId)) {
             await ds.steer(text, this.sessionEntryCallbacks(sessionId)).catch(() => undefined)
           } else {
@@ -1558,6 +1566,7 @@ class IosAppHost {
       },
       onSessionOpened: (session: DurableSession) => {
         this.subAgentManager?.indexSession(session)
+        this.backgroundController?.sessionOpened(session)
         for (const fn of [...this.openedListeners]) {
           try {
             fn(session)
@@ -1568,6 +1577,7 @@ class IosAppHost {
       },
       onSessionClosed: (sessionId, reason) => {
         this.subAgentManager?.onSessionClosed(sessionId, reason)
+        this.backgroundController?.sessionClosed(sessionId, reason)
         void this.mcpRuntime?.closeSession(sessionId)
         for (const fn of [...this.closedListeners]) {
           try {
@@ -1580,6 +1590,7 @@ class IosAppHost {
       onRunStateChange: (sid, state) => {
         if (state !== 'idle') this.runningSessions.add(sid)
         else this.runningSessions.delete(sid)
+        this.backgroundController?.noteRunState(sid, state)
         this.emit('agent:event', {
           type: 'run_state_changed',
           sessionId: sid,
@@ -1659,6 +1670,60 @@ class IosAppHost {
 
     await this.recoverPendingDeletions()
 
+    const backgroundNativePort = Capacitor.isNativePlatform()
+      ? createIosBackgroundNativePort()
+      : createNoopBackgroundNativePort()
+    this.backgroundController = new IosBackgroundController({
+      native: backgroundNativePort,
+      isSessionInFront: (sessionId) => this.viewVisible && this.viewedSessionId === sessionId,
+      sessionTitle: (sessionId) => {
+        const title = this.sessionCatalog.getById(sessionId)?.title
+        return title && title.trim() ? title : undefined
+      },
+      sessionAvailable: (sessionId) =>
+        this.sessionCatalog.has(sessionId) && !this.sessionCatalog.isSealed(sessionId),
+      isKeepAliveEnabled: () => this.settings.get('ios.backgroundKeepAlive') !== 'false',
+      notificationEnabled: (kind: AgentNotificationKind) =>
+        this.settings.get(notificationSettingKey(kind)) !== 'false',
+      t: (key, vars) => {
+        const lang = this.settings.get('general.language') || 'zh'
+        const template = translateIosKey(lang, key)
+        if (!vars) return template
+        return template.replace(/\{\{(\w+)\}\}/g, (whole, name: string) =>
+          Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : whole
+        )
+      },
+      openSessionInUi: (sessionId) => {
+        const listeners = this.eventListeners.get('notification:open-session')
+        if (!listeners || listeners.size === 0) return false
+        this.emit('notification:open-session', sessionId)
+        return true
+      },
+      resumeIfInterrupted: async (sessionId) => {
+        if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId))
+          return false
+        const ds = await this.sessionHost.open(sessionId)
+        if (!ds || !ds.isInterrupted()) return false
+        void ds.continue().catch((error) => {
+          iosAppLog.append(
+            'warn',
+            'background',
+            `auto-resume continue failed for ${sessionId}: ${String(error)}`
+          )
+        })
+        return true
+      },
+      logger: {
+        info: (m) => iosAppLog.append('info', 'background', m),
+        warn: (m) => iosAppLog.append('warn', 'background', m),
+        error: (m) => iosAppLog.append('error', 'background', m)
+      }
+    })
+    await this.backgroundController.init()
+    setTimeout(() => {
+      void this.backgroundController?.recoverInterruptedAfterReload()
+    }, 800)
+
     // Forward Alpine sandbox lifecycle status into UI runtimeEnv store
     iosUnkernelExecDriver.onStatusChange((st) => {
       this.emit('runtimeEnv:status', sandboxStatusToEnvStatus(st))
@@ -1722,7 +1787,9 @@ class IosAppHost {
       if (!this.sessionCatalog.has(sessionId)) {
         throw new Error(`Session ${sessionId} does not exist`)
       }
-      return await open(sessionId)
+      const session = await open(sessionId)
+      await this.backgroundController?.signalsReady(sessionId)
+      return session
     }
     host.peek = async (sessionId: string) => {
       if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
@@ -1828,6 +1895,9 @@ class IosAppHost {
   }
 
   private emit(channel: string, ...payload: unknown[]): void {
+    if (channel === 'agent:event' && payload[0]) {
+      this.backgroundController?.noteChatEvent(payload[0] as ChatEvent)
+    }
     const set = this.eventListeners.get(channel)
     if (!set) return
     for (const fn of [...set]) {
@@ -3970,9 +4040,13 @@ class IosAppHost {
             this.viewVisible = document.visibilityState === 'visible'
           }
           this.unreadAndCalendar.presence.noteShown(this.viewedSessionId)
+          this.backgroundController?.noteActiveSessionReported(this.viewedSessionId)
           return { success: true }
         },
-        consumePendingOpenSession: () => null
+        consumePendingOpenSession: () =>
+          this.backgroundController
+            ? this.backgroundController.consumePendingOpenSession()
+            : Promise.resolve(null)
       },
       appLog: {
         info: () => iosAppLog.info(),
@@ -3996,6 +4070,8 @@ class IosAppHost {
   }
 
   dispose(): void {
+    this.backgroundController?.dispose()
+    this.backgroundController = null
     this.oauthCoordinator?.dispose()
     void closeIosCodemodeSandbox()
   }

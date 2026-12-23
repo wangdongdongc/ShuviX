@@ -17,6 +17,7 @@
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		A15C11E12F00000000000001 /* ShuviXSqlitePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15C11E02F00000000000001 /* ShuviXSqlitePlugin.swift */; };
+		A15C20022F00000000000001 /* ShuviXBackgroundPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15C20012F00000000000001 /* ShuviXBackgroundPlugin.swift */; };
 		A15C11E22F00000000000001 /* SQLiteSwiftCSQLite in Frameworks */ = {isa = PBXBuildFile; productRef = A15C11E32F00000000000001 /* SQLiteSwiftCSQLite */; };
 		A15C12032F00000000000001 /* ShuviXSqlitePluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15C12012F00000000000001 /* ShuviXSqlitePluginTests.swift */; };
 		A15C12152F00000000000001 /* ShuviXReloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15C12142F00000000000001 /* ShuviXReloadTests.swift */; };
@@ -35,6 +36,7 @@
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		9582B6822FE993A50072D4E8 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		A15C11E02F00000000000001 /* ShuviXSqlitePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuviXSqlitePlugin.swift; sourceTree = "<group>"; };
+		A15C20012F00000000000001 /* ShuviXBackgroundPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuviXBackgroundPlugin.swift; sourceTree = "<group>"; };
 		A15C12012F00000000000001 /* ShuviXSqlitePluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuviXSqlitePluginTests.swift; sourceTree = "<group>"; };
 		A15C12142F00000000000001 /* ShuviXReloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuviXReloadTests.swift; sourceTree = "<group>"; };
 		A15C12022F00000000000001 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -98,6 +100,7 @@
 			children = (
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				A15C11E02F00000000000001 /* ShuviXSqlitePlugin.swift */,
+				A15C20012F00000000000001 /* ShuviXBackgroundPlugin.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -260,6 +263,7 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				A15C11E12F00000000000001 /* ShuviXSqlitePlugin.swift in Sources */,
+				A15C20022F00000000000001 /* ShuviXBackgroundPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

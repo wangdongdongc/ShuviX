@@ -155,6 +155,7 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         bridge?.registerPluginInstance(ShuviXFsPlugin())
         bridge?.registerPluginInstance(ShuviXSqlitePlugin())
         bridge?.registerPluginInstance(ShuviXSystemPlugin())
+        bridge?.registerPluginInstance(ShuviXBackgroundPlugin())
     }
 
     override open func viewDidLoad() {
