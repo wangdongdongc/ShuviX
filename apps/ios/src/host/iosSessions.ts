@@ -28,6 +28,7 @@ import {
   type SessionSettings,
   type SessionWriteOptions
 } from '@shuvix/app-storage'
+import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
 import { readHostText, writeHostText } from './iosNativeFs'
 import { openIosAppDatabase } from './iosAppDatabase'
 
@@ -360,6 +361,8 @@ export interface IosSessionCatalogOptions {
   membership: SessionMembershipAdmission
   pendingDeletions?: SessionPendingDeletionStore
   now?: () => number
+  /** 已提交目录变更对应的 AppEvent 出口（映射规则统一在 SessionCatalogService 业务层） */
+  publishEvent?: (event: AppEvent) => void
 }
 
 export interface IosNoteInput {
@@ -844,7 +847,9 @@ export async function createIosSessionCatalog(
     now,
     membership: options.membership,
     ...(options.pendingDeletions ? { pendingDeletions: options.pendingDeletions } : {}),
-    onCommitted: (change) => catalog?.applyCommitted(change)
+    onCommitted: (change) => catalog?.applyCommitted(change),
+    // publishEvent 在 SessionCatalogService 内保证晚于 onCommitted，故广播时 rows 已是新快照
+    ...(options.publishEvent ? { publishEvent: options.publishEvent } : {})
   })
   catalog = new IosSessionCatalog(repository, service, now)
   await catalog.init()

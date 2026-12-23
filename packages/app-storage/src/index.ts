@@ -76,6 +76,7 @@ export {
 } from './sessionCatalogDao'
 export {
   SessionCatalogService,
+  sessionCatalogAppEvent,
   type ChangeCatalogProjectOptions,
   type CreateCatalogSessionInput,
   type PrepareCatalogDeletionOptions,

@@ -1,11 +1,14 @@
 import Database from 'better-sqlite3'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
 import {
   ProjectMembershipBlockedError,
   SessionCatalogDao,
   SessionCatalogService,
-  SessionProjectConflictError
+  SessionProjectConflictError,
+  sessionCatalogAppEvent,
+  type SessionCommittedChange
 } from '../index'
 
 class TestSqliteDatabase implements SqliteDatabase {
@@ -295,5 +298,121 @@ describe('WRT-02 tree move write confirmations', () => {
       lastActiveAt: 4
     })
     expect(settingsOf('child')).toEqual({})
+  })
+})
+
+describe('sessionCatalogAppEvent / publishEvent —— 已提交目录变更的统一 AppEvent 广播', () => {
+  const baseSession = {
+    id: 'x',
+    title: 'X',
+    projectId: null,
+    parentId: null,
+    storageKind: 'durable-sqlite-1',
+    settings: {},
+    createdAt: 1,
+    updatedAt: 1,
+    lastActiveAt: 1
+  }
+
+  it('映射口径：create/delete/project/project-many → listChanged；rename → titleChanged；其余 → null', () => {
+    const cases: Array<[SessionCommittedChange, AppEvent | null]> = [
+      [{ type: 'create', session: baseSession }, { type: 'session.listChanged' }],
+      [{ type: 'delete', ids: ['a', 'b'] }, { type: 'session.listChanged' }],
+      [{ type: 'project', id: 'x', projectId: 'p1', now: 5 }, { type: 'session.listChanged' }],
+      [
+        {
+          type: 'project-many',
+          updates: [{ id: 'x', expectedProjectId: null }],
+          projectId: 'p1',
+          now: 5
+        },
+        { type: 'session.listChanged' }
+      ],
+      [
+        { type: 'rename', id: 'x', title: 'New title', titleOrigin: 'user', now: 5 },
+        { type: 'session.titleChanged', sessionId: 'x', title: 'New title' }
+      ],
+      [
+        { type: 'rename', id: 'x', title: 'Auto title', titleOrigin: 'auto', now: 5 },
+        { type: 'session.titleChanged', sessionId: 'x', title: 'Auto title' }
+      ],
+      [{ type: 'settings', id: 'x', patch: {}, now: 5 }, null],
+      [{ type: 'settings-remove', id: 'x', keys: ['model'], now: 5 }, null],
+      [{ type: 'settings-many', ids: ['x'], patch: {}, now: 5 }, null],
+      [{ type: 'touch', id: 'x', now: 5 }, null],
+      [{ type: 'touch-active', id: 'x', now: 5 }, null],
+      [{ type: 'storage-kind', id: 'x', storageKind: 'other', now: 5 }, null]
+    ]
+    for (const [change, expected] of cases) {
+      expect(sessionCatalogAppEvent(change)).toEqual(expected)
+    }
+  })
+
+  it('publishEvent 晚于 onCommitted（事件回调里读目录已是新快照），不发无关事件，广播异常不影响写入', async () => {
+    insertProjectRow('p1')
+    const order: string[] = []
+    const trackedEvents: AppEvent[] = []
+    const syncSnapshots: string[] = []
+    const tracked = new SessionCatalogService(dao, {
+      now: () => clock.now,
+      onCommitted: () => {
+        order.push('committed')
+      },
+      publishEvent: (ev) => {
+        order.push('event')
+        trackedEvents.push(ev)
+        if (ev.type === 'session.listChanged') {
+          // DAO 读库是异步的，这里直接同步查底层 better-sqlite3 验证已提交
+          const rows = raw.prepare('SELECT id FROM sessions').all() as Array<{ id: string }>
+          syncSnapshots.push(
+            rows
+              .map((r) => r.id)
+              .sort()
+              .join(',')
+          )
+        }
+      }
+    })
+
+    const s = await tracked.createSession({ id: 's1', defaultTitle: 'New', projectId: null })
+    expect(order.slice(0, 2)).toEqual(['committed', 'event'])
+    expect(trackedEvents).toEqual([{ type: 'session.listChanged' }])
+    expect(syncSnapshots).toEqual(['s1'])
+
+    // 标题改名 → titleChanged（含自动标题）
+    trackedEvents.length = 0
+    await tracked.renameSession(s.id, 'Auto', 'auto')
+    expect(trackedEvents).toEqual([
+      { type: 'session.titleChanged', sessionId: s.id, title: 'Auto' }
+    ])
+
+    // settings / touch 变更不发 listChanged
+    trackedEvents.length = 0
+    await tracked.updateSettings(s.id, { enabledTools: ['bash'] })
+    await tracked.touch(s.id)
+    await tracked.touchActive(s.id)
+    expect(trackedEvents).toEqual([])
+
+    // 移动项目 → listChanged
+    await tracked.changeProject(s.id, 'p1')
+    expect(trackedEvents).toEqual([{ type: 'session.listChanged' }])
+    expect(syncSnapshots).toEqual(['s1', 's1'])
+
+    // 广播回调抛错不能把已提交的删除变成失败
+    const throwing = new SessionCatalogService(dao, {
+      now: () => clock.now,
+      publishEvent: () => {
+        throw new Error('listener boom')
+      }
+    })
+    const s2 = await throwing.createSession({ id: 's2', defaultTitle: 'Two', projectId: null })
+    expect(
+      await throwing.deletePreparedDeletion({
+        rootSessionId: s2.id,
+        scopeProjectId: null,
+        sessionIds: [s2.id]
+      })
+    ).toEqual([s2.id])
+    expect(await throwing.getById('s2')).toBeUndefined()
   })
 })

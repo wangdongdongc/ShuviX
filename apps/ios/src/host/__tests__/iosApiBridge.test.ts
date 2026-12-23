@@ -437,4 +437,55 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
     await createApi()
     expect(mocks.resetSqlite).not.toHaveBeenCalled()
   })
+
+  it('IOS-11 会话建/删/移动项目广播 session.listChanged、改名广播 session.titleChanged，事件回调内同步读列表已是新快照', async () => {
+    const api = await createApi()
+    // 事件回调到达的同步瞬间立刻发起 session.list()（handleInvoke 内同步执行 handler 再包成 Promise），
+    // 之后统一 await 这些快照即可验证：广播发出时底层已提交的新列表已经能被读到。
+    const listSnapshots: Array<Promise<string[]>> = []
+    const titleEvents: Array<{ sessionId: string; title: string }> = []
+    const off = api.events.subscribe((ev) => {
+      if (ev.type === 'session.listChanged') {
+        listSnapshots.push(
+          Promise.resolve(api.session.list()).then((list) =>
+            (list as Array<{ id: string }>).map((s) => s.id)
+          )
+        )
+      } else if (ev.type === 'session.titleChanged') {
+        titleEvents.push({ sessionId: ev.sessionId, title: ev.title })
+      }
+    })
+
+    try {
+      const created = await api.session.create({ title: 'New Chat' })
+      expect(listSnapshots).toHaveLength(1)
+      expect(await listSnapshots[0]).toContain(created.id)
+
+      await api.session.updateTitle({ id: created.id, title: 'Renamed' })
+      expect(titleEvents).toEqual([{ sessionId: created.id, title: 'Renamed' }])
+      expect(listSnapshots).toHaveLength(1)
+
+      // 纯配置变更只发 configChanged，不额外触发 listChanged 全量重拉
+      listSnapshots.length = 0
+      await api.session.updateRuntimeEnv({ id: created.id, runtimeEnvId: 'host' })
+      expect(listSnapshots).toEqual([])
+
+      // 移动项目 → listChanged
+      const project = await api.project.create({ path: '/work/list-changed-proj' })
+      listSnapshots.length = 0
+      await expect(
+        api.session.updateProject({ id: created.id, projectId: project.id })
+      ).resolves.toEqual({ success: true })
+      expect(listSnapshots).toHaveLength(1)
+      expect(await listSnapshots[0]).toContain(created.id)
+
+      // 删除会话 → listChanged，且事件到达时列表里已经没有这条会话
+      listSnapshots.length = 0
+      await expect(api.session.delete(created.id)).resolves.toEqual({ success: true })
+      expect(listSnapshots).toHaveLength(1)
+      expect(await listSnapshots[0]).not.toContain(created.id)
+    } finally {
+      off()
+    }
+  })
 })

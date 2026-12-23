@@ -18,6 +18,7 @@ import {
   type SessionSettings,
   type SessionWriteOptions
 } from './sessionCatalog'
+import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
 import type { SessionCatalogRepository, SessionProjectMoveUpdate } from './sessionCatalogDao'
 
 export interface SessionMembershipAdmission {
@@ -59,6 +60,26 @@ export type SessionCommittedChange =
   | { type: 'storage-kind'; id: string; storageKind: string; now: number }
   | { type: 'delete'; ids: readonly string[] }
 
+/**
+ * 已提交会话目录变更 → 对外 AppEvent（统一业务广播口径，与桌面 sessionService 一致）：
+ * - 新建 / 删除 / 移动项目（含批量移动）→ `session.listChanged`（信号事件，消费端重拉 session.list 与日历当天列表）；
+ * - 标题变更（用户改名或自动标题）→ `session.titleChanged`（幂等更新 store 标题）；
+ * - settings / touch / storage-kind 等不影响列表成员与标题的变更 → null（不发事件）。
+ */
+export function sessionCatalogAppEvent(change: SessionCommittedChange): AppEvent | null {
+  switch (change.type) {
+    case 'create':
+    case 'delete':
+    case 'project':
+    case 'project-many':
+      return { type: 'session.listChanged' }
+    case 'rename':
+      return { type: 'session.titleChanged', sessionId: change.id, title: change.title }
+    default:
+      return null
+  }
+}
+
 export interface SessionCatalogPorts {
   now(): number
   /** Usually the shared ProjectService; omitted only for isolated catalog tests. */
@@ -68,6 +89,12 @@ export interface SessionCatalogPorts {
   onChanged?(): void
   /** Receives only already-committed deltas; callbacks must not turn a committed write into a failure. */
   onCommitted?(change: SessionCommittedChange): void
+  /**
+   * Optional AppEvent sink for committed deltas (`session.listChanged` / `session.titleChanged`).
+   * Always invoked **after** `onCommitted`, so a synchronous listener that immediately reads the catalog
+   * (e.g. `session.list`) sees the already-applied in-memory snapshot. Errors never fail the write.
+   */
+  publishEvent?: (event: AppEvent) => void
 }
 
 export interface CreateCatalogSessionInput extends Omit<PrepareNewSessionInput, 'now'> {
@@ -119,6 +146,12 @@ export class SessionCatalogService {
       this.ports.onCommitted?.(change)
     } catch {
       // Observer/mirror failures must never reclassify a committed write as failed.
+    }
+    try {
+      const event = sessionCatalogAppEvent(change)
+      if (event) this.ports.publishEvent?.(event)
+    } catch {
+      // Broadcast failures likewise never fail an already-committed write.
     }
   }
 

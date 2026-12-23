@@ -1277,7 +1277,8 @@ class IosAppHost {
     this.sessionCatalog = await createIosSessionCatalog({
       membership: {
         admitMembership: (targets, options) => this.projectService.admitMembership(targets, options)
-      }
+      },
+      publishEvent: (event) => this.emitAppEvent(event)
     })
     this.aclService = await createIosSessionAclService({
       sessionExists: (sessionId) =>
