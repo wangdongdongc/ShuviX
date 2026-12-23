@@ -7,7 +7,7 @@
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite'
 import { isChromeTabSessionSettings } from '@shuvix/chat-protocol/chromeTabSession'
 import type { ChatEvent } from '@shuvix/chat-protocol/events'
-import { turnMakesUnread, type SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
+import { turnInboxOutcome, type SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
 import { isDrivingOrigin, type InputOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
 
 export interface SessionUnreadRow {
@@ -34,6 +34,14 @@ export const SESSION_UNREAD_SQL = {
          failed = excluded.failed,
          manual = 0,
          readAt = NULL`,
+  markTurnRead: `INSERT INTO session_unread (sessionId, since, anchorAt, failed, manual, readAt)
+       VALUES (?, ?, ?, ?, 0, ?)
+       ON CONFLICT(sessionId) DO UPDATE SET
+         since = excluded.since,
+         anchorAt = excluded.anchorAt,
+         failed = excluded.failed,
+         manual = 0,
+         readAt = excluded.readAt`,
   markManual: `INSERT INTO session_unread (sessionId, since, anchorAt, failed, manual, readAt)
        VALUES (?, ?, NULL, 0, 1, NULL)
        ON CONFLICT(sessionId) DO UPDATE SET
@@ -65,6 +73,7 @@ export interface SyncSessionUnreadStore {
   findAll(): Record<string, SessionUnread>
   findBySessionId(sessionId: string): SessionUnread | null
   markTurn(sessionId: string, at: number, anchorAt: number | null, failed: boolean): void
+  markTurnRead(sessionId: string, at: number, anchorAt: number | null, failed: boolean): void
   markManual(sessionId: string, at: number): void
   markReadBySessionId(sessionId: string, readAt: number): number
   markAllRead(readAt: number): string[]
@@ -76,6 +85,12 @@ export interface AsyncSessionUnreadRepository {
   findAll(): Promise<Record<string, SessionUnread>>
   findBySessionId(sessionId: string): Promise<SessionUnread | null>
   markTurn(sessionId: string, at: number, anchorAt: number | null, failed: boolean): Promise<void>
+  markTurnRead(
+    sessionId: string,
+    at: number,
+    anchorAt: number | null,
+    failed: boolean
+  ): Promise<void>
   markManual(sessionId: string, at: number): Promise<void>
   markReadBySessionId(sessionId: string, readAt: number): Promise<number>
   markAllRead(readAt: number): Promise<string[]>
@@ -104,6 +119,15 @@ export class SessionUnreadSqliteDao implements AsyncSessionUnreadRepository {
     failed: boolean
   ): Promise<void> {
     await this.db.run(SESSION_UNREAD_SQL.markTurn, sessionId, at, anchorAt, failed ? 1 : 0)
+  }
+
+  async markTurnRead(
+    sessionId: string,
+    at: number,
+    anchorAt: number | null,
+    failed: boolean
+  ): Promise<void> {
+    await this.db.run(SESSION_UNREAD_SQL.markTurnRead, sessionId, at, anchorAt, failed ? 1 : 0, at)
   }
 
   async markManual(sessionId: string, at: number): Promise<void> {
@@ -166,6 +190,21 @@ export class InMemorySessionUnreadStore implements AsyncSessionUnreadRepository 
       ...(nextAnchor === null ? {} : { anchorAt: nextAnchor }),
       failed,
       manual: false
+    })
+  }
+
+  async markTurnRead(
+    sessionId: string,
+    at: number,
+    anchorAt: number | null,
+    failed: boolean
+  ): Promise<void> {
+    this.rows.set(sessionId, {
+      since: at,
+      ...(anchorAt === null ? {} : { anchorAt }),
+      failed,
+      manual: false,
+      readAt: at
     })
   }
 
@@ -252,15 +291,20 @@ export class SyncSessionUnreadController {
     this.runStartedAt.delete(sessionId)
     const root = this.deps.isSessionRow(sessionId)
     const origin = root ? this.deps.getRunOrigin?.(sessionId) : undefined
-    const unread = turnMakesUnread({
+    const outcome = turnInboxOutcome({
       reason: event.reason,
       isSessionRoot: root,
       excluded: root && isExcludedSession(this.deps, sessionId),
       driven: origin !== undefined && isDrivingOrigin(origin),
       inFront: root && this.deps.isSessionInFront(sessionId)
     })
-    if (!unread || !this.store) return
-    this.store.markTurn(sessionId, now(), startedAt ?? null, event.reason === 'error')
+    if (!outcome || !this.store) return
+    const at = now()
+    if (outcome === 'read') {
+      this.store.markTurnRead(sessionId, at, startedAt ?? null, event.reason === 'error')
+    } else {
+      this.store.markTurn(sessionId, at, startedAt ?? null, event.reason === 'error')
+    }
     this.deps.publish(sessionId, this.store.findBySessionId(sessionId))
   }
 
@@ -370,24 +414,28 @@ export class AsyncSessionUnreadController {
     this.runStartedAt.delete(sessionId)
     const root = this.deps.isSessionRow(sessionId)
     const origin = root ? this.deps.getRunOrigin?.(sessionId) : undefined
-    const unread = turnMakesUnread({
+    const outcome = turnInboxOutcome({
       reason: event.reason,
       isSessionRoot: root,
       excluded: root && isExcludedSession(this.deps, sessionId),
       driven: origin !== undefined && isDrivingOrigin(origin),
       inFront: root && this.deps.isSessionInFront(sessionId)
     })
-    if (!unread) return
+    if (!outcome) return
     const at = now()
     const failed = event.reason === 'error'
     return this.enqueue(async () => {
       try {
-        await this.repo.markTurn(sessionId, at, startedAt ?? null, failed)
+        if (outcome === 'read') {
+          await this.repo.markTurnRead(sessionId, at, startedAt ?? null, failed)
+        } else {
+          await this.repo.markTurn(sessionId, at, startedAt ?? null, failed)
+        }
         const latest = await this.repo.findBySessionId(sessionId)
         if (latest) this.confirmed.set(sessionId, { ...latest })
         this.deps.publish(sessionId, latest)
       } catch (error) {
-        this.deps.onError?.(`markTurn failed session=${sessionId}`, error)
+        this.deps.onError?.(`record turn inbox outcome failed session=${sessionId}`, error)
       }
     })
   }

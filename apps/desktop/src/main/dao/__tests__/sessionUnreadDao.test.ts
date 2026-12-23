@@ -9,9 +9,14 @@
  *   DAO-5  markTurn 全分支（始终单行）：新会话 / 已读再跑完 / 原未读再跑完 / 手动未读再跑完
  *   DAO-6  markManual 全分支：新会话 / 已读恢复未读 / 已经未读被 WHERE 拦截不变
  *   DAO-7  deleteBySessionId 彻底清除（未读/已读），不影响其他行；大量已读行（50 条）全部持久化无截断
+ *   DAO-8  markTurnRead 新行插入：写 since/anchorAt/failed/manual=0/readAt=at；anchorAt=null 时键省略、raw 列为 NULL；at=0 保留 readAt:0
+ *   DAO-9  markTurnRead 冲突更新：覆盖未读/手动未读/已读等全部既有状态（manual 归 0、since/readAt 刷新），始终单行
+ *   DAO-10 markTurn 与 markTurnRead 互转：已读行经 markTurn 恢复未读并清 readAt；手动未读经 markTurn 保留 since
+ *   DAO-11 桌面 SessionUnreadDao.markTurnRead 与直接执行 SESSION_UNREAD_SQL.markTurnRead 结果一致
  */
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SESSION_UNREAD_SQL } from '@shuvix/app-storage'
 
 const holder = vi.hoisted(() => ({ db: null as unknown }))
 
@@ -306,5 +311,160 @@ describe('SessionUnreadDao', () => {
     for (let i = 0; i < 50; i++) {
       expect(all[`hist-${i}`]?.readAt).toBe(2000 + i)
     }
+  })
+
+  const rawById = (id: string): Row =>
+    db.prepare('SELECT * FROM session_unread WHERE sessionId = ?').get(id) as Row
+
+  it('DAO-8 markTurnRead inserts new rows with readAt=since=at and omits anchorAt when null', () => {
+    dao.markTurnRead('r1', 1000, 900, false)
+    const r1 = dao.findBySessionId('r1')
+    expect(r1).toStrictEqual({
+      since: 1000,
+      anchorAt: 900,
+      failed: false,
+      manual: false,
+      readAt: 1000
+    })
+    expect(Object.prototype.hasOwnProperty.call(r1, 'readAt')).toBe(true)
+
+    dao.markTurnRead('r2', 1100, null, true)
+    const r2 = dao.findBySessionId('r2')
+    expect(r2).toStrictEqual({
+      since: 1100,
+      failed: true,
+      manual: false,
+      readAt: 1100
+    })
+    expect(Object.prototype.hasOwnProperty.call(r2, 'anchorAt')).toBe(false)
+    expect(rawById('r2').anchorAt).toBeNull()
+    expect(rawById('r2').failed).toBe(1)
+
+    dao.markTurnRead('zero', 0, null, false)
+    const zero = dao.findBySessionId('zero')
+    expect(zero).toStrictEqual({
+      since: 0,
+      failed: false,
+      manual: false,
+      readAt: 0
+    })
+    expect(Object.prototype.hasOwnProperty.call(zero, 'readAt')).toBe(true)
+    expect(Object.prototype.hasOwnProperty.call(zero, 'anchorAt')).toBe(false)
+
+    expect(rowCount(db)).toBe(3)
+  })
+
+  it('DAO-9 markTurnRead overwrites every existing state (read/unread/manual) and keeps one row per session', () => {
+    // ① 普通未读 → 已读，刷新 since/anchorAt/failed/readAt
+    dao.markTurn('s', 100, 90, false)
+    dao.markTurnRead('s', 200, 180, true)
+    expect(dao.findBySessionId('s')).toStrictEqual({
+      since: 200,
+      anchorAt: 180,
+      failed: true,
+      manual: false,
+      readAt: 200
+    })
+
+    // ② 手动未读 → manual 归 0
+    dao.markManual('m', 500)
+    dao.markTurnRead('m', 600, 580, false)
+    expect(dao.findBySessionId('m')).toStrictEqual({
+      since: 600,
+      anchorAt: 580,
+      failed: false,
+      manual: false,
+      readAt: 600
+    })
+    expect(rawById('m').manual).toBe(0)
+
+    // ③ 手动未读 + anchorAt=null → 清掉旧 anchorAt
+    dao.markManual('m2', 500)
+    dao.markTurnRead('m2', 600, null, false)
+    const m2 = dao.findBySessionId('m2')
+    expect(m2).toStrictEqual({ since: 600, failed: false, manual: false, readAt: 600 })
+    expect(Object.prototype.hasOwnProperty.call(m2, 'anchorAt')).toBe(false)
+
+    // ④ 已读行再写已读 → 覆盖旧 readAt/since/anchorAt/failed
+    dao.markTurnRead('old', 100, 90, true)
+    dao.markTurnRead('old', 300, 280, false)
+    expect(dao.findBySessionId('old')).toStrictEqual({
+      since: 300,
+      anchorAt: 280,
+      failed: false,
+      manual: false,
+      readAt: 300
+    })
+
+    // ⑤ 已读且带 anchorAt → 传 null 清 anchorAt
+    dao.markTurn('e1', 50, 40, false)
+    dao.markReadBySessionId('e1', 80)
+    dao.markTurnRead('e1', 400, null, false)
+    const e1 = dao.findBySessionId('e1')
+    expect(e1).toStrictEqual({ since: 400, failed: false, manual: false, readAt: 400 })
+    expect(Object.prototype.hasOwnProperty.call(e1, 'anchorAt')).toBe(false)
+    expect(rawById('e1').anchorAt).toBeNull()
+
+    // ⑥ 未读且带 anchorAt → 传 null 清 anchorAt
+    dao.markTurn('u1', 70, 60, true)
+    dao.markTurnRead('u1', 450, null, true)
+    const u1 = dao.findBySessionId('u1')
+    expect(u1).toStrictEqual({ since: 450, failed: true, manual: false, readAt: 450 })
+    expect(Object.prototype.hasOwnProperty.call(u1, 'anchorAt')).toBe(false)
+    expect(rawById('u1').anchorAt).toBeNull()
+
+    for (const id of ['s', 'm', 'm2', 'old', 'e1', 'u1']) {
+      expect(rawAll(db).filter((r) => r.sessionId === id)).toHaveLength(1)
+    }
+    expect(rowCount(db)).toBe(6)
+  })
+
+  it('DAO-10 markTurn and markTurnRead round-trip clears or preserves readAt/anchorAt/since per branch', () => {
+    // ① 已读（带 anchorAt）→ markTurn 恢复未读并清 readAt
+    dao.markTurnRead('t1', 200, 180, true)
+    dao.markTurn('t1', 300, 280, false)
+    const t1 = dao.findBySessionId('t1')
+    expect(t1).toStrictEqual({ since: 300, anchorAt: 280, failed: false, manual: false })
+    expect(Object.prototype.hasOwnProperty.call(t1, 'readAt')).toBe(false)
+    expect(rawById('t1').readAt).toBeNull()
+
+    // ② 已读 → markTurn(anchorAt=null) 恢复未读且 anchorAt 键省略
+    dao.markTurnRead('t2', 200, 180, false)
+    dao.markTurn('t2', 300, null, false)
+    const t2 = dao.findBySessionId('t2')
+    expect(t2).toStrictEqual({ since: 300, failed: false, manual: false })
+    expect(Object.prototype.hasOwnProperty.call(t2, 'readAt')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(t2, 'anchorAt')).toBe(false)
+    expect(rawById('t2').readAt).toBeNull()
+
+    // ③ 手动未读 → markTurn 保留手动 since、填入/清空 anchorAt、manual 归 0
+    dao.markManual('t3', 500)
+    dao.markTurn('t3', 600, null, true)
+    expect(dao.findBySessionId('t3')).toStrictEqual({
+      since: 500,
+      failed: true,
+      manual: false
+    })
+    expect(rawById('t3').manual).toBe(0)
+  })
+
+  it('DAO-11 SessionUnreadDao.markTurnRead matches direct SESSION_UNREAD_SQL.markTurnRead (insert & conflict)', () => {
+    const cols = 'since, anchorAt, failed, manual, readAt'
+    const rawCols = (id: string): Row =>
+      db.prepare(`SELECT ${cols} FROM session_unread WHERE sessionId = ?`).get(id) as Row
+
+    // 新行插入一致
+    dao.markTurnRead('dao-1', 1000, 900, true)
+    db.prepare(SESSION_UNREAD_SQL.markTurnRead).run('sql-1', 1000, 900, 1, 1000)
+    expect(rawCols('dao-1')).toStrictEqual(rawCols('sql-1'))
+    expect(dao.findBySessionId('dao-1')).toStrictEqual(dao.findBySessionId('sql-1'))
+
+    // 冲突更新一致（覆盖既有手动未读行）
+    dao.markManual('dao-2', 50)
+    db.prepare(SESSION_UNREAD_SQL.markManual).run('sql-2', 50)
+    dao.markTurnRead('dao-2', 2000, null, false)
+    db.prepare(SESSION_UNREAD_SQL.markTurnRead).run('sql-2', 2000, null, 0, 2000)
+    expect(rawCols('dao-2')).toStrictEqual(rawCols('sql-2'))
+    expect(dao.findBySessionId('dao-2')).toStrictEqual(dao.findBySessionId('sql-2'))
   })
 })

@@ -29,6 +29,10 @@ export class SessionUnreadDao extends BaseDao implements SyncSessionUnreadStore 
     this.stmt(SESSION_UNREAD_SQL.markTurn).run(sessionId, at, anchorAt, failed ? 1 : 0)
   }
 
+  markTurnRead(sessionId: string, at: number, anchorAt: number | null, failed: boolean): void {
+    this.stmt(SESSION_UNREAD_SQL.markTurnRead).run(sessionId, at, anchorAt, failed ? 1 : 0, at)
+  }
+
   markManual(sessionId: string, at: number): void {
     this.stmt(SESSION_UNREAD_SQL.markManual).run(sessionId, at)
   }

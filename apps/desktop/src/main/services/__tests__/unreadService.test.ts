@@ -7,6 +7,12 @@
  *   US-4  markUnread 全分支：已读恢复未读并广播；已未读/不存在/被排除（ephemeral、Chrome tab）无操作不广播
  *   US-5  list() 返回未读与已读历史全集；setUnreadTable(null) 时所有方法安全降级、list() 返回 {}
  *   US-6  forgetSession 清除记录并清理内部 runStartedAt（不广播）；DAO 抛错时捕获不向外抛出
+ *   US-7  inFront 下 ok 轮次结束以已读进收件箱（写 readAt）；已读后再 seen 不改 readAt 不广播
+ *   US-8  inFront 下 error 轮次以 failed:true 已读进收件箱，下一轮 ok 覆盖 failed:false
+ *   US-9  inFront 与后台轮次状态互转；手动未读被 inFront 已读覆盖（manual 归 0）
+ *   US-10 inFront 下无 agent_start 直接结束：写 readAt、anchorAt 键省略
+ *   US-11 排除边界（aborted、非会话行、ephemeral、chromeTab、driven origin）零写入零广播；trigger/无 origin 正常写已读
+ *   US-13 setUnreadTable(null) 时 inFront 轮次安全降级；挂回 DAO 后不补写
  */
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -71,6 +77,21 @@ const endEvent = (sessionId: string, reason: 'ok' | 'error' | 'aborted' = 'ok'):
   sessionId,
   reason
 })
+
+const rawRow = (id: string): Record<string, unknown> =>
+  (holder.db as DatabaseSync)
+    .prepare('SELECT * FROM session_unread WHERE sessionId = ?')
+    .get(id) as Record<string, unknown>
+
+const expectConsistent = (dao: SessionUnreadDao, id: string, expected: SessionUnread): void => {
+  expect(dao.findBySessionId(id)).toStrictEqual(expected)
+  expect(unreadService.list()[id]).toStrictEqual(expected)
+  expect(holder.published.at(-1)).toStrictEqual({
+    type: 'session.unreadChanged',
+    sessionId: id,
+    unread: expected
+  })
+}
 
 describe('unreadService', () => {
   let dao: SessionUnreadDao
@@ -293,5 +314,235 @@ describe('unreadService', () => {
       throw new Error('db locked')
     })
     expect(() => unreadService.forgetSession('s3')).not.toThrow()
+  })
+
+  it('US-7 inFront ok turn end enters inbox as read; later seen keeps readAt and does not publish', () => {
+    holder.inFront.add('s1')
+    vi.setSystemTime(10_000)
+    unreadService.observe(startEvent('s1'))
+    vi.setSystemTime(12_000)
+    unreadService.observe(endEvent('s1', 'ok'))
+
+    const expected = {
+      since: 12_000,
+      anchorAt: 10_000,
+      failed: false,
+      manual: false,
+      readAt: 12_000
+    }
+    expectConsistent(dao, 's1', expected)
+    expect(holder.published).toHaveLength(1)
+    expect(holder.published[0].type).toBe('session.unreadChanged')
+    expect(Object.prototype.hasOwnProperty.call(dao.findBySessionId('s1'), 'readAt')).toBe(true)
+    expect(rawRow('s1').readAt).toBe(12_000)
+    expect(rawRow('s1').manual).toBe(0)
+
+    vi.setSystemTime(15_000)
+    unreadService.seen('s1')
+    expect(dao.findBySessionId('s1')?.readAt).toBe(12_000)
+    expect(unreadService.list()['s1']).toStrictEqual(expected)
+    expect(holder.published).toHaveLength(1)
+  })
+
+  it('US-8 inFront error turn writes failed:true read row then next ok turn overwrites failed:false', () => {
+    holder.inFront.add('s1')
+    vi.setSystemTime(20_000)
+    unreadService.observe(startEvent('s1'))
+    vi.setSystemTime(23_000)
+    unreadService.observe(endEvent('s1', 'error'))
+
+    expectConsistent(dao, 's1', {
+      since: 23_000,
+      anchorAt: 20_000,
+      failed: true,
+      manual: false,
+      readAt: 23_000
+    })
+    expect(rawRow('s1').failed).toBe(1)
+    expect(holder.published).toHaveLength(1)
+
+    vi.setSystemTime(24_000)
+    unreadService.observe(startEvent('s1'))
+    vi.setSystemTime(25_000)
+    unreadService.observe(endEvent('s1', 'ok'))
+
+    expectConsistent(dao, 's1', {
+      since: 25_000,
+      anchorAt: 24_000,
+      failed: false,
+      manual: false,
+      readAt: 25_000
+    })
+    expect(rawRow('s1').failed).toBe(0)
+    expect(holder.published).toHaveLength(2)
+  })
+
+  it('US-9 transitions unread↔inFront-read on s1 and overwrites manual unread on s2', () => {
+    vi.setSystemTime(1_000)
+    unreadService.observe(startEvent('s1'))
+    vi.setSystemTime(2_000)
+    unreadService.observe(endEvent('s1', 'ok'))
+    expectConsistent(dao, 's1', {
+      since: 2_000,
+      anchorAt: 1_000,
+      failed: false,
+      manual: false
+    })
+
+    holder.inFront.add('s1')
+    vi.setSystemTime(5_000)
+    unreadService.observe(startEvent('s1'))
+    vi.setSystemTime(8_000)
+    unreadService.observe(endEvent('s1', 'ok'))
+    expectConsistent(dao, 's1', {
+      since: 8_000,
+      anchorAt: 5_000,
+      failed: false,
+      manual: false,
+      readAt: 8_000
+    })
+
+    vi.setSystemTime(10_000)
+    unreadService.observe(startEvent('s1'))
+    vi.setSystemTime(12_000)
+    unreadService.observe(endEvent('s1', 'ok'))
+    expectConsistent(dao, 's1', {
+      since: 12_000,
+      anchorAt: 10_000,
+      failed: false,
+      manual: false,
+      readAt: 12_000
+    })
+
+    holder.inFront.delete('s1')
+    vi.setSystemTime(20_000)
+    unreadService.observe(startEvent('s1'))
+    vi.setSystemTime(25_000)
+    unreadService.observe(endEvent('s1', 'error'))
+    expectConsistent(dao, 's1', {
+      since: 25_000,
+      anchorAt: 20_000,
+      failed: true,
+      manual: false
+    })
+    expect(Object.prototype.hasOwnProperty.call(dao.findBySessionId('s1'), 'readAt')).toBe(false)
+    expect(rawRow('s1').readAt).toBeNull()
+
+    dao.markManual('s2', 500)
+    holder.published = []
+    holder.inFront.add('s2')
+    vi.setSystemTime(1_000)
+    unreadService.observe(startEvent('s2'))
+    vi.setSystemTime(1_500)
+    unreadService.observe(endEvent('s2', 'ok'))
+    expectConsistent(dao, 's2', {
+      since: 1_500,
+      anchorAt: 1_000,
+      failed: false,
+      manual: false,
+      readAt: 1_500
+    })
+    expect(rawRow('s2').manual).toBe(0)
+    expect(holder.published).toHaveLength(1)
+  })
+
+  it('US-10 inFront turn end without agent_start omits anchorAt key and writes readAt', () => {
+    holder.sessions.add('u10')
+    holder.inFront.add('u10')
+    vi.setSystemTime(7_777)
+    unreadService.observe(endEvent('u10', 'ok'))
+
+    const expected = { since: 7_777, failed: false, manual: false, readAt: 7_777 }
+    expectConsistent(dao, 'u10', expected)
+    expect(Object.prototype.hasOwnProperty.call(dao.findBySessionId('u10'), 'anchorAt')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(unreadService.list()['u10'], 'anchorAt')).toBe(
+      false
+    )
+    expect(rawRow('u10').anchorAt).toBeNull()
+    expect(rawRow('u10').readAt).toBe(7_777)
+    expect(holder.published).toHaveLength(1)
+  })
+
+  it('US-11 excluded cases (aborted, non-row, eph, tab, driven) never write; trigger/local write read', () => {
+    dao.markTurn('s1', 111, 100, false)
+    holder.published = []
+    holder.sessions.add('eph')
+    holder.ephemeral.add('eph')
+    holder.sessions.add('tab')
+    holder.chromeTabs.add('tab')
+    holder.sessions.add('drvP')
+    holder.sessions.add('drvS')
+    holder.sessions.add('trig')
+    setRunOriginReader((id) => {
+      if (id === 'drvP') return { kind: 'parent-session', sessionId: 'p' }
+      if (id === 'drvS') return { kind: 'session', sessionId: 'q' }
+      if (id === 'trig') return { kind: 'trigger', trigger: 't', bot: 'b' }
+      return undefined
+    })
+
+    const s1Before = { since: 111, anchorAt: 100, failed: false, manual: false }
+    let clock = 1_000
+    for (const front of [false, true]) {
+      holder.inFront.clear()
+      if (front) {
+        for (const id of ['s1', 'missing', 'eph', 'tab', 'drvP', 'drvS']) {
+          holder.inFront.add(id)
+        }
+      }
+      // s1 aborted
+      unreadService.observe(startEvent('s1'))
+      clock += 50
+      vi.setSystemTime(clock)
+      unreadService.observe(endEvent('s1', 'aborted'))
+      for (const id of ['missing', 'eph', 'tab', 'drvP', 'drvS']) {
+        unreadService.observe(startEvent(id))
+        clock += 50
+        vi.setSystemTime(clock)
+        unreadService.observe(endEvent(id, id === 'eph' && front ? 'error' : 'ok'))
+      }
+
+      expect(holder.published).toEqual([])
+      expect(dao.findBySessionId('s1')).toStrictEqual(s1Before)
+      expect(unreadService.list()).toStrictEqual({ s1: s1Before })
+      for (const id of ['missing', 'eph', 'tab', 'drvP', 'drvS']) {
+        expect(dao.findBySessionId(id)).toBeNull()
+      }
+    }
+
+    holder.inFront = new Set(['trig', 's2'])
+    clock = 2_000
+    for (const id of ['trig', 's2']) {
+      vi.setSystemTime(clock)
+      unreadService.observe(startEvent(id))
+      clock += 1_000
+      vi.setSystemTime(clock)
+      unreadService.observe(endEvent(id, 'ok'))
+      expectConsistent(dao, id, {
+        since: clock,
+        anchorAt: clock - 1_000,
+        failed: false,
+        manual: false,
+        readAt: clock
+      })
+    }
+    expect(holder.published).toHaveLength(2)
+    expect(rawRow('trig').readAt).toBe(3_000)
+    expect(rawRow('s2').readAt).toBe(4_000)
+  })
+
+  it('US-13 setUnreadTable(null) under inFront neither throws nor publishes nor backfills on reattach', () => {
+    setUnreadTable(null)
+    holder.inFront.add('s1')
+    vi.setSystemTime(10_000)
+    expect(() => unreadService.observe(startEvent('s1'))).not.toThrow()
+    vi.setSystemTime(12_000)
+    expect(() => unreadService.observe(endEvent('s1', 'ok'))).not.toThrow()
+    expect(holder.published).toEqual([])
+    expect(unreadService.list()).toEqual({})
+
+    setUnreadTable(dao)
+    expect(unreadService.list()).toStrictEqual({})
+    expect(dao.findBySessionId('s1')).toBeNull()
+    expect(holder.published).toEqual([])
   })
 })

@@ -14,7 +14,7 @@ import { consumePendingOpenSession, reportActiveSession } from '../services/noti
 export function registerNotificationHandlers(): void {
   // 网络客户端（浏览器）没有窗口、也就没有焦点：照记「它看到了这个会话」（撤掉该会话名下的通知），
   // 但从不算「用户正看着」—— 桌面的通知照常弹
-  // 浏览器 / 手机多报一个「页面在不在眼前」（visible）：只用于已读 —— 手机上看着的回复生来已读、切回前台算读过
+  // 浏览器 / 手机多报一个「页面在不在眼前」（visible）：只用于已读 —— 手机上看着的回复以已读进收件箱、切回前台也算读过
   // （docs/inbox-read-state-design.md §3）；通知照旧不看它
   defineHandler(
     'notification:reportActiveSession',

@@ -42,12 +42,15 @@ export interface TurnEndFacts {
   inFront: boolean
 }
 
+/** 一轮结束在收件箱里留下的状态：未读 / 已读（正看着时结束，生来已读但也进收件箱供回看）/ 不进收件箱 */
+export type TurnInboxOutcome = 'unread' | 'read' | null
+
 /**
- * 一轮跑完 → 要不要标成未读。自己按停（aborted）不算：人就在跟前（与通知同一条取舍）；
- * 正看着的时候结束，生来已读。
+ * 一轮跑完 → 进不进收件箱、以什么状态进。自己按停（aborted）不进：人就在跟前（与通知同一条取舍）；
+ * 正看着的时候结束 → 以已读（`read`）进收件箱；其余符合条件的后台轮次 → 未读（`unread`）。
  */
-export function turnMakesUnread(facts: TurnEndFacts): boolean {
-  if (facts.reason === 'aborted') return false
-  if (!facts.isSessionRoot || facts.excluded || facts.driven) return false
-  return !facts.inFront
+export function turnInboxOutcome(facts: TurnEndFacts): TurnInboxOutcome {
+  if (facts.reason === 'aborted') return null
+  if (!facts.isSessionRoot || facts.excluded || facts.driven) return null
+  return facts.inFront ? 'read' : 'unread'
 }
