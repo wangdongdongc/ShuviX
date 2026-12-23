@@ -6,8 +6,10 @@
  *   不再用 `() => []` 假装支持而给用户展示空白设置页。
  */
 export interface HostCapabilities {
-  /** 外部 MCP 服务器（stdio / http） */
+  /** 外部 MCP 服务器（http / stdio） */
   mcpExternal: boolean
+  /** 本地子进程型 MCP 服务器（stdio；移动端沙盒不可用） */
+  mcpStdio: boolean
   /** 局域网远程访问服务 */
   networkServer: boolean
   /** 本地语音（Qwen3 Python TTS） */
@@ -38,6 +40,7 @@ export interface HostCapabilities {
 
 export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   mcpExternal: true,
+  mcpStdio: true,
   networkServer: true,
   localVoice: true,
   triggers: true,
@@ -54,7 +57,8 @@ export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
 }
 
 export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
-  mcpExternal: false,
+  mcpExternal: true,
+  mcpStdio: false,
   networkServer: false,
   localVoice: false,
   triggers: false,
@@ -66,7 +70,7 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   webSearchConfig: false,
   autoUpdate: false,
   widgets: false,
-  projectExtensions: false,
+  projectExtensions: true,
   projectKnowledgeBases: false
 }
 

@@ -490,11 +490,10 @@ describe('iOS session API · native parity', () => {
     expect(sqlSession('s1')?.projectId).toBe('p1')
     expect(sqlSession('bot')?.projectId).toBeNull()
 
-    const rowBeforeRejectedTools = JSON.stringify(sqlSession('s1'))
     await expect(
       api.session.updateEnabledTools({ id: 's1', enabledTools: ['mcp:y'] })
-    ).resolves.toEqual({ success: false })
-    expect(JSON.stringify(sqlSession('s1'))).toBe(rowBeforeRejectedTools)
+    ).resolves.toEqual({ success: true })
+    expect(sqlSession('s1')?.settings.enabledTools).toEqual(['mcp:y'])
     await expect(api.session.updateEnabledTools({ id: 's1', enabledTools: [] })).resolves.toEqual({
       success: true
     })

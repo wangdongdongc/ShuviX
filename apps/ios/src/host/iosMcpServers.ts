@@ -21,10 +21,12 @@ import {
 import {
   AsyncMcpServerSqliteDao,
   InMemoryMcpServerDao,
+  mergeMcpMetadataJson,
   type AsyncMcpServerStore,
   type McpServerUpdateFields
 } from '@shuvix/app-storage'
 import type { McpServer, McpServerInfo, McpToolInfo } from '@shuvix/chat-protocol/types/mcp'
+import { optedOutTools } from '@shuvix/chat-protocol/toolSelection'
 import { openIosAppDatabase } from './iosAppDatabase'
 
 function parseHeaders(json: string): Record<string, string> {
@@ -61,6 +63,10 @@ export class IosMcpRuntime {
           }
         },
         rememberTransport: (id, transport) => {
+          const row = this.cache.get(id)
+          if (row) {
+            row.metadata = mergeMcpMetadataJson(row.metadata, { transport })
+          }
           if (!id.startsWith('builtin-')) {
             void this.store.update(id, { metadata: { transport } }).catch(() => undefined)
           }
@@ -127,12 +133,26 @@ export class IosMcpRuntime {
   listInfo(): McpServerInfo[] {
     return [...this.cache.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
-      .map((row) => ({
-        ...row,
-        status: this.manager.getStatus(row.id),
-        error: this.manager.getError(row.id),
-        toolCount: this.manager.getServerToolInfos(row.id).length
-      }))
+      .map((row) => {
+        // 工具数优先取 cachedTools（上次连上时发现的），避免惰性未连接时一直显示 0
+        let toolCount = 0
+        try {
+          const parsed: unknown = JSON.parse(row.cachedTools || '[]')
+          toolCount = Array.isArray(parsed) ? parsed.length : 0
+        } catch {
+          toolCount = 0
+        }
+        return {
+          ...row,
+          status: this.manager.getStatus(row.id),
+          error: this.manager.getError(row.id),
+          toolCount
+        }
+      })
+  }
+
+  getAllToolInfos(): McpToolInfo[] {
+    return this.manager.getAllToolInfos()
   }
 
   findById(id: string): McpServer | undefined {
@@ -140,7 +160,8 @@ export class IosMcpRuntime {
   }
 
   findByName(name: string): McpServer | undefined {
-    return [...this.cache.values()].find((r) => r.name === name)
+    const lower = name.toLowerCase()
+    return [...this.cache.values()].find((r) => r.name.toLowerCase() === lower)
   }
 
   async insert(server: McpServer): Promise<void> {
@@ -149,9 +170,24 @@ export class IosMcpRuntime {
   }
 
   async update(id: string, fields: McpServerUpdateFields): Promise<void> {
+    if (id.startsWith('builtin-')) {
+      const existing = this.cache.get(id)
+      if (existing) {
+        this.cache.set(id, {
+          ...existing,
+          ...(fields.env !== undefined ? { env: fields.env } : {}),
+          ...(fields.headers !== undefined ? { headers: fields.headers } : {}),
+          ...(fields.isEnabled !== undefined ? { isEnabled: fields.isEnabled } : {}),
+          updatedAt: Date.now()
+        })
+      }
+      await this.manager.disconnect(id).catch(() => undefined)
+      return
+    }
     await this.store.update(id, fields)
     const refreshed = await this.store.findById(id)
     if (refreshed) this.cache.set(id, refreshed)
+    await this.manager.disconnect(id).catch(() => undefined)
   }
 
   async deleteById(id: string): Promise<void> {
@@ -163,7 +199,13 @@ export class IosMcpRuntime {
 
   async connect(id: string): Promise<{ success: boolean; error?: string }> {
     try {
-      await this.manager.connect(id)
+      const res = await this.manager.connect(id)
+      if (!res.ok) {
+        return {
+          success: false,
+          error: res.error ?? this.manager.getError(id) ?? 'Failed to connect MCP server'
+        }
+      }
       return { success: true }
     } catch (error) {
       return {
@@ -197,15 +239,19 @@ export class IosMcpRuntime {
   > {
     const serverNames = new Set<string>()
     const specificTools = new Set<string>()
+    const optedOut = optedOutTools(enabledTools)
     for (const item of enabledTools) {
       if (item.startsWith('mcp:')) {
-        serverNames.add(item.slice(4))
+        if (!optedOut.has(item)) serverNames.add(item.slice(4))
       } else if (item.startsWith('mcp__')) {
         const rest = item.slice(5)
         const sep = rest.indexOf('__')
         if (sep > 0) {
-          serverNames.add(rest.slice(0, sep))
-          specificTools.add(item)
+          const srv = rest.slice(0, sep)
+          if (!optedOut.has(`mcp:${srv}`)) {
+            serverNames.add(srv)
+            specificTools.add(item)
+          }
         }
       }
     }

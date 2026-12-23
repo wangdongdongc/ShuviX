@@ -81,7 +81,9 @@ describe('Shared Host Conformance Suite', () => {
 
     const ios = getHostCapabilities(IOS_HOST_CAPABILITIES)
     expect(ios.browserView).toBe(false)
-    expect(ios.mcpExternal).toBe(false)
+    expect(ios.mcpExternal).toBe(true)
+    expect(ios.mcpStdio).toBe(false)
+    expect(ios.projectExtensions).toBe(true)
     expect(ios.networkServer).toBe(false)
     expect(ios.widgets).toBe(false)
   })

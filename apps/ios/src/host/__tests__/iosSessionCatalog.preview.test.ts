@@ -496,15 +496,12 @@ describe('iOS session API · catalog parity（preview）', () => {
     expect((await api.session.getById('bot'))?.projectId).toBeNull()
     expect(configEvents(events)).toHaveLength(1)
 
-    // enabledTools：只接受空数组
-    const beforeTools = mocks.files.get(SESSIONS_FILE)
-    const writesBeforeTools = sessionWrites().length
+    // enabledTools：接受合法 MCP 条目并落盘
     await expect(
       api.session.updateEnabledTools({ id: 's2', enabledTools: ['mcp:y'] })
-    ).resolves.toEqual({ success: false })
-    expect(sessionWrites().length).toBe(writesBeforeTools)
-    expect(mocks.files.get(SESSIONS_FILE)).toBe(beforeTools)
-    expect(configEvents(events)).toHaveLength(1)
+    ).resolves.toEqual({ success: true })
+    expect((await api.session.getById('s2'))?.settings.enabledTools).toEqual(['mcp:y'])
+    expect(configEvents(events)).toHaveLength(2)
 
     vi.setSystemTime(6000)
     await expect(api.session.updateEnabledTools({ id: 's2', enabledTools: [] })).resolves.toEqual({

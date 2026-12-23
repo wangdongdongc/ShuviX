@@ -95,6 +95,8 @@ import {
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
 import { TASK_LIST_TOOL_NAME } from '@shuvix/chat-protocol/taskList'
+import { isToolSelectionEntry } from '@shuvix/chat-protocol/toolSelection'
+import { isReservedMcpServerName } from '@shuvix/chat-protocol/widgetServers'
 import { suggestionGroupKey, suggestionToAccept } from '@shuvix/chat-protocol/suggestions'
 import type { AclEntry } from '@shuvix/chat-protocol/sessionAcl'
 import type { JsonValue, SyncLinkChannel } from '@shuvix/chat-protocol/sync'
@@ -203,6 +205,31 @@ const ShuviXSystem = registerPlugin<ShuviXSystemPlugin>('ShuviXSystem')
 
 const STATE_FILE = 'ios-state.json'
 const SANDBOX_CWD = '/data/workspace'
+const IOS_FIXED_BUILTIN_MCP_SERVERS: ReadonlySet<string> = new Set([
+  'ssh',
+  'browser',
+  'database',
+  'chrome'
+])
+
+function isFixedBuiltinMcpToolEntry(entry: string): boolean {
+  const bare = entry.startsWith('-') ? entry.slice(1) : entry
+  return bare.startsWith('mcp:') && IOS_FIXED_BUILTIN_MCP_SERVERS.has(bare.slice(4))
+}
+
+function normalizeIosEnabledTools(names: readonly string[]): string[] {
+  return [
+    ...new Set(
+      names.filter((name) => {
+        if (typeof name !== 'string' || !isToolSelectionEntry(name)) return false
+        const bare = name.startsWith('-') ? name.slice(1) : name
+        if (bare.length <= 4) return false
+        return !isFixedBuiltinMcpToolEntry(name)
+      })
+    )
+  ]
+}
+
 const IOS_SANDBOX_ENV_ID = 'ios-alpine'
 const IOS_APP_VERSION = 'ios-native'
 
@@ -1157,10 +1184,7 @@ class IosAppHost {
           throw new Error('Advanced project tool settings are not supported by the iOS runtime yet')
         }
       },
-      normalizeEnabledTools: (tools) =>
-        tools.filter(
-          (t) => typeof t === 'string' && (t.startsWith('mcp:') || t.startsWith('mcp__'))
-        ),
+      normalizeEnabledTools: (tools) => normalizeIosEnabledTools(tools),
       knownFields: iosProjectKnownFields,
       sessions: {
         listMembers: async (projectId) => this.listSessionMembers(projectId),
@@ -2175,9 +2199,28 @@ class IosAppHost {
           const lang = this.settings.get('general.language') || 'zh'
           return resolveBuiltinToolPresentations((key) => translateIosKey(lang, key))
         },
-        list: () => {
+        list: (sessionId?: string, options?: { profile?: string }) => {
           const lang = this.settings.get('general.language') || 'zh'
-          return this.catalogTools().map((tool) => {
+          const profileLang = lang === 'en' ? 'en' : 'zh'
+          const session = sessionId ? this.sessionCatalog.getById(sessionId) : undefined
+          const project = session?.projectId
+            ? this.projectService.getById(session.projectId)
+            : undefined
+          const profileName = session
+            ? (session.settings.agentProfile ??
+              (session.settings.bot ? 'bot' : undefined) ??
+              (session.settings.notebookPath ? 'notebook' : undefined) ??
+              project?.settings.defaultAgent ??
+              'work')
+            : options?.profile || 'work'
+          const profile =
+            this.userRegistries.resolveAgentProfile(profileName, profileLang, this.mdMeta) ??
+            resolveIosBuiltinAgentProfile(profileName, profileLang, this.mdMeta)
+          const declared = new Set(profile?.tools ?? [])
+          const declaredBy = (name: string): string | undefined =>
+            declared.has(name) ? profile?.displayName || profileName : undefined
+
+          const builtinTools = this.catalogTools().map((tool) => {
             const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
             return {
               name: tool.name,
@@ -2188,9 +2231,24 @@ class IosAppHost {
                   ? translateIosKey(lang, 'tool.askHint')
                   : tool.name === TASK_LIST_TOOL_NAME
                     ? translateIosKey(lang, 'tool.taskListHint')
-                    : tool.description
+                    : tool.description,
+              defaultEnabled: declared.has(tool.name)
             }
           })
+
+          const mcpTools = this.mcpRuntime
+            .getAllToolInfos()
+            .filter((info) => !isFixedBuiltinMcpToolEntry(info.name))
+            .map((info) => ({
+              name: info.name,
+              label: info.label,
+              group: info.group,
+              serverStatus: info.serverStatus,
+              isBuiltin: info.isBuiltin,
+              declaredBy: declaredBy(info.name)
+            }))
+
+          return [...builtinTools, ...mcpTools]
         },
         definitions: () => {
           const lang = this.settings.get('general.language') || 'zh'
@@ -2431,14 +2489,25 @@ class IosAppHost {
           }
         },
         updateEnabledTools: async (params) => {
-          if (!Array.isArray(params.enabledTools) || params.enabledTools.length > 0) {
+          if (!Array.isArray(params.enabledTools)) {
             return { success: false }
           }
+          const normalized = normalizeIosEnabledTools(params.enabledTools)
           const changed = await this.sessionCatalog.updateSettings(params.id, {
-            enabledTools: []
+            enabledTools: normalized
           })
           if (!changed) return { success: false }
           this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+          const ds = this.sessionHost.get(params.id)
+          if (ds?.lock) {
+            await ds.reconfigureAgent().catch((error) => {
+              iosAppLog.append(
+                'warn',
+                'session',
+                `reconfigureAgent after updateEnabledTools failed (${params.id}): ${error instanceof Error ? error.message : String(error)}`
+              )
+            })
+          }
           return { success: true }
         },
         updateRuntimeEnv: async (params) => {
@@ -3323,9 +3392,23 @@ class IosAppHost {
       mcp: {
         list: () => this.mcpRuntime.listInfo(),
         add: async (params) => {
+          if (params.type !== 'http') {
+            return {
+              success: false,
+              id: '',
+              error: `MCP transport "${params.type}" is only supported on desktop; iOS supports remote HTTP/SSE servers`
+            }
+          }
           const name = params.name.trim()
           if (!name || name.includes('__')) {
             return { success: false, id: '', error: 'Invalid MCP server name' }
+          }
+          if (isReservedMcpServerName(name)) {
+            return {
+              success: false,
+              id: '',
+              error: 'Names starting with "widget-" are kept for widgets'
+            }
           }
           if (this.mcpRuntime.findByName(name)) {
             return { success: false, id: '', error: `MCP server "${name}" already exists` }
@@ -3335,13 +3418,13 @@ class IosAppHost {
           await this.mcpRuntime.insert({
             id,
             name,
-            type: params.type,
-            command: params.command ?? '',
-            args: JSON.stringify(params.args ?? []),
+            type: 'http',
+            command: '',
+            args: '[]',
             env: JSON.stringify(params.env ?? {}),
             url: params.url ?? '',
             headers: JSON.stringify(params.headers ?? {}),
-            metadata: params.cwd ? JSON.stringify({ cwd: params.cwd }) : '{}',
+            metadata: '{}',
             isEnabled: 1,
             isBuiltin: 0,
             cachedTools: '[]',
@@ -3353,30 +3436,51 @@ class IosAppHost {
         update: async (params) => {
           const existing = this.mcpRuntime.findById(params.id)
           if (!existing) return { success: false, error: 'MCP server not found' }
-          if (params.name !== undefined) {
-            const trimmed = params.name.trim()
-            if (!trimmed || trimmed.includes('__')) {
-              return { success: false, error: 'Invalid MCP server name' }
+          const isBuiltin = existing.isBuiltin === 1
+          if (!isBuiltin) {
+            if (params.type !== undefined && params.type !== 'http') {
+              return {
+                success: false,
+                error: `MCP transport "${params.type}" is only supported on desktop; iOS supports remote HTTP/SSE servers`
+              }
             }
-            const conflict = this.mcpRuntime.findByName(trimmed)
-            if (conflict && conflict.id !== params.id) {
-              return { success: false, error: `MCP server "${trimmed}" already exists` }
+            if (params.name !== undefined) {
+              const trimmed = params.name.trim()
+              if (!trimmed || trimmed.includes('__')) {
+                return { success: false, error: 'Invalid MCP server name' }
+              }
+              if (isReservedMcpServerName(trimmed)) {
+                return {
+                  success: false,
+                  error: 'Names starting with "widget-" are kept for widgets'
+                }
+              }
+              const conflict = this.mcpRuntime.findByName(trimmed)
+              if (conflict && conflict.id !== params.id) {
+                return { success: false, error: `MCP server "${trimmed}" already exists` }
+              }
             }
           }
+          const urlMoved = !isBuiltin && params.url !== undefined && params.url !== existing.url
           await this.mcpRuntime.update(params.id, {
-            ...(params.name !== undefined ? { name: params.name.trim() } : {}),
-            ...(params.type !== undefined ? { type: params.type } : {}),
-            ...(params.command !== undefined ? { command: params.command } : {}),
-            ...(params.args !== undefined ? { args: JSON.stringify(params.args) } : {}),
+            ...(!isBuiltin && params.name !== undefined ? { name: params.name.trim() } : {}),
+            ...(!isBuiltin && params.type !== undefined ? { type: params.type } : {}),
+            ...(!isBuiltin && params.url !== undefined ? { url: params.url } : {}),
             ...(params.env !== undefined ? { env: JSON.stringify(params.env) } : {}),
-            ...(params.url !== undefined ? { url: params.url } : {}),
             ...(params.headers !== undefined ? { headers: JSON.stringify(params.headers) } : {}),
             ...(params.isEnabled !== undefined ? { isEnabled: params.isEnabled ? 1 : 0 } : {}),
-            ...(params.cwd !== undefined ? { metadata: { cwd: params.cwd || undefined } } : {})
+            ...(urlMoved ? { metadata: { transport: undefined } } : {})
           })
           return { success: true }
         },
         delete: async (id) => {
+          const existing = this.mcpRuntime.findById(id)
+          if (existing?.isBuiltin === 1) {
+            return {
+              success: false,
+              error: `Built-in MCP server "${existing.name}" cannot be deleted`
+            }
+          }
           await this.mcpRuntime.deleteById(id)
           return { success: true }
         },
