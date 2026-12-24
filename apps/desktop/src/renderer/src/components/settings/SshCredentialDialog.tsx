@@ -166,13 +166,13 @@ export function SshCredentialDialog({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] ${closing ? 'animate-backdrop-out' : 'animate-backdrop-in'}`}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] dialog-overlay${closing ? ' dialog-closing' : ''}`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) handleClose()
       }}
     >
       <div
-        className={`w-[460px] max-w-[92vw] max-h-[85vh] rounded-xl bg-bg-secondary border border-border-primary shadow-xl flex flex-col overflow-hidden ${closing ? 'animate-dialog-out' : 'animate-dialog-in'}`}
+        className="w-[460px] max-w-[92vw] max-h-[85vh] rounded-xl bg-bg-secondary border border-border-primary shadow-xl flex flex-col overflow-hidden dialog-panel"
         data-ssh-credential-dialog
       >
         {/* 头部 */}

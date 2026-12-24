@@ -62,14 +62,14 @@ export function SystemPromptDiffDialog({
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4 dialog-overlay"
     >
       <div
         data-context-diff-dialog=""
         role="dialog"
         aria-modal="true"
         aria-label={t('context.diffTitle', { name: label })}
-        className="w-full max-w-[760px] max-h-[82vh] rounded-2xl border border-border-secondary/35 bg-bg-primary shadow-[0_20px_50px_-12px_rgba(0,0,0,0.22)] flex flex-col overflow-hidden text-left"
+        className="w-full max-w-[760px] max-h-[82vh] rounded-2xl border border-border-secondary/35 bg-bg-primary shadow-[0_20px_50px_-12px_rgba(0,0,0,0.22)] flex flex-col overflow-hidden text-left dialog-panel"
       >
         {/* 头部 */}
         <div className="flex items-start justify-between gap-3 px-4 pt-3.5 pb-2.5 border-b border-border-secondary/25">
