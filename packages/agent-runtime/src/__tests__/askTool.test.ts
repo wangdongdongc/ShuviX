@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { validateToolArguments } from '@earendil-works/pi-ai'
 import type {
   InputRequest,
   InputResponse,
@@ -70,7 +71,8 @@ describe('ASK 询问与应答', () => {
     const tool = createAskTool({ requestUserInput })
 
     await invokeTool(tool, ARGS, { callId: 'call-ask-1', taskId: 7 })
-    // 旧参数已不在 schema 里，但多出的键过得了校验 —— 模型照旧传也不会被拒
+    // 根级 additionalProperties: false，allowMultiple 过不了 wire schema 预校验；
+    // 这里 invokeTool 直调 execute 绕过了预校验，多出的键在 execute 内被白名单丢弃
     const withStrayFlag = { ...ARGS, allowMultiple: true }
     await invokeTool(tool, withStrayFlag, { callId: 'call-ask-2' })
 
@@ -715,5 +717,258 @@ describe('ASK 表单模式（fields）', () => {
     await expect(
       invokeTool(createAskTool({ requestUserInput: abortingCh }), FORM_ARGS, { signal: ac.signal })
     ).rejects.toBeDefined()
+  })
+})
+
+describe('ASK 运行时参数校验（execute 自修复错误）', () => {
+  const twoOptions = [
+    { label: 'A', description: 'a' },
+    { label: 'B', description: 'b' }
+  ]
+  const oneField = { key: 'token', label: 'Token', type: 'text' }
+
+  /** 断言 isError、零询问通道调用三件套，并交回错误文案供文案断言 */
+  async function runRejected(args: unknown): Promise<string> {
+    const { requestUserInput } = channel(() => ({ kind: 'choice', selections: [] }))
+    const { result } = await invokeTool(createAskTool({ requestUserInput }), args as never)
+    expect(result.isError).toBe(true)
+    expect(requestUserInput).not.toHaveBeenCalled()
+    return resultText(result)
+  }
+
+  it.each([
+    { label: 'options 与 fields 都不传', args: { question: 'Q' } },
+    { label: 'options 为 undefined', args: { question: 'Q', options: undefined } },
+    { label: 'options 为 null', args: { question: 'Q', options: null } },
+    {
+      label: '同时传非空 options 与 fields',
+      args: { question: 'Q', options: twoOptions, fields: [oneField] }
+    }
+  ])('互斥约束：$label → 自修复错误且不调通道', async ({ args }) => {
+    const text = await runRejected(args)
+    expect(text).toContain('`options`')
+    expect(text).toContain('`fields`')
+    expect(text).toContain('not both')
+  })
+
+  it.each([
+    {
+      label: '非空 options + fields: []',
+      args: { question: 'Q', options: twoOptions, fields: [] }
+    },
+    {
+      label: 'options: [] + 非空 fields',
+      args: { question: 'Q', options: [], fields: [oneField] }
+    },
+    { label: 'options: [] + fields: []', args: { question: 'Q', options: [], fields: [] } }
+  ])('互斥优先于长度校验：$label', async ({ args }) => {
+    const text = await runRejected(args)
+    expect(text).toMatch(/not both/)
+    expect(text).not.toMatch(/between \d and \d items/)
+  })
+
+  it.each([
+    { count: 0, pattern: /fields must contain between 1 and 8 items \(got 0\)\./ },
+    { count: 9, pattern: /fields must contain between 1 and 8 items \(got 9\)\./ }
+  ])('fields 长度 $count 越界 → 拒绝且不调通道', async ({ count, pattern }) => {
+    const fields = Array.from({ length: count }, (_, i) => ({
+      key: `k${i}`,
+      label: `L${i}`,
+      type: 'text'
+    }))
+    const text = await runRejected({ question: 'Q', fields })
+    expect(text).toMatch(pattern)
+  })
+
+  it.each([1, 8])('fields 长度 %i 在边界内 → 正常发出 kind: form 请求', async (count) => {
+    const { requestUserInput } = channel(() => ({ kind: 'form', values: {} }))
+    const fields = Array.from({ length: count }, (_, i) => ({
+      key: `k${i}`,
+      label: `L${i}`,
+      type: 'text'
+    }))
+    const { result } = await invokeTool(createAskTool({ requestUserInput }), {
+      question: 'Q',
+      fields
+    } as never)
+
+    expect(result.isError).toBeUndefined()
+    expect(requestUserInput).toHaveBeenCalledTimes(1)
+    const req = requestUserInput.mock.calls[0][0]
+    if (req.kind !== 'form') throw new Error(`expected form request, got ${req.kind}`)
+    expect(req.fields.length).toBe(count)
+  })
+
+  it.each([
+    { count: 0, pattern: /options must contain between 2 and 9 items \(got 0\)\./ },
+    { count: 1, pattern: /options must contain between 2 and 9 items \(got 1\)\./ },
+    { count: 10, pattern: /options must contain between 2 and 9 items \(got 10\)\./ }
+  ])('options 长度 $count 越界 → 拒绝且不调通道', async ({ count, pattern }) => {
+    const options = Array.from({ length: count }, (_, i) => ({
+      label: `L${i}`,
+      description: `D${i}`
+    }))
+    const text = await runRejected({ question: 'Q', options })
+    expect(text).toMatch(pattern)
+  })
+
+  it.each([2, 9])('options 长度 %i 在边界内 → 正常发出 kind: choice 请求', async (count) => {
+    const { requestUserInput } = channel(() => ({ kind: 'choice', selections: [] }))
+    const options = Array.from({ length: count }, (_, i) => ({
+      label: `L${i}`,
+      description: `D${i}`
+    }))
+    const { result } = await invokeTool(createAskTool({ requestUserInput }), {
+      question: 'Q',
+      options
+    } as never)
+
+    expect(result.isError).toBeUndefined()
+    expect(requestUserInput).toHaveBeenCalledTimes(1)
+    const req = requestUserInput.mock.calls[0][0]
+    if (req.kind !== 'choice') throw new Error(`expected choice request, got ${req.kind}`)
+    expect(req.options.length).toBe(count)
+  })
+
+  it.each(['password', 'TEXT', '', 'invalid', undefined])(
+    '第 2 个字段 type 为 %j → 报错定位 fields[1].type 且列出可选枚举',
+    async (badType) => {
+      const fields = [
+        { key: 'first', label: 'First', type: 'text' },
+        { key: 'second', label: 'Second', type: badType }
+      ]
+      const text = await runRejected({ question: 'Q', fields })
+      expect(text).toContain('fields[1].type')
+      expect(text).not.toContain('fields[0].type')
+      expect(text).toContain('"text"')
+      expect(text).toContain('"secret"')
+      expect(text).toContain(`got ${JSON.stringify(badType)}`)
+    }
+  )
+
+  it.each([123, true, null])(
+    '管道兜底：validateToolArguments 将 type: %s coerce 成字符串放行后，execute 仍拒绝',
+    async (rawType) => {
+      const { requestUserInput } = channel(() => ({ kind: 'form', values: {} }))
+      const tool = createAskTool({ requestUserInput })
+      const rawArgs = { question: 'Q', fields: [{ key: 'token', label: 'Token', type: rawType }] }
+      const coercedArgs = validateToolArguments(tool, {
+        type: 'toolCall',
+        id: 'call-coerce-type',
+        name: 'ask',
+        arguments: rawArgs as never
+      }) as { fields: Array<{ type: string }> }
+
+      expect(coercedArgs.fields[0].type).toBe(String(rawType))
+      const { result } = await invokeTool(tool, coercedArgs as never)
+      expect(result.isError).toBe(true)
+      expect(requestUserInput).not.toHaveBeenCalled()
+      expect(resultText(result)).toContain('fields[0].type')
+      expect(resultText(result)).toContain(`got "${String(rawType)}"`)
+    }
+  )
+
+  it('合法 type: text 与 secret 原样透传到 requestUserInput 与 details.fields', async () => {
+    const { requestUserInput } = channel(() => ({
+      kind: 'form',
+      values: { host: 'example.com', token: 'v' }
+    }))
+    const fields = [
+      { key: 'host', label: 'Host', type: 'text' },
+      { key: 'token', label: 'Token', type: 'secret' }
+    ]
+    const { result } = await invokeTool(createAskTool({ requestUserInput }), {
+      question: 'Q',
+      fields
+    } as never)
+
+    expect(result.isError).toBeUndefined()
+    const req = requestUserInput.mock.calls[0][0]
+    if (req.kind !== 'form') throw new Error(`expected form request, got ${req.kind}`)
+    expect(req.fields.map((f) => f.type)).toStrictEqual(['text', 'secret'])
+    expect(
+      (result.details as { fields: Array<{ type: string }> }).fields.map((f) => f.type)
+    ).toStrictEqual(['text', 'secret'])
+  })
+
+  it('白名单防泄漏：options.items 多带 allowMultiple / customMeta 被剔除', async () => {
+    const { requestUserInput } = channel(() => ({ kind: 'choice', selections: [] }))
+    const { result } = await invokeTool(createAskTool({ requestUserInput }), {
+      question: 'Q',
+      options: [
+        { label: 'A', description: 'a', allowMultiple: true, customMeta: { x: 1 } },
+        { label: 'B', description: 'b' }
+      ]
+    } as never)
+
+    expect(result.isError).toBeUndefined()
+    const req = requestUserInput.mock.calls[0][0]
+    if (req.kind !== 'choice') throw new Error(`expected choice request, got ${req.kind}`)
+    expect(req.options).toStrictEqual([
+      { label: 'A', description: 'a' },
+      { label: 'B', description: 'b' }
+    ])
+  })
+
+  it('白名单防泄漏：fields.items 剔除未知键，但保留空串与 false', async () => {
+    const { requestUserInput } = channel(() => ({ kind: 'form', values: {} }))
+    const { result } = await invokeTool(createAskTool({ requestUserInput }), {
+      question: 'Q',
+      fields: [
+        { key: 'plain', label: 'Plain', type: 'text', unknownKey: 'drop-me' },
+        {
+          key: 'rich',
+          label: 'Rich',
+          type: 'secret',
+          description: '',
+          multiline: false,
+          required: false,
+          placeholder: '',
+          customMeta: 42
+        }
+      ]
+    } as never)
+
+    expect(result.isError).toBeUndefined()
+    const req = requestUserInput.mock.calls[0][0]
+    if (req.kind !== 'form') throw new Error(`expected form request, got ${req.kind}`)
+    expect(req.fields).toStrictEqual([
+      { key: 'plain', label: 'Plain', type: 'text' },
+      {
+        key: 'rich',
+        label: 'Rich',
+        type: 'secret',
+        description: '',
+        multiline: false,
+        required: false,
+        placeholder: ''
+      }
+    ])
+  })
+
+  it('key 规范化闭环：首尾空格 trim 后用于请求、取值、details 与结果文本', async () => {
+    const { requestUserInput } = channel(() => ({ kind: 'form', values: { apiKey: 'v1' } }))
+    const { result } = await invokeTool(createAskTool({ requestUserInput }), {
+      question: 'Q',
+      fields: [{ key: '  apiKey  ', label: 'API Key', type: 'secret' }]
+    } as never)
+
+    expect(result.isError).toBeUndefined()
+    const req = requestUserInput.mock.calls[0][0]
+    if (req.kind !== 'form') throw new Error(`expected form request, got ${req.kind}`)
+    expect(req.fields[0].key).toBe('apiKey')
+    expect((result.details as { fields: Array<{ key: string }> }).fields[0].key).toBe('apiKey')
+    expect(resultText(result)).toContain('- apiKey: v1')
+  })
+
+  it('key trim 后重复 → 报错文案精确包含规范化后的重复 key，不调通道', async () => {
+    const text = await runRejected({
+      question: 'Q',
+      fields: [
+        { key: 'token', label: 'A', type: 'text' },
+        { key: ' token ', label: 'B', type: 'secret' }
+      ]
+    })
+    expect(text).toMatch(/Duplicate form field key: "token"\./)
   })
 })

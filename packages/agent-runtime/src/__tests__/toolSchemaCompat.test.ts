@@ -336,9 +336,6 @@ describe('TC-02 @shuvix/agent-runtime 全量共享工具参数 schema 兼容性'
   })
 
   it('确实扫描到了关键工具中的枚举节点', () => {
-    expect(inspectSchemaEnumCompat(AskParamsSchema).enumNodes.map((n) => n.path)).toContain(
-      '$.properties.fields.items.properties.type'
-    )
     expect(inspectSchemaEnumCompat(TaskListParamsSchema).enumNodes.map((n) => n.path)).toContain(
       '$.properties.items.items.properties.status'
     )
@@ -348,6 +345,51 @@ describe('TC-02 @shuvix/agent-runtime 全量共享工具参数 schema 兼容性'
     expect(inspectSchemaEnumCompat(KnowledgeParamsSchema).enumNodes.map((n) => n.path)).toContain(
       '$.properties.action'
     )
+  })
+
+  it('AskParamsSchema 弱 wire schema 结构契约：全树无枚举/长度/联合约束，嵌套 items open', () => {
+    const audit = inspectSchemaEnumCompat(AskParamsSchema)
+    expect(audit.enumNodes).toEqual([])
+    expect(audit.violations).toEqual([])
+
+    // 递归遍历原始 JSON 的所有层级（含数组元素），任何位置都不出现长度或枚举硬约束键
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(visit)
+        return
+      }
+      if (!isRecord(node)) return
+      for (const key of ['enum', 'minItems', 'maxItems']) {
+        expect(Object.keys(node), `unexpected schema keyword "${key}"`).not.toContain(key)
+      }
+      Object.values(node).forEach(visit)
+    }
+    visit(AskParamsSchema)
+
+    const schema = AskParamsSchema as unknown as Record<string, unknown> & {
+      properties: {
+        fields: {
+          items: {
+            additionalProperties?: unknown
+            properties: { type: Record<string, unknown> }
+          }
+        }
+        options: { items: Record<string, unknown> }
+      }
+    }
+    const fieldType = schema.properties.fields.items.properties.type
+    expect(fieldType.type).toBe('string')
+    expect(fieldType).not.toHaveProperty('const')
+    expect(fieldType).not.toHaveProperty('anyOf')
+    expect(fieldType).not.toHaveProperty('oneOf')
+    expect(schema).not.toHaveProperty('oneOf')
+    expect(schema).not.toHaveProperty('anyOf')
+
+    expect(schema.properties.fields.items.additionalProperties).toBeUndefined()
+    expect(schema.properties.fields.items.additionalProperties).not.toBe(false)
+    expect(schema.properties.options.items.additionalProperties).toBeUndefined()
+    expect(schema.properties.options.items.additionalProperties).not.toBe(false)
+    expect(schema.additionalProperties).toBe(false)
   })
 })
 
@@ -408,21 +450,126 @@ describe('TC-04 共享 browser 内置 MCP 工具目录全能力集 schema 兼容
 describe('TC-05 运行时参数校验未退化（@shuvix/agent-runtime 工具）', () => {
   const badNonStrings: unknown[] = [123, true, null, {}, []]
 
-  it('AskParamsSchema: fields[0].type 接受 text/secret，拒绝非法值、非字符串与缺失', () => {
+  it('AskParamsSchema: wire 层 fields[0].type 只约束字符串形状（取值枚举下沉 execute）', () => {
     const makeAsk = (fieldType: unknown): Record<string, unknown> => ({
       question: 'Enter credentials',
       fields: [{ key: 'token', label: 'API Token', type: fieldType }]
     })
 
-    for (const valid of ['text', 'secret']) {
-      expectSchemaAccepts(AskParamsSchema, 'ask', makeAsk(valid))
+    // 弱 wire schema：具体取值（含大小写、空串、未知类型）均放行给 execute 自修复
+    for (const accepted of ['text', 'secret', 'invalid', 'password', 'TEXT', '']) {
+      expectSchemaAccepts(AskParamsSchema, 'ask', makeAsk(accepted))
     }
-    for (const bad of ['invalid', 'TEXT', '', ...badNonStrings]) {
-      expectSchemaRejects(AskParamsSchema, 'ask', makeAsk(bad))
-    }
-    expectSchemaRejects(AskParamsSchema, 'ask', {
+
+    // 缺失 type 与非字符串对象/数组仍在 wire 层拒绝，且 vta 报错指向 fields.0.type
+    const missingType = {
       question: 'Enter credentials',
       fields: [{ key: 'token', label: 'API Token' }]
+    }
+    for (const bad of [missingType, makeAsk({}), makeAsk([])]) {
+      expectSchemaRejects(AskParamsSchema, 'ask', bad)
+      const { toolCall, checkTool } = makeToolCall('ask', bad)
+      expect(() => validateToolArguments(checkTool(AskParamsSchema), toolCall)).toThrow(
+        /fields\.0\.type/
+      )
+    }
+
+    // 原始 JSON Schema 不带 coerce 时拒绝非字符串；pi-ai 的 validateToolArguments 用 coerce: true 会转成字符串放行
+    for (const rawType of [123, true, null]) {
+      const args = makeAsk(rawType)
+      expect(compile(AskParamsSchema).check(args)).toBe(false)
+      const { toolCall, checkTool } = makeToolCall('ask', args)
+      const coerced = validateToolArguments(checkTool(AskParamsSchema), toolCall) as {
+        fields: Array<{ type: string }>
+      }
+      expect(coerced.fields[0].type).toBe(String(rawType))
+    }
+  })
+
+  it('AskParamsSchema: wire 层仍拒绝基础必填缺失、非法 required 与根级多余键，放行 options.items 额外键', () => {
+    const field = { key: 'token', label: 'Token', type: 'secret' }
+
+    const missingKey = { question: 'Q', fields: [{ label: 'Token', type: 'text' }] }
+    expectSchemaRejects(AskParamsSchema, 'ask', missingKey)
+    {
+      const { toolCall, checkTool } = makeToolCall('ask', missingKey)
+      expect(() => validateToolArguments(checkTool(AskParamsSchema), toolCall)).toThrow(
+        /fields\.0\.key/
+      )
+    }
+
+    const missingLabel = { question: 'Q', fields: [{ key: 'token', type: 'text' }] }
+    expectSchemaRejects(AskParamsSchema, 'ask', missingLabel)
+    {
+      const { toolCall, checkTool } = makeToolCall('ask', missingLabel)
+      expect(() => validateToolArguments(checkTool(AskParamsSchema), toolCall)).toThrow(
+        /fields\.0\.label/
+      )
+    }
+
+    expectSchemaRejects(AskParamsSchema, 'ask', {
+      question: 'Q',
+      fields: [{ ...field, required: 'yes' }]
+    })
+    expectSchemaRejects(AskParamsSchema, 'ask', { fields: [field] })
+    expectSchemaRejects(AskParamsSchema, 'ask', { question: 'Q', fields: [field], extraRoot: true })
+
+    const option = { label: 'A', description: 'a' }
+    expectSchemaRejects(AskParamsSchema, 'ask', {
+      question: 'Q',
+      options: [{ description: 'a' }, option]
+    })
+    expectSchemaRejects(AskParamsSchema, 'ask', {
+      question: 'Q',
+      options: [{ label: 'A' }, option]
+    })
+    expectSchemaAccepts(AskParamsSchema, 'ask', {
+      question: 'Q',
+      options: [
+        { ...option, allowMultiple: true },
+        { label: 'B', description: 'b', foo: 'bar' }
+      ]
+    })
+  })
+
+  it('AskParamsSchema: wire 层放行长度越界与 options/fields 互斥组合（约束下沉 execute）', () => {
+    const options = Array.from({ length: 10 }, (_, i) => ({
+      label: `L${i}`,
+      description: `D${i}`
+    }))
+    const fields = Array.from({ length: 9 }, (_, i) => ({
+      key: `k${i}`,
+      label: `L${i}`,
+      type: 'text'
+    }))
+
+    for (const args of [
+      { question: 'Q', fields: [] },
+      { question: 'Q', fields },
+      { question: 'Q', options: [] },
+      { question: 'Q', options: options.slice(0, 1) },
+      { question: 'Q', options },
+      { question: 'Q', options: options.slice(0, 2), fields: fields.slice(0, 1) },
+      { question: 'Q', options: options.slice(0, 2), fields: [] }
+    ]) {
+      expectSchemaAccepts(AskParamsSchema, 'ask', args)
+    }
+  })
+
+  it('AskParamsSchema: fields.items 保持 open（规避 Kimi 对 required 属性 + closed object 的语法编译缺陷）', () => {
+    const schema = AskParamsSchema as unknown as {
+      additionalProperties?: unknown
+      properties: { fields: { items: Record<string, unknown> } }
+    }
+    expect(schema.properties.fields.items.additionalProperties).toBeUndefined()
+    expect(schema.additionalProperties).toBe(false)
+    expectSchemaAccepts(AskParamsSchema, 'ask', {
+      question: 'Deploy config',
+      fields: [{ key: 'token', label: 'Token', type: 'secret', required: false }]
+    })
+    expectSchemaRejects(AskParamsSchema, 'ask', {
+      question: 'Deploy config',
+      fields: [{ key: 'token', label: 'Token', type: 'secret', required: 'yes' }]
     })
   })
 

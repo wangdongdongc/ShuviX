@@ -13,7 +13,6 @@
  *    durable 的中止语义靠这一抛。其余失败（用户取消卡片、没有询问通道……）按裁定 Q12 收成
  *    `isError` 结果，模型看到的文字与旧版相同。
  */
-import { StringEnum } from '@earendil-works/pi-ai'
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema'
 import { awaitWithContext } from '@earendil-works/chord/context'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
@@ -27,24 +26,33 @@ import { catchToolErrors, toExecutionResult, type ToolResult } from './tools/too
 import { UNATTENDED_QUESTION_TEXT } from '@shuvix/chat-protocol/unattended'
 import { backstopOutputLimits } from './tools/outputLimits'
 
-export const AskFormFieldSchema = obj({
-  key: str({
-    description: 'Identifier returned in the result, e.g. username, password, token'
-  }),
-  label: str({ description: 'Human-readable label shown on the card' }),
-  type: StringEnum(['text', 'secret'] as const, {
-    description:
-      "Input type. Use 'secret' for passwords, API keys, tokens, private keys, or any sensitive value so it is masked and stored encrypted in this session's redaction table; use 'text' for non-sensitive values like username or host."
-  }),
-  description: opt(
-    str({ description: 'Optional hint explaining what to enter or where to find it' })
-  ),
-  multiline: opt(
-    bool({ description: 'True for multi-line values such as PEM private keys or notes' })
-  ),
-  required: opt(bool({ description: 'Whether the user must fill this field (default: true)' })),
-  placeholder: opt(str({ description: 'Optional input placeholder text' }))
-})
+/**
+ * Wire schema 刻意保持「浅、开放、无嵌套枚举/长度硬约束」：这些约束一旦写进 JSON Schema，
+ * 会被 provider 编译进 constrained-decoding 语法规则，复杂闭合对象容易触发网关侧编译缺陷
+ * （如 Kimi 对含 `required` 属性闭合对象输出 `{}`）。取值范围、长度与互斥约束统一在
+ * execute() 里校验并返回具体可读的错误，让模型下一轮自我修正。
+ */
+export const AskFormFieldSchema = obj(
+  {
+    key: str({
+      description: 'Identifier returned in the result, e.g. username, password, token'
+    }),
+    label: str({ description: 'Human-readable label shown on the card' }),
+    type: str({
+      description:
+        'Input type — must be exactly "text" or "secret". Use "secret" for passwords, API keys, tokens, private keys, or any sensitive value so it is masked and stored encrypted in this session\'s redaction table; use "text" for non-sensitive values like username or host.'
+    }),
+    description: opt(
+      str({ description: 'Optional hint explaining what to enter or where to find it' })
+    ),
+    multiline: opt(
+      bool({ description: 'True for multi-line values such as PEM private keys or notes' })
+    ),
+    required: opt(bool({ description: 'Whether the user must fill this field (default: true)' })),
+    placeholder: opt(str({ description: 'Optional input placeholder text' }))
+  },
+  { open: true }
+)
 
 export const AskParamsSchema = obj({
   question: str({ description: 'The question or prompt to ask the user' }),
@@ -55,24 +63,23 @@ export const AskParamsSchema = obj({
   ),
   options: opt(
     arr(
-      obj({
-        label: str({ description: 'Short label for the option' }),
-        description: str({ description: 'Longer description explaining the option' })
-      }),
+      obj(
+        {
+          label: str({ description: 'Short label for the option' }),
+          description: str({ description: 'Longer description explaining the option' })
+        },
+        { open: true }
+      ),
       {
         description:
-          'Clickable options for the user to choose from (2-9 items). Mutually exclusive with `fields`.',
-        minItems: 2,
-        maxItems: 9
+          'Clickable options for the user to choose from (between 2 and 9 items). Mutually exclusive with `fields`.'
       }
     )
   ),
   fields: opt(
     arr(AskFormFieldSchema, {
       description:
-        'Structured form fields for the user to fill in (e.g. credentials, secrets, or paired inputs like username + password). Mutually exclusive with `options`.',
-      minItems: 1,
-      maxItems: 8
+        'Structured form fields for the user to fill in (between 1 and 8 items; e.g. credentials, secrets, or paired inputs like username + password). Mutually exclusive with `options`.'
     })
   )
 })
@@ -121,8 +128,8 @@ export function createAskTool({
       catchToolErrors(context, async () => {
         if (context.abortSignal?.aborted) throw new Error(abortError)
 
-        const hasOptions = Array.isArray(params.options) && params.options.length > 0
-        const hasFields = Array.isArray(params.fields) && params.fields.length > 0
+        const hasOptions = params.options != null
+        const hasFields = params.fields != null
         if (hasOptions === hasFields) {
           throw new Error(
             'Provide either `options` (for clickable choices) or `fields` (for a structured form), not both.'
@@ -130,15 +137,26 @@ export function createAskTool({
         }
 
         if (hasFields) {
-          const fields: FormField[] = params.fields!.map((f) => ({
-            key: f.key.trim(),
-            label: f.label,
-            type: f.type,
-            ...(f.description === undefined ? {} : { description: f.description }),
-            ...(f.multiline === undefined ? {} : { multiline: f.multiline }),
-            ...(f.required === undefined ? {} : { required: f.required }),
-            ...(f.placeholder === undefined ? {} : { placeholder: f.placeholder })
-          }))
+          const rawFields = params.fields!
+          if (rawFields.length < 1 || rawFields.length > 8) {
+            throw new Error(`fields must contain between 1 and 8 items (got ${rawFields.length}).`)
+          }
+          const fields: FormField[] = rawFields.map((f, index) => {
+            if (f.type !== 'text' && f.type !== 'secret') {
+              throw new Error(
+                `fields[${index}].type must be "text" or "secret", got ${JSON.stringify(f.type)}.`
+              )
+            }
+            return {
+              key: f.key.trim(),
+              label: f.label,
+              type: f.type,
+              ...(f.description === undefined ? {} : { description: f.description }),
+              ...(f.multiline === undefined ? {} : { multiline: f.multiline }),
+              ...(f.required === undefined ? {} : { required: f.required }),
+              ...(f.placeholder === undefined ? {} : { placeholder: f.placeholder })
+            }
+          })
           const seenKeys = new Set<string>()
           for (const field of fields) {
             if (!field.key) throw new Error('Each form field must have a non-empty `key`.')
@@ -232,6 +250,11 @@ export function createAskTool({
           return toExecutionResult(result, 'ask')
         }
 
+        const rawOptions = params.options!
+        if (rawOptions.length < 2 || rawOptions.length > 9) {
+          throw new Error(`options must contain between 2 and 9 items (got ${rawOptions.length}).`)
+        }
+
         const response = await awaitWithContext(
           requestUserInput({
             id: api.callId,
@@ -240,7 +263,7 @@ export function createAskTool({
             ...(api.conversationId === undefined ? {} : { conversationId: api.conversationId }),
             question: params.question,
             ...(params.detail === undefined ? {} : { detail: params.detail }),
-            options: params.options!,
+            options: rawOptions.map((o) => ({ label: o.label, description: o.description })),
             createdAt: Date.now()
           }),
           context
