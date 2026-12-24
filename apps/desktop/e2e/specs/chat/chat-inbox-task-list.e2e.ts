@@ -2,11 +2,11 @@
  * 收件箱里的任务列表（2026-11-14，app-shell InboxTaskList.tsx）—— 单测（inboxPanel.dom.test.ts INP-TL）把
  * chat-ui 整份换成替身，视图订阅与 store 都是假的；这里走一遍真链：主窗口开着会话 A，会话 B 在后台跑一轮发了
  * `update_plan` → 收件箱里 B 那一行订 B 的视图，列表挂在行下面实时推进 → B 以终答收尾、变成新回复 → 那一行用
- * 拉任务列表那次取回的消息画「已完成」的列表；会话行本身保持单行；点列表打开 B。
+ * 摘录那次取回的消息画「已完成」的列表，替掉摘录；点列表打开 B。
  *
  *   ITL-E1 B 第二轮（advance）挂着：B 的收件箱行在运行，行下 [data-inbox-task-list=B] 三步、running、第一步进行中
  *   ITL-E2 放行：A 仍开着，B 的列表在原处推进成第二步进行中（第三轮挂着时截图）
- *   ITL-E3 B 以「All done.」收尾、变成新回复：行下是 done 的列表（全部完成），标题下没有「All done.」摘要；
+ *   ITL-E3 B 以「All done.」收尾、变成新回复：行下是 done 的列表（全部完成），没有「All done.」那一句摘录；
  *          点列表打开 B
  *
  * 选择器全部走 `harness/pages.ts`（`inboxSessionsPane` / `sidebarPane` / `chatPane`）。
@@ -94,7 +94,7 @@ afterAll(async () => {
 })
 
 describe('收件箱里的任务列表', () => {
-  it('ITL-E1..E3 B 在后台跑：行下的列表实时推进；收尾成新回复后是已完成的列表，无摘要；点列表打开 B', async () => {
+  it('ITL-E1..E3 B 在后台跑：行下的列表实时推进；收尾成新回复后是已完成的列表，替掉摘录；点列表打开 B', async () => {
     provider.reset()
     await events.clear()
     provider.script(
@@ -156,7 +156,7 @@ describe('收件箱里的任务列表', () => {
     ])
     await inbox.screenshot(join(SHOT_DIR, 'inbox-task-list.png'))
 
-    // ITL-E3 收尾：B 成了新回复，行下是已完成的列表，回复摘要不画
+    // ITL-E3 收尾：B 成了新回复，行下是已完成的列表，摘录不画
     provider.release('final')
     await events.waitFor('agent_end', { sessionId: sids.b })
     const done = await until(async () => {

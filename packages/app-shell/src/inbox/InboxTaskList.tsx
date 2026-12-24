@@ -7,7 +7,7 @@
  * 两种来源：
  *  - **agent 在跑的行**（`InboxLiveTaskList`）：订阅那条会话的视图（`useSessionView`，与别处共用一个订阅），列表随
  *    agent 推进实时变；会话在跑 → 进行中。
- *  - **未读回复的行**（`InboxReplyTaskList`）：读的是 InboxUnreadRow 的 `useReplyTaskLists` 已经取回来的消息，
+ *  - **新回复的行**（`InboxReplyTaskList`）：读的是摘录那次已经取回来的消息（InboxUnreadRow 的 `useReplyExcerpts`），
  *    不另外取；会话停着，所以是已完成 / 已停止。
  * 这个请求里没有成功的列表调用 → 什么都不画。
  */
