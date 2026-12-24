@@ -30,6 +30,7 @@ import { basename, join } from 'path'
 import { shell } from 'electron'
 import i18next from 'i18next'
 import {
+  agentsBoundToTrigger,
   buildBuiltinHooks,
   builtinMdFileNames,
   createHookRunner,
@@ -187,11 +188,7 @@ class HookService {
    * 要权限时不再交给审查，只问人。
    */
   agentsBoundTo(trigger: DecideTriggerId): Set<string> {
-    const names = new Set<string>()
-    for (const entry of this.listForEngine()) {
-      if (entry.file.bindings.some((b) => b.trigger === trigger)) names.add(entry.file.agent)
-    }
-    return names
+    return agentsBoundToTrigger(this.listForEngine(), trigger)
   }
 
   /** 中止某会话名下的全部 run；runner 未就绪返回 0 */

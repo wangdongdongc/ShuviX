@@ -556,6 +556,13 @@ export {
   type HookRunModelInput
 } from './hook/runModel'
 export {
+  createPermissionReviewService,
+  agentsBoundToTrigger,
+  type PermissionReviewDeps,
+  type PermissionReviewService,
+  type ReviewTranscriptItem
+} from './hook/permissionReview'
+export {
   buildBuiltinHooks,
   BUILTIN_HOOK_SPECS,
   AUTO_TITLE_HOOK_SPEC,

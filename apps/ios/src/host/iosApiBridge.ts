@@ -17,6 +17,7 @@ import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import {
   AgentCreationError,
+  agentsBoundToTrigger,
   buildMdMetaNoteView,
   buildMultimodalUserInput,
   CODEMODE_TOOL_NAME,
@@ -26,6 +27,7 @@ import {
   createExecRuntimeTools,
   createHookRunner,
   createModelRegistry,
+  createPermissionReviewService,
   createSessionHost,
   createSharedSshMcpServer,
   createSubAgentManager,
@@ -47,6 +49,7 @@ import {
   redactComposerResponse,
   redactFormResponse,
   readTaskList,
+  readTranscriptDigest,
   renderEnvironment,
   resolveCodemodeMcpCallers,
   resolveHookRunModel,
@@ -62,6 +65,7 @@ import {
   type HookRunner,
   type ModelCatalog,
   type ModelRegistry,
+  type PermissionReviewService,
   type ProviderCredentialPort,
   type ProviderModelRow,
   type ProviderRow,
@@ -633,6 +637,7 @@ class IosAppHost {
   private taskRegistry!: TaskRegistry
   private subAgentManager!: SubAgentManager
   private hookRunner!: HookRunner
+  private permissionReviewService?: PermissionReviewService
   private viewServer!: ViewServer
   private readonly sentSuggestions = new Map<string, number>()
   private readonly knownStorages = new Set<string>()
@@ -915,6 +920,41 @@ class IosAppHost {
     return tools
   }
 
+  /**
+   * 自动审查接缝实现（与桌面共用 agent-runtime 的 createPermissionReviewService）：
+   * 宿主只供给生效 hook 的 agent 名单、durable 转写摘要（只 peek）、父会话 id 与 `hookRunner.decide`。
+   */
+  private permissionReview(): PermissionReviewService {
+    this.permissionReviewService ??= createPermissionReviewService({
+      reviewerAgentNames: () => {
+        const lang = this.settings.get('general.language') || 'zh'
+        return agentsBoundToTrigger(
+          this.userRegistries.listHooksForEngine(lang, this.mdMeta),
+          'permission.request'
+        )
+      },
+      readTranscript: async (sessionId) => {
+        const session = await this.sessionHost.peek(sessionId)
+        if (!session) return []
+        return (await readTranscriptDigest(session)).items
+      },
+      parentSessionIdOf: (sessionId) => this.sessionCatalog.getById(sessionId)?.parentId,
+      decide: (payload, opts) => this.hookRunner.decide('permission.request', payload, opts),
+      onReviewingChange: ({ sessionId, toolCallId, taskId, reviewing }) =>
+        this.emit('agent:event', {
+          type: 'tool_review',
+          sessionId,
+          toolCallId,
+          ...(taskId === undefined ? {} : { taskId }),
+          reviewing
+        } as ChatEvent),
+      logger: {
+        warn: (message) => iosAppLog.append('warn', 'permission-review', message)
+      }
+    })
+    return this.permissionReviewService
+  }
+
   private securityFor(sessionId: string, workspaceOverride?: string): SecurityContext {
     const workspaceDir = workspaceOverride ?? this.workspaceDirForSession(sessionId)
     return createIosSecurityContext({
@@ -928,6 +968,14 @@ class IosAppHost {
         void this.grantAclConfirmed(sessionId, path, mode)
       },
       requestUserInput: (request) => this.requestUserInput(sessionId, request),
+      onPermissionRequest: (event, signal) =>
+        this.permissionReview().reviewPermissionRequest(event, signal),
+      isReviewerProfile: (profileName) =>
+        this.permissionReview().isReviewerAgent(profileName, 'spawned'),
+      agentIdentityOf: (conversationId) =>
+        conversationId === undefined
+          ? undefined
+          : this.sessionHost.get(sessionId)?.agentIdentity(conversationId),
       isDirectory: async (path) => {
         try {
           const client = await iosUnkernelExecDriver.ensureClient()

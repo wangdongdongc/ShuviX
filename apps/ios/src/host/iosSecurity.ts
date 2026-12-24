@@ -10,6 +10,8 @@ import {
   toolErrorResult,
   type EnforceOpts,
   type EnforceOutcome,
+  type PermissionRequestEvent,
+  type PermissionReviewAnswer,
   type RuntimeLogger,
   type SecurityContext,
   type SecurityHostProvider,
@@ -35,11 +37,22 @@ export interface IosSecurityDeps {
   isDirectory: (path: string) => Promise<boolean>
   getUserPolicies?: () => UserPolicyFile[]
   isPolicyDisabled?: (objectId: string) => boolean
+  /** 询问点自动审查接缝（共享 createPermissionReviewService.reviewPermissionRequest）；省略 = 不审查直接问人 */
+  onPermissionRequest?: (
+    event: PermissionRequestEvent,
+    signal?: AbortSignal
+  ) => Promise<PermissionReviewAnswer | null>
+  /** 是不是判定型 hook 派出的审查档案：审查员自己的工具调用不弹卡、不送审查，ask 一律 fail-closed */
+  isReviewerProfile?: (profileName: string) => boolean
+  /** 按 durable 对话 id 认出本次调用的 agent（`DurableSession.agentIdentity`）；认不出返回 undefined */
+  agentIdentityOf?: (
+    conversationId: number | undefined
+  ) => { profileName: string; kind: 'root' | 'spawned' } | undefined
   logger: RuntimeLogger
 }
 
 export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext {
-  const provider: SecurityHostProvider = {
+  const baseProvider: SecurityHostProvider = {
     host: 'ios',
     pathSep: '/',
     getVars: () => {
@@ -81,13 +94,56 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
     persistGrant: deps.persistGrant,
     requestUserInput: deps.requestUserInput,
     shellParser: iosShellParser,
-    logger: deps.logger
+    logger: deps.logger,
+    ...(deps.onPermissionRequest ? { onPermissionRequest: deps.onPermissionRequest } : {})
   }
-  return createSecurityContext(
-    { kind: 'agent', sessionId: deps.sessionId, agentKind: 'root', profileName: 'work' },
-    { host: 'ios', platform: 'linux', workspaceDir: deps.workspaceDir },
-    provider
-  )
+
+  const environment = {
+    host: 'ios' as const,
+    platform: 'linux' as const,
+    workspaceDir: deps.workspaceDir
+  }
+  type CallAgent = { profileName: string; kind: 'root' | 'spawned' }
+  const contextFor = (agent: CallAgent | undefined): SecurityContext => {
+    const provider: SecurityHostProvider =
+      agent && agent.kind === 'spawned' && deps.isReviewerProfile?.(agent.profileName)
+        ? { ...baseProvider, onPermissionRequest: undefined, requestUserInput: undefined }
+        : baseProvider
+    return createSecurityContext(
+      {
+        kind: 'agent',
+        sessionId: deps.sessionId,
+        agentKind: agent?.kind ?? 'root',
+        profileName: agent?.profileName ?? 'work'
+      },
+      environment,
+      provider
+    )
+  }
+
+  const base = contextFor(undefined)
+  const forCall = (opts?: EnforceOpts): SecurityContext => {
+    if (!deps.agentIdentityOf) return base
+    const agent = deps.agentIdentityOf(opts?.conversationId)
+    return agent ? contextFor(agent) : base
+  }
+  return {
+    evaluate: (action, object, opts) => base.evaluate(action, object, opts),
+    evaluateReadOnly: (action, object, opts) => base.evaluateReadOnly(action, object, opts),
+    judgeGate: (action, object, opts) => base.judgeGate(action, object, opts),
+    enforcePath: (mode, resolvedPath, opts) => forCall(opts).enforcePath(mode, resolvedPath, opts),
+    enforceCommand: (object, opts) => forCall(opts).enforceCommand(object, opts),
+    enforceGitOp: (object, opts) => forCall(opts).enforceGitOp(object, opts),
+    enforceDatabase: (object, opts) => forCall(opts).enforceDatabase(object, opts),
+    enforceUrl: (object, opts) => forCall(opts).enforceUrl(object, opts),
+    enforceSession: (mode, object, opts) => forCall(opts).enforceSession(mode, object, opts),
+    enforceWidget: (mode, object, opts) => forCall(opts).enforceWidget(mode, object, opts),
+    enforceLibrary: (object, opts) => forCall(opts).enforceLibrary(object, opts),
+    enforceResource: (mode, object, opts) => forCall(opts).enforceResource(mode, object, opts),
+    enforceExtension: (object, opts) => forCall(opts).enforceExtension(object, opts),
+    enforceChannel: (object, opts) => forCall(opts).enforceChannel(object, opts),
+    enforceInvocation: (opts) => forCall(opts).enforceInvocation(opts)
+  }
 }
 
 export interface IosToolWrapperDeps {
