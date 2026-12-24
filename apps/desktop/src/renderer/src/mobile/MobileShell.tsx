@@ -3,7 +3,9 @@
  * 这里把同一批组件换一种排法，桌面的组件只多了几个缺省关闭的参数：
  *
  * - 会话页是两层（2026-11-14，对标 iOS Mail）：顶层是「邮箱」那一层 —— 搜索框，下面收件箱、各 bot、各项目、聊天
- *   各是一张分组卡片里的行，每行带数量与箭头；点一行进那一组的会话列表（标题 + 时间 + 两行摘要，行首只有一列圆点），
+ *   各是一张分组卡片里的行，每行带数量与箭头；只有「聊天」（临时会话）像桌面侧栏那样直接平铺在顶层，作为一个
+ *   独立分节直接列出会话行、底部带「查看更多」（`drill.tempInPlace`），不进第二层；项目 / bot 点一行进那一组的
+ *   会话列表（标题 + 时间 + 摘要，行首一列圆点），
  *   顶上是返回、那一组的菜单「⋯」与它的名字，底部的标签栏换成那一组的工具栏（只看未读 · 「N 条会话 · M 条未读」 ·
  *   新对话）。工具栏和「⋯」是列表自己画进这里留的两个槽里的（ProjectSessionGroups 的 `drill`）。进组时压一条
  *   浏览器历史，返回键 / 返回手势退回顶层；对话页是再往上的一层；
@@ -451,14 +453,15 @@ function MobileShellBody(): React.JSX.Element {
     },
     [openChat]
   )
-  // 交给侧栏的两层导航
+  // 交给侧栏的两层导航；「聊天」（临时会话）不进第二层，直接平铺在顶层（底部带「查看更多」）
   const drill = useMemo(
     () => ({
       scope: scope?.key ?? null,
       onOpen: openScope,
       query,
       menuSlot,
-      toolbarSlot
+      toolbarSlot,
+      tempInPlace: true
     }),
     [scope, openScope, query, menuSlot, toolbarSlot]
   )

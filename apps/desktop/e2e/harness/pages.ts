@@ -14227,6 +14227,8 @@ export interface WebMobilePane {
   listNavCount(key: string): Promise<number | null>
   /** 第二层顶上的大标题（`data-mobile-scope-title`）；在顶层 → null */
   listScopeTitle(): Promise<string | null>
+  /** 顶层是否直接画出了平铺的「聊天」分节（`data-group="temp"` 且带 `sb-section` 分节头类，而不是导航行卡片） */
+  tempSectionShown(): Promise<boolean>
   /**
    * 第二层底部的工具栏（`data-scope-toolbar`，画在 `data-mobile-scope-toolbar-slot` 里）：中间那句话、「只看未读」按没按下、
    * 有没有「新对话」、顶栏有没有那一组的「⋯」（`data-scope-menu`）。不在某一组里（槽藏着）→ null
@@ -14935,6 +14937,8 @@ export function webMobilePane(client: CdpClient): WebMobilePane {
       client.eval<string | null>(
         `(document.querySelector('[data-mobile-scope-title] h1')?.textContent ?? null)`
       ),
+    tempSectionShown: () =>
+      client.eval<boolean>(`!!(${LIST})?.querySelector('[data-group="temp"].sb-section')`),
     listRowDetail: (title) =>
       client.eval<{ time: string; preview: string | null } | null>(`(() => {
         const row = ${ROW_IN(LIST, title)}

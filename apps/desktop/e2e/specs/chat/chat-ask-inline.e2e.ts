@@ -1009,15 +1009,11 @@ describe('询问卡片在对话流里（手机）', () => {
     const mobile = webMobilePane(page)
     await until(() => mobile.shellPresent(), 'phone shell')
     await sleep(800)
-    // 会话页是两层：先进「聊天」那一组（这条会话不属于任何项目），再点它那一行
-    await until(
-      async () => (await mobile.listNavGroups()).includes('__no_project__'),
-      'the nav row of the chats group'
-    )
-    await mobile.tap({ listGroup: '__no_project__' })
+    // 「聊天」直接平铺在会话页顶层（这条会话不属于任何项目）：直接等它那一行可见，再点它
+    await until(async () => await mobile.tempSectionShown(), 'the inline chats section')
     await until(
       async () => (await mobile.listRows()).includes(PHONE_TITLE),
-      'the session row in its group'
+      'the session row in the chats section'
     )
     await mobile.tap({ sessionRow: PHONE_TITLE })
     await until(

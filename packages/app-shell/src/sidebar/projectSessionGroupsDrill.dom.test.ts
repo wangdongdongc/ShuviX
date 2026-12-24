@@ -44,6 +44,9 @@
  *   FL-31..33 钟每分钟走一下（过了午夜「今天」变「昨天」）；不传 `drill` 不装这个钟；卸载时清掉
  *   FL-34     归档 bot 的会话开出的子会话、父会话不在当天那几条里：跟着父会话走，不列
  *
+ * `drill.tempInPlace`（DR-TP1..5）：临时组「聊天」不进第二层，在顶层按桌面平铺分节直接列出单层会话行并带「查看更多」；
+ * 项目 / bot 顶层仍是导航行、进组仍是两层详情行。
+ *
  * `@shuvix/chat-ui` 换成替身（同 projectSessionGroupsRunning / Bots 那两份），`getChatApi().message.list` 是可数的 spy。
  * 替身的 store 不是响应式的：改了之后手动重渲染。文件是 `.ts`，一律 createElement。
  */
@@ -2165,5 +2168,117 @@ describe('drill top level: the flat list', () => {
     store.sessions = list
     await mount({ sessionsOverride: list as never, hideEmptyGroups: true, bots: botsCaps(SCOUT) })
     expect(set.mock.calls.filter(([, ms]) => ms === 60_000)).toHaveLength(0)
+  })
+})
+
+describe('drill: tempInPlace', () => {
+  it('DR-TP1 tempInPlace lays the Chats group out in place as a temp section of desktop rows while projects and bots stay nav rows', async () => {
+    store.sessions = baseSessions()
+    const onOpen = vi.fn()
+    const onNewChat = vi.fn()
+    await mount({
+      drill: { ...drillAt(null, onOpen), tempInPlace: true },
+      bots: botsCaps(SCOUT),
+      onNewChat
+    })
+
+    const tempHeader = container.querySelector<HTMLElement>('[data-group="temp"]')!
+    expect(tempHeader).not.toBeNull()
+    expect(tempHeader.classList.contains('sb-section')).toBe(true)
+    expect(tempHeader.hasAttribute('data-group-nav')).toBe(false)
+    expect(tempHeader.textContent).toContain(S.tempChats)
+    expect(tempHeader.closest('.sb-card')).toBeNull()
+    expect(container.querySelector('[data-sidebar-section="temp-nav"]')).toBeNull()
+    expect(container.querySelector(`[data-group-nav="${TEMP_GROUP_KEY}"]`)).toBeNull()
+
+    expect(navKeys()).toEqual(['bot:scout', 'p1'])
+    expect(navCount('p1')).toBe('2')
+
+    expect(rowIds()).toEqual(['t1'])
+    for (const el of sessionRows()) {
+      expect(el.querySelector('[data-session-detail]')).toBeNull()
+      expect(el.querySelector('[data-session-time]')).toBeNull()
+      expect(el.querySelector('[data-session-preview]')).toBeNull()
+      expect(el.querySelector('[data-row-dot]')).toBeNull()
+      expect(el.querySelector('svg')).not.toBeNull()
+    }
+    expect(api.list).not.toHaveBeenCalled()
+
+    await click(tempHeader.querySelector('[data-group-add]')!)
+    expect(onNewChat.mock.calls).toEqual([[null]])
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(scopeList()).toBeNull()
+  })
+
+  it('DR-TP2 tempInPlace shows 8 rows before view-more and pages by 20 without fetching previews', async () => {
+    store.sessions = Array.from({ length: 10 }, (_, i) => temp(`t${i}`))
+    await mount({ drill: { ...drillAt(null), tempInPlace: true } })
+
+    expect(rowIds()).toEqual(['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7'])
+    expect(viewMore()!.textContent).toBe(`${S.viewMore}2`)
+
+    await click(viewMore()!)
+    expect(sessionRows()).toHaveLength(10)
+    expect(viewMore()).toBeNull()
+    expect(api.list).not.toHaveBeenCalled()
+  })
+
+  it('DR-TP3 tempInPlace with no temp sessions shows the temp section header and an inline New Chat row', async () => {
+    store.sessions = [row('m1')]
+    const onOpen = vi.fn()
+    const onNewChat = vi.fn()
+    await mount({ drill: { ...drillAt(null, onOpen), tempInPlace: true }, onNewChat })
+
+    expect(container.querySelector('[data-group="temp"].sb-section')).not.toBeNull()
+    const newChat = container.querySelector<HTMLElement>('[data-temp-new-chat]')!
+    expect(newChat.textContent).toBe(S.newChat)
+    expect(sessionRows()).toHaveLength(0)
+
+    await click(newChat)
+    expect(onNewChat.mock.calls).toEqual([[null]])
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('DR-TP4 entering a project scope with tempInPlace still renders detail rows, previews and slot portals', async () => {
+    store.sessions = baseSessions()
+    const bar = slot()
+    const menu = slot()
+    await mount({
+      drill: {
+        ...drillAt('p1'),
+        tempInPlace: true,
+        toolbarSlot: bar,
+        menuSlot: menu
+      }
+    })
+
+    expect(scopeList()!.getAttribute('data-scope-list')).toBe('p1')
+    expect(sessionRows().length).toBeGreaterThan(0)
+    for (const el of sessionRows()) {
+      expect(el.querySelector('[data-session-detail]')).not.toBeNull()
+      expect(el.querySelector('[data-session-time]')).not.toBeNull()
+    }
+    expect(calledIds()).toEqual(expect.arrayContaining(['a1', 'a2']))
+    expect(toolbar(bar)).not.toBeNull()
+    expect(menu.querySelector('[data-scope-menu]')).not.toBeNull()
+    expect(container.querySelector('[data-group="temp"].sb-section')).toBeNull()
+  })
+
+  it('DR-TP5 without tempInPlace (or tempInPlace false) the Chats group stays a top-level nav row', async () => {
+    store.sessions = [row('a1'), temp('t1')]
+    const expectNavForm = (): void => {
+      expect(navKeys()).toEqual(['p1', TEMP_GROUP_KEY])
+      const tempNav = container.querySelector('[data-sidebar-section="temp-nav"]')
+      expect(tempNav).not.toBeNull()
+      expect(tempNav!.contains(navRow(TEMP_GROUP_KEY))).toBe(true)
+      expect(container.querySelector('[data-group="temp"].sb-section')).toBeNull()
+      expect(sessionRows()).toHaveLength(0)
+    }
+
+    await mount({ drill: drillAt(null) })
+    expectNavForm()
+
+    await rerender({ drill: { ...drillAt(null), tempInPlace: false } })
+    expectNavForm()
   })
 })

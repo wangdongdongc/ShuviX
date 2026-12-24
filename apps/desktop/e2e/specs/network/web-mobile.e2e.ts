@@ -342,13 +342,33 @@ async function phone(): Promise<void> {
 async function listSettled(): Promise<void> {
   await until(async () => {
     const groups = await mobile().listNavGroups()
-    return [projects.main.id, projects.other.id, TEMP_GROUP].every((k) => groups.includes(k))
+    return (
+      [projects.main.id, projects.other.id].every((k) => groups.includes(k)) &&
+      (await mobile().tempSectionShown())
+    )
   }, 'the phone session list settled')
 }
 
-/** 会话页进到某一组（已经在那一组就不动；在别的组先退回顶层） */
+/** 会话页进到某一组（已经在那一组就不动；在别的组先退回顶层）；「聊天」不进组，退回顶层直接露出平铺分节 */
 async function enterGroup(key: string): Promise<void> {
   await toTab('sessions')
+  if (key === TEMP_GROUP) {
+    if (await mobile().chatOpen()) await backToList()
+    // 先退掉开着的组第二层（组里顶栏没有视图切换按钮），回到顶层再切回会话树视图
+    if ((await mobile().listScope()) !== null) {
+      await mobile().tap({ scope: 'back' })
+      await until(
+        async () => (await mobile().listScope()) === null,
+        'back at the sessions top level'
+      )
+    }
+    if ((await mobile().sessionsView()) !== 'sessions') {
+      await mobile().tap({ view: 'sessions' })
+      await until(async () => (await mobile().sessionsView()) === 'sessions', 'the sessions view')
+    }
+    await until(async () => await mobile().tempSectionShown(), 'the inline chats section on top')
+    return
+  }
   const now = await mobile().listScope()
   if (now === key) return
   if (now !== null) await leaveGroup()
@@ -862,6 +882,21 @@ describe('phone layout: the shell', () => {
       settingsRow: false,
       dragStrip: false
     })
+    // 「聊天」（临时会话）不是导航行、不进第二层：像桌面那样作为独立分节直接平铺在顶层
+    expect(await mobile().tempSectionShown()).toBe(true)
+    expect(await mobile().listNavGroups()).not.toContain(TEMP_GROUP)
+    expect(await mobile().listScope()).toBeNull()
+    expect(await mobile().listRows()).toContain('MOB-temp')
+    expect((await mobile().history()).mark).toBe(false)
+    await mobile().tap({ sessionRow: 'MOB-temp' })
+    await until(async () => await mobile().chatOpen(), 'chat opened from the inline chats section')
+    expect(await mobile().listScope()).toBeNull()
+    expect((await mobile().history()).mark).toBe(true)
+    // 一次返回直接回会话页顶层的「聊天」分节（没有「聊天」第二层夹在中间）
+    await backToList()
+    expect((await mobile().history()).mark).toBe(false)
+    expect(await mobile().listScope()).toBeNull()
+    expect(await mobile().tempSectionShown()).toBe(true)
   })
 
   it('M-4 the library page is five nav rows with counts (no tracking, no Bots); a group is its own page with a toolbar instead of the tab bar', async () => {
@@ -1524,7 +1559,7 @@ describe('phone layout: the shell', () => {
     await until(() => pane.chatOpen(), 'the next tap opens the chat')
     await backToList()
 
-    // 资料库里内置智能体的行：按住 → 它的菜单（创建覆盖副本）。此刻还在「聊天」那一组里，toTab 先退回顶层
+    // 资料库里内置智能体的行：按住 → 它的菜单（创建覆盖副本）。此刻在会话页顶层，toTab 切到资料库
     await toTab('library')
     await pane.tap({ libraryGroup: 'agents' })
     const agents = agentsSidebarPane(page())

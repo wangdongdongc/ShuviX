@@ -242,6 +242,7 @@ type Drill = {
   query?: string
   menuSlot?: HTMLElement | null
   toolbarSlot?: HTMLElement | null
+  tempInPlace?: boolean
 }
 
 let container: HTMLDivElement
@@ -879,6 +880,8 @@ describe('MobileShell: the slots and the tab bar', () => {
     expect(menuSlot()).toBeNull()
     expect(drill().menuSlot ?? null).toBeNull()
     expect(tabbar().style.display).toBe('')
+    expect(drill().tempInPlace).toBe(true)
+    expect('desktopRows' in drill()).toBe(false)
   })
 
   it('MS-18 inside a group: the menu slot in the back row, the toolbar slot shown, the tab bar hidden', () => {

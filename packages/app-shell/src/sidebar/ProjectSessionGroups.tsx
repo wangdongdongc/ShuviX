@@ -180,6 +180,12 @@ export interface DrillNav {
   flat?: boolean
   menuSlot?: HTMLElement | null
   toolbarSlot?: HTMLElement | null
+  /**
+   * 顶层把「聊天」（临时组）像桌面侧栏那样直接画成一个平铺分节（分节头「聊天」带 `+` 新建、单层会话行、底部超出
+   * `GROUP_VISIBLE_LIMIT` 时带「查看更多」），不再收成导航行卡片、也不进第二层；缺省 false 保持导航行卡片进第二层。
+   * 项目 / bot 组的两层钻取、顶层搜索与第二层会话行样式均不受影响。
+   */
+  tempInPlace?: boolean
 }
 
 /**
@@ -814,7 +820,7 @@ export function ProjectSessionGroups({
         onAdd={isTemp && !hideEmptyGroups ? () => onNewChat(null) : undefined}
         addLabel={isTemp ? t('sidebar.newChat') : undefined}
         nav={
-          drill
+          drill && !(isTemp && drill.tempInPlace)
             ? {
                 key: groupKey,
                 count: groupSessions.length,
@@ -1320,8 +1326,8 @@ export function ProjectSessionGroups({
         navCard(projectGroups.map((group) => renderGroup(group)))
       )}
       {tempGroup &&
-        (drill ? (
-          // 顶层的「聊天」是一行导航行，不是分节：自己隔开一节的距离
+        (drill && !drill.tempInPlace ? (
+          // 顶层的「聊天」是一行导航行，不是分节：自己隔开一节的距离（tempInPlace 时像桌面那样直接摊开在顶层）
           <div
             data-sidebar-section="temp-nav"
             className="sb-card"
