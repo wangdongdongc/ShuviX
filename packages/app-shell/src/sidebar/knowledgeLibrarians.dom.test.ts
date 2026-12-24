@@ -282,6 +282,13 @@ describe('UI-01..UI-04 OwnedKnowledgeFolder 管理员行', () => {
     expect(rowFor('projects/p1')).toBeNull()
     expect(q('[data-project-knowledge]')).not.toBeNull()
 
+    // 未实现该查询的宿主回非数组兜底对象（如 iOS `{ success: false }`）：同样安全回退空列表
+    adapter.listLibrarians!.mockResolvedValue({
+      success: false
+    } as unknown as KnowledgeLibrarianSummary[])
+    await emitAppEvent('knowledge.librariansChanged')
+    expect(rowFor('projects/p1')).toBeNull()
+
     // adapter 无 listLibrarians
     act(() => root.unmount())
     act(() => replaceLibrarianSummaries([]))

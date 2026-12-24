@@ -3307,6 +3307,8 @@ class IosAppHost {
       },
       knowledge: {
         list: () => this.knowledgeManager.listAll(this.settings.get('general.language') || 'zh'),
+        // iOS 暂无知识库管理员后台会话（共享侧栏会查这个口）：恒回空数组，避免共享侧栏拿到非数组兜底
+        listLibrarians: async () => [],
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             params.path.startsWith('knowledge/')

@@ -19,6 +19,8 @@ function fetchShared(adapter: KnowledgeGroupAdapter): Promise<KnowledgeLibrarian
   if (running) return running
   const next = adapter
     .listLibrarians()
+    // 未实现该查询的宿主可能 resolve 兜底对象（如 iOS 未注册通道回 `{ success: false }`）：非数组一律当空列表
+    .then((list) => (Array.isArray(list) ? list : ([] as KnowledgeLibrarianSummary[])))
     .catch(() => [] as KnowledgeLibrarianSummary[])
     .finally(() => inflight.delete(adapter))
   inflight.set(adapter, next)
