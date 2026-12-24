@@ -16439,15 +16439,15 @@ export function inboxTrackingPane(main: CdpClient): InboxTrackingPane {
 
 // ─────────────────────────────────────────────────────────────────────────
 // 收件箱里会话行下面的任务列表（InboxTaskList，2026-11-14）—— agent 在跑的行（`[data-inbox-item=<sid>]`）订那条会话的
-// 视图实时画列表；新回复的行（`[data-inbox-unread=<sid>]`）画摘录那次取回的消息里的列表，替掉那一句摘录。列表本身是
+// 视图实时画列表；未读回复的行（`[data-inbox-unread=<sid>]`）画拉任务列表那次取回的消息里的列表。列表本身是
 // `[data-inbox-task-list=<sid>]`（`data-task-list-phase` = running / done / stopped），步骤行与对话末尾的同一个组件
-// （`[data-task-step]` + `data-status`）。行里点开会话的是第一颗 button；它的第二个子元素是摘录 / 预览（没有就只有一层）。
+// （`[data-task-step]` + `data-status`）。会话行本身只有单层：点开按钮里只有标题那一层，不画回复摘要。
 
 /** 收件箱里一条会话的行 */
 export interface InboxSessionRowShot {
   /** running = 在运行的行（`data-inbox-kind`，等你回答的是 waiting）；unread = 新回复的行 */
   kind: string
-  /** 点开按钮里第二层的文字（摘录 / 命令预览）；没有为 '' */
+  /** 点开按钮里第二层的文字（会话行已不挂摘要，恒为 ''） */
   preview: string
   /** 正开在中间（aria-current） */
   selected: boolean

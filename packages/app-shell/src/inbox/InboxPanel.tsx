@@ -4,10 +4,11 @@
  *
  * 版式（M1，2026-11-10 用户选定：元素精简，用图形和动效代替文字）：没有大标题（标签就是标题），两块，块名是灰色小字、
  * 不画分隔线：「跟踪中」在最上面，「会话」是一张列表，块名右边一个双勾（全部标为已读）（2026-11-11 用户：等你回答 /
- * 新回复 / 运行中不再分块，靠排序分轻重缓急 —— 等你回答的在前，有新回复的其次，只在跑的最后）。面板窄，每一行分两层
- * （InboxLine）：行首的形状说状态、标题、行尾时间，下面一句灰色预览。没有概况句、按键提示、位置信息、「已发送」提示。
+ * 新回复 / 运行中不再分块，靠排序分轻重缓急 —— 等你回答的在前，有新回复的其次，只在跑的最后）。会话行回归单行
+ * （InboxLine）：行首的形状说状态、标题、行尾时间，标题下不挂回复摘要 / 命令预览（询问行与跟踪项行仍可带一句摘要）。
+ * 没有概况句、按键提示、位置信息、「已发送」提示。
  * 在跑的行行首就是侧栏那枚会话图标（SessionIcon，2026-11-11 S1：两处同一套）—— 蓝色呼吸 = agent 在干活，
- * 绿色不动 = 只剩后台命令开着（预览写那条命令）。
+ * 绿色不动 = 只剩后台命令开着。
  *
  * - **只有列表这一种看法**（L1）：在等你回答的询问就是列表的行，开着的那一条就地变成会话里那张卡片（InboxAsks.tsx）。
  *   宽屏并排显示的当前会话只在对话区回答，收件箱里的行保留摘要。
@@ -47,7 +48,7 @@ import {
   type UnreadInboxItem
 } from './inboxItems'
 import { InboxAskCard, InboxAskRow, useInboxAnswering } from './InboxAsks'
-import { InboxUnreadRow, useReplyExcerpts } from './InboxUnreadRow'
+import { InboxUnreadRow, useReplyTaskLists } from './InboxUnreadRow'
 import { FamilyPips, GlyphCell, InboxLine } from './InboxLine'
 import { SessionIcon, sessionIconShape } from '../sidebar/SessionIcon'
 import { useFocusDim } from '../sidebar/useFocusDim'
@@ -152,7 +153,7 @@ export function InboxPanel({
   }, [activeId, releasePanelFocus])
   /** 展开着运行中子会话的家（根会话 id） */
   const [openFamilies, setOpenFamilies] = useState<ReadonlySet<string>>(() => new Set())
-  const { excerpts, loading: loadingExcerpts } = useReplyExcerpts(replies)
+  const replyTaskLists = useReplyTaskLists(replies)
   const now = useMinuteClock()
   const sessionApi = getChatApi().session
   const markRead = sessionApi.markRead
@@ -222,19 +223,6 @@ export function InboxPanel({
     />
   )
 
-  /** 只剩后台命令开着：预览写第一条命令（只取第一行），再有就 +N */
-  const commandsPreview = (commands: string[]): React.ReactNode => {
-    if (commands.length === 0) return null
-    return (
-      <span data-inbox-commands={commands.length}>
-        <span className="font-mono text-[12px]">
-          <RedactedText text={commands[0].split('\n')[0].trim()} />
-        </span>
-        {commands.length > 1 && <span className="text-text-tertiary"> +{commands.length - 1}</span>}
-      </span>
-    )
-  }
-
   const total = waiting.length + unread.length + running.length + read.length
   // 页面有没有东西可摆：收件箱的会话（含已读历史），或者还在跟的跟踪项（已归档的在设置 → 已归档里，不算）
   const hasContent =
@@ -251,8 +239,7 @@ export function InboxPanel({
       <InboxUnreadRow
         key={item.session.id}
         item={item}
-        excerpts={excerpts}
-        loadingExcerpts={loadingExcerpts}
+        taskLists={replyTaskLists}
         now={now}
         indent={indent}
         trailing={trailing}
@@ -298,13 +285,6 @@ export function InboxPanel({
           }
           title={<RedactedText text={session.title} />}
           titleClassName="font-medium text-text-primary"
-          preview={
-            waitingRow
-              ? t('inbox.asks', { count: item.asks })
-              : item.run === 'resident'
-                ? commandsPreview(item.commands)
-                : null
-          }
           // agent 在跑：这条会话的任务列表（有的话）实时挂在下面，见 InboxTaskList.tsx
           below={
             !waitingRow && item.run === 'agent' ? (

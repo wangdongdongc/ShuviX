@@ -270,15 +270,6 @@ export function waitedMinutes(createdAt: number, now: number): number {
   return Math.max(0, Math.floor((now - createdAt) / 60_000))
 }
 
-/** 一条会话最后那张有字的助手卡片的正文（收件箱「新回复」那一行的摘录）；没有 → null */
-export function lastReplyText(messages: ChatMessage[]): string | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m.role === 'assistant' && m.content.trim()) return m.content.trim()
-  }
-  return null
-}
-
 /** 「新回复」那一行的时间：今天的写时分（21:05），更早的写月-日（11-08） */
 export function unreadTimeLabel(at: number, now: number): string {
   const d = new Date(at)

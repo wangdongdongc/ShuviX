@@ -6,9 +6,9 @@
  *   INP-2 agent 在干活的行：行首是会话图标（蓝色实心呼吸），读屏文字与悬停提示「An agent is working」，不写命令
  *   INP-3 只剩后台命令的行：绿色实心不动，提示「Only background commands are running」
  *   INP-4 行首图标的形状按会话种类：定时运行 / bot / 笔记本 / 普通 / 有子会话（实心两片）
- *   INP-5 只剩后台命令的预览：第一条开着的命令（只取第一行、去两头空白），再有就 +N；结束的、别的会话的不算
+ *   INP-5 只剩后台命令的行不挂命令预览，保持单行
  *   INP-6 只有 hook agent / 只有结束了的命令 → 不收；什么都没有 → 空页
- *   INP-7 挂着询问的行不画会话图标（问号），预览是询问数
+ *   INP-7 挂着询问的行不画会话图标（问号），缺询问表时的普通行不挂询问数预览
  *   INP-8 父会话停着：抬头是线框两片、灰色；子会话的圆点 running、resident；点开后各自的行带各自的种类
  *   INP-9 父会话只剩后台命令、子会话在跑：父行绿色实心两片，圆点 running；这一家排在只剩后台命令的别家前面
  *   INP-10 只剩后台命令又有出错的新回复：只有新回复那一行（红点）
@@ -17,19 +17,19 @@
  * 已读历史持久留存、选中态、按键的范围（2026-11-16 起是侧栏的一种视图）
  *
  *   INP-R1..R9  点击未读原地变已读不跳位 + 切走保留；悬停按钮区分；全部标为已读显示条件；仅已读不空页；
- *               侧栏角标不计已读；父子圆点与归类；失败变已读样式；同 since 不重拉摘录；打开已读带选中态
- *   INH-7/13/15/19  未读选中态、各行选中态、点行开会话不关面板、一行/两行
+ *               侧栏角标不计已读；父子圆点与归类；失败变已读样式；同 since 不重拉消息；打开已读带选中态
+ *   INH-7/13/15/19  未读选中态、各行选中态、点行开会话不关面板、会话行恒为单行
  *   INK-1/2/3/8  J / K / ⏎ 与数字键只在焦点落在面板里时归它；换了会话，焦点从面板里交还出去
  *
  * 行下面的任务列表（2026-11-14，InboxTaskList.tsx）
  *
- *   INP-TL1..18  agent 在跑的行订视图、实时画当前请求的列表；新回复的行用摘录那次取回的消息画完成 / 已停止，替掉摘录；
+ *   INP-TL1..18  agent 在跑的行订视图、实时画当前请求的列表；未读回复的行用拉任务列表那次取回的消息画完成 / 已停止；
  *                等你回答、只剩后台命令、停着的一家的抬头、跟踪项都不画（也不订视图）
  *
- * 回复行摘录拉取占位（InboxUnreadRow.tsx）
+ * 会话行单行展示（InboxUnreadRow.tsx / InboxPanel.tsx）：不挂回复摘要与拉取占位
  *
- *   INP-PL1..11  拉取中占住一行预览高度防跳动：未读/已读回包替换、空/无正文/reject 撤占位回单层、任务列表回包区分未读/已读、
- *                20 条上限与递补、同 since 未读→已读不重拉不闪占位、a11y/减弱动画、乱序回包、since 变化重拉、非回复行与卸载安全
+ *   INP-SP1..3  未读 / 已读回复行在拉取中与回包后都无摘要行与占位、保持单层；未读有任务列表仍挂在下面；
+ *               拉消息前 20 条上限；pending 期间卸载安全
  *
  * 已归档的跟踪项不在收件箱里（2026-11-14，挪到设置 → 已归档 → 跟踪项）
  *
@@ -485,32 +485,20 @@ describe('INP-4 shape by session type', () => {
   })
 })
 
-describe('INP-5 the background-command preview', () => {
-  it('INP-5 the first open command, first line trimmed, then +N', async () => {
-    store.sessions = [session('S'), session('O')]
+describe('INP-5 no background-command preview on resident rows', () => {
+  it('INP-5 a resident row with open commands stays single-line without a command preview', async () => {
+    store.sessions = [session('S')]
     setTasks([
-      bash('t1', 'S', '  tail -f log  ', { startedAt: 1 }),
-      bash('t2', 'S', 'npm run dev\n--port 3000', { startedAt: 2 }),
-      bash('t3', 'S', 'echo done', { startedAt: 3, status: 'done', endedAt: 4 }),
-      bash('t4', 'S', 'top', { startedAt: 4 }, { host: 'devbox', pid: -1 }),
-      bash('o1', 'O', 'other', { startedAt: 0 })
+      bash('t1', 'S', 'tail -f log', { startedAt: 1 }),
+      bash('t2', 'S', 'npm run dev', { startedAt: 2 })
     ])
     await mountPage()
-    const preview = mustRow('S').querySelector<HTMLElement>('[data-inbox-commands]')
-    expect(preview?.getAttribute('data-inbox-commands')).toBe('3')
-    expect(preview!.querySelector('.font-mono')?.textContent).toBe('tail -f log')
-    const more = [...preview!.children].find((el) => !el.classList.contains('font-mono'))
-    expect(more?.textContent).toBe(' +2')
-  })
-
-  it('INP-5 a single command: its first line, no +N', async () => {
-    store.sessions = [session('S')]
-    setTasks([bash('t2', 'S', 'npm run dev\n--port 3000', { startedAt: 2 })])
-    await mountPage()
-    const preview = mustRow('S').querySelector<HTMLElement>('[data-inbox-commands]')
-    expect(preview?.getAttribute('data-inbox-commands')).toBe('1')
-    expect(preview!.querySelector('.font-mono')?.textContent).toBe('npm run dev')
-    expect(preview!.textContent).toBe('npm run dev')
+    const row = mustRow('S')
+    expect(row.getAttribute('data-run')).toBe('resident')
+    expect(row.querySelector('[data-inbox-commands]')).toBeNull()
+    expect(row.querySelector('[data-inbox-line-preview]')).toBeNull()
+    expect(row.textContent).not.toContain('tail -f log')
+    expect(openButtonOf(row).children).toHaveLength(1)
   })
 })
 
@@ -528,7 +516,7 @@ describe('INP-6 what does not count', () => {
 })
 
 describe('INP-7 a waiting row', () => {
-  it('INP-7 asks + turn + command: one waiting row, no session icon, the ask count as preview', async () => {
+  it('INP-7 asks + turn + command (no pendingInputs API): one single-line waiting row, question glyph, no ask-count preview', async () => {
     store.sessions = [session('S')]
     store.pending = { S: 1 }
     store.streaming = { S: true }
@@ -539,7 +527,9 @@ describe('INP-7 a waiting row', () => {
     expect(row.getAttribute('data-inbox-kind')).toBe('waiting')
     expect(row.getAttribute('data-run')).toBe('agent')
     expect(row.querySelector('[data-session-icon]')).toBeNull()
-    expect(row.textContent).toContain(en.inbox.asks_one.replace('{{count}}', '1'))
+    expect(row.querySelector('[data-inbox-line-preview]')).toBeNull()
+    expect(row.textContent).not.toContain(en.inbox.asks_one.replace('{{count}}', '1'))
+    expect(openButtonOf(row).children).toHaveLength(1)
   })
 })
 
@@ -572,7 +562,7 @@ describe('INP-8 an idle family head', () => {
     act(() => toggle!.click())
     expect(mustRow('K2').getAttribute('data-run')).toBe('agent')
     expect(mustRow('K1').getAttribute('data-run')).toBe('resident')
-    expect(mustRow('K1').querySelector('[data-inbox-commands]')).not.toBeNull()
+    expect(mustRow('K1').querySelector('[data-inbox-commands]')).toBeNull()
   })
 })
 
@@ -918,7 +908,7 @@ describe('INP-R7 failed unread becomes read', () => {
 })
 
 describe('INP-R8 unread → read transition with same since does not refetch message.list', () => {
-  it('INP-R8 calls message.list once and keeps excerpt across unread → read transition', async () => {
+  it('INP-R8 calls message.list once and never shows reply excerpt across unread → read transition', async () => {
     const listSpy = vi.fn(async () => [
       { id: 'm1', role: 'assistant', content: 'Finished!', blocks: [] }
     ])
@@ -928,14 +918,16 @@ describe('INP-R8 unread → read transition with same since does not refetch mes
     await mountPage()
 
     expect(listSpy).toHaveBeenCalledTimes(1)
-    expect(mustUnread('S').textContent).toContain('Finished!')
+    expect(mustUnread('S').textContent).not.toContain('Finished!')
+    expect(mustUnread('S').querySelector('[data-inbox-line-preview]')).toBeNull()
 
     store.unreadState = { unread: {}, read: { S: { ...S_UNREAD, readAt: 500 } } }
     await rerender()
 
     expect(listSpy).toHaveBeenCalledTimes(1)
     expect(mustUnread('S').hasAttribute('data-inbox-read')).toBe(true)
-    expect(mustUnread('S').textContent).toContain('Finished!')
+    expect(mustUnread('S').textContent).not.toContain('Finished!')
+    expect(mustUnread('S').querySelector('[data-inbox-line-preview]')).toBeNull()
   })
 })
 
@@ -1089,32 +1081,36 @@ describe('INH-15 clicking rows opens the session; the panel stays', () => {
   })
 })
 
-describe('INH-19 one line or two', () => {
+describe('INH-19 session rows are always single-line', () => {
   const lines = (row: HTMLElement): number => openButtonOf(row).children.length
 
-  it('INH-19 agent running → 1 line; resident with a command → 2', async () => {
+  it('INH-19 agent running and resident with a command both → 1 line', async () => {
     store.sessions = [session('A'), session('B')]
     store.streaming = { A: true }
     setTasks([bash('t1', 'B', 'npm run dev')])
     await mountPage()
     expect(lines(mustRow('A'))).toBe(1)
-    expect(lines(mustRow('B'))).toBe(2)
+    expect(lines(mustRow('B'))).toBe(1)
   })
 
-  it.each<[string, unknown[], number]>([
+  it.each<[string, unknown[]]>([
     [
       'an assistant message with text',
-      [{ id: 'm1', role: 'assistant', content: 'Done.', blocks: [] }],
-      2
+      [{ id: 'm1', role: 'assistant', content: 'Done.', blocks: [] }]
     ],
-    ['no messages', [], 1]
-  ])('INH-19 unread row, message.list returns %s → %d line(s)', async (_label, messages, n) => {
-    store.sessions = [session('S')]
-    store.unreadState = { unread: { S: S_UNREAD }, read: {} }
-    store.api.message.list = async () => messages
-    await mountPage()
-    expect(lines(mustUnread('S'))).toBe(n)
-  })
+    ['no messages', []]
+  ])(
+    'INH-19 unread row, message.list returns %s → 1 line without preview',
+    async (_label, messages) => {
+      store.sessions = [session('S')]
+      store.unreadState = { unread: { S: S_UNREAD }, read: {} }
+      store.api.message.list = async () => messages
+      await mountPage()
+      await flush()
+      expect(lines(mustUnread('S'))).toBe(1)
+      expect(mustUnread('S').querySelector('[data-inbox-line-preview]')).toBeNull()
+    }
+  )
 })
 
 // ─── 按键只在焦点落在面板里时归它（INK） ──────────────────────────────────────
@@ -1483,7 +1479,7 @@ describe('INP-TL the task list under a row', () => {
     expect(store.viewSubscriptions).not.toContain('S')
   })
 
-  it('INP-TL6 a resident row → no list, the command preview stays, no subscription', async () => {
+  it('INP-TL6 a resident row → no list, no command preview, no subscription', async () => {
     store.sessions = [session('S')]
     setTasks([bash('t1', 'S', 'npm run dev')])
     setView('S', req('S'))
@@ -1491,7 +1487,8 @@ describe('INP-TL the task list under a row', () => {
     const row = mustRow('S')
     expect(row.getAttribute('data-run')).toBe('resident')
     expect(listOf('S')).toBeNull()
-    expect(row.querySelector('[data-inbox-commands]')?.textContent).toBe('npm run dev')
+    expect(row.querySelector('[data-inbox-commands]')).toBeNull()
+    expect(openButtonOf(row).children).toHaveLength(1)
     expect(store.viewSubscriptions).not.toContain('S')
   })
 
@@ -1517,7 +1514,7 @@ describe('INP-TL the task list under a row', () => {
     expect(stepStatuses(list!)).toEqual(['completed', 'completed', 'completed'])
     expect(openButtonOf(row).children).toHaveLength(1)
     expect(row.textContent).not.toContain('All done.')
-    // 新回复的行不订视图（用摘录那次取回来的消息）
+    // 未读回复的行不订视图（用拉任务列表那次取回来的消息）
     expect(store.viewSubscriptions).not.toContain('S')
   })
 
@@ -1532,15 +1529,17 @@ describe('INP-TL the task list under a row', () => {
     expect(list.querySelector('svg.lucide-circle-pause')).not.toBeNull()
   })
 
-  it('INP-TL10 unread row without a list → the excerpt as before, no list', async () => {
+  it('INP-TL10 unread row without a list → single line, no excerpt, no list', async () => {
     store.sessions = [session('S')]
     store.unreadState = { unread: { S: S_UNREAD }, read: {} }
     store.api.message.list = async () => [tlUser('u1', 'S'), answer('S', 'Done.')]
     await mountPage()
+    await flush()
     const row = mustUnread('S')
     expect(listOf('S')).toBeNull()
-    expect(openButtonOf(row).children).toHaveLength(2)
-    expect(openButtonOf(row).children[1].textContent).toBe('Done.')
+    expect(openButtonOf(row).children).toHaveLength(1)
+    expect(row.querySelector('[data-inbox-line-preview]')).toBeNull()
+    expect(row.textContent).not.toContain('Done.')
   })
 
   it("INP-TL11 a click on an unread row's list selects the session", async () => {
@@ -1553,12 +1552,13 @@ describe('INP-TL the task list under a row', () => {
     expect(selectSpy.mock.calls).toEqual([['S']])
   })
 
-  it('INP-TL12 a read reply row hides its task list and falls back to the reply excerpt', async () => {
+  it('INP-TL12 a read reply row hides its task list and stays single-line without excerpt', async () => {
     store.sessions = [session('S'), session('U')]
     store.unreadState = { unread: { S: S_UNREAD, U: U_UNREAD }, read: {} }
     store.api.session.markRead = vi.fn(async () => {})
     store.api.message.list = async (id: string) => (id === 'S' ? [...req('S'), answer('S')] : [])
     await mountPage()
+    await flush()
     expect(listOf('S')).not.toBeNull()
     act(() => openButtonOf(mustUnread('S')).click())
     store.unreadState = {
@@ -1569,10 +1569,11 @@ describe('INP-TL the task list under a row', () => {
     const row = mustUnread('S')
     expect(row.hasAttribute('data-inbox-read')).toBe(true)
     expect(listOf('S')).toBeNull()
-    expect(row.querySelector('[data-inbox-line-preview]')?.textContent).toBe('All done.')
+    expect(row.querySelector('[data-inbox-line-preview]')).toBeNull()
+    expect(openButtonOf(row).children).toHaveLength(1)
   })
 
-  it('INP-TL13 message.list rejects → no excerpt, no list, no crash', async () => {
+  it('INP-TL13 message.list rejects → no list, single line, no crash', async () => {
     store.sessions = [session('S')]
     store.unreadState = { unread: { S: S_UNREAD }, read: {} }
     store.api.message.list = async () => {
@@ -1916,9 +1917,9 @@ describe('IS onSelectSession takes over opening a session', () => {
   })
 })
 
-// ─── 回复行摘录拉取占位（INP-PL） ──────────────────────────────────────
+// ─── 会话行单行展示：不挂回复摘要与拉取占位（INP-SP） ──────────────────────────
 
-describe('INP-PL reply excerpt loading placeholder', () => {
+describe('INP-SP reply session rows never render an excerpt or loading placeholder', () => {
   interface Deferred<T> {
     promise: Promise<T>
     resolve: (value: T) => void
@@ -1935,41 +1936,28 @@ describe('INP-PL reply excerpt loading placeholder', () => {
     return { promise, resolve, reject }
   }
 
-  const userMsg = (id: string, sid: string, content = 'hello'): UserTextMessage => ({
+  const userMsg = (id: string, sid: string): UserTextMessage => ({
     id,
     sessionId: sid,
     role: 'user',
     type: 'text',
-    content,
+    content: 'hello',
     model: '',
     createdAt: 0,
     metadata: null
   })
 
-  const assistantMsg = (id: string, sid: string, blocks: AssistantBlock[]): AssistantMessage => ({
-    id,
-    sessionId: sid,
-    role: 'assistant',
-    type: 'message',
-    content: blocks
-      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-      .map((b) => b.text)
-      .join(''),
-    model: 'm',
-    createdAt: 0,
-    blocks,
-    metadata: null
-  })
-
-  const textReply = (sid: string, text: string): ChatMessage[] => [
+  const planMessages = (sid: string, finalText: string): ChatMessage[] => [
     userMsg(`u-${sid}`, sid),
-    assistantMsg(`a-${sid}`, sid, [{ type: 'text', text }])
-  ]
-
-  const planMessages = (sid: string, finalText?: string): ChatMessage[] => {
-    const msgs: ChatMessage[] = [
-      userMsg(`u-${sid}`, sid),
-      assistantMsg(`a-${sid}`, sid, [
+    {
+      id: `a-${sid}`,
+      sessionId: sid,
+      role: 'assistant',
+      type: 'message',
+      content: '',
+      model: 'm',
+      createdAt: 0,
+      blocks: [
         {
           type: 'tool',
           toolCallId: `p-${sid}`,
@@ -1977,27 +1965,31 @@ describe('INP-PL reply excerpt loading placeholder', () => {
           args: {
             items: [
               { content: 'Step 1', status: 'completed' },
-              { content: 'Step 2', status: 'in_progress' }
+              { content: 'Step 2', status: 'completed' }
             ]
           },
           result: 'ok'
         }
-      ])
-    ]
-    if (finalText !== undefined) {
-      msgs.push(assistantMsg(`f-${sid}`, sid, [{ type: 'text', text: finalText }]))
-    }
-    return msgs
-  }
+      ],
+      metadata: null
+    } as AssistantMessage,
+    {
+      id: `f-${sid}`,
+      sessionId: sid,
+      role: 'assistant',
+      type: 'message',
+      content: finalText,
+      model: 'm',
+      createdAt: 1,
+      blocks: [{ type: 'text', text: finalText }],
+      metadata: null
+    } as AssistantMessage
+  ]
 
-  const loadingOf = (row: HTMLElement): HTMLElement | null =>
-    row.querySelector<HTMLElement>('[data-inbox-line-preview] [data-inbox-preview-loading]')
-  const previewOf = (row: HTMLElement): HTMLElement | null =>
-    row.querySelector<HTMLElement>('[data-inbox-line-preview]')
   const taskListOf = (sid: string): HTMLElement | null =>
     container.querySelector<HTMLElement>(`[data-inbox-task-list="${sid}"]`)
 
-  it('INP-PL1 loading placeholder resolves to assistant excerpt on both unread and read rows', async () => {
+  it('INP-SP1 unread and read reply rows stay single-line while pending and after text resolves', async () => {
     const pendingById = new Map<string, Deferred<ChatMessage[]>>()
     store.sessions = [session('U'), session('R')]
     store.unreadState = {
@@ -2012,130 +2004,29 @@ describe('INP-PL reply excerpt loading placeholder', () => {
 
     await mountPage()
 
-    const uRow = mustUnread('U')
-    const rRow = mustUnread('R')
-    expect(openButtonOf(uRow).children).toHaveLength(2)
-    expect(openButtonOf(rRow).children).toHaveLength(2)
-    expect(loadingOf(uRow)).not.toBeNull()
-    expect(loadingOf(rRow)).not.toBeNull()
-
-    pendingById.get('U')!.resolve(textReply('U', 'Unread reply text'))
-    pendingById.get('R')!.resolve(textReply('R', 'Read reply text'))
-    await flush()
-
-    expect(loadingOf(mustUnread('U'))).toBeNull()
-    expect(loadingOf(mustUnread('R'))).toBeNull()
-    expect(openButtonOf(mustUnread('U')).children).toHaveLength(2)
-    expect(openButtonOf(mustUnread('R')).children).toHaveLength(2)
-    expect(previewOf(mustUnread('U'))?.textContent).toBe('Unread reply text')
-    expect(previewOf(mustUnread('R'))?.textContent).toBe('Read reply text')
-  })
-
-  it.each<[string, ChatMessage[]]>([
-    ['empty array', []],
-    ['only user message', [userMsg('u1', 'S', 'hello')]],
-    [
-      'assistant with tool call and no text',
-      [
-        userMsg('u1', 'S', 'hello'),
-        assistantMsg('a1', 'S', [
-          { type: 'tool', toolCallId: 't1', toolName: 'read', args: {}, result: 'ok' }
-        ])
-      ]
-    ]
-  ])(
-    'INP-PL2 response without assistant text (%s) removes placeholder and collapses to 1 line',
-    async (_label, messages) => {
-      const d = deferred<ChatMessage[]>()
-      store.sessions = [session('S')]
-      store.unreadState = { unread: { S: unreadAt(200) }, read: {} }
-      store.api.message.list = vi.fn(() => d.promise)
-
-      await mountPage()
-
-      const row = mustUnread('S')
-      expect(openButtonOf(row).children).toHaveLength(2)
-      expect(loadingOf(row)).not.toBeNull()
-
-      d.resolve(messages)
-      await flush()
-
-      expect(row.querySelector('[data-inbox-preview-loading]')).toBeNull()
-      expect(previewOf(row)).toBeNull()
-      expect(openButtonOf(row).children).toHaveLength(1)
-    }
-  )
-
-  it('INP-PL3 message.list rejection removes placeholder and collapses to 1 line without throwing', async () => {
-    const d = deferred<ChatMessage[]>()
-    store.sessions = [session('S')]
-    store.unreadState = { unread: { S: unreadAt(200) }, read: {} }
-    store.api.message.list = vi.fn(() => d.promise)
-
-    await mountPage()
-
-    const row = mustUnread('S')
-    expect(openButtonOf(row).children).toHaveLength(2)
-    expect(loadingOf(row)).not.toBeNull()
-
-    d.reject(new Error('network failure'))
-    await flush()
-
-    expect(row.querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(previewOf(row)).toBeNull()
-    expect(openButtonOf(row).children).toHaveLength(1)
-  })
-
-  it('INP-PL4 plan response switches unread to task list while read rows keep excerpt or collapse to 1 line', async () => {
-    const pendingById = new Map<string, Deferred<ChatMessage[]>>()
-    store.sessions = [session('U'), session('R1'), session('R2')]
-    store.unreadState = {
-      unread: { U: unreadAt(300) },
-      read: { R1: readAt(200, 250), R2: readAt(100, 150) }
-    }
-    store.api.message.list = vi.fn((id: string) => {
-      const d = deferred<ChatMessage[]>()
-      pendingById.set(id, d)
-      return d.promise
-    })
-
-    await mountPage()
-
-    for (const id of ['U', 'R1', 'R2']) {
+    for (const id of ['U', 'R']) {
       const row = mustUnread(id)
-      expect(openButtonOf(row).children).toHaveLength(2)
-      expect(loadingOf(row)).not.toBeNull()
-      expect(taskListOf(id)).toBeNull()
+      expect(openButtonOf(row).children).toHaveLength(1)
+      expect(row.querySelector('[data-inbox-line-preview]')).toBeNull()
+      expect(row.querySelector('[data-inbox-preview-loading]')).toBeNull()
     }
 
-    pendingById.get('U')!.resolve(planMessages('U', 'Final U'))
-    pendingById.get('R1')!.resolve(planMessages('R1', 'Final R1'))
-    pendingById.get('R2')!.resolve(planMessages('R2'))
+    pendingById.get('U')!.resolve(planMessages('U', '**Unread reply**'))
+    pendingById.get('R')!.resolve(planMessages('R', 'Read reply text'))
     await flush()
 
-    // U: 撤掉占位、按钮回 1 层、下方出现任务列表
-    const uRow = mustUnread('U')
-    expect(uRow.querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(previewOf(uRow)).toBeNull()
-    expect(openButtonOf(uRow).children).toHaveLength(1)
+    for (const id of ['U', 'R']) {
+      const row = mustUnread(id)
+      expect(openButtonOf(row).children).toHaveLength(1)
+      expect(row.querySelector('[data-inbox-line-preview]')).toBeNull()
+      expect(row.textContent).not.toContain('reply')
+    }
+    // 未读行的任务列表照旧挂在按钮下方，已读行不展开
     expect(taskListOf('U')).not.toBeNull()
-
-    // R1: 占位替换为终答正文、保持 2 层、无任务列表
-    const r1Row = mustUnread('R1')
-    expect(r1Row.querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(openButtonOf(r1Row).children).toHaveLength(2)
-    expect(previewOf(r1Row)?.textContent).toBe('Final R1')
-    expect(taskListOf('R1')).toBeNull()
-
-    // R2: 无正文，撤掉占位回 1 层、无任务列表
-    const r2Row = mustUnread('R2')
-    expect(r2Row.querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(previewOf(r2Row)).toBeNull()
-    expect(openButtonOf(r2Row).children).toHaveLength(1)
-    expect(taskListOf('R2')).toBeNull()
+    expect(taskListOf('R')).toBeNull()
   })
 
-  it('INP-PL5 caps excerpt fetching and loading placeholders to the top 20 replies by since desc', async () => {
+  it('INP-SP2 still caps task-list message fetching to the top 20 replies by since desc', async () => {
     const ids = Array.from({ length: 22 }, (_, i) => `S${String(i + 1).padStart(2, '0')}`)
     store.sessions = ids.map((id) => session(id))
     const unread: Record<string, SessionUnread> = {}
@@ -2147,246 +2038,31 @@ describe('INP-PL reply excerpt loading placeholder', () => {
     })
     store.unreadState = { unread, read }
 
-    const called: string[] = []
-    store.api.message.list = vi.fn((id: string) => {
-      called.push(id)
-      return deferred<ChatMessage[]>().promise
-    })
-
-    await mountPage()
-
-    const top20 = ids.slice(0, 20)
-    const overflow = ids.slice(20)
-    expect(called).toEqual(top20)
-
-    for (const id of top20) {
-      const row = mustUnread(id)
-      expect(loadingOf(row)).not.toBeNull()
-      expect(openButtonOf(row).children).toHaveLength(2)
-    }
-    for (const id of overflow) {
-      const row = mustUnread(id)
-      expect(called).not.toContain(id)
-      expect(row.querySelector('[data-inbox-preview-loading]')).toBeNull()
-      expect(previewOf(row)).toBeNull()
-      expect(openButtonOf(row).children).toHaveLength(1)
-    }
-  })
-
-  it('INP-PL6 unread → read with same since does not refetch or flash placeholder (settled & pending)', async () => {
-    // ① 已回包场景：含任务列表 + 正文，切为已读直接变单行正文，不重拉、不闪占位
-    const d1 = deferred<ChatMessage[]>()
-    const listSpy1 = vi.fn(() => d1.promise)
-    store.sessions = [session('S')]
-    store.unreadState = { unread: { S: unreadAt(200) }, read: {} }
-    store.api.message.list = listSpy1
-
-    await mountPage()
-    d1.resolve(planMessages('S', 'Settled summary'))
-    await flush()
-
-    expect(listSpy1).toHaveBeenCalledTimes(1)
-    expect(taskListOf('S')).not.toBeNull()
-    expect(loadingOf(mustUnread('S'))).toBeNull()
-
-    store.unreadState = { unread: {}, read: { S: readAt(200, 500) } }
-    await rerender()
-
-    expect(listSpy1).toHaveBeenCalledTimes(1)
-    expect(mustUnread('S').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(taskListOf('S')).toBeNull()
-    expect(previewOf(mustUnread('S'))?.textContent).toBe('Settled summary')
-    expect(openButtonOf(mustUnread('S')).children).toHaveLength(2)
-
-    // ② 拉取中场景：pending 期间切为已读，不发起第 2 次请求、保持占位，回包后按已读展示正文无任务列表
-    act(() => root.unmount())
-    root = createRoot(container)
-    const d2 = deferred<ChatMessage[]>()
-    const listSpy2 = vi.fn(() => d2.promise)
-    store.sessions = [session('T')]
-    store.unreadState = { unread: { T: unreadAt(300) }, read: {} }
-    store.api.message.list = listSpy2
-
-    await mountPage()
-    expect(listSpy2).toHaveBeenCalledTimes(1)
-    expect(loadingOf(mustUnread('T'))).not.toBeNull()
-
-    store.unreadState = { unread: {}, read: { T: readAt(300, 600) } }
-    await rerender()
-
-    expect(listSpy2).toHaveBeenCalledTimes(1)
-    expect(loadingOf(mustUnread('T'))).not.toBeNull()
-    expect(openButtonOf(mustUnread('T')).children).toHaveLength(2)
-
-    d2.resolve(planMessages('T', 'Pending summary'))
-    await flush()
-
-    const tRow = mustUnread('T')
-    expect(tRow.querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(taskListOf('T')).toBeNull()
-    expect(previewOf(tRow)?.textContent).toBe('Pending summary')
-    expect(openButtonOf(tRow).children).toHaveLength(2)
-  })
-
-  it('INP-PL7 placeholder accessibility and reduced-motion contract', async () => {
-    store.sessions = [session('S')]
-    store.unreadState = { unread: { S: unreadAt(200) }, read: {} }
-    store.api.message.list = vi.fn(() => deferred<ChatMessage[]>().promise)
-
-    await mountPage()
-
-    const placeholder = loadingOf(mustUnread('S'))
-    expect(placeholder).not.toBeNull()
-    expect(placeholder!.getAttribute('aria-hidden')).toBe('true')
-    expect(placeholder!.textContent).toBe('')
-    const bar = placeholder!.firstElementChild
-    expect(bar).not.toBeNull()
-    expect(has(bar!, 'animate-pulse')).toBe(true)
-    expect(has(bar!, 'motion-reduce:animate-none')).toBe(true)
-  })
-
-  it('INP-PL8 out-of-order responses update each row independently', async () => {
-    const pendingById = new Map<string, Deferred<ChatMessage[]>>()
-    store.sessions = [session('A'), session('B')]
-    store.unreadState = { unread: { A: unreadAt(200), B: unreadAt(100) }, read: {} }
-    store.api.message.list = vi.fn((id: string) => {
-      const d = deferred<ChatMessage[]>()
-      pendingById.set(id, d)
-      return d.promise
-    })
-
-    await mountPage()
-
-    expect(loadingOf(mustUnread('A'))).not.toBeNull()
-    expect(loadingOf(mustUnread('B'))).not.toBeNull()
-
-    pendingById.get('A')!.resolve(textReply('A', 'Reply A'))
-    await flush()
-
-    expect(mustUnread('A').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(previewOf(mustUnread('A'))?.textContent).toBe('Reply A')
-    expect(openButtonOf(mustUnread('A')).children).toHaveLength(2)
-    expect(loadingOf(mustUnread('B'))).not.toBeNull()
-    expect(openButtonOf(mustUnread('B')).children).toHaveLength(2)
-
-    pendingById.get('B')!.resolve([])
-    await flush()
-
-    expect(mustUnread('B').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(previewOf(mustUnread('B'))).toBeNull()
-    expect(openButtonOf(mustUnread('B')).children).toHaveLength(1)
-    expect(previewOf(mustUnread('A'))?.textContent).toBe('Reply A')
-  })
-
-  it('INP-PL9 newer reply with changed since re-enters loading placeholder and updates excerpt', async () => {
-    const d1 = deferred<ChatMessage[]>()
-    const d2 = deferred<ChatMessage[]>()
-    const listSpy = vi.fn<(_id: string) => Promise<ChatMessage[]>>()
-    listSpy.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise)
-
-    store.sessions = [session('S')]
-    store.unreadState = { unread: { S: unreadAt(100) }, read: {} }
-    store.api.message.list = listSpy
-
-    await mountPage()
-    d1.resolve(textReply('S', 'Old'))
-    await flush()
-
-    expect(listSpy).toHaveBeenCalledTimes(1)
-    expect(listSpy).toHaveBeenCalledWith('S')
-    expect(previewOf(mustUnread('S'))?.textContent).toBe('Old')
-
-    store.unreadState = { unread: { S: unreadAt(200) }, read: {} }
-    await rerender()
-
-    expect(listSpy).toHaveBeenCalledTimes(2)
-    expect(listSpy).toHaveBeenLastCalledWith('S')
-    expect(loadingOf(mustUnread('S'))).not.toBeNull()
-    expect(openButtonOf(mustUnread('S')).children).toHaveLength(2)
-    expect(previewOf(mustUnread('S'))?.textContent).toBe('')
-
-    d2.resolve(textReply('S', 'New'))
-    await flush()
-
-    expect(mustUnread('S').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(previewOf(mustUnread('S'))?.textContent).toBe('New')
-    expect(openButtonOf(mustUnread('S')).children).toHaveLength(2)
-  })
-
-  it('INP-PL10 removing a top reply promotes the 21st item into the fetch window with placeholder', async () => {
-    const ids = Array.from({ length: 21 }, (_, i) => `S${String(i + 1).padStart(2, '0')}`)
-    store.sessions = ids.map((id) => session(id))
-    const unread: Record<string, SessionUnread> = {}
-    ids.forEach((id, i) => {
-      unread[id] = unreadAt((21 - i) * 100)
-    })
-    store.unreadState = { unread, read: {} }
-
-    const pendingById = new Map<string, Deferred<ChatMessage[]>>()
-    const listSpy = vi.fn((id: string) => {
-      const d = deferred<ChatMessage[]>()
-      pendingById.set(id, d)
-      return d.promise
-    })
+    const listSpy = vi.fn(
+      (_id: string): Promise<ChatMessage[]> => deferred<ChatMessage[]>().promise
+    )
     store.api.message.list = listSpy
 
     await mountPage()
 
-    expect(pendingById.has('S21')).toBe(false)
-    expect(mustUnread('S21').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(openButtonOf(mustUnread('S21')).children).toHaveLength(1)
-
-    // 移除第 1 条会话，原第 21 条递补进入前 20 条
-    const remaining = ids.slice(1)
-    store.sessions = remaining.map((id) => session(id))
-    const nextUnread: Record<string, SessionUnread> = {}
-    for (const id of remaining) nextUnread[id] = unread[id]
-    store.unreadState = { unread: nextUnread, read: {} }
-    await rerender()
-
-    expect(listSpy).toHaveBeenCalledWith('S21')
-    expect(pendingById.has('S21')).toBe(true)
-    expect(loadingOf(mustUnread('S21'))).not.toBeNull()
-    expect(openButtonOf(mustUnread('S21')).children).toHaveLength(2)
-
-    pendingById.get('S21')!.resolve(textReply('S21', 'Promoted reply'))
-    await flush()
-
-    expect(mustUnread('S21').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(previewOf(mustUnread('S21'))?.textContent).toBe('Promoted reply')
-    expect(openButtonOf(mustUnread('S21')).children).toHaveLength(2)
+    expect(listSpy.mock.calls.map(([id]) => id)).toEqual(ids.slice(0, 20))
+    for (const id of ids) {
+      expect(mustUnread(id).querySelector('[data-inbox-line-preview]')).toBeNull()
+      expect(openButtonOf(mustUnread(id)).children).toHaveLength(1)
+    }
   })
 
-  it('INP-PL11 non-reply rows never render placeholder and unmounting while pending settles safely', async () => {
-    // ① 非回复行：运行中 / 后台命令 / 等待中 均不渲染占位
-    store.sessions = [session('RUN'), session('RES'), session('WAIT')]
-    store.streaming = { RUN: true }
-    store.pending = { WAIT: 1 }
-    setTasks([bash('b1', 'RES', 'npm run dev')])
-    await mountPage()
-
-    expect(mustRow('RUN').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(mustRow('RES').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(mustRow('WAIT').querySelector('[data-inbox-preview-loading]')).toBeNull()
-    expect(container.querySelector('[data-inbox-preview-loading]')).toBeNull()
-
-    // ② 回复行 pending 期间卸载组件，随后 resolve / reject 不抛异常
+  it('INP-SP3 unmounting while message.list is pending settles safely', async () => {
     const dOk = deferred<ChatMessage[]>()
     const dErr = deferred<ChatMessage[]>()
     store.sessions = [session('OK'), session('ERR')]
-    store.streaming = {}
-    store.pending = {}
-    setTasks([])
     store.unreadState = { unread: { OK: unreadAt(200), ERR: unreadAt(100) }, read: {} }
     store.api.message.list = vi.fn((id: string) => (id === 'OK' ? dOk.promise : dErr.promise))
-    await rerender()
-
-    expect(loadingOf(mustUnread('OK'))).not.toBeNull()
-    expect(loadingOf(mustUnread('ERR'))).not.toBeNull()
+    await mountPage()
 
     act(() => root.unmount())
 
-    dOk.resolve(textReply('OK', 'After unmount'))
+    dOk.resolve(planMessages('OK', 'After unmount'))
     dErr.reject(new Error('After unmount'))
     await flush()
   })
