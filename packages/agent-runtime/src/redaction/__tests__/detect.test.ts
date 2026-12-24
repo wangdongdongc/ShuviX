@@ -252,6 +252,128 @@ describe('各类别', () => {
   })
 })
 
+const ruleHits = (s: string): Array<[string, string, string]> =>
+  detectSensitive(s).map((f) => [f.rule, f.category, f.value])
+
+describe('copula-key', () => {
+  it('CK-1 裸 key + 四种连接符 + 含字母和数字的值', () => {
+    for (const sep of ['为', '為', '是', '：']) {
+      const text = sep === '：' ? `key${sep}abc123def456` : `key ${sep} abc123def456`
+      expect(ruleHits(text), text).toEqual([['copula-key', 'SECRET', 'abc123def456']])
+    }
+  })
+
+  it('CK-2 裸 key + 纯英文字母长标识符（≥16 位）不误报', () => {
+    expect(categories('别的 key 是 ProjectSessionGroups 的组 key')).toEqual([])
+    expect(categories('key 为 anotherCamelCaseIdentifier')).toEqual([])
+    expect(categories('KEY：ABCDEFGHIJKLMNOPQR')).toEqual([])
+  })
+
+  it('CK-3 裸 key + 纯数字值不误报', () => {
+    expect(categories('key 为 12231241')).toEqual([])
+    expect(categories('key：123456')).toEqual([])
+  })
+
+  it('CK-4 裸 key 嵌在更长标识符内不命中', () => {
+    for (const text of [
+      'groupKey 是 abc123def456',
+      'sortKey 为 abc123def456',
+      'sort_key：abc123def456',
+      'primary_key 是 abc123def456',
+      '1key 是 abc123def456',
+      'keyName 是 abc123def456'
+    ]) {
+      expect(categories(text), text).toEqual([])
+    }
+  })
+
+  it('CK-5 明确凭据词保留检测与 rule === copula-key', () => {
+    const cases: Array<[string, string, string]> = [
+      ['api key 为 abc123def456', 'SECRET', 'abc123def456'],
+      ['access key 是 abc123def456', 'SECRET', 'abc123def456'],
+      ['secret key：abc123def456', 'SECRET', 'abc123def456'],
+      ['API_KEY 為 abc123def456', 'SECRET', 'abc123def456'],
+      ['token 是 abc123def456', 'SECRET', 'abc123def456'],
+      ['secret 为 abc123def456', 'SECRET', 'abc123def456'],
+      ['password 是 Qw8!zLp3mN', 'SECRET', 'Qw8!zLp3mN'],
+      ['pwd：abc123', 'SECRET', 'abc123'],
+      ['pin 为 123456', 'SECRET', '123456'],
+      ['pin code 是 123456', 'SECRET', '123456'],
+      ['credential 为 abc123def456', 'SECRET', 'abc123def456']
+    ]
+    for (const [text, category, value] of cases) {
+      expect(ruleHits(text), text).toEqual([['copula-key', category, value]])
+    }
+  })
+
+  it('CK-6 明确凭据词 + 纯英文字母长值（16 位命中、15 位不命中）', () => {
+    expect(ruleHits('token 是 abcdefghijklmnop')).toEqual([
+      ['copula-key', 'SECRET', 'abcdefghijklmnop']
+    ])
+    expect(categories('token 是 abcdefghijklmno')).toEqual([])
+  })
+
+  it('CK-7 明确凭据词 + 纯数字值与计数单位排除', () => {
+    expect(ruleHits('api key 为 12231241')).toEqual([['copula-key', 'SECRET', '12231241']])
+    expect(ruleHits('pin 为 123456')).toEqual([['copula-key', 'SECRET', '123456']])
+    expect(categories('api key 为 2048 位')).toEqual([])
+    expect(categories('token 为 300000 毫秒')).toEqual([])
+    expect(categories('pin 为 12345')).toEqual([])
+  })
+
+  it('CK-8 except 回调按 rule === copula-key 同时过滤 token 和裸 key', () => {
+    const opts = {
+      except: (_c: string, _v: string, rule: string): boolean => rule === 'copula-key'
+    }
+    expect(detectSensitive('token 是 abc123def456', undefined, opts)).toEqual([])
+    expect(detectSensitive('key 是 abc123def456', undefined, opts)).toEqual([])
+  })
+
+  it('CK-9 裸 key 的占位符 / 环境变量引用排除', () => {
+    for (const text of [
+      'key 是 ${MY_KEY1}',
+      'key 是 <api_key_1>',
+      'key 是 ****',
+      'key 是 process.env.API_KEY1',
+      'key 是 os.environ.KEY1'
+    ]) {
+      expect(categories(text), text).toEqual([])
+    }
+  })
+
+  it('CK-10 裸 key 最小长度与句末标点边界', () => {
+    expect(categories('key 是 a1b')).toEqual([])
+    expect(ruleHits('key 是 a1b2')).toEqual([['copula-key', 'SECRET', 'a1b2']])
+    expect(categories('key 是 abc123def456。')).toEqual([['SECRET', 'abc123def456']])
+    expect(categories('key 是 "abc123def456".')).toEqual([['SECRET', 'abc123def456']])
+    expect(categories('key 是 「abc123def456」')).toEqual([['SECRET', 'abc123def456']])
+    expect(categories('key 是 “abc123def456”')).toEqual([['SECRET', 'abc123def456']])
+    expect(categories('key 为：abc123def456')).toEqual([['SECRET', 'abc123def456']])
+  })
+
+  it('CK-11 大小写不敏感与复合分隔', () => {
+    expect(ruleHits('KEY 是 abc123def456')).toEqual([['copula-key', 'SECRET', 'abc123def456']])
+    expect(ruleHits('Key：abc123def456')).toEqual([['copula-key', 'SECRET', 'abc123def456']])
+    expect(ruleHits('API Key：abc123def456')).toEqual([['copula-key', 'SECRET', 'abc123def456']])
+    expect(categories('KEY 是 ProjectSessionGroups')).toEqual([])
+  })
+
+  it('CK-12 窗口回溯边界', () => {
+    expect(categories('veryLongProjectGroupKey 是 abc123def456')).toEqual([])
+    expect(categories('prefix_of_many_chars_key：abc123def456')).toEqual([])
+  })
+
+  it('CK-14 裸 key 值带代码调用形态不误报', () => {
+    expect(categories('key 是 getKey1(x)')).toEqual([])
+    expect(categories('key 是 lookup123(id)')).toEqual([])
+  })
+
+  it('CK-15 裸 key 前接连字符或点号不误报', () => {
+    expect(categories('sort-key 是 abc123def456')).toEqual([])
+    expect(categories('obj.key 是 abc123def456')).toEqual([])
+  })
+})
+
 describe('占位符', () => {
   const signer = {
     sign: (data: string): Uint8Array => createHmac('sha256', 'test-key').update(data).digest()

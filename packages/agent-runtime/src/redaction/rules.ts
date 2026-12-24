@@ -548,10 +548,23 @@ export const DETECT_RULES: readonly DetectRule[] = [
     category: 'SECRET',
     at: keyAt,
     scan: windowed(
-      `(?:${SECRET_NAMES}|pwd|api[ ]key|access[ ]key|secret[ ]key|key|\\bpin(?:[ ]?code)?)${QUOTE}` +
+      `(?:${SECRET_NAMES}|pwd|api[ ]key|access[ ]key|secret[ ]key|\\bpin(?:[ ]?code)?)${QUOTE}` +
         `[ \\t]*(?:[为為是][ \\t]*[:：]?|：)[ \\t]*(?:\\\\?["'“「])?(${SECRET_CH}{3,}${VALUE_END})`,
       'i',
       { fold: ['为', '為', '是', '：'], back: 24, ahead: 260 }
+    )
+  },
+  // 裸 `key` 后接 为 / 為 / 是 / ：：与 key-field 一致，要求独立词（排除字母数字与 _.-）且值同时含字母和数字、非代码调用
+  {
+    id: 'copula-key',
+    category: 'SECRET',
+    ok: secretValue,
+    at: notCode,
+    scan: windowed(
+      `(?<![A-Za-z0-9_.-])key${QUOTE}` +
+        `[ \\t]*(?:[为為是][ \\t]*[:：]?|：)[ \\t]*(?:\\\\?["'“「])?(${SECRET_CH}{3,}${VALUE_END})`,
+      'i',
+      { fold: ['为', '為', '是', '：'], back: 12, ahead: 260 }
     )
   },
 
