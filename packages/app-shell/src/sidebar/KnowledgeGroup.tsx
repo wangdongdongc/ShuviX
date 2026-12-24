@@ -17,7 +17,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useAppEvent } from '@shuvix/chat-ui'
+import { useAppEvent, useChatStore } from '@shuvix/chat-ui'
 import { KNOWLEDGE_BOTS_DIR, KNOWLEDGE_PROJECTS_DIR } from '@shuvix/chat-protocol/knowledge'
 import type { ContextMenuItem } from '@shuvix/chat-protocol/types/contextMenu'
 import { SessionGroup } from './SessionGroup'
@@ -39,6 +39,8 @@ import {
   type KnowledgeGroupAdapter,
   type KnowledgeListing
 } from './KnowledgeTreeView'
+import { LibrarianSessionRow } from './LibrarianSessionRow'
+import { useKnowledgeLibrarians } from './useKnowledgeLibrarians'
 
 export type {
   KnowledgeCreateResult,
@@ -70,7 +72,12 @@ export function KnowledgeGroup({ adapter, drill }: KnowledgeGroupProps): React.J
   // 活动会话是否为本组某个库里的笔记本（分组头高亮 + 命中行选中态）；项目库的笔记本归项目组
   const activeEntry = useActiveKnowledgeNotePath()
   const activeNotePath = activeEntry !== null && notProjectBundle(activeEntry) ? activeEntry : null
-  const isActive = activeNotePath !== null
+  const activeSessionId = useChatStore((s) => s.activeSessionId)
+  const librarianSummaries = useKnowledgeLibrarians(adapter, true)
+  const activeLibrarian = librarianSummaries.find(
+    (l) => l.sessionId === activeSessionId && notProjectBundle(l.bundle)
+  )
+  const isActive = activeNotePath !== null || activeLibrarian !== undefined
 
   const [collapsed, setCollapsed] = useState(true)
   const [scanned, setScanned] = useState<KnowledgeListing | null>(null)
@@ -284,6 +291,17 @@ export function KnowledgeGroup({ adapter, drill }: KnowledgeGroupProps): React.J
                 {drafts.draft && drafts.draft.kind !== 'base' && drafts.draft.parent === basePath
                   ? renderKnowledgeDraft(drafts, 0)
                   : null}
+                {(() => {
+                  const pageLibrarian = librarianSummaries.find((l) => l.bundle === basePath)
+                  return pageLibrarian && adapter.openLibrarian ? (
+                    <LibrarianSessionRow
+                      summary={pageLibrarian}
+                      depth={0}
+                      active={activeSessionId === pageLibrarian.sessionId}
+                      onOpen={adapter.openLibrarian}
+                    />
+                  ) : null
+                })()}
                 <KnowledgeTreeView
                   adapter={adapter}
                   listing={scanned}
@@ -336,6 +354,7 @@ export function KnowledgeGroup({ adapter, drill }: KnowledgeGroupProps): React.J
             toggleDir={toggleDir}
             activeNotePath={activeNotePath}
             dimInactive={dim && isActive}
+            librarians={librarianSummaries}
           />
           {drafts.draft?.kind === 'base' && renderKnowledgeDraft(drafts, 0)}
           {tree.files.length === 0 && tree.dirs.length === 0 && !drafts.draft && (

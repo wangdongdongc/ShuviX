@@ -93,6 +93,8 @@ export type AppEvent =
    * （Obsidian 等）不广播，由消费者在窗口聚焦时重扫兜底（与 bot.changed 同口径）。
    */
   | { type: 'knowledge.changed' }
+  /** 知识库管理员（临时会话）的存在 / 忙闲 / 排队数变了 —— 信号事件，消费者重拉 knowledge:listLibrarians */
+  | { type: 'knowledge.librariansChanged' }
   /**
    * 日报目录变化（新建、经笔记本落盘的编辑、从日历插入一条会话）—— 信号事件，日历重拉圆点与当天的摘录。
    * 与 bot.changed 同口径：只覆盖经宿主落盘的写入，外部编辑器写盘由日历下一次重拉兜底。

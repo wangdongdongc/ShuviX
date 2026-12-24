@@ -21,7 +21,11 @@ import type { ArtifactRefContent, SessionArtifact } from '@shuvix/chat-protocol/
 import type { LucideIconName, ThemeColor } from '@shuvix/chat-protocol/theme'
 import type { ShuvixMdValidation } from '@shuvix/chat-protocol/shuvixMdContract'
 import type { MdMetaNoteView, MdMetaWriteResult } from '@shuvix/chat-protocol/mdMeta'
-import type { KnowledgeEntry, KnowledgeMentionEntry } from '@shuvix/chat-protocol/knowledge'
+import type {
+  KnowledgeEntry,
+  KnowledgeLibrarianSummary,
+  KnowledgeMentionEntry
+} from '@shuvix/chat-protocol/knowledge'
 import type { SessionMentionEntry } from '@shuvix/chat-protocol/sessionMention'
 import type {
   RedactionHint,
@@ -1417,6 +1421,8 @@ declare global {
         /** bundle id → 绝对目录，只给两个根拼不出来的那些（内置库） */
         bundleDirs: Record<string, string>
       }>
+      /** 侧栏「知识库管理员」行：直接查 knowledgeAgentManager 内存中的临时会话列表（不进 session.list） */
+      listLibrarians: () => Promise<KnowledgeLibrarianSummary[]>
       /** 打开条目笔记：一文件至多一笔记本会话，已存在则复用返回；title 为条目显示名 */
       openNote: (params: { path: string; title?: string }) => Promise<Session>
       /** 打开用户知识库根目录（OS 文件管理器；不存在先建） */

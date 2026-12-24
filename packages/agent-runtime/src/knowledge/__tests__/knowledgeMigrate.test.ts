@@ -723,7 +723,7 @@ describe('KM-40..KM-43 迁移的任务文本、结果契约与读法', () => {
       [
         'Take these entries into the knowledge base. They are being migrated from another base: each one you take in is removed from there afterwards.',
         '',
-        `- Base: "project" (project "Auth") — directory ${TARGET_DIR}`,
+        `- Base: "project" (project "Auth") — resource root shuvix://knowledge/project/`,
         '- They come from: the base of project "Big"',
         `- Migrated by: ${ACTOR}`,
         '',
@@ -808,7 +808,11 @@ describe('KM-F1 迁移：目标库的文件夹描述', () => {
     await h.run(MIGRATE)
     expect(h.admin.mock.calls[0][0].undescribed).toEqual(['ops'])
     expect(h.saveFolders).toHaveBeenCalledTimes(1)
-    expect(h.saveFolders.mock.calls[0][0]).toEqual({ bundleDir: TARGET_DIR, folders })
+    expect(h.saveFolders.mock.calls[0][0]).toEqual({
+      bundleDir: TARGET_DIR,
+      folders,
+      actor: ACTOR
+    })
 
     const plain = rig({ files: seeded, admin: taking })
     await plain.run(MIGRATE)

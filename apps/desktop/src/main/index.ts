@@ -162,6 +162,7 @@ import {
   peekSessionHost,
   sessionAgentResolver
 } from './services/sessionHost'
+import { knowledgeAgentManager } from './services/knowledgeAgentManager'
 import { desktopRedactionPolicy } from './services/redactionPolicy'
 import { setRedactionPolicy } from './services/redactionPolicySeam'
 import {
@@ -1380,6 +1381,7 @@ const sessionHostQuit = installSessionHostQuitHook(app, {
     cliServer.stop()
     disposePglite()
     closeAllWatchers()
+    knowledgeAgentManager.dispose()
   }
 })
 

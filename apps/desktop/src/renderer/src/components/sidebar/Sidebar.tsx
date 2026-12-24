@@ -842,6 +842,11 @@ export function Sidebar({
   const knowledgeAdapter = useMemo<KnowledgeGroupAdapter>(
     () => ({
       list: () => window.api.knowledge.list(),
+      listLibrarians: () => window.api.knowledge.listLibrarians(),
+      // 管理员临时会话不在 session.list 里：直接按 sessionId 选中打开（ChatBody / useSessionView 按 id 订阅）
+      openLibrarian: (sessionId: string) => {
+        setActiveSessionId(sessionId)
+      },
       open: async (path, title) => {
         const session = await window.api.knowledge.openNote({ path, title })
         useChatStore.getState().setSessions(await getChatApi().session.list())

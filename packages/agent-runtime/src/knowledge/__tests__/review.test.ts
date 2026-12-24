@@ -28,6 +28,7 @@ import {
   KNOWLEDGE_ADMIN_CONTRACT,
   KNOWLEDGE_CROWDED_FOLDER,
   KNOWLEDGE_ENTRY_CHANGES,
+  KNOWLEDGE_LIBRARIAN_CONTRACT,
   KNOWLEDGE_MIGRATION_CONTRACT,
   KNOWLEDGE_ORGANIZE_CONTRACT,
   KNOWLEDGE_WRITER_PROFILE_NAME,
@@ -1000,5 +1001,46 @@ describe('KR-F1..F6 文件夹描述', () => {
     expect(line.endsWith(' (and 3 more)')).toBe(true)
     expect(line).toContain('/f19')
     expect(line).not.toContain('/f20')
+  })
+})
+
+describe('统一管理员契约 KNOWLEDGE_LIBRARIAN_CONTRACT', () => {
+  it('schema 必填恰为 accepted / entries / report，additionalProperties false，validateContractSchema 为 null；NextTool 拒绝缺字段、未知键与非法 change', async () => {
+    expect(validateContractSchema(KNOWLEDGE_LIBRARIAN_CONTRACT.schema)).toBeNull()
+    const schema = KNOWLEDGE_LIBRARIAN_CONTRACT.schema as {
+      required: string[]
+      additionalProperties: boolean
+    }
+    expect(schema.required).toEqual(['accepted', 'entries', 'report'])
+    expect(schema.additionalProperties).toBe(false)
+    expect(KNOWLEDGE_LIBRARIAN_CONTRACT.sourceLabel).toBe('knowledge librarian task')
+
+    const tool = new NextTool(KNOWLEDGE_LIBRARIAN_CONTRACT.schema, { repeatable: true })
+    const good = { accepted: true, entries: [], report: 'ok' }
+    for (const bad of [
+      { entries: [], report: 'missing accepted' },
+      { ...good, extra: 1 },
+      { ...good, entries: [{ entry: '/a.md', change: 'renamed' }] }
+    ]) {
+      const res = (await invokeTool(tool, bad)).result
+      expect(res.isError).toBe(true)
+      expect(res.details).toBeUndefined()
+    }
+    expect((await invokeTool(tool, good)).result.details).toEqual({ result: good })
+  })
+
+  it('readKnowledgeAdminResult：taken 归一去重滤空、folders 同目录后一条覆盖前一条', () => {
+    const parsed = readKnowledgeAdminResult({
+      accepted: true,
+      entries: [],
+      report: 'r',
+      taken: [' /a.md ', 'a.md', '\\sub\\b.md', '', '   ', 7, null],
+      folders: [
+        { folder: '/auth/', description: 'first' },
+        { folder: 'auth', description: 'second' }
+      ]
+    })!
+    expect(parsed.taken).toEqual(['a.md', 'sub/b.md'])
+    expect(parsed.folders).toEqual([{ folder: 'auth', description: 'second' }])
   })
 })

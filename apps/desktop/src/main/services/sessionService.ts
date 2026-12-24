@@ -71,6 +71,7 @@ import {
   SessionClosedError,
   TAB_PROFILE_NAME,
   WORK_PROFILE_NAME,
+  KNOWLEDGE_WRITER_PROFILE_NAME,
   resolveLockModel,
   rowForProviderId,
   toInProcessAgentType,
@@ -90,6 +91,7 @@ import {
   workProjectOf
 } from '@shuvix/chat-protocol/botSession'
 import { isHiddenProjectId } from '@shuvix/chat-protocol/hiddenProjects'
+import type { KnowledgeLibrarianBinding } from '@shuvix/chat-protocol/knowledge'
 import type { InputRequest } from '@shuvix/chat-protocol/types/inputRequest'
 import { chromeTabOf, isChromeTabSessionSettings } from '@shuvix/chat-protocol/chromeTabSession'
 import {
@@ -449,7 +451,13 @@ export class SessionService {
    */
   create(
     params?: SessionCreateParams,
-    options?: { ephemeral?: boolean; workingDirectory?: string; id?: string; triggerRun?: boolean }
+    options?: {
+      ephemeral?: boolean
+      workingDirectory?: string
+      id?: string
+      triggerRun?: boolean
+      knowledgeLibrarian?: KnowledgeLibrarianBinding
+    }
   ): Session {
     // 调用方给定 id（子会话的 create 动作把它记在工具的 memo 里，崩溃后重跑拿到同一个，P2-10 PIN-05）：
     // 幂等 —— 同一父会话下已有这一行就原样交回（不再插入、不再广播、勾选不再抄一遍）；落在别处就拒绝
@@ -561,8 +569,12 @@ export class SessionService {
         ...(runtimeEnvId ? { runtimeEnvId } : {}),
         // 路径授权不在设置里：会话权限表（services/acl）在下面 insert 之后生成，子会话复制父会话的授予行
         ...(chromeTab ? { chromeTab } : {}),
+        // 知识库管理员临时会话：不抄父级/项目勾选，档案声明的工具外一个 mcp 都不加；工作目录走上面的 workingDirectory
+        ...(options?.knowledgeLibrarian
+          ? { knowledgeLibrarian: { ...options.knowledgeLibrarian } }
+          : {}),
         // 扩展能力勾选恒写键（见方法注释）
-        enabledTools
+        enabledTools: options?.knowledgeLibrarian ? [] : enabledTools
         // 档案**不在这里写**：根 Agent 的档案由会话形态推导（项目会话 work / 无项目 chat /
         // 笔记本 notebook / bot 会话 bot，见 resolveAgentProfileName），没有可选的东西。只有子会话在父级
         // 点名档案时由 subSessionRunner 经 pinAgentProfile 钉一个显式值。
@@ -697,6 +709,8 @@ export class SessionService {
   private configuredAgentProfileName(sessionId: string): string {
     const session = sessionRecords.pick(sessionId, ['projectId', 'parentId', 'settings'])
     const settings = session?.settings
+    // 知识库管理员临时会话（knowledgeAgentManager 的纯内存会话）：唯一允许非形态基座做根锁的例外
+    if (settings?.knowledgeLibrarian) return KNOWLEDGE_WRITER_PROFILE_NAME
     // Chrome 标签页会话：根 Agent 恒为基座 `tab`（只有它声明 mcp:chrome —— 用户真实的 Chrome）。
     // 排在最前：create 不会让它同时是笔记本 / bot，万一行里真有那些键，也不能让它落到一个
     // 没有 mcp:chrome 的基座上

@@ -109,6 +109,11 @@ export interface SessionSettings {
   workingDirectory?: string
   /** 触发器开出来的运行会话（侧栏行首是定时器图标）；只由主进程在创建时写 */
   triggerRun?: boolean
+  /**
+   * 知识库管理员临时会话标记（knowledgeAgentManager 的纯内存会话）：不进 session.list、档案钉为
+   * knowledge-writer、工作目录与启用库收窄到标记指定的目标库。只由主进程写。
+   */
+  knowledgeLibrarian?: import('./knowledge').KnowledgeLibrarianBinding
 
   /**
    * 子会话被父级钉下的档案名（session 工具 `create-sub-session` 的 `agent_profile`，如 coding）。

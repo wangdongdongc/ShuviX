@@ -36,6 +36,17 @@ const state = vi.hoisted(() => ({
   scan: vi.fn(),
   getProfile: vi.fn(),
   runTask: vi.fn(),
+  enqueue: vi.fn(),
+  saveFolders: vi.fn(),
+  enqueued: [] as Array<{
+    job: import('@shuvix/agent-runtime').KnowledgeAdminJob
+    taskId: string
+    done: {
+      promise: Promise<import('@shuvix/agent-runtime').KnowledgeAdminJobDone>
+      resolve: (v: import('@shuvix/agent-runtime').KnowledgeAdminJobDone) => void
+    }
+  }>,
+  order: [] as string[],
   enforcePath: vi.fn(),
   securityContext: vi.fn()
 }))
@@ -57,10 +68,40 @@ vi.mock('../../services/knowledge', async () => {
     resolveBase: state.resolveBase,
     projectBaseNamed: state.projectBase,
     scanBundle: state.scan,
-    searchBundle: vi.fn(async () => [])
+    searchBundle: vi.fn(async () => []),
+    recordFolderDescriptions: state.saveFolders
   }
 })
 vi.mock('../../services/toolRegistry', () => ({ registerBuiltinTool: () => {} }))
+vi.mock('../../services/knowledgeAgentManager', () => ({
+  knowledgeAgentManager: { enqueue: state.enqueue }
+}))
+vi.mock('../../utils/toolUtils/nodeFileSystemPort', async () => {
+  const fs = await import('node:fs')
+  return {
+    nodeFileSystemPort: {
+      stat: async (p: string) => {
+        try {
+          const st = fs.statSync(p)
+          return {
+            isFile: st.isFile(),
+            isDirectory: st.isDirectory(),
+            size: st.size,
+            mtimeMs: st.mtimeMs
+          }
+        } catch {
+          return null
+        }
+      },
+      readFile: async (p: string) => fs.readFileSync(p, 'utf-8'),
+      writeFile: async (p: string, content: string) => {
+        fs.mkdirSync(dirname(p), { recursive: true })
+        fs.writeFileSync(p, content, 'utf-8')
+      },
+      readLink: async () => null
+    }
+  }
+})
 vi.mock('../../services/toolContext', () => ({
   resolveProjectConfig: () => ({ workingDirectory: '/probe-ws' }),
   getDesktopSecurityContext: state.securityContext,
@@ -74,11 +115,8 @@ vi.mock('../../i18n', () => ({ t: (k: string) => k }))
 vi.mock('i18next', () => ({ default: { language: 'en', t: (key: string) => `i18n(${key})` } }))
 
 import {
-  KNOWLEDGE_ADMIN_CONTRACT,
-  KNOWLEDGE_MIGRATION_CONTRACT,
-  buildKnowledgeAdminPrompt,
   readKnowledgeNote,
-  type AgentProfile,
+  type KnowledgeAdminJobDone,
   type KnowledgeBundleScan
 } from '@shuvix/agent-runtime'
 import { makeKnowledgeTool } from '../knowledge'
@@ -146,33 +184,11 @@ const scanDir = (dir: string): KnowledgeBundleScan => {
   return { files, concepts: notes.flatMap((n) => (n.concept ? [n.concept] : [])), notes }
 }
 
-const adminProfile: AgentProfile = {
-  name: 'knowledge-writer',
-  displayName: 'Knowledge librarian',
-  description: 'keeps the knowledge bases',
-  systemPrompt: 'librarian prompt',
-  tools: ['read', 'write', 'edit', 'move', 'delete', 'knowledge'],
-  promptBlocks: [],
-  source: 'builtin',
-  basePath: ''
+async function flush(n = 15): Promise<void> {
+  for (let i = 0; i < n; i++) await Promise.resolve()
 }
 
-/** 把交来的条目原样写进目标库、全部收下的管理员（任务文本里读得到目标库目录与每条的原路径） */
-const takesAll =
-  (opts: { before?: () => void } = {}) =>
-  async (params: { prompt: string }) => {
-    const dir = / — directory (.+)$/m.exec(params.prompt)![1]
-    const taken: string[] = []
-    const entries: Array<{ entry: string; change: string }> = []
-    for (const m of params.prompt.matchAll(/<entry path="\/([^"]+)">\n([\s\S]*?)\n<\/entry>/g)) {
-      seed(dir, m[1], `${m[2]}\n`)
-      taken.push(`/${m[1]}`)
-      entries.push({ entry: `/${m[1]}`, change: 'created' })
-    }
-    opts.before?.()
-    const structured = { accepted: true, entries, taken, report: `Filed under ${dir}/auth.` }
-    return { result: JSON.stringify(structured), structured, conversationId: ADMIN_CONVERSATION }
-  }
+const ADMIN = 'shuvix-knowledge-writer/claude-haiku-4-5'
 
 const migrate = async (
   entries = ['/auth/login.md', '/auth/refresh.md']
@@ -201,6 +217,8 @@ beforeEach(() => {
   seed(sourceDir(), 'release.md', okf('Release', 'See [login](/auth/login.md).'))
   mkdirSync(targetDir(), { recursive: true })
   for (const fn of Object.values(state)) if (typeof fn === 'function') fn.mockReset()
+  state.enqueued.length = 0
+  state.order.length = 0
   state.resolveBase.mockImplementation(async () => ({
     bundle: 'projects/acme',
     dir: targetDir(),
@@ -212,9 +230,20 @@ beforeEach(() => {
     label: SOURCE_LABEL
   }))
   state.scan.mockImplementation(async (bundle: string) => scanDir(join(state.root, bundle)))
-  state.getProfile.mockReturnValue(adminProfile)
-  state.runTask.mockImplementation(takesAll())
-  state.enforcePath.mockResolvedValue(undefined)
+  state.enqueue.mockImplementation((job) => {
+    state.order.push('enqueue')
+    const idx = state.enqueued.length + 1
+    let resolveDone!: (v: KnowledgeAdminJobDone) => void
+    const promise = new Promise<KnowledgeAdminJobDone>((r) => {
+      resolveDone = r
+    })
+    const taskId = `m-${idx}`
+    state.enqueued.push({ job, taskId, done: { promise, resolve: resolveDone } })
+    return { taskId, position: 0, done: promise }
+  })
+  state.enforcePath.mockImplementation(async () => {
+    state.order.push('enforcePath')
+  })
   state.securityContext.mockReturnValue({ enforcePath: state.enforcePath })
 })
 
@@ -250,12 +279,23 @@ describe('knowledge 工具的迁移 —— 桌面注入（TM）', () => {
     expect(textOf(res)).not.toContain(state.root)
   })
 
-  it('TM-2 migrate：写门带说明 → 管理员拿迁移的任务文本与结果契约 → 收下的从源库磁盘上删掉并各记一笔 Deletion（带 movedTo）；目标库的条目盖章；回包里没有库目录', async () => {
-    const res = await migrate()
-    const out = textOf(res)
-    expect(res.isError).not.toBe(true)
+  it('TM-2 migrate 受控时序：写门早于 enqueue、未 done 不返回且源不动；prepare/finish 后删源盖章记账、契约与目录 scrub', async () => {
+    let settled = false
+    const pending = migrate().then((r) => {
+      settled = true
+      return r
+    })
+    await flush()
+    expect(state.enqueue).toHaveBeenCalledTimes(1)
+    expect(state.runTask).not.toHaveBeenCalled()
+    expect(settled).toBe(false)
+    expect(treeOf(sourceDir())).toEqual(['auth/login.md', 'auth/refresh.md', 'release.md'])
 
-    // 写门：收下的条目要从那边删
+    // 写门：先于 enqueue，带说明
+    expect(state.order.slice(0, 2)).toEqual(['enforcePath', 'enqueue'])
+    expect(state.enforcePath.mock.invocationCallOrder[0]).toBeLessThan(
+      state.enqueue.mock.invocationCallOrder[0]
+    )
     expect(state.enforcePath).toHaveBeenCalledTimes(1)
     const [access, path, opts] = state.enforcePath.mock.calls[0]
     expect(access).toBe('write')
@@ -268,41 +308,50 @@ describe('knowledge 工具的迁移 —— 桌面注入（TM）', () => {
         'Migrate 2 knowledge entries from project "Big" into base "project" (project "Acme"). The ones the librarian takes in are removed from project "Big".'
     })
 
-    // 管理员：迁移的任务文本、迁移的契约
-    expect(state.runTask).toHaveBeenCalledTimes(1)
-    const task = state.runTask.mock.calls[0][0]
-    expect(task.resultContract).toBe(KNOWLEDGE_MIGRATION_CONTRACT)
-    expect(task.description).toBe('Migrate into project')
-    expect(task.sessionId).toBe('s1')
-    expect(task.oneShot).toBe(true)
-    expect(task.prompt).toBe(
-      buildKnowledgeAdminPrompt({
-        base: 'project',
-        label: TARGET_LABEL,
-        bundleDir: targetDir(),
-        content: '',
-        submittedBy: SUBMITTER,
-        migration: {
-          from: SOURCE_LABEL,
-          entries: [
-            { entry: 'auth/login.md', text: LOGIN },
-            { entry: 'auth/refresh.md', text: REFRESH }
-          ]
-        }
-      })
-    )
-    // 源库的目录不给管理员
-    expect(task.prompt).not.toContain(sourceDir())
+    const item = state.enqueued[0]
+    const job = item.job
+    expect(job.kind).toBe('migrate')
+    expect(job.submission.migration?.from).toBe(SOURCE_LABEL)
+    expect(job.submission.migration?.entries.map((e) => e.entry)).toEqual([
+      'auth/login.md',
+      'auth/refresh.md'
+    ])
+    const prompt = await job.prepare()
+    expect(prompt).toContain('<entry path="/auth/login.md">')
+    expect(prompt).toContain(LOGIN.trimEnd())
+    expect(prompt).toContain('<result_contract>')
+    expect(prompt).toContain('knowledge librarian task')
+    expect(prompt).not.toContain(sourceDir())
 
-    // 源库：收下的两条没了，没点名的还在
+    // 模拟管理员写入目标盘（target mock 不带 folderDescriptions）
+    seed(targetDir(), 'auth/login.md', LOGIN)
+    seed(targetDir(), 'auth/refresh.md', REFRESH)
+    expect(settled).toBe(false)
+    const fin = await job.finish({
+      structured: {
+        accepted: true,
+        entries: [
+          { entry: '/auth/login.md', change: 'created' },
+          { entry: '/auth/refresh.md', change: 'created' }
+        ],
+        taken: ['auth/login.md', 'auth/refresh.md'],
+        report: `Filed under ${targetDir()}/auth.`
+      },
+      adminActor: ADMIN
+    })
+    item.done.resolve(fin)
+    const res = await pending
+    const out = textOf(res)
+    expect(res.isError).not.toBe(true)
+
     expect(treeOf(sourceDir())).toEqual(['release.md'])
-    // 目标库：两条都在，章是提交那一套
     expect(treeOf(targetDir())).toEqual(['auth/login.md', 'auth/refresh.md'])
-    const stamped = readFileSync(join(targetDir(), 'auth/login.md'), 'utf-8')
-    expect(stamped).toContain(`generated: { by: "${SUBMITTER}"`)
-    expect(stamped).toContain('verified: { by: "shuvix-knowledge-writer/claude-haiku-4-5"')
+    for (const rel of ['auth/login.md', 'auth/refresh.md']) {
+      const stamped = readFileSync(join(targetDir(), rel), 'utf-8')
+      expect(stamped).toContain(`generated: { by: "${SUBMITTER}"`)
+      expect(stamped).toContain(`verified: { by: "${ADMIN}"`)
+    }
 
-    // 变更管线：目标库两笔盖章的 Update，源库两笔 Deletion（带去向）
     const records = state.record.mock.calls.map((c) => c[0])
     expect(records.filter((r) => r.op === 'Deletion')).toEqual([
       {
@@ -324,21 +373,60 @@ describe('knowledge 工具的迁移 —— 桌面注入（TM）', () => {
       ['projects/acme', 'auth/login.md'],
       ['projects/acme', 'auth/refresh.md']
     ])
+    expect(state.saveFolders).not.toHaveBeenCalled()
 
     expect(out).toContain(
       'Removed from the base of project "Big": /auth/login.md, /auth/refresh.md.'
     )
     expect(out).toContain('- /release.md → /auth/login.md')
-    // 管理员报告里的目标库目录换成条目名的写法；哪个库的目录都不出现
     expect(out).toContain('Filed under /auth.')
     expect(out).not.toContain(state.root)
   })
 
-  it('TM-3 收下了却删不掉（文件已经不在）：列在「Taken in but still in …」里，只给错误码；不记那一笔 Deletion', async () => {
-    state.runTask.mockImplementation(
-      takesAll({ before: () => rmSync(join(sourceDir(), 'auth/login.md')) })
-    )
-    const out = textOf(await migrate())
+  it('TM-2b Left 段：未点进 taken 的条目留在源库并在回包 Left 段列出', async () => {
+    const pending = migrate(['/auth/login.md', '/auth/refresh.md'])
+    await flush()
+    const item = state.enqueued[0]
+    await item.job.prepare()
+    seed(targetDir(), 'auth/login.md', LOGIN)
+    const fin = await item.job.finish({
+      structured: {
+        accepted: true,
+        entries: [{ entry: '/auth/login.md', change: 'created' }],
+        taken: ['auth/login.md'],
+        report: 'took one'
+      },
+      adminActor: ADMIN
+    })
+    item.done.resolve(fin)
+    const out = textOf(await pending)
+    expect(out).toContain('Left in the base of project "Big"')
+    expect(out).toContain('/auth/refresh.md')
+    expect(treeOf(sourceDir()).sort()).toEqual(['auth/refresh.md', 'release.md'])
+  })
+
+  it('TM-3 收下了却删不掉（prepare 后文件被删）：列在 Taken in but still in（只给 ENOENT），只记 refresh 的 Deletion、无目录泄露', async () => {
+    const pending = migrate()
+    await flush()
+    const item = state.enqueued[0]
+    await item.job.prepare()
+    rmSync(join(sourceDir(), 'auth/login.md'))
+    seed(targetDir(), 'auth/login.md', LOGIN)
+    seed(targetDir(), 'auth/refresh.md', REFRESH)
+    const fin = await item.job.finish({
+      structured: {
+        accepted: true,
+        entries: [
+          { entry: '/auth/login.md', change: 'created' },
+          { entry: '/auth/refresh.md', change: 'created' }
+        ],
+        taken: ['auth/login.md', 'auth/refresh.md'],
+        report: `Filed under ${targetDir()}/auth.`
+      },
+      adminActor: ADMIN
+    })
+    item.done.resolve(fin)
+    const out = textOf(await pending)
     expect(out).toContain('Removed from the base of project "Big": /auth/refresh.md.')
     expect(out).toContain(
       'Taken in but still in the base of project "Big": /auth/login.md (could not be deleted (ENOENT)).'
@@ -348,32 +436,38 @@ describe('knowledge 工具的迁移 —— 桌面注入（TM）', () => {
     expect(deletions.map((r) => r.path)).toEqual(['auth/refresh.md'])
   })
 
-  it('TM-4 写门被拒：失败；管理员不派，源库不动，什么都没记', async () => {
+  it('TM-4 写门被拒：失败；enqueue / runTask 0 次，源库不动，什么都没记', async () => {
     state.enforcePath.mockRejectedValue(
       new Error('User denied access to the knowledge base of project "Big"')
     )
     const failure = await failureText(migrate())
     expect(failure.split('\n')[0]).toBe('User denied access to the knowledge base of project "Big"')
     expect(failure).toContain('Nothing was migrated; do not try again unless the user asks.')
+    expect(state.enqueue).not.toHaveBeenCalled()
     expect(state.runTask).not.toHaveBeenCalled()
     expect(treeOf(sourceDir())).toEqual(['auth/login.md', 'auth/refresh.md', 'release.md'])
     expect(existsSync(join(targetDir(), 'auth'))).toBe(false)
     expect(state.record).not.toHaveBeenCalled()
   })
 
-  it('TM-5 submit 不受影响：提交的结果契约、「Record in <base>」，不过路径门', async () => {
-    state.runTask.mockImplementation(async () => {
-      const structured = { accepted: true, entries: [], report: 'Recorded.' }
-      return { result: JSON.stringify(structured), structured, conversationId: ADMIN_CONVERSATION }
-    })
-    await invokeTool(
-      makeKnowledgeTool(ctx),
-      { action: 'submit', base: 'project', content: '# T\n\nx' },
-      { callId: 'call-submit', conversationId: 1 }
-    )
-    const task = state.runTask.mock.calls[0][0]
-    expect(task.resultContract).toBe(KNOWLEDGE_ADMIN_CONTRACT)
-    expect(task.description).toBe('Record in project')
+  it('TM-5 submit 走 enqueue 且 kind=submit 无 migration、不过写门；prompt 含 Record this submission 与统一契约', async () => {
+    const res = (
+      await invokeTool(
+        makeKnowledgeTool(ctx),
+        { action: 'submit', base: 'project', content: '# T\n\nx' },
+        { callId: 'call-submit', conversationId: 1 }
+      )
+    ).result
+    expect(res.isError).toBeFalsy()
+    expect(textOf(res)).toContain('Submitted to base "project"')
+    expect(state.enqueue).toHaveBeenCalledTimes(1)
+    const job = state.enqueued[0].job
+    expect(job.kind).toBe('submit')
+    expect(job.submission.migration).toBeUndefined()
     expect(state.enforcePath).not.toHaveBeenCalled()
+    expect(state.runTask).not.toHaveBeenCalled()
+    const prompt = await job.prepare()
+    expect(prompt).toContain('Record this submission')
+    expect(prompt).toContain('knowledge librarian task')
   })
 })

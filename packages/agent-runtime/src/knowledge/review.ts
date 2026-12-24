@@ -146,6 +146,66 @@ export const KNOWLEDGE_MIGRATION_CONTRACT: ResultContract = {
 }
 
 /**
+ * 长驻知识库管理员会话的统一 `next` 契约：提交 / 迁移 / 整理三种任务共用同一个工具 schema（工具装在会话上，
+ * 一次装好跨任务复用，不能随任务换参数）。`accepted` 必填：提交与迁移按原义填，整理填「这轮有没有实质改动」
+ * （整理的消费方仍按 `entries` 判，不读 `accepted`）；`taken` 只在迁移时有意义，`folders` 各任务都可带。
+ */
+export const KNOWLEDGE_LIBRARIAN_CONTRACT: ResultContract = {
+  schema: {
+    type: 'object',
+    properties: {
+      accepted: {
+        type: 'boolean',
+        description:
+          'For a submission: true when the base now records it. For a migration: true when at least one migrated entry was taken. For reorganizing: whether the base was changed.'
+      },
+      entries: {
+        type: 'array',
+        description:
+          'Every entry you created, changed or deleted, by its path inside the base ("/auth/session.md"). A rename or move is the old name deleted and the new one created.',
+        items: {
+          type: 'object',
+          properties: {
+            entry: { type: 'string' },
+            change: { type: 'string', enum: [...KNOWLEDGE_ENTRY_CHANGES] }
+          },
+          required: ['entry', 'change'],
+          additionalProperties: false
+        }
+      },
+      taken: {
+        type: 'array',
+        description:
+          'Migrations only: the original path of every migrated entry this base now holds. ShuviX removes exactly these from the source base.',
+        items: { type: 'string' }
+      },
+      folders: {
+        type: 'array',
+        description:
+          'One line for each folder listed as lacking a description, and for each folder you created or changed so much that its line no longer fits: what it holds and when to look in it ("/auth").',
+        items: {
+          type: 'object',
+          properties: {
+            folder: { type: 'string' },
+            description: { type: 'string' }
+          },
+          required: ['folder', 'description'],
+          additionalProperties: false
+        }
+      },
+      report: {
+        type: 'string',
+        description:
+          'A few lines: what you recorded and where, what you left out or turned down and why, and what you tidied. Name entries by their path inside the base, never by the directory.'
+      }
+    },
+    required: ['accepted', 'entries', 'report'],
+    additionalProperties: false
+  },
+  sourceLabel: 'knowledge librarian task'
+}
+
+/**
  * 整理的结果契约：没有「收没收」—— 什么都没交上来。只交它动了哪几条（合并、删除、挪动都算）和给发起者看的报告。
  */
 export const KNOWLEDGE_ORGANIZE_CONTRACT: ResultContract = {

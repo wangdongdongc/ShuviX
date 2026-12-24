@@ -13,6 +13,7 @@ import {
   locateBundle
 } from '../services/knowledge'
 import { openKnowledgeNote } from '../services/knowledgeNotes'
+import { knowledgeAgentManager } from '../services/knowledgeAgentManager'
 
 /**
  * 知识库 v2 IPC —— 侧栏「知识库」分组：条目清单 + 打开 / 复用笔记本会话（一文件至多一会话）
@@ -22,6 +23,9 @@ import { openKnowledgeNote } from '../services/knowledgeNotes'
  */
 export function registerKnowledgeHandlers(): void {
   defineHandler('knowledge:list', () => listKnowledgeEntries())
+  /** 侧栏「知识库管理员」行：直接查 manager 内存里的临时会话，不走 session.list */
+  defineHandler('knowledge:listLibrarians', () => knowledgeAgentManager.listLibrarians())
+
   /** 聊天输入框 `@` 引用「知识库」源候选：该会话启用库内的条目视图（含工具指针），只读 */
   defineHandler('knowledge:mentionEntries', (_ctx, params: { sessionId: string }) =>
     listKnowledgeMentionEntries(params.sessionId)

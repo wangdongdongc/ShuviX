@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { useChatStore, RedactedText } from '@shuvix/chat-ui'
 import { useFocusDim } from '../sidebar/useFocusDim'
+import { useLibrarianSummaries } from '../sidebar/librarianCache'
 
 /**
  * ChatHeader —— 聊天主视图顶栏（桌面/WebUI/扩展共用）。
@@ -46,7 +47,12 @@ export function ChatHeader({
   const { t } = useTranslation()
   const activeSessionId = useChatStore((s) => s.activeSessionId)
   const sessions = useChatStore((s) => s.sessions)
-  const sessionTitle = sessions.find((s) => s.id === activeSessionId)?.title || null
+  // 知识库管理员临时会话不在 sessions（session.list）里：从 manager 摘要缓存里兜底标题
+  const librarianSummaries = useLibrarianSummaries()
+  const librarianTitle =
+    librarianSummaries.find((l) => l.sessionId === activeSessionId)?.title ?? ''
+  const sessionTitle =
+    sessions.find((s) => s.id === activeSessionId)?.title || librarianTitle || null
   const { dim } = useFocusDim()
 
   const drag = caps.windowDrag ? 'titlebar-drag' : ''

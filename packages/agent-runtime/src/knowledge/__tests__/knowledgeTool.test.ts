@@ -2465,7 +2465,7 @@ describe('KS-30..KS-46 收录之后宿主盖章', () => {
     expect(h.files.get(`${ROOT}/a.md`)).toContain(VERIFIED_LINE)
   })
 
-  it('KS-41 afterWrite：每盖一条恰一次，参数只有 {bundleDir, path}（库内相对）与这次调用的 scope，排在那一笔落盘之后', async () => {
+  it('KS-41 afterWrite：每盖一条恰一次，参数带 {bundleDir, path, actor}（库内相对与提交者）与这次调用的 scope，排在那一笔落盘之后', async () => {
     const h = makeTool({ admin: librarian({ 'a.md': X, 'sub/b.md': X }) })
     await h.invoke(
       { action: 'submit', base: 'project', content: 'x' },
@@ -2474,15 +2474,19 @@ describe('KS-30..KS-46 收录之后宿主盖章', () => {
     expect(h.afterWrite).toHaveBeenCalledTimes(2)
     expect(h.afterWrite).toHaveBeenNthCalledWith(
       1,
-      { bundleDir: ROOT, path: 'a.md' },
+      { bundleDir: ROOT, path: 'a.md', actor: ACTOR },
       expect.objectContaining({ conversationId: 2, taskId: 4 })
     )
     expect(h.afterWrite).toHaveBeenNthCalledWith(
       2,
-      { bundleDir: ROOT, path: 'sub/b.md' },
+      { bundleDir: ROOT, path: 'sub/b.md', actor: ACTOR },
       expect.objectContaining({ conversationId: 2, taskId: 4 })
     )
-    expect(Object.keys(h.afterWrite.mock.calls[0][0]).sort()).toEqual(['bundleDir', 'path'])
+    expect(Object.keys(h.afterWrite.mock.calls[0][0]).sort()).toEqual([
+      'actor',
+      'bundleDir',
+      'path'
+    ])
     expect(h.calls).toEqual([
       'admin:project',
       `write:${ROOT}/a.md`,
@@ -2558,7 +2562,10 @@ describe('KS-30..KS-46 收录之后宿主盖章', () => {
     })
     expect(textOf(await submit(h)).split('\n')[1]).toBe('- /a.md (updated)')
     expect(h.files.get(`${ROOT}/a.md`)).toContain(VERIFIED_LINE)
-    expect(h.afterWrite).toHaveBeenCalledWith({ bundleDir: ROOT, path: 'a.md' }, expect.anything())
+    expect(h.afterWrite).toHaveBeenCalledWith(
+      { bundleDir: ROOT, path: 'a.md', actor: ACTOR },
+      expect.anything()
+    )
   })
 
   it('KS-46 盖章用的是管理员交回的 actor（不是写死的档案名）', async () => {
@@ -2830,7 +2837,11 @@ describe('KF-1..KF-6 文件夹描述', () => {
       await h.run('c1', params)
       expect(h.saveFolders, params.action).toHaveBeenCalledTimes(1)
       const [e, call] = h.saveFolders.mock.calls[0]
-      expect(e).toEqual({ bundleDir: ROOT, folders: FOLDERS })
+      expect(e).toEqual({
+        bundleDir: ROOT,
+        folders: FOLDERS,
+        actor: params.action === 'organize' ? ADMIN : ACTOR
+      })
       expect(call).toMatchObject({ callId: 'c1' })
     }
   })
@@ -2877,7 +2888,11 @@ describe('KF-1..KF-6 文件夹描述', () => {
     const res = await h.run('c1', ACTIONS[0])
     expect(textOf(res)).toContain('Not recorded in base "project"')
     expect(h.saveFolders).toHaveBeenCalledTimes(1)
-    expect(h.saveFolders.mock.calls[0][0]).toEqual({ bundleDir: ROOT, folders: FOLDERS })
+    expect(h.saveFolders.mock.calls[0][0]).toEqual({
+      bundleDir: ROOT,
+      folders: FOLDERS,
+      actor: ACTOR
+    })
   })
 })
 

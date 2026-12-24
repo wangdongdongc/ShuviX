@@ -76,6 +76,12 @@ export {
   type KnowledgeBundleScan,
   type KnowledgeSearchHit,
   type KnowledgeAdminRun,
+  type KnowledgeAdminEnqueue,
+  type KnowledgeAdminJob,
+  type KnowledgeAdminJobDone,
+  type KnowledgeAdminFinishInput,
+  type KnowledgeAdminTicket,
+  type KnowledgeToolResult,
   type KnowledgeProjectBaseAccess
 } from './knowledgeTool'
 export {
@@ -83,6 +89,7 @@ export {
   KNOWLEDGE_ADMIN_CONTRACT,
   KNOWLEDGE_MIGRATION_CONTRACT,
   KNOWLEDGE_ORGANIZE_CONTRACT,
+  KNOWLEDGE_LIBRARIAN_CONTRACT,
   KNOWLEDGE_ENTRY_CHANGES,
   KNOWLEDGE_CROWDED_FOLDER,
   buildKnowledgeAdminPrompt,

@@ -91,7 +91,7 @@ ShuviX 自身を変える、または秘密を返す。各 scope が何を扱い
 ### `knowledge`
 
 - group: `knowledge`, `mentions`
-- read: `knowledge:baseOptions`, `knowledge:list`, `knowledge:mentionEntries`
+- read: `knowledge:baseOptions`, `knowledge:list`, `knowledge:listLibrarians`, `knowledge:mentionEntries`
 - write: `knowledge:createBase`, `knowledge:createEntry`, `knowledge:createFolder`, `knowledge:openFolder`, `knowledge:openNote`, `knowledge:revealFile`
 
 ### `agents`

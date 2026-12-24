@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Library } from 'lucide-react'
-import { useAppEvent } from '@shuvix/chat-ui'
+import { useAppEvent, useChatStore } from '@shuvix/chat-ui'
 import { KNOWLEDGE_PROJECTS_DIR } from '@shuvix/chat-protocol/knowledge'
 import type { ContextMenuItem } from '@shuvix/chat-protocol/types/contextMenu'
 import { AnimatedCollapse } from '../common/AnimatedCollapse'
@@ -35,6 +35,8 @@ import {
   type KnowledgeGroupAdapter,
   type KnowledgeListing
 } from './KnowledgeTreeView'
+import { LibrarianSessionRow } from './LibrarianSessionRow'
+import { useKnowledgeLibrarians } from './useKnowledgeLibrarians'
 
 export interface OwnedKnowledgeFolderProps {
   /** 这个库的 bundle id（`projects/<projectId>` / `bots/<key>`） */
@@ -137,7 +139,11 @@ export function OwnedKnowledgeFolder({
 
   const activeEntry = useActiveKnowledgeNotePath()
   const activeNotePath = activeEntry?.startsWith(prefix) ? activeEntry : null
-  const isActive = activeNotePath !== null
+  const activeSessionId = useChatStore((s) => s.activeSessionId)
+  const librarianSummaries = useKnowledgeLibrarians(adapter, enabled && !collapsed)
+  const librarianSummary = librarianSummaries.find((l) => l.bundle === bundle)
+  const librarianActive = librarianSummary?.sessionId === activeSessionId
+  const isActive = activeNotePath !== null || librarianActive
 
   const toggle = (): void => {
     const next = !collapsed
@@ -213,6 +219,15 @@ export function OwnedKnowledgeFolder({
         )}
       </div>
       <AnimatedCollapse open={!collapsed}>
+        {librarianSummary && adapter.openLibrarian && (
+          <LibrarianSessionRow
+            summary={librarianSummary}
+            depth={1}
+            active={librarianActive}
+            dim={dim}
+            onOpen={adapter.openLibrarian}
+          />
+        )}
         {listing !== null && (
           <>
             {drafts.draft?.parent === bundle && renderKnowledgeDraft(drafts, 1)}

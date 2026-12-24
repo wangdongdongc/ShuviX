@@ -34,13 +34,15 @@ import {
   KNOWLEDGE_PROJECT_ID,
   KNOWLEDGE_USER_PROJECT_ID,
   KNOWLEDGE_USER_ROOT_DIR,
-  type KnowledgeEntry
+  type KnowledgeEntry,
+  type KnowledgeLibrarianSummary
 } from '@shuvix/chat-protocol/knowledge'
 import type { ContextMenuItem } from '@shuvix/chat-protocol/types/contextMenu'
 import { AnimatedCollapse } from '../common/AnimatedCollapse'
 import { RowMenuButton } from './RowMenuButton'
 import { useContextMenu } from '../contextmenu/ContextMenuProvider'
 import type { KnowledgeTreeDir, KnowledgeTreeFile } from './knowledgeTree'
+import { LibrarianSessionRow } from './LibrarianSessionRow'
 
 /** 条目清单回包 */
 export interface KnowledgeListing {
@@ -92,6 +94,10 @@ export interface KnowledgeGroupAdapter {
   createFolder?: (dir: string, name: string) => Promise<KnowledgeCreateResult>
   /** 在某个目录下新建条目：`title` 是标题，文件名由宿主按标题派生 */
   createEntry?: (dir: string, title: string) => Promise<KnowledgeCreateResult>
+  /** 直查宿主 knowledgeAgentManager 的在场管理员临时会话（不走 session.list）；不注入则侧栏不画管理员行 */
+  listLibrarians?: () => Promise<KnowledgeLibrarianSummary[]>
+  /** 点管理员行打开它的临时会话（如 setActiveSessionId） */
+  openLibrarian?: (sessionId: string) => void | Promise<void>
 }
 
 /** 内联新建行的三种落点 */
@@ -228,6 +234,8 @@ export interface KnowledgeTreeViewProps {
   activeNotePath: string | null
   /** 专注模式下别处是活动的：非命中行淡化 */
   dimInactive: boolean
+  /** 管理员临时会话摘要（按 `bundle` 配到顶层库目录 `node.path`；只画库根本身，子目录不重复） */
+  librarians?: readonly KnowledgeLibrarianSummary[]
 }
 
 export function KnowledgeTreeView({
@@ -240,9 +248,11 @@ export function KnowledgeTreeView({
   isDirOpen,
   toggleDir,
   activeNotePath,
-  dimInactive
+  dimInactive,
+  librarians
 }: KnowledgeTreeViewProps): React.JSX.Element {
   const { t } = useTranslation()
+  const activeSessionId = useChatStore((s) => s.activeSessionId)
   const showContextMenu = useContextMenu()
 
   /** 起一行内联输入：落点目录先展开 —— 输入框长在收着的地方没人看得见 */
@@ -393,8 +403,11 @@ export function KnowledgeTreeView({
 
   const renderDir = (node: KnowledgeTreeDir, d: number): React.ReactNode => {
     const open = isDirOpen(node.path)
+    const librarian =
+      d === 0 && adapter.openLibrarian ? librarians?.find((l) => l.bundle === node.path) : undefined
+    const librarianActive = librarian !== undefined && activeSessionId === librarian.sessionId
     // 专注模式下与条目、组头一起高亮：命中路径上的目录不被淡化，也不收 hover 淡化
-    const active = isOnActivePath(node.path)
+    const active = isOnActivePath(node.path) || librarianActive
     const label = node.title ?? node.name
     const isBuiltinRoot = node.readonly && d === 0
     return (
@@ -435,6 +448,15 @@ export function KnowledgeTreeView({
           )}
         </div>
         <AnimatedCollapse open={open}>
+          {librarian && adapter.openLibrarian && (
+            <LibrarianSessionRow
+              summary={librarian}
+              depth={d + 1}
+              active={librarianActive}
+              dim={dimInactive && !librarianActive}
+              onOpen={adapter.openLibrarian}
+            />
+          )}
           {drafts.draft?.parent === node.path && renderKnowledgeDraft(drafts, d + 1)}
           {node.files.map((f) => renderFile(f, d + 1))}
           {node.dirs.map((sub) => renderDir(sub, d + 1))}

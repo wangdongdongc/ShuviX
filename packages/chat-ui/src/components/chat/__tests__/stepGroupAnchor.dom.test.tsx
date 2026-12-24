@@ -59,7 +59,7 @@ let mounted = false
 
 let scrollTopVal = 1000
 let groupScreenTop = SCROLLER_SCREEN_TOP + 150
-let scrollTopSet: ReturnType<typeof vi.fn>
+let scrollTopSet: ReturnType<typeof vi.fn<(v: number) => void>>
 let scrollIntoViewMock: ReturnType<typeof vi.fn>
 
 const pendingRaf = new Map<number, FrameRequestCallback>()

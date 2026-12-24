@@ -587,3 +587,48 @@ describe('S9 / S10 / S11 边角', () => {
     })
   })
 })
+
+describe('DS-01 / DS-02 知识库管理员临时会话的档案与工具收窄', () => {
+  it('ephemeral + knowledgeLibrarian：不落库不进 list，workingDirectory/settings 精确，档案与 resolveAgentConfig 收窄', async () => {
+    const { agentService } = await import('../agentService')
+    vi.mocked(agentService.getProfile).mockImplementation((name: string) => ({
+      name,
+      displayName: name,
+      description: '',
+      systemPrompt: '',
+      tools: ['read', 'write', 'knowledge'],
+      promptBlocks: [],
+      source: 'builtin',
+      basePath: ''
+    }))
+
+    const binding = {
+      bundle: 'projects/p1',
+      baseAlias: 'project',
+      label: 'project "Acme"',
+      folderDescriptions: true
+    }
+    const s = create(
+      { title: 'librarian' },
+      { ephemeral: true, workingDirectory: '/kb/p1', knowledgeLibrarian: binding }
+    )
+    expect(mocks.daoInsert).not.toHaveBeenCalled()
+    expect(sessionRecords.isEphemeral(s.id)).toBe(true)
+    expect(sessionService.list().map((x) => x.id)).not.toContain(s.id)
+    const got = sessionService.getById(s.id)!
+    expect(got.workingDirectory).toBe('/kb/p1')
+    expect(got.settings.enabledTools).toEqual([])
+    expect(got.settings.knowledgeLibrarian).toEqual(binding)
+    expect(sessionService.resolveAgentProfileName(s.id)).toBe('knowledge-writer')
+
+    const config = await sessionService.resolveAgentConfig(s.id)
+    expect(config.profile.name).toBe('knowledge-writer')
+    expect(config.toolOverlay).toEqual([])
+    expect(config.cwd).toBe('/kb/p1')
+
+    const normal = create({ title: 'normal' }, { workingDirectory: '/kb/p1' })
+    expect(sessionService.resolveAgentProfileName(normal.id)).toBe('chat')
+    expect((await sessionService.resolveAgentConfig(normal.id)).profile.name).toBe('chat')
+    expect(sessionService.getById(normal.id)!.settings.knowledgeLibrarian).toBeUndefined()
+  })
+})

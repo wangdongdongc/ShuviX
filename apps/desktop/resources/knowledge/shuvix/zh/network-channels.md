@@ -89,7 +89,7 @@ scope 管什么、界面上在哪，见 `network-policy` 条目的「scope 与 a
 ### `knowledge`
 
 - group: `knowledge`, `mentions`
-- read: `knowledge:baseOptions`, `knowledge:list`, `knowledge:mentionEntries`
+- read: `knowledge:baseOptions`, `knowledge:list`, `knowledge:listLibrarians`, `knowledge:mentionEntries`
 - write: `knowledge:createBase`, `knowledge:createEntry`, `knowledge:createFolder`, `knowledge:openFolder`, `knowledge:openNote`, `knowledge:revealFile`
 
 ### `agents`

@@ -45,7 +45,18 @@ const state = vi.hoisted(() => ({
   search: vi.fn(),
   scan: vi.fn(),
   getProfile: vi.fn(),
-  runTask: vi.fn()
+  runTask: vi.fn(),
+  enqueue: vi.fn(),
+  saveFolders: vi.fn(),
+  enqueued: [] as Array<{
+    job: import('@shuvix/agent-runtime').KnowledgeAdminJob
+    ctx: unknown
+    taskId: string
+    done: {
+      promise: Promise<import('@shuvix/agent-runtime').KnowledgeAdminJobDone>
+      resolve: (v: import('@shuvix/agent-runtime').KnowledgeAdminJobDone) => void
+    }
+  }>
 }))
 
 vi.mock('../../utils/paths', () => ({
@@ -64,7 +75,42 @@ vi.mock('../../services/knowledge', async () => {
     listBases: state.listBases,
     resolveBase: state.resolveBase,
     scanBundle: state.scan,
-    searchBundle: state.search
+    searchBundle: state.search,
+    recordFolderDescriptions: state.saveFolders
+  }
+})
+vi.mock('../../utils/toolUtils/nodeFileSystemPort', async () => {
+  const fs = await import('node:fs')
+  return {
+    nodeFileSystemPort: {
+      stat: async (p: string) => {
+        try {
+          const st = fs.statSync(p)
+          return {
+            isFile: st.isFile(),
+            isDirectory: st.isDirectory(),
+            size: st.size,
+            mtimeMs: st.mtimeMs
+          }
+        } catch {
+          return null
+        }
+      },
+      readFile: async (p: string) => fs.readFileSync(p, 'utf-8'),
+      writeFile: async (p: string, content: string) => {
+        fs.mkdirSync(dirname(p), { recursive: true })
+        fs.writeFileSync(p, content, 'utf-8')
+      },
+      readLink: async (p: string) => {
+        try {
+          return fs.lstatSync(p).isSymbolicLink()
+            ? { target: fs.readlinkSync(p), resolved: p }
+            : null
+        } catch {
+          return null
+        }
+      }
+    }
   }
 })
 vi.mock('../../services/toolRegistry', () => ({
@@ -82,6 +128,9 @@ vi.mock('../../services/agentService', () => ({
   agentService: { getProfile: state.getProfile }
 }))
 vi.mock('../../agents/AgentManager', () => ({ agentManager: { runTask: state.runTask } }))
+vi.mock('../../services/knowledgeAgentManager', () => ({
+  knowledgeAgentManager: { enqueue: state.enqueue }
+}))
 vi.mock('../../i18n', () => ({ t: (k: string) => k }))
 // i18next 是单例：内置库的语言目录从它现读
 const i18n = vi.hoisted(() => ({ language: 'en' }))
@@ -95,13 +144,11 @@ vi.mock('i18next', () => ({
 }))
 
 import {
-  KNOWLEDGE_ADMIN_CONTRACT,
   KNOWLEDGE_DESCRIPTION,
   KnowledgeParamsSchema,
   buildKnowledgeAdminPrompt,
   readKnowledgeNote,
-  toInProcessAgentType,
-  type AgentProfile,
+  type KnowledgeAdminJobDone,
   type KnowledgeBundleScan
 } from '@shuvix/agent-runtime'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
@@ -187,19 +234,6 @@ const dirOfBundle = (bundle: string): string => {
   return join(state.root, bundle)
 }
 
-/** 管理员的档案（toInProcessAgentType 只读这些字段） */
-const adminProfile = (overrides: Partial<AgentProfile> = {}): AgentProfile => ({
-  name: 'knowledge-writer',
-  displayName: 'Knowledge librarian',
-  description: 'keeps the knowledge bases',
-  systemPrompt: 'librarian prompt',
-  tools: ['read', 'write', 'edit', 'move', 'delete', 'knowledge'],
-  promptBlocks: [],
-  source: 'builtin',
-  basePath: '',
-  ...overrides
-})
-
 /** 提交的内容 */
 const CONTENT = '# Token refresh\n\nThe token is refreshed on 401 (see src/auth.ts).'
 /** 用户自己的普通笔记（没有元数据） */
@@ -240,56 +274,6 @@ const stampsOf = (
   }
   return { generated: pick('generated'), verified: pick('verified') }
 }
-
-/** 派给管理员的任务里那一行 `- Base: "<base>" (<label>) — directory <abs>` */
-const dirOf = (prompt: string): string => / — directory (.+)$/m.exec(prompt)![1]
-
-interface AdminOpts {
-  accepted?: boolean
-  /** 给提交者的报告；函数形式拿到库目录（模拟管理员顺手写出了绝对路径） */
-  report?: string | ((dir: string) => string)
-  /** 覆盖交回的改动清单（缺省按落笔推：原来没有 = created，有 = updated，null = deleted） */
-  entries?: unknown[]
-  /** 管理员那条对话；`null` = 没交回 */
-  conversationId?: number | null
-}
-
-/** runTask 替身：像管理员那样在任务文本给的库目录里落笔（`null` = 删掉），交回契约结果 */
-const adminRecords =
-  (
-    files: Record<string, string | null> = { 'topic.md': okf('Topic', 'What holds.') },
-    opts: AdminOpts = {}
-  ) =>
-  async (params: { prompt: string }) => {
-    const dir = dirOf(params.prompt)
-    const entries: Array<{ entry: string; change: string }> = []
-    for (const [rel, text] of Object.entries(files)) {
-      const abs = join(dir, rel)
-      if (text === null) {
-        rmSync(abs, { force: true })
-        entries.push({ entry: `/${rel}`, change: 'deleted' })
-        continue
-      }
-      const change = existsSync(abs) ? 'updated' : 'created'
-      mkdirSync(dirname(abs), { recursive: true })
-      writeFileSync(abs, text, 'utf-8')
-      entries.push({ entry: `/${rel}`, change })
-    }
-    const report =
-      typeof opts.report === 'function' ? opts.report(dir) : (opts.report ?? 'Recorded.')
-    const structured = {
-      accepted: opts.accepted ?? true,
-      entries: opts.entries ?? entries,
-      report
-    }
-    return {
-      result: JSON.stringify(structured),
-      structured,
-      ...(opts.conversationId === null
-        ? {}
-        : { conversationId: opts.conversationId ?? ADMIN_CONVERSATION })
-    }
-  }
 
 /** 交一次 submit（缺省：会话级装配、work 的对话 1、项目库） */
 const submit = async (
@@ -340,12 +324,21 @@ beforeEach(() => {
   state.listBases.mockReset().mockResolvedValue([])
   state.scan.mockReset().mockImplementation(async (bundle: string) => scanDir(dirOfBundle(bundle)))
   state.search.mockReset().mockResolvedValue([])
-  state.getProfile
-    .mockReset()
-    .mockImplementation((name: string) =>
-      name === 'knowledge-writer' ? adminProfile() : undefined
-    )
-  state.runTask.mockReset().mockImplementation(adminRecords())
+  state.getProfile.mockReset()
+  state.runTask.mockReset()
+  state.saveFolders.mockReset()
+  state.enqueued.length = 0
+  let n = 0
+  state.enqueue.mockReset().mockImplementation((job, runCtx) => {
+    n += 1
+    let resolveDone!: (v: KnowledgeAdminJobDone) => void
+    const promise = new Promise<KnowledgeAdminJobDone>((r) => {
+      resolveDone = r
+    })
+    const taskId = `t-${n}`
+    state.enqueued.push({ job, ctx: runCtx, taskId, done: { promise, resolve: resolveDone } })
+    return { taskId, position: 0, done: promise }
+  })
   sessionAgentOf.mockClear()
 })
 
@@ -379,6 +372,7 @@ describe('knowledge 工具（桌面注册）', () => {
     expect(state.listBases).toHaveBeenCalledWith('s1')
     expect(state.record).not.toHaveBeenCalled()
     expect(state.runTask).not.toHaveBeenCalled()
+    expect(state.enqueue).not.toHaveBeenCalled()
     expect(state.getProfile).not.toHaveBeenCalled()
   })
 
@@ -451,13 +445,35 @@ describe('knowledge 工具（桌面注册）', () => {
 
     const res = await executeTool(tool, 'u3', { action: 'submit', base: 'notes', content: CONTENT })
     expect(res.isError, textOf(res)).toBeFalsy()
-    expect(dirOf((state.runTask.mock.calls[0][0] as { prompt: string }).prompt)).toBe(dir)
-    expect(textOf(res).split('\n').slice(0, 2)).toEqual([
+    expect(textOf(res)).toContain('Submitted to base "notes"')
+    expect(textOf(res)).toContain('NOT recorded yet')
+    expect(state.enqueue).toHaveBeenCalledTimes(1)
+    expect(state.record).not.toHaveBeenCalled()
+    expectNoDirs(textOf(res))
+
+    const item = state.enqueued[0]
+    expect(item.job.target.dir).toBe(dir)
+    const prompt = await item.job.prepare()
+    expect(prompt).toContain('resource root shuvix://knowledge/notes/')
+    seed(dir, 'topic.md', okf('Topic', 'What holds.'))
+    const fin = await item.job.finish({
+      structured: {
+        accepted: true,
+        entries: [{ entry: '/topic.md', change: 'created' }],
+        report: 'Recorded.'
+      },
+      adminActor: ADMIN
+    })
+    item.done.resolve(fin)
+    expect(fin.error).toBeUndefined()
+    expect(textOf(fin.result!).split('\n').slice(0, 2)).toEqual([
       'Recorded in base "notes":',
       '- /topic.md (created)'
     ])
-    expectNoDirs(textOf(res))
-    expect(stampsOf(readFileSync(join(dir, 'topic.md'), 'utf-8')).generated?.by).toBe(SUBMITTER)
+    expectNoDirs(textOf(fin.result!))
+    const stamped = stampsOf(readFileSync(join(dir, 'topic.md'), 'utf-8'))
+    expect(stamped.generated?.by).toBe(SUBMITTER)
+    expect(stamped.verified?.by).toBe(ADMIN)
     expect(state.record).toHaveBeenCalledTimes(1)
     expect(state.record).toHaveBeenCalledWith({
       bundle: 'knowledge/notes',
@@ -544,6 +560,7 @@ describe('knowledge 工具（桌面注册）', () => {
       'No entry /nope.md in base "project" — "search" or "list" it for the right name'
     )
     expect(state.runTask).not.toHaveBeenCalled()
+    expect(state.enqueue).not.toHaveBeenCalled()
   })
 })
 
@@ -633,6 +650,7 @@ describe('TK-6..TK-10 内置库（语言目录、只读、垫底）', () => {
     expect(readFileSync(en, 'utf-8')).toBe(entryText('en'))
     expect(readFileSync(zh, 'utf-8')).toBe(entryText('zh'))
     expect(state.runTask).not.toHaveBeenCalled()
+    expect(state.enqueue).not.toHaveBeenCalled()
   })
 
   it('TK-7 submit 打到内置库（点名条目也一样）：工具自己拒，话里点名「去用户的库记」、不印目录；管理员不派、不记账、不扫描、内置目录树不变', async () => {
@@ -651,6 +669,7 @@ describe('TK-6..TK-10 内置库（语言目录、只读、垫底）', () => {
     expect(message).toContain('"bases"')
     expectNoDirs(message)
     expect(state.runTask).not.toHaveBeenCalled()
+    expect(state.enqueue).not.toHaveBeenCalled()
     expect(state.getProfile).not.toHaveBeenCalled()
     expect(state.record).not.toHaveBeenCalled()
     expect(state.scan).not.toHaveBeenCalled()
@@ -675,11 +694,28 @@ describe('TK-6..TK-10 内置库（语言目录、只读、垫底）', () => {
     ).toContain('read-only')
     expect(state.record).not.toHaveBeenCalled()
     expect(state.runTask).not.toHaveBeenCalled()
+    expect(state.enqueue).not.toHaveBeenCalled()
 
     const res = await executeTool(tool, 'k9', { action: 'submit', base: 'lib', content: CONTENT })
     expect(res.isError, textOf(res)).toBeFalsy()
-    expect(textOf(res).startsWith('Recorded in base "lib":')).toBe(true)
-    expect(state.runTask).toHaveBeenCalledTimes(1)
+    expect(textOf(res)).toContain('Submitted to base "lib"')
+    expect(state.enqueue).toHaveBeenCalledTimes(1)
+    expect(state.record).not.toHaveBeenCalled()
+
+    const item = state.enqueued[0]
+    await item.job.prepare()
+    seed(libDir, 'topic.md', okf('Topic', 'Body.'))
+    const fin = await item.job.finish({
+      structured: {
+        accepted: true,
+        entries: [{ entry: 'topic.md', change: 'created' }],
+        report: 'ok'
+      },
+      adminActor: ADMIN
+    })
+    item.done.resolve(fin)
+    expect(textOf(fin.result!)).toContain('Recorded in base "lib":')
+    expect(stampsOf(readFileSync(join(libDir, 'topic.md'), 'utf-8')).verified?.by).toBe(ADMIN)
     expect(state.record).toHaveBeenCalledTimes(1)
     expect(state.record).toHaveBeenCalledWith({
       bundle: 'knowledge/lib',
@@ -760,120 +796,149 @@ describe('TK-6..TK-10 内置库（语言目录、只读、垫底）', () => {
 
 // ─── runAdmin 与盖章接线 ───────────────────────────────────────────────────────
 
-describe('TA-1..TA-16 submit：派管理员与盖章', () => {
-  it('TA-1 runTask 恰一次：会话、拥有者是这次工具调用、卡片 id、管理员类型、任务文本（库 / 目录 / 提交者 / 内容 / 工作目录 / 本会话出处）、结果契约、oneShot；不带模型配置', async () => {
+/** 在 job.target.dir 模拟管理员落笔并跑 finish；resolve ticket.done */
+async function runLibrarian(
+  index = 0,
+  files: Record<string, string | null> = { 'topic.md': okf('Topic', 'What holds.') },
+  opts: {
+    accepted?: boolean
+    report?: string | ((dir: string) => string)
+    entries?: unknown[]
+    adminActor?: string
+  } = {}
+): Promise<{ prompt: string; fin: KnowledgeAdminJobDone }> {
+  const item = state.enqueued[index]
+  const prompt = await item.job.prepare()
+  const dir = item.job.target.dir
+  const entries: Array<{ entry: string; change: string }> = []
+  for (const [rel, text] of Object.entries(files)) {
+    const abs = join(dir, rel)
+    if (text === null) {
+      rmSync(abs, { force: true })
+      entries.push({ entry: `/${rel}`, change: 'deleted' })
+      continue
+    }
+    const change = existsSync(abs) ? 'updated' : 'created'
+    mkdirSync(dirname(abs), { recursive: true })
+    writeFileSync(abs, text, 'utf-8')
+    entries.push({ entry: `/${rel}`, change })
+  }
+  const report = typeof opts.report === 'function' ? opts.report(dir) : (opts.report ?? 'Recorded.')
+  const fin = await item.job.finish({
+    structured: { accepted: opts.accepted ?? true, entries: opts.entries ?? entries, report },
+    adminActor: opts.adminActor ?? ADMIN
+  })
+  item.done.resolve(fin)
+  return { prompt, fin }
+}
+
+describe('TA-1..TA-16 submit：异步入队与 finish 盖章', () => {
+  it('TA-1 enqueue 恰一次：job 字段与 prepare prompt（resource root、提交者、工作目录、会话出处、统一契约段），runTask / getProfile 0 次', async () => {
     const res = await submit({ callId: 'k1', conversationId: 1 })
     expect(res.isError, textOf(res)).toBeFalsy()
-    expect(state.runTask).toHaveBeenCalledTimes(1)
-    const params = state.runTask.mock.calls[0][0] as Record<string, unknown>
-    expect(params.sessionId).toBe('s1')
-    expect(params.owner).toEqual({
-      tool: expect.objectContaining({ callId: 'k1', conversationId: 1 })
+    expect(textOf(res)).toContain('Submitted to base "project"')
+    expect(res.details).toEqual({ action: 'submit' })
+    expect(state.enqueue).toHaveBeenCalledTimes(1)
+    expect(state.runTask).not.toHaveBeenCalled()
+    expect(state.getProfile).not.toHaveBeenCalled()
+
+    const item = state.enqueued[0]
+    const job = item.job
+    expect(item.ctx).toMatchObject({ toolCallId: 'k1' })
+    expect(job.kind).toBe('submit')
+    expect(job.target).toEqual(target())
+    expect(job.baseAlias).toBe('project')
+    expect(job.submission).toMatchObject({
+      base: 'project',
+      label: 'project "Acme"',
+      bundleDir: projectDir(),
+      content: CONTENT,
+      submittedBy: SUBMITTER
     })
-    expect(params.parentToolCallId).toBe('k1')
-    expect(state.getProfile).toHaveBeenCalledWith('knowledge-writer')
-    expect(params.agentType).toEqual(toInProcessAgentType(adminProfile()))
-    expect(params.prompt).toBe(
-      buildKnowledgeAdminPrompt({
-        base: 'project',
-        label: 'project "Acme"',
-        bundleDir: projectDir(),
-        content: CONTENT,
-        submittedBy: SUBMITTER,
-        sessionId: 's1',
-        workingDirectory: '/probe-ws'
-      })
-    )
-    const prompt = params.prompt as string
-    // 库目录只有管理员知道：它在任务文本里拿到
-    expect(prompt).toContain(`directory ${projectDir()}`)
+
+    const prompt = await job.prepare()
+    const body = buildKnowledgeAdminPrompt({
+      base: 'project',
+      label: 'project "Acme"',
+      bundleDir: projectDir(),
+      content: CONTENT,
+      submittedBy: SUBMITTER,
+      sessionId: 's1',
+      workingDirectory: '/probe-ws'
+    })
+    expect(prompt.startsWith(body)).toBe(true)
+    expect(prompt).toContain('resource root shuvix://knowledge/project/')
     expect(prompt).toContain(`Submitted by: ${SUBMITTER}`)
-    expect(prompt).toContain(CONTENT)
-    // 提交内容里的相对路径（`src/auth.ts`）要靠它拼成 sources 的绝对路径
-    expect(prompt).toContain('/probe-ws')
+    expect(prompt).toContain(
+      '- Working directory of the submitting session (only for turning a relative path the submission names into an absolute one in sources; do not open anything there): /probe-ws'
+    )
     expect(prompt).toContain('shuvix://session/s1')
-    expect(prompt).not.toContain('It corrects or extends')
-    expect(params.description).toBe('Record in project')
-    expect(params.resultContract).toBe(KNOWLEDGE_ADMIN_CONTRACT)
-    // 管理员的模型按通用规则来（md 声明或跟随调用方）：宿主不另给
-    expect('modelConfig' in params).toBe(false)
-    // 每次 submit 一个新管理员、落定即卸：不在监控面板里闲挂
-    expect(params.oneShot).toBe(true)
+    expect(prompt).toContain('<result_contract>')
+    expect(prompt).toContain('knowledge librarian task')
+    expect(prompt.trimEnd().endsWith('</result_contract>')).toBe(true)
+    expect(state.runTask).not.toHaveBeenCalled()
+    expect(state.getProfile).not.toHaveBeenCalled()
   })
 
-  it('TA-2 点名 `entry`：按扫描清单归一（`/auth/token` → `auth/token.md`）写进任务文本；不在册 → 失败；没有 content → 失败 —— 后两者都不派管理员', async () => {
+  it('TA-2 点名 entry 归一 auth/token.md 与 prompt 行；不存在 entry、空白 content、缺 base 都失败且 enqueue/record 0 次', async () => {
     seed(projectDir(), 'auth/token.md', okf('Token refresh', 'Body.'))
     const res = await submit({ entry: '/auth/token' })
     expect(res.isError, textOf(res)).toBeFalsy()
-    expect(state.scan).toHaveBeenCalledWith(BUNDLE)
-    const prompt = (state.runTask.mock.calls[0][0] as { prompt: string }).prompt
-    expect(prompt).toBe(
-      buildKnowledgeAdminPrompt({
-        base: 'project',
-        label: 'project "Acme"',
-        bundleDir: projectDir(),
-        content: CONTENT,
-        entry: 'auth/token.md',
-        submittedBy: SUBMITTER,
-        sessionId: 's1',
-        workingDirectory: '/probe-ws'
-      })
-    )
+    const job = state.enqueued[0].job
+    expect(job.submission.entry).toBe('auth/token.md')
+    const prompt = await job.prepare()
     expect(prompt).toContain('- It corrects or extends: /auth/token.md')
 
-    state.runTask.mockClear()
+    state.enqueue.mockClear()
     state.record.mockClear()
     const unknown = await submit({ entry: '/nope.md' })
     expect(unknown.isError).toBe(true)
-    expect(textOf(unknown)).toBe(
-      'No entry /nope.md in base "project" — "search" or "list" it for the right name'
-    )
+    expect(textOf(unknown)).toContain('No entry /nope.md')
     const empty = await submit({ content: '   ' })
     expect(empty.isError).toBe(true)
-    expect(textOf(empty)).toBe('"submit" needs `content` — what to record, in markdown')
-    expect(state.runTask).not.toHaveBeenCalled()
+    expect(textOf(empty)).toContain('"submit" needs `content`')
+    const noBase = await submit({ base: '  ' })
+    expect(noBase.isError).toBe(true)
+    expect(state.enqueue).not.toHaveBeenCalled()
     expect(state.record).not.toHaveBeenCalled()
   })
 
-  it('TA-3 取消随调用走：owner.tool.signal 与这次调用的中止态联动；runAdmin 自己不另传 signal；中止后不盖章、不记账', async () => {
+  it('TA-3 调用前 signal 已 abort 不 enqueue；submit 返回后 abort 不影响后台 job.finish 盖章（enqueue 参数不含 signal）', async () => {
+    const pre = new AbortController()
+    pre.abort()
+    await expect(submit({ signal: pre.signal })).rejects.toThrow()
+    expect(state.enqueue).not.toHaveBeenCalled()
+
     const controller = new AbortController()
-    const seen: Array<boolean | undefined> = []
-    let hasOwnSignal: boolean | undefined
-    const records = adminRecords()
-    state.runTask.mockImplementation(async (params: Record<string, unknown>) => {
-      const signal = (params.owner as { tool: { signal?: AbortSignal } }).tool.signal
-      hasOwnSignal = 'signal' in params
-      seen.push(signal?.aborted)
-      const out = await records(params as { prompt: string })
-      controller.abort()
-      seen.push(signal?.aborted)
-      return out
-    })
-    await expect(submit({ signal: controller.signal })).rejects.toThrow('Aborted')
-    // 中止前 false、中止后 true：owner 上的信号接的就是这次调用的取消
-    expect(seen).toEqual([false, true])
-    expect(hasOwnSignal).toBe(false)
+    const res = await submit({ signal: controller.signal })
+    expect(res.isError).toBeFalsy()
+    expect(state.enqueue).toHaveBeenCalledTimes(1)
+    expect(state.enqueued[0].ctx).not.toHaveProperty('signal')
+    controller.abort()
+    const { fin } = await runLibrarian()
+    expect(fin.error).toBeUndefined()
     const { generated, verified } = stampsOf(readFileSync(join(projectDir(), 'topic.md'), 'utf-8'))
-    expect(generated?.by).toBe(ADMIN)
-    expect(verified).toBeUndefined()
-    expect(state.record).not.toHaveBeenCalled()
+    expect(generated?.by).toBe(SUBMITTER)
+    expect(verified?.by).toBe(ADMIN)
+    expect(state.record).toHaveBeenCalledTimes(1)
   })
 
-  it('TA-4 收了 → 报了 created / updated 的条目各盖一章：generated 是提交者、verified 是管理员那条对话现取的身份，同一时刻；每章一笔 Update（actor 是提交者），deleted 不记；报告里的库目录换成条目名', async () => {
+  it('TA-4 收了 → created/updated 各盖一章（generated 提交者 / verified adminActor、同时刻、各一笔 Update、deleted 不记），报告 scrub 目录', async () => {
     seed(projectDir(), 'auth/token.md', okf('Token refresh', 'Old body.', 'shuvix-work/old'))
     seed(projectDir(), 'old.md', okf('Old', 'Folded away.'))
-    state.runTask.mockImplementation(
-      adminRecords(
-        {
-          'topic.md': okf('Topic', 'New body.'),
-          'auth/token.md': okf('Token refresh', 'Updated body.'),
-          'old.md': null
-        },
-        { report: (dir) => `Created ${dir}/topic.md; folded /old.md into /auth/token.md.` }
-      )
+    const immediate = await submit()
+    expect(immediate.isError).toBeFalsy()
+    expect(state.record).not.toHaveBeenCalled()
+    const { fin } = await runLibrarian(
+      0,
+      {
+        'topic.md': okf('Topic', 'New body.'),
+        'auth/token.md': okf('Token refresh', 'Updated body.'),
+        'old.md': null
+      },
+      { report: (dir) => `Created ${dir}/topic.md; folded /old.md into /auth/token.md.` }
     )
-    const res = await submit()
-    expect(res.isError, textOf(res)).toBeFalsy()
+    const res = fin.result!
     expect(textOf(res)).toBe(
       [
         'Recorded in base "project":',
@@ -889,8 +954,6 @@ describe('TA-1..TA-16 submit：派管理员与盖章', () => {
 
     const topic = readFileSync(join(projectDir(), 'topic.md'), 'utf-8')
     const token = readFileSync(join(projectDir(), 'auth', 'token.md'), 'utf-8')
-    expect(topic).toContain('New body.')
-    expect(token).toContain('Updated body.')
     const stamps = [stampsOf(topic), stampsOf(token)]
     for (const { generated, verified } of stamps) {
       expect(generated?.by).toBe(SUBMITTER)
@@ -900,32 +963,37 @@ describe('TA-1..TA-16 submit：派管理员与盖章', () => {
     }
     expect(stamps[0].generated?.at).toBe(stamps[1].generated?.at)
     expect(existsSync(join(projectDir(), 'old.md'))).toBe(false)
-
     expect(state.record.mock.calls).toEqual([
       [{ bundle: BUNDLE, path: 'topic.md', op: 'Update', actor: SUBMITTER }],
       [{ bundle: BUNDLE, path: 'auth/token.md', op: 'Update', actor: SUBMITTER }]
     ])
-    expect(sessionAgentOf).toHaveBeenCalledWith(ADMIN_CONVERSATION)
   })
 
-  it('TA-5 只给盖上章的记账：报了的普通笔记（没有元数据）照用户的写法留着、不盖不记；报了却不在的条目在回包那一行注明 not found', async () => {
+  it('TA-5 普通笔记不盖不记；报了却不在的条目注明 not found；只 prepare 未 finish 时不盖章不写 folders', async () => {
     seed(projectDir(), 'scratch.md')
     const appended = `${PLAIN}\nAppended by the librarian.\n`
-    state.runTask.mockImplementation(
-      adminRecords(
-        { 'scratch.md': appended, 'topic.md': okf('Topic', 'Body.') },
-        {
-          entries: [
-            { entry: '/scratch.md', change: 'updated' },
-            { entry: '/topic.md', change: 'created' },
-            { entry: '/ghost.md', change: 'created' }
-          ]
-        }
-      )
+    await submit()
+    const item = state.enqueued[0]
+    await item.job.prepare()
+    seed(projectDir(), 'prepared-only.md', okf('Prepared', 'Not finished.'))
+    expect(
+      stampsOf(readFileSync(join(projectDir(), 'prepared-only.md'), 'utf-8')).verified
+    ).toBeUndefined()
+    expect(state.record).not.toHaveBeenCalled()
+    expect(state.saveFolders).not.toHaveBeenCalled()
+
+    const { fin } = await runLibrarian(
+      0,
+      { 'scratch.md': appended, 'topic.md': okf('Topic', 'Body.') },
+      {
+        entries: [
+          { entry: '/scratch.md', change: 'updated' },
+          { entry: '/topic.md', change: 'created' },
+          { entry: '/ghost.md', change: 'created' }
+        ]
+      }
     )
-    const res = await submit()
-    expect(res.isError, textOf(res)).toBeFalsy()
-    expect(textOf(res).split('\n').slice(0, 4)).toEqual([
+    expect(textOf(fin.result!).split('\n').slice(0, 4)).toEqual([
       'Recorded in base "project":',
       '- /scratch.md (updated)',
       '- /topic.md (created)',
@@ -934,25 +1002,18 @@ describe('TA-1..TA-16 submit：派管理员与盖章', () => {
     expect(readFileSync(join(projectDir(), 'scratch.md'), 'utf-8')).toBe(appended)
     expect(existsSync(join(projectDir(), 'ghost.md'))).toBe(false)
     expect(state.record).toHaveBeenCalledTimes(1)
-    expect(state.record).toHaveBeenCalledWith({
-      bundle: BUNDLE,
-      path: 'topic.md',
-      op: 'Update',
-      actor: SUBMITTER
-    })
   })
 
-  it('TA-6 不收 → 普通结果 `Not recorded`（带管理员的报告）；它落过笔的文件也不盖章；不记账', async () => {
+  it('TA-6 不收 → finish result 为 Not recorded（带报告）；落过笔的文件不盖章、不记账', async () => {
     const written = okf('Topic', 'Drafted, then turned down.')
-    state.runTask.mockImplementation(
-      adminRecords(
-        { 'topic.md': written },
-        { accepted: false, report: 'Already recorded in /auth/token.md.' }
-      )
+    await submit()
+    const { fin } = await runLibrarian(
+      0,
+      { 'topic.md': written },
+      { accepted: false, report: 'Already recorded in /auth/token.md.' }
     )
-    const res = await submit()
-    expect(res.isError).toBeFalsy()
-    expect(textOf(res)).toBe(
+    expect(fin.error).toBeUndefined()
+    expect(textOf(fin.result!)).toBe(
       'Not recorded in base "project".\n\nAlready recorded in /auth/token.md.'
     )
     expect(readFileSync(join(projectDir(), 'topic.md'), 'utf-8')).toBe(written)
@@ -960,96 +1021,84 @@ describe('TA-1..TA-16 submit：派管理员与盖章', () => {
   })
 
   it.each([
-    ['结果是 error（无 structured）', { result: 'stopped', error: 'aborted' }, 'aborted'],
-    ['既无 structured 也无 error', { result: 'done' }, 'it finished without an answer'],
+    ['input.error', { error: 'aborted', adminActor: ADMIN }],
+    ['缺 structured', { adminActor: ADMIN }],
     [
-      'structured 形状不对',
-      { result: 'x', structured: { accepted: 'yes', entries: [], report: '' } },
-      'it finished without an answer'
+      '坏 structured（accepted 非 boolean）',
+      { structured: { accepted: 'yes', entries: [], report: '' }, adminActor: ADMIN }
     ]
-  ])('TA-7 没有答复（%s）→ 失败、不盖章、不记账', async (_label, outcome, why) => {
-    state.runTask.mockResolvedValue({ ...outcome, conversationId: ADMIN_CONVERSATION })
-    const res = await submit()
-    expect(res.isError).toBe(true)
-    expect(textOf(res)).toBe(`The knowledge librarian could not take the submission: ${why}`)
-    expect(treeOf(projectDir())).toEqual([])
-    expect(state.record).not.toHaveBeenCalled()
-  })
-
-  it('TA-8 管理员档案不在 → 失败点名它不可用；runTask 零次', async () => {
-    state.getProfile.mockReturnValue(undefined)
-    const res = await submit()
-    expect(res.isError).toBe(true)
-    expect(textOf(res)).toBe(
-      'The knowledge librarian could not take the submission: the "knowledge-writer" agent is not available'
-    )
-    expect(state.getProfile).toHaveBeenCalledWith('knowledge-writer')
-    expect(state.runTask).not.toHaveBeenCalled()
-    expect(state.record).not.toHaveBeenCalled()
-  })
-
-  it('TA-9 runTask 自己拒绝（契约不合法）→ 失败带那句消息；不盖章、不记账', async () => {
-    state.runTask.mockRejectedValue(new Error('invalid result contract: bad schema'))
-    const res = await submit()
-    expect(res.isError).toBe(true)
-    expect(textOf(res)).toContain('invalid result contract: bad schema')
-    expect(treeOf(projectDir())).toEqual([])
-    expect(state.record).not.toHaveBeenCalled()
-  })
-
-  it('TA-10 管理员对话的 id 没交回来 → verified.by 记成「管理员 / 模型未知」，不是提交者', async () => {
-    state.runTask.mockImplementation(adminRecords(undefined, { conversationId: null }))
-    const res = await submit()
-    expect(res.isError, textOf(res)).toBeFalsy()
-    const { generated, verified } = stampsOf(readFileSync(join(projectDir(), 'topic.md'), 'utf-8'))
-    expect(verified?.by).toBe(ADMIN_UNKNOWN)
-    expect(generated?.by).toBe(SUBMITTER)
-  })
-
-  it('TA-11 认不出管理员那条对话（会话级 agentOf 回 undefined / 抛错、按 agent 装配没有 agentOf）→ shuvix-knowledge-writer/unknown，绝不是提交者自己', async () => {
-    const unknownAdmin: ToolContext = {
-      sessionId: 's1',
-      agentOf: (c) => (c === ADMIN_CONVERSATION ? undefined : identity('work', 'gpt-5'))
+  ])(
+    'TA-7 无有效答复（%s）：submit 已即时成功；job.finish resolve {error} 不盖章不记账',
+    async (_label, input) => {
+      seed(projectDir(), 'topic.md', okf('Topic', 'Keep me.'))
+      const res = await submit()
+      expect(res.isError).toBeFalsy()
+      expect(textOf(res)).toContain('Submitted to base "project"')
+      const item = state.enqueued[0]
+      await item.job.prepare()
+      const fin = await item.job.finish(input)
+      item.done.resolve(fin)
+      expect(fin.result).toBeUndefined()
+      expect(fin.error).toBeTruthy()
+      expect(
+        stampsOf(readFileSync(join(projectDir(), 'topic.md'), 'utf-8')).verified
+      ).toBeUndefined()
+      expect(state.record).not.toHaveBeenCalled()
     }
-    const throwingAdmin: ToolContext = {
-      sessionId: 's1',
-      agentOf: (c) => {
-        if (c === ADMIN_CONVERSATION) throw new Error('no lock')
-        return identity('work', 'gpt-5')
-      }
+  )
+
+  it('TA-7b ticket.done 意外 reject：submit 即时结果不受影响且无 unhandledRejection', async () => {
+    const seen: unknown[] = []
+    const listener = (e: unknown): void => {
+      seen.push(e)
     }
-    for (const [name, c] of [
-      ['ta11a.md', unknownAdmin],
-      ['ta11b.md', throwingAdmin],
-      // 按 agent 装配：工具固定属于 work / gpt-5，没有 agentOf —— 退回 ctx 原有身份就成了提交者自己盖章
-      ['ta11c.md', ctx]
+    process.on('unhandledRejection', listener)
+    try {
+      state.enqueue.mockImplementationOnce(() => ({
+        taskId: 'bad-ticket',
+        position: 0,
+        done: Promise.reject(new Error('ticket blew up'))
+      }))
+      const res = await submit()
+      expect(res.isError).toBeFalsy()
+      expect(textOf(res)).toContain('Submitted to base "project"')
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen).toEqual([])
+    } finally {
+      process.off('unhandledRejection', listener)
+    }
+  })
+
+  it('TA-10 / TA-11 工具闭包用 finish 传入的 adminActor：unknown 时 verified 不退成提交者', async () => {
+    const agentOfUnknown = (c: number): ToolContext['agent'] =>
+      c === ADMIN_CONVERSATION ? undefined : identity('work', 'gpt-5')
+    const agentOfThrow = (c: number): NonNullable<ToolContext['agent']> => {
+      if (c === ADMIN_CONVERSATION) throw new Error('no lock')
+      return identity('work', 'gpt-5')
+    }
+    for (const [i, c] of [
+      [1, { sessionId: 's1', agentOf: agentOfUnknown } as ToolContext],
+      [2, { sessionId: 's1', agentOf: agentOfThrow } as ToolContext],
+      [3, ctx]
     ] as const) {
-      state.runTask.mockImplementation(adminRecords({ [name]: okf('Topic', 'Body.') }))
+      state.enqueued.length = 0
+      state.record.mockClear()
       const res = await submit({ ctx: c })
-      expect(res.isError, `${name}: ${textOf(res)}`).toBeFalsy()
+      expect(res.isError).toBeFalsy()
+      const name = `u${i}.md`
+      const { fin } = await runLibrarian(
+        0,
+        { [name]: okf('Topic', 'Body.') },
+        { adminActor: ADMIN_UNKNOWN }
+      )
+      expect(fin.error).toBeUndefined()
       const { generated, verified } = stampsOf(readFileSync(join(projectDir(), name), 'utf-8'))
-      expect(verified?.by, name).toBe(ADMIN_UNKNOWN)
-      expect(verified?.by, name).not.toBe(generated?.by)
-      expect(generated?.by, name).toBe(SUBMITTER)
+      expect(verified?.by).toBe(ADMIN_UNKNOWN)
+      expect(generated?.by).toBe(SUBMITTER)
     }
   })
 
-  it('TA-12 管理员的模型来自它的 md：用户覆盖的档案声明了模型 → agentType.model 原样带上；章上的管理员仍按对话现取', async () => {
-    state.getProfile.mockImplementation((name: string) =>
-      name === 'knowledge-writer'
-        ? adminProfile({ model: 'anthropic/claude-haiku-4-5', source: 'user' })
-        : undefined
-    )
-    await submit()
-    const params = state.runTask.mock.calls[0][0] as { agentType: { model?: string } }
-    expect(params.agentType.model).toBe('anthropic/claude-haiku-4-5')
-    expect(stampsOf(readFileSync(join(projectDir(), 'topic.md'), 'utf-8')).verified?.by).toBe(ADMIN)
-  })
-
-  it('TA-13 管理员自己 submit 被拒（判的是调用方档案名，会话级按调用认人 / 按 agent 装配都一样）：不解析库、不派、不落盘；同一把工具换成 work 的对话照常', async () => {
-    state.getProfile.mockImplementation((name: string) =>
-      name === 'knowledge-writer' ? adminProfile({ source: 'user' }) : undefined
-    )
+  it('TA-13 管理员自己 submit 被拒：resolveBase / enqueue / record 0 次；work 调用成功 enqueue 1 次', async () => {
     const agentOf = (c: number): NonNullable<ToolContext['agent']> =>
       c === 7
         ? identity('knowledge-writer', 'claude-haiku-4-5', 'spawned')
@@ -1060,29 +1109,16 @@ describe('TA-1..TA-16 submit：派管理员与盖章', () => {
     const refused = (await invokeTool(tool, args, { callId: 'w7', conversationId: 7 })).result
     expect(refused.isError).toBe(true)
     expect(textOf(refused)).toContain('You are the librarian')
-
-    const perAgent = await failureText(
-      executeTool(
-        makeKnowledgeTool({
-          sessionId: 's1',
-          agent: identity('knowledge-writer', undefined, 'spawned')
-        }),
-        'w8',
-        args
-      )
-    )
-    expect(perAgent).toContain('You are the librarian')
     expect(state.resolveBase).not.toHaveBeenCalled()
-    expect(state.getProfile).not.toHaveBeenCalled()
-    expect(state.runTask).not.toHaveBeenCalled()
-    expect(treeOf(projectDir())).toEqual([])
+    expect(state.enqueue).not.toHaveBeenCalled()
+    expect(state.record).not.toHaveBeenCalled()
 
     const ok = (await invokeTool(tool, args, { callId: 'w1', conversationId: 1 })).result
     expect(ok.isError, textOf(ok)).toBeFalsy()
-    expect(state.runTask).toHaveBeenCalledTimes(1)
+    expect(state.enqueue).toHaveBeenCalledTimes(1)
   })
 
-  it('TA-14 管理员照常检索、盘点、读（isAdmin 只拦 submit），list / search 的表头带库目录', async () => {
+  it('TA-14 管理员照常检索、盘点、读（isAdmin 只拦 submit），表头带库目录且不 enqueue', async () => {
     seed(projectDir(), 'auth/token.md', okf('Token refresh', 'Body.'))
     state.search.mockResolvedValue([
       { path: 'auth/token.md', title: 'Token refresh', description: 'when touching token refresh' }
@@ -1093,90 +1129,75 @@ describe('TA-1..TA-16 submit：派管理员与盖章', () => {
     ): Promise<Awaited<ReturnType<typeof invokeTool>>['result']> =>
       (await invokeTool(tool, params, { conversationId: ADMIN_CONVERSATION })).result
 
-    const listed = await asAdmin({ action: 'list', base: 'project' })
-    expect(listed.isError, textOf(listed)).toBeFalsy()
-    expect(textOf(listed).split('\n')[0]).toBe(
+    expect(textOf(await asAdmin({ action: 'list', base: 'project' })).split('\n')[0]).toBe(
       `1 entry in base "project" (project "Acme" — ${projectDir()}):`
     )
-    const searched = await asAdmin({ action: 'search', base: 'project', query: 'token' })
-    expect(searched.isError, textOf(searched)).toBeFalsy()
-    expect(textOf(searched).split('\n')[0]).toBe(
-      `1 result(s) for "token" in base "project" (project "Acme" — ${projectDir()}):`
-    )
-    const read = await asAdmin({ action: 'read', base: 'project', entry: '/auth/token.md' })
-    expect(read.isError, textOf(read)).toBeFalsy()
-    expect(textOf(read)).toContain('Body.')
-    expect(state.scan).toHaveBeenCalledWith(BUNDLE)
-    expect(state.search).toHaveBeenCalledWith(BUNDLE, 'token', { limit: 20 })
-    expect(state.runTask).not.toHaveBeenCalled()
+    expect(
+      textOf(await asAdmin({ action: 'search', base: 'project', query: 'token' })).split('\n')[0]
+    ).toBe(`1 result(s) for "token" in base "project" (project "Acme" — ${projectDir()}):`)
+    expect(
+      textOf(await asAdmin({ action: 'read', base: 'project', entry: '/auth/token.md' }))
+    ).toContain('Body.')
+    expect(state.enqueue).not.toHaveBeenCalled()
   })
 
-  it('TA-15 目录反查不出 bundle（不在任何根下）：照常盖章，但变更管线一笔都不记；回包不漏那个目录', async () => {
+  it('TA-15 目录反查不出 bundle：照常盖章、变更管线 0 次，submit 即时回包与 finish result 都不漏目录', async () => {
     const stray = mkdtempSync(join(tmpdir(), 'shuvix-knowledge-stray-'))
     try {
       state.resolveBase.mockResolvedValue({ bundle: BUNDLE, dir: stray, label: 'stray' })
-      state.runTask.mockImplementation(
-        adminRecords(undefined, { report: (dir) => `Wrote ${dir}/topic.md.` })
-      )
-      const res = await submit()
-      expect(res.isError, textOf(res)).toBeFalsy()
+      const immediate = await submit()
+      expect(immediate.isError).toBeFalsy()
+      expectNoDirs(textOf(immediate), stray)
+      const { fin } = await runLibrarian(0, undefined, {
+        report: (dir) => `Wrote ${dir}/topic.md.`
+      })
       const { generated, verified } = stampsOf(readFileSync(join(stray, 'topic.md'), 'utf-8'))
       expect(generated?.by).toBe(SUBMITTER)
       expect(verified?.by).toBe(ADMIN)
       expect(state.record).not.toHaveBeenCalled()
-      expect(textOf(res)).toContain('Wrote /topic.md.')
-      expectNoDirs(textOf(res), stray)
+      expect(textOf(fin.result!)).toContain('Wrote /topic.md.')
+      expectNoDirs(textOf(fin.result!), stray)
     } finally {
       rmSync(stray, { recursive: true, force: true })
     }
   })
 
-  /**
-   * 会话级装配的工具（ctx 带 agentOf、没有固定 agent）：提交者（任务文本里的 Submitted by、generated.by 与
-   * 变更管线的 actor）按**这次调用**的对话认人；管理员的那一章各次都取自管理员对话。
-   */
-  it('TA-16 提交者按调用认人：work / sonnet、认不出、身份中途换了、bot、派生 explore / haiku —— 各盖各的，管理员章始终是管理员', async () => {
-    const ADMIN_C = 99
-    let current: ToolContext['agent']
-    const agentOf = vi.fn((c: number) =>
-      c === ADMIN_C
-        ? identity('knowledge-writer', 'claude-haiku-4-5', 'spawned')
-        : c === 2
-          ? identity('explore', 'claude-haiku-4-5', 'spawned')
-          : current
-    )
-    const tctx: ToolContext = { sessionId: 's1', agentOf }
-
-    const cases: [string, NonNullable<ToolContext['agent']> | undefined, number, string][] = [
-      ['h1.md', identity('work', 'claude-sonnet-4-5'), 1, 'shuvix-work/claude-sonnet-4-5'],
-      ['h2.md', undefined, 1, 'shuvix-agent/unknown'],
-      ['h3.md', identity('work', 'm1'), 1, 'shuvix-work/m1'],
-      ['h4.md', identity('bot', 'm2'), 1, 'shuvix-bot/m2'],
-      ['h5.md', identity('work', 'claude-sonnet-4-5'), 2, 'shuvix-explore/claude-haiku-4-5']
-    ]
-    for (const [name, who, conversationId, expected] of cases) {
-      current = who
-      state.record.mockClear()
-      state.runTask
-        .mockClear()
-        .mockImplementation(
-          adminRecords({ [name]: okf('Topic', 'Body.') }, { conversationId: ADMIN_C })
-        )
-      const res = await submit({ ctx: tctx, conversationId })
-      expect(res.isError, `${name}: ${textOf(res)}`).toBeFalsy()
-      expect((state.runTask.mock.calls[0][0] as { prompt: string }).prompt, name).toContain(
-        `Submitted by: ${expected}`
-      )
-      const { generated, verified } = stampsOf(readFileSync(join(projectDir(), name), 'utf-8'))
-      expect(generated?.by, name).toBe(expected)
-      expect(verified?.by, name).toBe(ADMIN)
-      expect(state.record, name).toHaveBeenCalledWith({
-        bundle: BUNDLE,
-        path: name,
-        op: 'Update',
-        actor: expected
-      })
+  it('TA-16 提交者按 submit 那一刻认人：5 组提交者全部 submit 后换身份，乱序 prepare/finish 各盖各的', async () => {
+    const convAgents: Record<number, NonNullable<ToolContext['agent']> | undefined> = {
+      101: identity('work', 'claude-sonnet-4-5'),
+      102: undefined,
+      103: identity('work', 'm1'),
+      104: identity('bot', 'm2'),
+      105: identity('explore', 'claude-haiku-4-5', 'spawned')
     }
-    expect(agentOf).toHaveBeenCalledWith(ADMIN_C)
+    const tctx: ToolContext = { sessionId: 's1', agentOf: (c) => convAgents[c] }
+    const cases = [
+      { name: 'h1.md', conv: 101, expected: 'shuvix-work/claude-sonnet-4-5' },
+      { name: 'h2.md', conv: 102, expected: 'shuvix-agent/unknown' },
+      { name: 'h3.md', conv: 103, expected: 'shuvix-work/m1' },
+      { name: 'h4.md', conv: 104, expected: 'shuvix-bot/m2' },
+      { name: 'h5.md', conv: 105, expected: 'shuvix-explore/claude-haiku-4-5' }
+    ]
+    for (const c of cases) {
+      const res = await submit({ ctx: tctx, conversationId: c.conv })
+      expect(res.isError, textOf(res)).toBeFalsy()
+    }
+    // 投递后身份中途换：同一 conversationId 对应的 agent 全换成另一个
+    for (const key of Object.keys(convAgents)) {
+      convAgents[Number(key)] = identity('work', 'mutated-after-submit')
+    }
+
+    for (const idx of [4, 2, 0, 3, 1]) {
+      const c = cases[idx]
+      const { fin } = await runLibrarian(idx, { [c.name]: okf('Topic', 'Body.') })
+      expect(fin.error).toBeUndefined()
+      const { generated, verified } = stampsOf(readFileSync(join(projectDir(), c.name), 'utf-8'))
+      expect(generated?.by, c.name).toBe(c.expected)
+      expect(verified?.by, c.name).toBe(ADMIN)
+      const rec = state.record.mock.calls
+        .map((call) => call[0] as { path: string; actor: string })
+        .find((r) => r.path === c.name)!
+      expect(rec.actor, c.name).toBe(c.expected)
+    }
   })
 })

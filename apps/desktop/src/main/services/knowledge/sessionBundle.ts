@@ -254,6 +254,22 @@ function botTarget(rootSessionId: string): SessionBundleTarget | null {
 export function enabledTargets(
   rootSessionId: string
 ): { name: string; target: SessionBundleTarget }[] {
+  // 知识库管理员临时会话（knowledgeAgentManager）：只启用它负责的那一个库（不含项目/ bot 隐式库与内置说明书），
+  // 于是资源 ACL（`shuvix://knowledge/<baseAlias>`）、`resolveBase`、管理员的 `knowledge search/list/read` 都收窄到本库。
+  const librarian = sessionRecords.pick(rootSessionId, ['settings'])?.settings?.knowledgeLibrarian
+  if (librarian) {
+    return [
+      {
+        name: librarian.baseAlias,
+        target: {
+          bundle: librarian.bundle,
+          dir: bundleDir(librarian.bundle),
+          label: librarian.label,
+          ...(librarian.folderDescriptions ? { folderDescriptions: true } : {})
+        }
+      }
+    ]
+  }
   const out: { name: string; target: SessionBundleTarget }[] = []
   const project = sessionBundle(rootSessionId)
   if (!('error' in project)) out.push({ name: KNOWLEDGE_PROJECT_BASE, target: project })

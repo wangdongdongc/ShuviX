@@ -179,6 +179,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { McpServer } from '@shuvix/chat-protocol/types/mcp'
 import {
+  KNOWLEDGE_LIBRARIAN_CONTRACT,
   composeAgentTools,
   LAZY_CONNECT_TIMEOUT_MS,
   McpManager,
@@ -2776,5 +2777,80 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
     expect(errors[0].sessionId).toBe('s1')
     expect(errors[0].error).toContain('ssh')
     expect(errors[0].error).toContain('boom')
+  })
+})
+
+// ─── 知识库管理员 `next` 装配（DS-05 / DS-06） ─────────────────────────────
+
+describe('knowledge-writer next tool 装配', () => {
+  const libProfile = (): ReturnType<typeof profileOf> => profileOf('knowledge-writer')
+
+  it('DS-05 root knowledge-writer 的 tools 含契约 next（extraTools 无 next），spawned 与 root work 无 next，且跨两次调用写 details', async () => {
+    const resolved = await host.resolveAgentTools(
+      requestD({ kind: 'root', profile: libProfile() as never }),
+      { signal: signal() }
+    )
+    expect(names(resolved.extraTools ?? [])).not.toContain('next')
+    const nexts = (resolved.tools ?? []).filter((t) => t.name === 'next')
+    expect(nexts).toHaveLength(1)
+    expect((nexts[0] as unknown as { parameters: unknown }).parameters).toEqual(
+      KNOWLEDGE_LIBRARIAN_CONTRACT.schema
+    )
+
+    for (let i = 0; i < 2; i++) {
+      const res = (
+        await invokeTool(nexts[0] as unknown as ToolRegistration, {
+          accepted: true,
+          entries: [],
+          report: `r${i}`
+        })
+      ).result
+      expect(res.isError).toBeFalsy()
+      expect(res.details).toEqual({ result: { accepted: true, entries: [], report: `r${i}` } })
+      expect(res.control).toEqual({ terminate: true })
+    }
+
+    const spawned = await host.resolveAgentTools(
+      requestD({ kind: 'spawned', selfSessionId: 'agent-kw', profile: libProfile() as never }),
+      { signal: signal() }
+    )
+    expect(names(spawned.tools ?? [])).not.toContain('next')
+    expect(names(spawned.extraTools ?? [])).not.toContain('next')
+
+    const work = await host.resolveAgentTools(requestD({ kind: 'root' }), { signal: signal() })
+    expect(names(work.tools ?? [])).not.toContain('next')
+  })
+
+  it('DS-06 rebuildAgentTools：knowledge-writer 锁重建出可重复写 details 的 next（不依赖 settings.knowledgeLibrarian）；work 锁无 next', async () => {
+    mocks.pick.mockReturnValue({ projectId: null })
+    const lock = lockD({
+      kind: 'root',
+      profileName: 'knowledge-writer',
+      toolNames: ['read', 'next'],
+      mcp: {},
+      skills: []
+    })
+    const set = await host.rebuildAgentTools(lock, { sessionId: 's1' })
+    const nexts = (set.tools ?? []).filter((t) => t.name === 'next')
+    expect(nexts).toHaveLength(1)
+    for (const report of ['first', 'second']) {
+      const res = (
+        await invokeTool(nexts[0] as unknown as ToolRegistration, {
+          accepted: true,
+          entries: [],
+          report
+        })
+      ).result
+      expect(res.isError).toBeFalsy()
+      expect(res.details).toEqual({ result: { accepted: true, entries: [], report } })
+    }
+    for (const [, fields] of mocks.pick.mock.calls) expect(fields).not.toContain('settings')
+    expect(mocks.pickSettings).not.toHaveBeenCalled()
+
+    const workSet = await host.rebuildAgentTools(
+      lockD({ kind: 'root', profileName: 'work', mcp: {}, skills: [] }),
+      { sessionId: 's1' }
+    )
+    expect(names(workSet.tools ?? [])).not.toContain('next')
   })
 })

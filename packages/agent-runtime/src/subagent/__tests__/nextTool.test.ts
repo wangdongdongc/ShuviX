@@ -251,4 +251,48 @@ describe('NextTool — 结果在 details 里（P2-02）', () => {
       expect(nextResultOf(e)).toEqual({ title: 'a' })
     })
   })
+
+  it('NX-R1 默认与 repeatable:false：第二次合法调用不写 details（nextResultOf 读不到）但带 terminate', async () => {
+    for (const opts of [undefined, { repeatable: false }]) {
+      const tool = new NextTool(TITLE_SCHEMA, opts)
+      const first = await run(tool, { title: 'first' }, 'r1')
+      expect(first.details).toEqual({ result: { title: 'first' } })
+      expect(nextResultOf(entryOf(first))).toEqual({ title: 'first' })
+
+      const second = await run(tool, { title: 'second' }, 'r2')
+      expect(second.isError).not.toBe(true)
+      expect('details' in second).toBe(false)
+      expect(nextResultOf(entryOf(second))).toBeUndefined()
+      expect(second.control).toEqual({ terminate: true })
+    }
+  })
+
+  it('NX-R2 repeatable:true：同一实例连续 3 次合法调用每次都写 details.result（拷贝语义）且 terminate', async () => {
+    const tool = new NextTool(TITLE_SCHEMA, { repeatable: true })
+    for (const title of ['one', 'two', 'three']) {
+      const params = { title }
+      const res = await run(tool, params)
+      params.title = 'mutated'
+      expect(res.isError).toBeFalsy()
+      expect(res.details).toEqual({ result: { title } })
+      expect(nextResultOf(entryOf(res))).toEqual({ title })
+      expect(res.control).toEqual({ terminate: true })
+    }
+  })
+
+  it('NX-R3 repeatable:true：成功一次后再调非法参数仍 isError、无 details/control、含字段级错误，改正后又可成功', async () => {
+    const tool = new NextTool(TITLE_SCHEMA, { repeatable: true })
+    await run(tool, { title: 'ok-1' })
+
+    const bad = await run(tool, { title: 42 }, 'bad')
+    expect(bad.isError).toBe(true)
+    expect('details' in bad).toBe(false)
+    expect(bad.control).toBeUndefined()
+    expect(textOf(bad)).toContain('title')
+
+    const ok = await run(tool, { title: 'ok-2' }, 'ok-2')
+    expect(ok.isError).toBeFalsy()
+    expect(ok.details).toEqual({ result: { title: 'ok-2' } })
+    expect(ok.control).toEqual({ terminate: true })
+  })
 })

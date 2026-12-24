@@ -228,6 +228,7 @@
     "revealFile": "在文件夹中显示",
     "copyPath": "复制路径",
     "newBase": "新建知识库",
+    "librarianTitle": "知识库管理员",
     "newFolder": "新建文件夹",
     "newEntry": "新建条目",
     "newBasePlaceholder": "知识库名字",

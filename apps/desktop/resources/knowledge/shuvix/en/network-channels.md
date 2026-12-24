@@ -95,7 +95,7 @@ exception. The list is generated from the channel table of this version.
 ### `knowledge`
 
 - group: `knowledge`, `mentions`
-- read: `knowledge:baseOptions`, `knowledge:list`, `knowledge:mentionEntries`
+- read: `knowledge:baseOptions`, `knowledge:list`, `knowledge:listLibrarians`, `knowledge:mentionEntries`
 - write: `knowledge:createBase`, `knowledge:createEntry`, `knowledge:createFolder`, `knowledge:openFolder`, `knowledge:openNote`, `knowledge:revealFile`
 
 ### `agents`

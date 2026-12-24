@@ -91,8 +91,9 @@ export interface NextToolDetails {
 
 /**
  * next 工具实例 —— 每次带契约的派发（或重建）现造一个（schema 随契约而变，不进内置注册表）。
- * 捕获是一次性的（每实例）：重复调用返回「已记录」、不带 details（并联工具调用的双发防护）；
+ * 捕获默认是一次性的（每实例）：重复调用返回「已记录」、不带 details（并联工具调用的双发防护）；
  * 跨进程的「只认第一次」靠转写次序，不靠这个标记。
+ * `repeatable: true` 用于跨多轮任务复用同一工具实例的场合（知识库管理员长驻会话）：每次成功调用都写 details。
  */
 export class NextTool extends BaseTool<Schema> {
   readonly name = NEXT_TOOL_NAME
@@ -103,9 +104,11 @@ export class NextTool extends BaseTool<Schema> {
   readonly parameters: Schema
 
   private captured = false
+  private readonly repeatable: boolean
 
-  constructor(schema: Record<string, unknown>) {
+  constructor(schema: Record<string, unknown>, opts?: { repeatable?: boolean }) {
     super()
+    this.repeatable = opts?.repeatable === true
     this.parameters = schema
       ? unsafe<Record<string, unknown>>(schema as Schema)
       : NextParamsFallback
@@ -123,7 +126,7 @@ export class NextTool extends BaseTool<Schema> {
     _toolCallId: string,
     params: Record<string, unknown>
   ): Promise<ToolResult> {
-    if (this.captured) {
+    if (!this.repeatable && this.captured) {
       return {
         content: [{ type: 'text' as const, text: ALREADY_RECORDED_TEXT }],
         details: undefined,

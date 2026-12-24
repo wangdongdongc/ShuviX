@@ -59,7 +59,10 @@ import {
   type BundleFile
 } from './validate'
 import {
+  KNOWLEDGE_LIBRARIAN_CONTRACT,
+  buildKnowledgeAdminPrompt,
   crowdedFolders,
+  readKnowledgeAdminResult,
   stampKnowledgeReview,
   type KnowledgeAdminOutcome,
   type KnowledgeCrowdedFolder,
@@ -67,6 +70,7 @@ import {
   type KnowledgeFolderDescription,
   type KnowledgeSubmission
 } from './review'
+import { buildResultContractNote } from '../subagent/nextTool'
 
 export const KNOWLEDGE_TOOL_NAME = 'knowledge'
 
@@ -148,7 +152,7 @@ Actions:
 - "search": find entries by free text (\`query\`); leave \`base\` out to search every base. Only titles, descriptions, tags, types and headings are indexed, not the prose — pick by title and description, then "read" the entry.
 - "list": list every entry in one base.
 - "read": read one entry (\`base\`, \`entry\`); a long one pages with \`offset\` and \`limit\` (lines). A link inside an entry that starts with "/" names another entry of the same base.
-- "submit": hand the base's librarian something a later session will need (\`content\`, markdown): the subject, what holds, and where each claim comes from (a path, URL or commit). When it corrects or extends an entry that "search", "list" or "read" showed you, name that \`entry\`. The librarian decides what the base keeps — a new entry, a change to existing ones, part of what you sent, or nothing — and says what it did and why.
+- "submit": hand the base's librarian something a later session will need (\`content\`, markdown): the subject, what holds, and where each claim comes from (a path, URL or commit). When it corrects or extends an entry that "search", "list" or "read" showed you, name that \`entry\`. Submissions are queued per base and recorded by the librarian asynchronously in the background: this returns as soon as the submission is accepted into the queue — the librarian's decision is NOT reported back to you, and entries are not readable yet when this returns. The librarian decides what the base keeps (a new entry, a change to existing ones, part of what you sent, or nothing).
 - "organize": when the user wants a base tidied up, have its librarian go through all of it (\`base\`) — merging entries on the same subject, removing what has no lasting value, grouping the rest into folders. Put what the user asked for in particular in \`content\`. It says what it changed.
 - "migrate": bring entries of another project's own base into one of this session's bases — \`project\` is the project they come from, \`entries\` their paths there, \`base\` where they go (a name from "bases"). ShuviX hands the librarian the entries as they are; do not copy their text. The librarian takes each one in, merges it or turns it down, and the ones it took are removed from the other project's base.
 
@@ -160,6 +164,8 @@ const NO_BASES =
 
 /** 宿主解析出的目标 bundle */
 export interface KnowledgeBundleTarget {
+  /** bundle id（如 `projects/<id>` / `knowledge/<库名>`）—— 有则交给后台队列当稳定键与侧栏归属 */
+  bundle?: string
   /** bundle 根的绝对路径（桌面）/ 句柄路径（扩展）—— 只印给管理员 */
   dir: string
   /** 人读标签，如 `project "Acme Corp"` */
@@ -211,6 +217,51 @@ export type KnowledgeAdminRun = (
   ctx: { call: ToolCallScope | undefined; toolCallId: string; signal?: AbortSignal }
 ) => Promise<KnowledgeAdminOutcome>
 
+export type KnowledgeToolResult = ToolResult<{ action: KnowledgeAction; path?: string } | undefined>
+
+/** 队列项交给宿主跑完一轮后交回的结果（manager 只认 next 的结构化参数，报告解析与收尾归工具闭包） */
+export interface KnowledgeAdminFinishInput {
+  /** `next` 工具交回的结构化参数；模型没交回时缺省 */
+  structured?: Record<string, unknown>
+  /** 这一轮失败 / 中止 / 管理器本身跑不动时的原因（有它就不该盖章） */
+  error?: string
+  /** 管理员的 actor（`shuvix-knowledge-writer/<model>`），按管理员会话的锁现取 */
+  adminActor: string
+}
+
+export interface KnowledgeAdminJobDone {
+  error?: string
+  result?: KnowledgeToolResult
+}
+
+/**
+ * 交给后台管理员管理器（`knowledgeAgentManager`）的一项任务。队列簿记全在 manager 内存里；
+ * manager 在轮到它、会话空闲时调 `prepare` 取提示词，跑完并做一次补救后调 `finish` 做宿主收尾（盖章 / 文件夹描述 / 迁移收尾）。
+ * `done` 恒落定、从不拒绝：失败以 `{ error }` 表达。
+ */
+export interface KnowledgeAdminJob {
+  kind: 'submit' | 'organize' | 'migrate'
+  submission: KnowledgeSubmission
+  /** 目标 bundle 的稳定键与信息（建临时会话与收窄授权用） */
+  target: KnowledgeBundleTarget
+  /** 管理员临时会话里这个库的名字（prompt 的 `base`、resource root URI 与启用库名三者一致） */
+  baseAlias: string
+  prepare: () => Promise<string>
+  finish: (input: KnowledgeAdminFinishInput) => Promise<KnowledgeAdminJobDone>
+}
+
+export interface KnowledgeAdminTicket {
+  taskId: string
+  /** 入队时排在它前面的任务数（0 = 下一个就开跑） */
+  position: number
+  done: Promise<KnowledgeAdminJobDone>
+}
+
+export type KnowledgeAdminEnqueue = (
+  job: KnowledgeAdminJob,
+  run: { call: ToolCallScope | undefined; toolCallId: string }
+) => KnowledgeAdminTicket
+
 export interface KnowledgeToolDeps {
   port: FileSystemPort
   /**
@@ -240,6 +291,16 @@ export interface KnowledgeToolDeps {
    */
   admin?: KnowledgeAdminRun
   /**
+   * 后台管理员队列（桌面 `knowledgeAgentManager`）：给了它就走异步入队 —— `submit` 投递后立刻返回已提交、
+   * 不等收录也不回报给原会话；`organize` / `migrate` 进同一条队列串行跑，工具只等自己那一项的收尾结果。
+   * 与 `admin` 二选一（优先读它）。
+   */
+  enqueueAdmin?: KnowledgeAdminEnqueue
+  /** 任务文本里 `shuvix://session/<id>` 出处用的会话 id（派生 agent 也传根会话 id） */
+  sessionId?: string
+  /** 任务文本里拼 sources 相对路径用的提交方会话工作目录（只给管理员拼路径，不让它去读） */
+  workingDirectory?: string
+  /**
    * 这次调用来自管理员自己（宿主按调用方档案判）：它看得到库目录，它的 `submit` 一律拒。缺省 = 按「不是」处理。
    */
   isAdmin?: (call: ToolCallScope | undefined) => boolean
@@ -248,7 +309,7 @@ export interface KnowledgeToolDeps {
    * 只有盖章这一笔要它 —— 管理员的改动走文件工具，那边自有 onFileChange 接同一条管线。
    */
   afterWrite?: (
-    e: { bundleDir: string; path: string },
+    e: { bundleDir: string; path: string; actor: string },
     /** 这次调用的 scope（同 `actor` 的入参） */
     call: ToolCallScope | undefined
   ) => void | Promise<void>
@@ -257,7 +318,7 @@ export interface KnowledgeToolDeps {
    * `target.folderDescriptions` 的库调用；`folder` 是 `bundleDir` 内的相对路径。
    */
   saveFolderDescriptions?: (
-    e: { bundleDir: string; folders: readonly KnowledgeFolderDescription[] },
+    e: { bundleDir: string; folders: readonly KnowledgeFolderDescription[]; actor: string },
     call: ToolCallScope | undefined
   ) => void | Promise<void>
   /**
@@ -281,7 +342,7 @@ export interface KnowledgeToolDeps {
   removeEntries?: (
     source: KnowledgeBundleTarget,
     entries: readonly string[],
-    ctx: { call: ToolCallScope | undefined; movedTo: string }
+    ctx: { call: ToolCallScope | undefined; movedTo: string; actor: string }
   ) => Promise<Array<{ entry: string; reason: string }>>
   abortError?: string
   label: string
@@ -296,7 +357,9 @@ export interface KnowledgeProjectBaseAccess {
   purpose?: string
 }
 
-type Result = ToolResult<{ action: KnowledgeAction; path?: string } | undefined>
+type Result = KnowledgeToolResult
+
+type AdminOutcomeOk = Extract<KnowledgeAdminOutcome, { accepted: boolean }>
 
 /** 派管理员之前库的样子：有哪些文件（库内相对路径）、各是什么原文，以及哪些文件夹已经挤了 */
 interface BaseSnapshot {
@@ -679,6 +742,45 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
    * 管理员的机器确认，见 review.ts）；不合规的不盖 —— 管理员的一句「收了」不能替校验作证。回给提交者的
    * 话只说条目名，管理员报告里漏出来的库目录换成条目名的写法。
    */
+  private adminPromptWithContract(submission: KnowledgeSubmission): string {
+    return `${buildKnowledgeAdminPrompt({
+      ...submission,
+      ...(this.deps.sessionId ? { sessionId: this.deps.sessionId } : {}),
+      ...(this.deps.workingDirectory ? { workingDirectory: this.deps.workingDirectory } : {})
+    })}\n\n${buildResultContractNote(KNOWLEDGE_LIBRARIAN_CONTRACT)}`
+  }
+
+  private async runSubmitOutcome(
+    base: string,
+    target: KnowledgeBundleTarget,
+    outcome: AdminOutcomeOk,
+    call: ToolCallScope | undefined,
+    before: BaseSnapshot,
+    submittedBy: string
+  ): Promise<Result> {
+    await this.saveFolders(target, outcome.folders, call, submittedBy)
+    const report = this.scrubDir(outcome.report, target) || '(no report)'
+    if (!outcome.accepted) {
+      return text([`Not recorded in base "${base}".`, '', report], { action: 'submit' })
+    }
+    const stamped = await this.stampChanged(
+      outcome.entries,
+      target,
+      submittedBy,
+      outcome.admin,
+      call,
+      before
+    )
+    const lines = outcome.entries.map((e) => {
+      const flag = stamped.problems.get(e.entry)
+      return `- ${entryLabel(e.entry)} (${e.change}${flag ? `; ${flag}` : ''})`
+    })
+    return text([`Recorded in base "${base}"${lines.length ? ':' : '.'}`, ...lines, '', report], {
+      action: 'submit',
+      ...(outcome.entries[0] ? { path: outcome.entries[0].entry } : {})
+    })
+  }
+
   private async submit(
     toolCallId: string,
     params: KnowledgeToolParams,
@@ -702,15 +804,75 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         `"${base}" is read-only — it is ShuviX's own reference, shipped with the app. Submit to one of the user's knowledge bases instead ("bases" lists them).`
       )
     }
-    if (!this.deps.admin)
+    if (!this.deps.admin && !this.deps.enqueueAdmin)
       throw new Error('Submitting to a knowledge base is not available on this host')
     const entry = params.entry?.trim()
       ? (await this.locateEntry(params.entry, target, base)).rel
       : undefined
 
     const submittedBy = this.deps.actor(call)
+
+    if (this.deps.enqueueAdmin) {
+      const submission: KnowledgeSubmission = {
+        base,
+        label: target.label,
+        bundleDir: target.dir,
+        content,
+        ...(entry ? { entry } : {}),
+        submittedBy
+      }
+      let before: BaseSnapshot | undefined
+      const job: KnowledgeAdminJob = {
+        kind: 'submit',
+        submission,
+        target,
+        baseAlias: base,
+        prepare: async () => {
+          before = await this.snapshot(target)
+          return this.adminPromptWithContract({
+            ...submission,
+            ...(before.crowded.length > 0 ? { crowded: before.crowded } : {}),
+            ...(before.undescribed.length > 0 ? { undescribed: before.undescribed } : {})
+          })
+        },
+        finish: async (input) => {
+          if (input.error || !input.structured || !before) {
+            return { error: input.error ?? 'the knowledge librarian finished without a result' }
+          }
+          const parsed = readKnowledgeAdminResult(input.structured, 'submit')
+          if (!parsed) return { error: 'the knowledge librarian result did not match the contract' }
+          try {
+            const result = await this.runSubmitOutcome(
+              base,
+              target,
+              { ...parsed, admin: input.adminActor },
+              call,
+              before,
+              submittedBy
+            )
+            return { result }
+          } catch (err) {
+            return { error: err instanceof Error ? err.message : String(err) }
+          }
+        }
+      }
+      const ticket = this.deps.enqueueAdmin(job, { call, toolCallId })
+      void ticket.done.catch(() => undefined)
+      const where =
+        ticket.position > 0
+          ? `queued behind ${ticket.position} task${ticket.position === 1 ? '' : 's'}`
+          : 'starting now'
+      return text(
+        [
+          `Submitted to base "${base}" — queued with the knowledge librarian (${ticket.taskId}, ${where}).`,
+          "Recording happens asynchronously in the background: it is NOT recorded yet, and the librarian's decision will NOT be reported back to you. Do not assume entries exist yet, and do not submit the same content again."
+        ],
+        { action: 'submit' }
+      )
+    }
+
     const before = await this.snapshot(target)
-    const outcome = await this.deps.admin(
+    const outcome = await this.deps.admin!(
       {
         base,
         label: target.label,
@@ -729,28 +891,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         `The knowledge librarian could not take the submission: ${this.scrubDir(outcome.error, target)}`
       )
     }
-    await this.saveFolders(target, outcome.folders, call)
-    const report = this.scrubDir(outcome.report, target) || '(no report)'
-    if (!outcome.accepted) {
-      return text([`Not recorded in base "${base}".`, '', report], { action: 'submit' })
-    }
-
-    const stamped = await this.stampChanged(
-      outcome.entries,
-      target,
-      submittedBy,
-      outcome.admin,
-      call,
-      before
-    )
-    const lines = outcome.entries.map((e) => {
-      const flag = stamped.problems.get(e.entry)
-      return `- ${entryLabel(e.entry)} (${e.change}${flag ? `; ${flag}` : ''})`
-    })
-    return text([`Recorded in base "${base}"${lines.length ? ':' : '.'}`, ...lines, '', report], {
-      action: 'submit',
-      ...(outcome.entries[0] ? { path: outcome.entries[0].entry } : {})
-    })
+    return this.runSubmitOutcome(base, target, outcome, call, before, submittedBy)
   }
 
   /**
@@ -778,7 +919,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         `"${base}" is read-only — it is ShuviX's own reference, shipped with the app. Only the user's knowledge bases can be reorganized ("bases" lists them).`
       )
     }
-    if (!this.deps.admin)
+    if (!this.deps.admin && !this.deps.enqueueAdmin)
       throw new Error('Reorganizing a knowledge base is not available on this host')
     const before = await this.snapshot(target)
     if (before.paths.size === 0) {
@@ -786,7 +927,61 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         action: 'organize'
       })
     }
-    const outcome = await this.deps.admin(
+
+    if (this.deps.enqueueAdmin) {
+      const submission: KnowledgeSubmission = {
+        base,
+        label: target.label,
+        bundleDir: target.dir,
+        content: params.content?.trim() ?? '',
+        submittedBy: this.deps.actor(call),
+        organize: true
+      }
+      let taskBefore: BaseSnapshot | undefined
+      const job: KnowledgeAdminJob = {
+        kind: 'organize',
+        submission,
+        target,
+        baseAlias: base,
+        prepare: async () => {
+          taskBefore = await this.snapshot(target)
+          return this.adminPromptWithContract({
+            ...submission,
+            ...(taskBefore.crowded.length > 0 ? { crowded: taskBefore.crowded } : {}),
+            ...(taskBefore.undescribed.length > 0 ? { undescribed: taskBefore.undescribed } : {})
+          })
+        },
+        finish: async (input) => {
+          if (input.error || !input.structured || !taskBefore) {
+            return { error: input.error ?? 'the knowledge librarian finished without a result' }
+          }
+          const parsed = readKnowledgeAdminResult(input.structured, 'organize')
+          if (!parsed) return { error: 'the knowledge librarian result did not match the contract' }
+          try {
+            const result = await this.runOrganizeOutcome(
+              base,
+              target,
+              { ...parsed, admin: input.adminActor },
+              call,
+              taskBefore
+            )
+            return { result }
+          } catch (err) {
+            return { error: err instanceof Error ? err.message : String(err) }
+          }
+        }
+      }
+      const ticket = this.deps.enqueueAdmin(job, { call, toolCallId })
+      const done = await ticket.done
+      if (done.error || !done.result) {
+        throw new Error(
+          done.error ?? `The knowledge librarian could not reorganize the base "${base}".`
+        )
+      }
+      return done.result
+    }
+
+    const outcome = await this.deps.admin!(
       {
         base,
         label: target.label,
@@ -805,7 +1000,17 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         `The knowledge librarian could not reorganize the base: ${this.scrubDir(outcome.error, target)}`
       )
     }
-    await this.saveFolders(target, outcome.folders, call)
+    return this.runOrganizeOutcome(base, target, outcome, call, before)
+  }
+
+  private async runOrganizeOutcome(
+    base: string,
+    target: KnowledgeBundleTarget,
+    outcome: AdminOutcomeOk,
+    call: ToolCallScope | undefined,
+    before: BaseSnapshot
+  ): Promise<Result> {
+    await this.saveFolders(target, outcome.folders, call, outcome.admin)
     const report = this.scrubDir(outcome.report, target) || '(no report)'
     if (outcome.entries.length === 0) {
       return text([`Nothing was changed in base "${base}".`, '', report], { action: 'organize' })
@@ -838,10 +1043,11 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
   private async saveFolders(
     target: KnowledgeBundleTarget,
     folders: readonly KnowledgeFolderDescription[] | undefined,
-    call: ToolCallScope | undefined
+    call: ToolCallScope | undefined,
+    actor: string
   ): Promise<void> {
     if (!target.folderDescriptions || !folders || folders.length === 0) return
-    await this.deps.saveFolderDescriptions?.({ bundleDir: target.dir, folders }, call)
+    await this.deps.saveFolderDescriptions?.({ bundleDir: target.dir, folders, actor }, call)
   }
 
   /**
@@ -908,7 +1114,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
       )
     }
     const { admin: runAdmin, resolveProjectBase, removeEntries } = this.deps
-    if (!runAdmin || !resolveProjectBase || !removeEntries) {
+    if ((!runAdmin && !this.deps.enqueueAdmin) || !resolveProjectBase || !removeEntries) {
       throw new Error('Migrating knowledge entries is not available on this host')
     }
     const source = await resolveProjectBase(project)
@@ -978,8 +1184,75 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
     if (signal?.aborted) throw new Error(this.deps.abortError ?? 'Aborted')
 
     const submittedBy = this.deps.actor(call)
+
+    if (this.deps.enqueueAdmin) {
+      const submission: KnowledgeSubmission = {
+        base,
+        label: target.label,
+        bundleDir: target.dir,
+        content: '',
+        submittedBy,
+        migration: { from: source.label, entries: migrated }
+      }
+      let taskBefore: BaseSnapshot | undefined
+      const job: KnowledgeAdminJob = {
+        kind: 'migrate',
+        submission,
+        target,
+        baseAlias: base,
+        prepare: async () => {
+          taskBefore = await this.snapshot(target)
+          return this.adminPromptWithContract({
+            ...submission,
+            ...(taskBefore.undescribed.length > 0 ? { undescribed: taskBefore.undescribed } : {})
+          })
+        },
+        finish: async (input) => {
+          if (input.error || !input.structured || !taskBefore) {
+            return {
+              error: `${input.error ?? 'the knowledge librarian finished without a result'} Nothing was removed from ${from}.`
+            }
+          }
+          const parsed = readKnowledgeAdminResult(input.structured, 'submit')
+          if (!parsed) {
+            return {
+              error: `the knowledge librarian result did not match the contract. Nothing was removed from ${from}.`
+            }
+          }
+          try {
+            const result = await this.runMigrateOutcome(
+              base,
+              target,
+              source,
+              from,
+              entries,
+              missing,
+              scan,
+              { ...parsed, admin: input.adminActor },
+              call,
+              taskBefore,
+              removeEntries,
+              submittedBy
+            )
+            return { result }
+          } catch (err) {
+            return { error: err instanceof Error ? err.message : String(err) }
+          }
+        }
+      }
+      const ticket = this.deps.enqueueAdmin(job, { call, toolCallId })
+      const done = await ticket.done
+      if (done.error || !done.result) {
+        throw new Error(
+          done.error ??
+            `The knowledge librarian could not take the entries: base "${base}". Nothing was removed from ${from}.`
+        )
+      }
+      return done.result
+    }
+
     const before = await this.snapshot(target)
-    const outcome = await runAdmin(
+    const outcome = await runAdmin!(
       {
         base,
         label: target.label,
@@ -997,7 +1270,37 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         `The knowledge librarian could not take the entries: ${this.scrubDir(outcome.error, target)}. Nothing was removed from ${from}.`
       )
     }
-    await this.saveFolders(target, outcome.folders, call)
+    return this.runMigrateOutcome(
+      base,
+      target,
+      source,
+      from,
+      entries,
+      missing,
+      scan,
+      outcome,
+      call,
+      before,
+      removeEntries,
+      submittedBy
+    )
+  }
+
+  private async runMigrateOutcome(
+    base: string,
+    target: KnowledgeBundleTarget,
+    source: KnowledgeBundleTarget,
+    from: string,
+    entries: readonly string[],
+    missing: readonly string[],
+    scan: KnowledgeBundleScan,
+    outcome: AdminOutcomeOk,
+    call: ToolCallScope | undefined,
+    before: BaseSnapshot,
+    removeEntries: NonNullable<KnowledgeToolDeps['removeEntries']>,
+    submittedBy: string
+  ): Promise<Result> {
+    await this.saveFolders(target, outcome.folders, call, submittedBy)
     const report = this.scrubDir(outcome.report, target) || '(no report)'
     if (!outcome.accepted) {
       return text(
@@ -1022,7 +1325,9 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
       before
     )
     const failed =
-      taken.length > 0 ? await removeEntries(source, taken, { call, movedTo: target.label }) : []
+      taken.length > 0
+        ? await removeEntries(source, taken, { call, movedTo: target.label, actor: submittedBy })
+        : []
     const failedReason = new Map(failed.map((f) => [normalizeBundlePath(f.entry), f.reason]))
     const removed = taken.filter((e) => !failedReason.has(e))
 
@@ -1138,7 +1443,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
       const next = stampKnowledgeReview(current, { submittedBy, reviewer: adminActor, at })
       if (next !== null && next !== current) {
         await this.deps.port.writeFile(abs, next)
-        await this.deps.afterWrite?.({ bundleDir: target.dir, path: rel }, call)
+        await this.deps.afterWrite?.({ bundleDir: target.dir, path: rel, actor: submittedBy }, call)
       }
     }
     return { problems }

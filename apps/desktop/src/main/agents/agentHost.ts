@@ -32,6 +32,9 @@ import {
   formatLanguageDisplay,
   LAZY_CONNECT_TIMEOUT_MS,
   localDate,
+  NextTool,
+  KNOWLEDGE_LIBRARIAN_CONTRACT,
+  KNOWLEDGE_WRITER_PROFILE_NAME,
   offersDispatchTool,
   renderBotContext,
   renderDocumentKind,
@@ -350,6 +353,14 @@ async function connectMcpServer(
 }
 
 /**
+ * 知识库管理员临时会话的 `next` 工具：作为普通的 `AgentToolSet.tools` 成员并入（记进锁的工具表，重开可重建），
+ * 不走 `extraTools`（根锁拒绝 `extraTools`）。repeatable 让它跨任务多次写 details。
+ */
+function librarianNextTool(): NextTool {
+  return new NextTool(KNOWLEDGE_LIBRARIAN_CONTRACT.schema, { repeatable: true })
+}
+
+/**
  * 桌面 ToolHost。`sessionOf` 给会话此刻打开着的 durable 会话：调用方身份（agentOf）按对话问它。
  */
 export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
@@ -426,6 +437,10 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
         // 重定」同一结果）；与名单里有没有 bash 无关。派生 agent 同样照此刻的开关答（宿主看不到根锁的
         // 钉子 —— 协调器记的是根锁那一个，不用这个值，PIN-02）
         sandboxed: sandboxGloballyActive(),
+        // 知识库管理员会话（根档案 knowledge-writer）：`next` 作为宿主其它工具进普通工具表（根锁可持久、可重建）
+        ...(req.kind === 'root' && req.profile.name === KNOWLEDGE_WRITER_PROFILE_NAME
+          ? { tools: [wrap(librarianNextTool())] }
+          : {}),
         // 附加工具（派生 agent 的 next 等）：与其余工具同样包装（L1 门照过；details / control 原样
         // 透出）、原样交回；root 的锁拒收
         ...(req.extraTools?.length ? { extraTools: req.extraTools.map(wrap) } : {})
@@ -535,6 +550,10 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
             ...(description === undefined ? {} : { description })
           }
         }),
+        // 知识库管理员会话：`next` 重建只按锁上的档案名挂（不读会话配置；锁的 toolNames 里已含它）
+        ...(lock.kind === 'root' && lock.profileName === KNOWLEDGE_WRITER_PROFILE_NAME
+          ? { tools: [wrap(librarianNextTool())] }
+          : {}),
         // 附加工具（派生 agent 的 next）：运行时按记录的结果契约造好交来（PIN-03 R），宿主只包装
         ...(extraTools?.length ? { extraTools: extraTools.map(wrap) } : {})
       }

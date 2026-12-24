@@ -468,6 +468,7 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
 
   // ─── knowledge / mentions：知识库 ───
   'knowledge:list': 'read',
+  'knowledge:listLibrarians': 'read',
   'knowledge:openNote': 'write',
   'knowledge:openFolder': 'write',
   'knowledge:revealFile': 'write',

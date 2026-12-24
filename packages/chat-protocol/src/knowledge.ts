@@ -74,6 +74,38 @@ export const KNOWLEDGE_PROJECT_BASE = 'project'
  */
 export const KNOWLEDGE_BOT_BASE = 'bot'
 
+/**
+ * 知识库管理员临时会话（`ephemeral`）的设置标记 —— 只由主进程 `knowledgeAgentManager` 写入：
+ * 会话行与转写都只活在内存里，不进 `session.list`；档案恒为 `knowledge-writer`，工作目录与权限都收窄到这一个库。
+ * `baseAlias` 是它任务文本里点名的库名（`project` / `bot` / 用户库目录名），与资源根 `shuvix://knowledge/<baseAlias>/` 对应。
+ */
+export interface KnowledgeLibrarianBinding {
+  /** bundle id（`projects/<id>` / `bots/<key>` / `knowledge/<库名>`） */
+  bundle: string
+  /** 管理员会话里启用的唯一库名（`project` / `bot` / 用户库名） */
+  baseAlias: string
+  /** 人读标签（如 `project "Acme"`） */
+  label: string
+  /** 宿主是否维护这个库的 index.md 文件夹描述（项目库 / bot 库为 true） */
+  folderDescriptions?: boolean
+}
+
+/** 侧栏「知识库管理员」行的查询视图 —— 由宿主直接查 `knowledgeAgentManager` 得到，不走 `session.list` */
+export interface KnowledgeLibrarianSummary {
+  /** 所属库的 bundle id（与 `KnowledgeEntry.bundle` 同一名字空间） */
+  bundle: string
+  /** 管理员临时会话 id（点击用它订阅会话视图） */
+  sessionId: string
+  /** 行标题（如「知识库管理员」） */
+  title: string
+  /** 是否正在处理任务 */
+  busy: boolean
+  /** 队列里尚未开跑的任务数 */
+  queued: number
+  /** 最近一次状态变化时间戳（ms） */
+  updatedAt: number
+}
+
 /** 一个名字里不能进目录名的字符（任一平台）换成 `-`，首尾的空白与点去掉（Windows 不认结尾的点） */
 function safeDirSegment(name: string): string {
   return (
