@@ -33,6 +33,8 @@ export interface IosSecurityDeps {
   language: () => string
   aclEntries: () => AclEntry[]
   persistGrant: (mode: 'read' | 'write', path: string) => void
+  /** 会话权限表的「允许并记住」（`ask-on-session-access`）：写 kind:'session' 的 ACL 行 */
+  persistSessionGrant?: (mode: 'read' | 'write', sessionId: string) => void
   requestUserInput: (request: InputRequest) => Promise<InputResponse>
   isDirectory: (path: string) => Promise<boolean>
   getUserPolicies?: () => UserPolicyFile[]
@@ -92,6 +94,7 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
       : {}),
     isDirectory: deps.isDirectory,
     persistGrant: deps.persistGrant,
+    ...(deps.persistSessionGrant ? { persistSessionGrant: deps.persistSessionGrant } : {}),
     requestUserInput: deps.requestUserInput,
     shellParser: iosShellParser,
     logger: deps.logger,

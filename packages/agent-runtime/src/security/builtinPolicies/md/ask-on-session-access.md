@@ -8,7 +8,7 @@ description: The agent works freely with its own sub-sessions and with the sessi
 shuvix-policy-scope:
   subject.kind: [agent]
   object.type: [session]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: ask
     action: [read]

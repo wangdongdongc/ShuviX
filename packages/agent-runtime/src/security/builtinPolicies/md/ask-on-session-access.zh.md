@@ -8,7 +8,7 @@ description: 智能体可以自由使用自己的子会话和本会话权限表�
 shuvix-policy-scope:
   subject.kind: [agent]
   object.type: [session]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: ask
     action: [read]

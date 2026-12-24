@@ -53,11 +53,10 @@ import { recordSessionModel, recordSessionThinkingLevel, isDurableSession } from
 import { isLegacySession } from './legacySession'
 import { sessionRecords } from './sessionRecords'
 import { localDayKey, sessionsActiveBetween } from './sessionDayPromptService'
-import { isDayKey } from '@shuvix/chat-protocol/dailyNotes'
 import { botService } from './botService'
 import { markUserWordsSent, readUserWordsFor, type UserWordsSelection } from './userWords'
 import type { AgentSession } from './agentSession'
-import { authorsOf, buildSessionOutline } from '@shuvix/agent-runtime'
+import { buildSessionOutline } from '@shuvix/agent-runtime'
 import type {
   DrivenSettledEvent,
   JoinOutcome,
@@ -75,7 +74,6 @@ import type {
 import type { ThinkingLevel } from '@shuvix/chat-protocol/types/thinking'
 import { createLogger } from '../logger'
 import {
-  approvalSummary,
   attrValue,
   backgroundTasksOf,
   renderBackgroundTasks,
@@ -91,33 +89,11 @@ const log = createLogger('SubSession')
 /** 一个父会话最多拥有的子会话数（只数未删除的） */
 export const MAX_SUB_SESSIONS = 20
 
-/** 按日历列出会话时最多列多少条（再多就请调用方缩小日期范围） */
-export const ACTIVE_LIST_MAX = 100
-
-/** 按日历列出的一条会话（`listActive`） */
-export interface ActiveSessionRow {
-  id: string
-  title: string
-  /** 区间里最后一条用户条目的时刻（ISO） */
-  lastActiveAt: string
-  /** 绑定的 bot（对象 id，没有 id 时是名字）；不是 bot 会话为空串 */
-  bot: string
-  /** 区间里用户条目各是谁发的（来源种类，去重排序；旧行记作 `unknown`） */
-  inputs: string[]
-  relation?: 'sub-session'
-  /** 就是调用方自己 */
-  self?: boolean
-}
 /**
  * 后台形态回执前的「确认发出去了」窗口。只等这么久 —— 发送失败（拒 busy）是同步就
  * 落定的，而正常发出去的那一路会一直跑到轮结束，不能在这里等它。
  */
 const SEND_CONFIRM_MS = 50
-
-/** `wait-for-sessions` 的缺省上限（秒）。到点交回，不中止任何会话 */
-export const DEFAULT_WAIT_TIMEOUT_SEC = 300
-/** `wait-for-next-turn` 的缺省等待（秒）：等的是对方下一轮，可能要等它的后台工作很久 */
-export const DEFAULT_FOLLOWING_TURN_TIMEOUT_SEC = 1800
 
 /**
  * 没发出去的那几类结果（PIN-02）：忙、模型被拒、会话已关、还排着队 —— 以及没有分类的错误（网关打不开
@@ -126,100 +102,43 @@ export const DEFAULT_FOLLOWING_TURN_TIMEOUT_SEC = 1800
  */
 const NOT_DELIVERED = new Set(['busy', 'no_model', 'closed', 'queued'])
 
-export type SubSessionStatus = 'idle' | 'running' | 'waiting-input' | 'interrupted'
-
-/** 目标会话与调用方的关系：调用方自己的子会话，或别的会话（交互要过授权） */
-export type SessionRelation = 'sub-session' | 'other'
-
-/** 落定的目标会话 */
-export interface SessionTarget {
-  id: string
-  title: string
-  relation: SessionRelation
-}
-
-/**
- * 与一条别的会话交互的授权 —— 工具层经安全模块（`assertSessionAccess` → 出厂的 ask-on-session-access）判定，必要时
- * 问人；不放行就抛错（文案原样给模型）。只对 `relation: 'other'` 调：自己的子会话不过这道门（要管子会话，用户策略
- * 照旧写在 L1 的 invocation 门上，按 tool.operation 点名）。`ownTurn` = 这次只涉及调用方自己发起的那一轮。没给 =
- * 不设门（单测、宿主自己的调用）
- */
-export type AuthorizeSessionAccess = (
-  target: SessionTarget,
-  access: 'read' | 'write',
-  ownTurn: boolean
-) => Promise<void>
-
-export interface SubSessionInfo {
-  id: string
-  title: string
-  status: SubSessionStatus
-  /** 与调用方的关系（子会话 / 别的会话） */
-  relation: SessionRelation
-  /** 别的会话在调用方权限表里的那一行（只有 list 给：read = 查看，write = 对话；没有行 = 只被允许过一次） */
-  access?: 'read' | 'write'
-  /** 本进程是否正在替父会话驱动它（用户自己在里面发消息时为 false，status 仍是 running；进程内记账，PIN-15） */
-  driven: boolean
-  updatedAt: number
-  /**
-   * `waiting-input` 时它到底卡在什么问题上（待答询问的人读摘要）。
-   *
-   * 没有这个，父级读到的只是「在等用户回答」——**它无从判断该做什么**：实测里模型
-   * 因此把这个状态当成「子代理自己爱提问」，反复改提示词说「不要提问、直接执行」，
-   * 换了四条子会话都一样，因为真正的原因是**应用在等人点一下批准**，而那件事只有
-   * 用户能做、父级做不了。
-   */
-  blockedOn?: string[]
-  /**
-   * 挂着的询问，完整的（§19.4）：选择题带问题与选项、能不能由父会话代答；权限卡只有摘要（只能转告）。
-   * 只看开着的会话；没有挂着的 → undefined。
-   */
-  pendingAsks?: PendingAskInfo[]
-  /**
-   * 那条会话还在跑的后台任务（dev 服务器、派发出去的 agent…）：状态只说这一轮，`idle` 不等于那边什么都停了。
-   * 别的会话只有调用方权限表里有它那一行才给（见 `visibleBackgroundTasks`）；没有 → undefined。
-   */
-  backgroundTasks?: BackgroundTaskInfo[]
-  /**
-   * 父会话最近一次发进去的消息之后，用户自己在子会话里说过话（§19.7）—— 答复解释不了过程的最常见原因，
-   * 也是 `inspect-session` 值得一看的信号。只在 read / wait / 前台答复这几条路上算（要读一次视图）。
-   */
-  userIntervened?: boolean
-}
-
-/** 子会话这一轮答复的那几个字段（read / wait / 前台 prompt 共用） */
-export interface AnswerFields {
-  answer?: string
-  isError?: boolean
-}
-
-export interface WaitOutcome {
-  /**
-   * 'settled' = 全部跑完；'asking' = 有人停下来问了一个**父会话能代答**的问题（§19.4）；
-   * 'blocked' = 有人卡在**只有用户能答**的询问上（批准卡、用户自己发起那一轮里的提问）—— 都不是"完成"，
-   * 报成 settled 会让父级以为成了（实测里它就是这么被骗过去的）；
-   * 'timeout' = 到点仍有在跑的；'aborted' = 父会话被停止。
-   */
-  kind: 'settled' | 'asking' | 'blocked' | 'timeout' | 'aborted'
-  /** 等待期间关注的每条子会话（含最终状态与最新答复） */
-  results: Array<SubSessionInfo & AnswerFields>
-}
-
-/**
- * `prompt` / `answer` 的结果 —— **一律是回执**（§20：派活默认就是后台语义，要在这一轮里拿答复只有 `wait`）。
- * 'started' = 发出去了、在跑；'input' = 确认窗里子会话就停下来问了一句（`info.pendingAsks` 里是那几条询问；
- * 这一轮仍在 —— 答了之后接着跑，跑完照常通知）。
- */
-export interface PromptOutcome {
-  /** 'finished' = 崩溃之后重跑时那一轮早就落定了（没再发；答复在子会话里，用 read / wait 收） */
-  kind: 'started' | 'input' | 'finished'
-  /** 落定的子会话 id —— `sub_session_id` 省略时被自动补全成的那条，回执围栏要用真实 id */
-  id: string
-  /** kind==='input' 时子会话的快照（带着询问） */
-  info?: SubSessionInfo
-  /** 这次随消息附上的用户原话条数（services/userWords.ts）；没附 = 省略 */
-  userWords?: number
-}
+// 与 `session` 工具、iOS 运行器共用的类型与常量统一在 agent-runtime 定义（这里转出，既有 import 路径不断）
+export {
+  ACTIVE_LIST_MAX,
+  DEFAULT_FOLLOWING_TURN_TIMEOUT_SEC,
+  DEFAULT_WAIT_TIMEOUT_SEC
+} from '@shuvix/agent-runtime'
+export type {
+  ActiveSessionRow,
+  AnswerFields,
+  AuthorizeSessionAccess,
+  PromptOutcome,
+  SessionRelation,
+  SessionTarget,
+  SubSessionInfo,
+  SubSessionStatus,
+  WaitOutcome
+} from '@shuvix/agent-runtime'
+import {
+  ACTIVE_LIST_MAX,
+  pickSessionQuestion,
+  sessionAnswerResponse,
+  sessionBlockedErrorText,
+  sessionIntervenedIn,
+  sessionPendingAsksFromInputs,
+  subSessionStatusOf,
+  spokenSessionMessages,
+  validateActiveSessionRange,
+  type ActiveSessionRow,
+  type AnswerFields,
+  type AuthorizeSessionAccess,
+  type PromptOutcome,
+  type SessionRelation,
+  type SessionTarget,
+  type SubSessionInfo,
+  type SubSessionStatus,
+  type WaitOutcome
+} from '@shuvix/agent-runtime'
 
 /** 本进程正在驱动的一次子会话发送 */
 interface DrivenRun {
@@ -241,34 +160,13 @@ interface DriveRecord {
   readonly requestId: string
 }
 
-/**
- * 父会话最近一次发进去的消息之后，用户自己说过话吗：用与自动审查、大纲同一个判法（`authorsOf`：第一条有来源记录的
- * 消息之后、没有记录的才算人打的；系统通知不算）—— 升级之前没有记录的子会话不会每次都报「用户插过话」。
- */
+/** 判人插话的规则在 agent-runtime 共享（与 iOS 运行器同一份） */
 function intervenedIn(
   messages: ReadonlyArray<{ id: string; role: string; metadata?: unknown }>,
   sources: ReadonlyMap<string, unknown>,
   topLevel: boolean
 ): boolean {
-  const users = spokenMessages(messages)
-  const authors = authorsOf(users, (m) => sources.has(m.id), { topLevel })
-  // 最近的一条用户消息是人打的（父会话发的、或分不清 → 没有）
-  const last = users[users.length - 1]
-  return last !== undefined && authors.get(last) === 'human'
-}
-
-/** 有人「说」的用户消息（人打的、或别的会话代发的）：系统写的通知与指令注入不算 */
-function spokenMessages<T extends { id: string; role: string; metadata?: unknown }>(
-  messages: readonly T[]
-): T[] {
-  return messages.filter((m) => {
-    if (m.role !== 'user') return false
-    const meta = m.metadata as
-      | { isSystemNotice?: boolean; isInstructionInjection?: boolean }
-      | null
-      | undefined
-    return !(meta?.isSystemNotice || meta?.isInstructionInjection)
-  })
+  return sessionIntervenedIn(messages, sources, topLevel)
 }
 
 /**
@@ -277,13 +175,17 @@ function spokenMessages<T extends { id: string; role: string; metadata?: unknown
  */
 export function sessionRunStatus(sessionId: string): SubSessionStatus {
   const agent = sessionService.getAgentSession(sessionId)
-  if (agent) {
-    if (agent.pendingInputCount > 0) return 'waiting-input'
-    if (agent.isStreaming) return 'running'
-    return agent.isInterrupted ? 'interrupted' : 'idle'
-  }
   const mirrored = sessionRecords.pick(sessionId, ['settings'])?.settings?.runState
-  return mirrored === 'interrupted' || mirrored === 'busy' ? 'interrupted' : 'idle'
+  return subSessionStatusOf(
+    agent
+      ? {
+          pendingInputCount: agent.pendingInputCount,
+          busy: agent.isStreaming,
+          interrupted: agent.isInterrupted
+        }
+      : undefined,
+    mirrored
+  )
 }
 
 class SubSessionRunner {
@@ -382,7 +284,7 @@ class SubSessionRunner {
       const agent = await this.peekFacade(childId)
       if (!agent) return false
       const [view, sources] = await Promise.all([agent.sessionView(), agent.inputSources()])
-      const last = spokenMessages(view.messages).at(-1)
+      const last = spokenSessionMessages(view.messages).at(-1)
       const source = last === undefined ? undefined : sources.get(last.id)
       return source !== undefined && source.kind !== 'trigger' && source.sessionId === parentId
     } catch (err) {
@@ -516,23 +418,9 @@ class SubSessionRunner {
    */
   private pendingAsksOf(childId: string, parentId?: string): PendingAskInfo[] | undefined {
     const pending = sessionService.getAgentSession(childId)?.pendingInputs() ?? []
-    if (pending.length === 0) return undefined
     const run = this.boundRun(childId)
     const answerable = run !== undefined && (parentId === undefined || run.parentId === parentId)
-    return pending.map(
-      (request): PendingAskInfo =>
-        request.kind === 'choice'
-          ? {
-              id: request.id,
-              kind: 'question',
-              question: request.question,
-              options: request.options.map((o) => ({ label: o.label, description: o.description })),
-              answerable
-            }
-          : request.kind === 'form'
-            ? { id: request.id, kind: 'approval', summary: request.question }
-            : { id: request.id, kind: 'approval', summary: approvalSummary(request) }
-    )
+    return sessionPendingAsksFromInputs(pending, answerable)
   }
 
   /** 这条会话此刻停在「选择题」（ask 工具）上；只挂审批卡 / 不在 waiting-input → false */
@@ -604,14 +492,9 @@ class SubSessionRunner {
         hidden: number
         truncated: number
       } {
-    const start = since.trim()
-    const end = until?.trim() || localDayKey(Date.now())
-    if (!isDayKey(start) || !isDayKey(end)) {
-      return {
-        error: `"active_since" / "active_until" must be local dates like 2026-10-24 (got "${start}" / "${end}").`
-      }
-    }
-    if (start > end) return { error: `"active_since" (${start}) is after "active_until" (${end}).` }
+    const range = validateActiveSessionRange(since, until, localDayKey(Date.now()))
+    if ('error' in range) return range
+    const { start, end } = range
     const rows: ActiveSessionRow[] = []
     let hidden = 0
     let truncated = 0
@@ -1699,38 +1582,9 @@ class SubSessionRunner {
     pending: readonly InputRequest[],
     askId: string | undefined
   ): { question: ChoiceInputRequest } | { error: string } {
-    const questions = pending.filter((r): r is ChoiceInputRequest => r.kind === 'choice')
-    const listing = (): string =>
-      questions.map((q) => `  ${q.id}  ${q.question.replace(/[\r\n]+/g, ' ')}`).join('\n')
-    if (askId) {
-      const found = pending.find((r) => r.id === askId)
-      if (!found) {
-        return {
-          error: questions.length
-            ? `No question "${askId}" is waiting in session "${child.title}" — nothing was sent. Waiting questions:\n${listing()}`
-            : `No question "${askId}" is waiting in session "${child.title}" — nothing was sent.`
-        }
-      }
-      if (found.kind !== 'choice') {
-        return {
-          error:
-            `"${askId}" is an approval prompt — only the user can answer it; tell them, or stop that turn ` +
-            `with "stop-session". Nothing was sent.` +
-            (questions.length ? ` Questions you may answer:\n${listing()}` : '')
-        }
-      }
-      return { question: found }
-    }
-    if (questions.length === 1) return { question: questions[0] }
-    if (questions.length === 0) {
-      return {
-        error:
-          pending.length > 0
-            ? this.blockedError(parentId, child.title, child.id)
-            : `Session "${child.title}" is not waiting for an answer. Nothing was sent.`
-      }
-    }
-    return { error: `Which question? Pass its id in \`ask_id\`:\n${listing()}` }
+    return pickSessionQuestion(pending, child, askId, {
+      blockedMessage: () => this.blockedError(parentId, child.title, child.id)
+    })
   }
 
   /** 父会话的答案 → 应答：选项（逐字等于 label，可多选、去重）或自己的话，二选一 */
@@ -1739,36 +1593,7 @@ class SubSessionRunner {
     rawSelections: readonly string[] | undefined,
     rawMessage: string | undefined
   ): { response: InputResponse } | { error: string } {
-    const selections = [...new Set((rawSelections ?? []).map((s) => s.trim()).filter(Boolean))]
-    const message = rawMessage?.trim() ?? ''
-    const labels = question.options.map((o) => o.label)
-    const optionList = labels.map((l) => `  - ${l}`).join('\n')
-    if (selections.length > 0 && message) {
-      return { error: 'Pass either `selections` or `message`, not both. Nothing was sent.' }
-    }
-    if (selections.length === 0 && !message) {
-      return {
-        error:
-          'Pass the answer: `selections` with the exact option labels, or `message` in your own words. ' +
-          `Options:\n${optionList}`
-      }
-    }
-    if (selections.length > 0) {
-      const known = new Set(labels.map((l) => l.trim()))
-      const unknown = selections.filter((s) => !known.has(s))
-      if (unknown.length > 0) {
-        return {
-          error:
-            `Not an option: ${unknown.map((u) => `"${u}"`).join(', ')}. Use the exact labels — or answer in ` +
-            `your own words with \`message\`. Nothing was sent. Options:\n${optionList}`
-        }
-      }
-      const byTrimmed = new Map(labels.map((l) => [l.trim(), l]))
-      return {
-        response: { kind: 'choice', selections: selections.map((s) => byTrimmed.get(s) ?? s) }
-      }
-    }
-    return { response: { kind: 'other', text: message } }
+    return sessionAnswerResponse(question, rawSelections, rawMessage)
   }
 
   /**
@@ -2042,26 +1867,11 @@ class SubSessionRunner {
    * `answer-session`（§19.4）；否则「去让用户回答」或「停掉」。
    */
   private blockedError(parentId: string, title: string, childId: string): string {
-    const answerable = (this.pendingAsksOf(childId, parentId) ?? []).filter(
-      (a): a is Extract<PendingAskInfo, { kind: 'question' }> =>
-        a.kind === 'question' && a.answerable
-    )
-    if (answerable.length > 0) {
-      return [
-        `Session "${title}" stopped to ask a question in the turn you started and will NOT proceed until it is answered.`,
-        `It is asking: ${answerable.map((a) => `${a.question} (ask_id ${a.id})`).join(' | ')}`,
-        `Answer it with "answer-session", relay it to the user, or stop it with "stop-session".`
-      ].join(' ')
-    }
-    const agent = sessionService.getAgentSession(childId)
-    const asked = agent?.pendingInputSummaries ?? []
-    return [
-      `Session "${title}" is blocked on a question for the user and will NOT proceed on its own.`,
-      asked.length ? `It is asking: ${asked.join(' | ')}` : '',
-      `Tell the user to answer it in that session, or stop it with "stop-session".`
-    ]
-      .filter(Boolean)
-      .join(' ')
+    return sessionBlockedErrorText({
+      title,
+      asks: this.pendingAsksOf(childId, parentId),
+      pendingSummaries: sessionService.getAgentSession(childId)?.pendingInputSummaries ?? []
+    })
   }
 
   /** 没发出去（≠ 发出去了没回话）——说清是哪一种，别让调用方以为排上了队 */

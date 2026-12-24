@@ -32,6 +32,7 @@ import {
   createSharedSshMcpServer,
   createSubAgentManager,
   createSuggestTool,
+  SessionTool,
   createTaskListTool,
   createTaskRegistry,
   createViewServer,
@@ -155,7 +156,7 @@ import { createNoopBackgroundNativePort, IosBackgroundController } from './iosBa
 import { createIosBackgroundNativePort } from './iosBackgroundNative'
 import { createIosMcpRuntime, type IosMcpRuntime } from './iosMcpServers'
 import { createIosAuxiliaryStores, type IosAuxiliaryStores } from './iosAuxiliaryStores'
-import { createIosSessionTool } from './iosSessionTool'
+import { createIosSessionToolHost } from './iosSessionToolHost'
 import { IosUserRegistries } from './iosUserRegistries'
 import {
   getIosBuiltinHookSource,
@@ -846,75 +847,66 @@ class IosAppHost {
         })
       )
       tools.push(
-        createIosSessionTool({
-          sessionId,
-          sessionCatalog: this.sessionCatalog,
-          renameSession: async (sid, title) => {
-            const changed = await this.sessionCatalog.autoTitleIfDefault(sid, title)
-            if (!changed) await this.sessionCatalog.rename(sid, title, 'auto')
-            this.emit('agent:event', {
-              type: 'session_title_updated',
-              sessionId: sid,
-              title
-            })
-          },
-          createSubSession: async ({ parentId, title, agentProfile }) => {
-            const parent = this.sessionCatalog.getById(parentId)
-            const created = await this.sessionCatalog.createSession({
-              id: makeId('sess'),
-              ...(title?.trim() ? { title: title.trim() } : {}),
-              defaultTitle: 'Sub-session',
-              projectId: parent?.projectId ?? null,
-              parentId,
-              settings: {
-                enabledTools: parent?.settings.enabledTools ?? [],
-                runtimeEnvId: this.resolveRuntimeEnvId(parent?.settings.runtimeEnvId),
-                ...(agentProfile ? { agentProfile } : {})
+        new SessionTool(
+          createIosSessionToolHost({
+            sessionId,
+            label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS.session.labelKey),
+            sessionCatalog: this.sessionCatalog,
+            openSession: (sid) => this.sessionHost.open(sid),
+            getSession: (sid) => this.sessionHost.get(sid),
+            entryCallbacks: (sid) => this.sessionEntryCallbacks(sid),
+            security: (sid) => this.securityFor(sid),
+            projectFacts: (projectId) => {
+              const project = projectId ? this.projectService.getById(projectId) : undefined
+              return {
+                id: projectId ?? '',
+                name: project?.name ?? '',
+                path: project?.path ?? ''
               }
-            })
-            await this.aclService.initializeSession(created.id, {
-              sessionId: parentId,
-              fork: false
-            })
-            await this.unreadAndCalendar.dayPrompts.recordSessionCreated(
-              created.id,
-              created.createdAt
-            )
-            this.emitAppEvent({ type: 'session.configChanged', sessionId: created.id })
-            return { id: created.id, title: created.title }
-          },
-          promptSession: async (sid, text) => {
-            const ds = await this.sessionHost.open(sid)
-            const res = await ds.submitUser(text, this.sessionEntryCallbacks(sid))
-            return 'error' in res && res.error
-              ? { success: false, error: res.error }
-              : { success: true }
-          },
-          steerSession: async (sid, text) => {
-            const ds = await this.sessionHost.open(sid)
-            const res = await ds.steer(text, this.sessionEntryCallbacks(sid))
-            return 'error' in res && res.error
-              ? { success: false, error: res.error }
-              : { success: true }
-          },
-          stopSession: async (sid) => {
-            await this.sessionHost.get(sid)?.abort()
-          },
-          readSessionMessages: async (sid, limit) => {
-            const msgs = await listSessionMessages(this.sessionHost, sid)
-            return msgs.slice(-Math.max(1, Math.min(limit, 100))).map((m) => ({
-              role: m.role,
-              text: typeof m.content === 'string' ? m.content : ''
-            }))
-          },
-          moveSession: async (sid, projectId) => {
-            const changed = await this.sessionCatalog.changeProject(sid, projectId)
-            if (changed) {
-              this.emitAppEvent({ type: 'session.configChanged', sessionId: sid })
+            },
+            createSubSessionRow: async ({ id, parentId, title, agentProfile }) => {
+              const parent = this.sessionCatalog.getById(parentId)
+              const created = await this.sessionCatalog.createSession({
+                id,
+                ...(title?.trim() ? { title: title.trim() } : {}),
+                defaultTitle: 'Sub-session',
+                projectId: parent?.projectId ?? null,
+                parentId,
+                settings: {
+                  enabledTools: parent?.settings.enabledTools ?? [],
+                  runtimeEnvId: this.resolveRuntimeEnvId(parent?.settings.runtimeEnvId),
+                  ...(agentProfile ? { agentProfile } : {})
+                }
+              })
+              await this.aclService.initializeSession(created.id, {
+                sessionId: parentId,
+                fork: false
+              })
+              await this.unreadAndCalendar.dayPrompts.recordSessionCreated(
+                created.id,
+                created.createdAt
+              )
+              this.emitAppEvent({ type: 'session.configChanged', sessionId: created.id })
+              return { id: created.id, title: created.title }
+            },
+            renameSessionRow: async (sid, title) => {
+              const changed = await this.sessionCatalog.autoTitleIfDefault(sid, title)
+              if (!changed) await this.sessionCatalog.rename(sid, title, 'auto')
+              this.emit('agent:event', {
+                type: 'session_title_updated',
+                sessionId: sid,
+                title
+              })
+            },
+            moveSessionProject: async (sid, projectId) => {
+              const changed = await this.sessionCatalog.changeProject(sid, projectId)
+              if (changed) {
+                this.emitAppEvent({ type: 'session.configChanged', sessionId: sid })
+              }
+              return changed
             }
-            return changed
-          }
-        })
+          })
+        )
       )
     }
     return tools
@@ -966,6 +958,9 @@ class IosAppHost {
       isPolicyDisabled: (objectId) => this.mdMeta?.isDisabled(objectId) ?? false,
       persistGrant: (mode, path) => {
         void this.grantAclConfirmed(sessionId, path, mode)
+      },
+      persistSessionGrant: (mode, targetSessionId) => {
+        void this.aclService.grantSession(sessionId, targetSessionId, mode).catch(() => undefined)
       },
       requestUserInput: (request) => this.requestUserInput(sessionId, request),
       onPermissionRequest: (event, signal) =>
@@ -1444,21 +1439,20 @@ class IosAppHost {
     const redaction = await createIosRedactionHost((message) =>
       iosAppLog.append('error', 'redaction', message)
     )
+    const wrapToolForSession = (tool: ToolRegistration, sessionId: string): ToolRegistration =>
+      wrapIosTool(tool, {
+        sessionId,
+        workspaceDir: () => this.workspaceDirForSession(sessionId),
+        redaction: () => this.sessionHost.get(sessionId)?.redaction,
+        security: (workspaceDir) => this.securityFor(sessionId, workspaceDir),
+        realPath: (path) => this.realPath(path),
+        onRedactionError: (message) => iosAppLog.append('error', 'redaction', message),
+        onPathError: (message) => iosAppLog.append('warn', 'security', message)
+      })
     const toolHost: ToolHost = {
-      buildBuiltinTools: ({ sessionId }) => {
-        return this.catalogTools(sessionId).map((tool) =>
-          wrapIosTool(tool, {
-            sessionId,
-            workspaceDir: () => this.workspaceDirForSession(sessionId),
-            redaction: () => this.sessionHost.get(sessionId)?.redaction,
-            security: (workspaceDir) => this.securityFor(sessionId, workspaceDir),
-            realPath: (path) => this.realPath(path),
-            onRedactionError: (message) => iosAppLog.append('error', 'redaction', message),
-            onPathError: (message) => iosAppLog.append('warn', 'security', message)
-          })
-        )
-      },
-      resolveAgentTools: async ({ rootSessionId, mcpCallers, codemodeActive }) => {
+      buildBuiltinTools: ({ sessionId }) =>
+        this.catalogTools(sessionId).map((tool) => wrapToolForSession(tool, sessionId)),
+      resolveAgentTools: async ({ rootSessionId, mcpCallers, codemodeActive, extraTools }) => {
         const session = this.sessionCatalog.getById(rootSessionId)
         const project = session?.projectId
           ? this.projectService.getById(session.projectId)
@@ -1476,12 +1470,19 @@ class IosAppHost {
             : []
         return {
           sandboxed: true,
-          ...(mcp.length > 0 ? { mcp } : {})
+          ...(mcp.length > 0 ? { mcp } : {}),
+          // 附加工具（派生 agent 结果契约的 next）：运行时实例化交来，与桌面一致包好原样透传
+          ...(extraTools?.length
+            ? { extraTools: extraTools.map((tool) => wrapToolForSession(tool, rootSessionId)) }
+            : {})
         }
       },
       rebuildAgentTools: (record, ctx) => {
+        const extra = ctx.extraTools?.length
+          ? { extraTools: ctx.extraTools.map((tool) => wrapToolForSession(tool, ctx.sessionId)) }
+          : {}
         const mcpEntries = Object.entries(record.mcp ?? {})
-        if (mcpEntries.length === 0 || !this.mcpRuntime) return {}
+        if (mcpEntries.length === 0 || !this.mcpRuntime) return extra
         const codemodeActive =
           Array.isArray(record.extensions) && record.extensions.includes('pi.codemode')
         const mcpCallers: ToolRegistration['callers'] | undefined = record.codemodeMcpOnly
@@ -1507,7 +1508,10 @@ class IosAppHost {
             }
           })
           .filter((entry) => entry.tools.length > 0)
-        return mcp.length > 0 ? { mcp } : {}
+        return {
+          ...(mcp.length > 0 ? { mcp } : {}),
+          ...extra
+        }
       }
     }
 
@@ -1713,7 +1717,15 @@ class IosAppHost {
           return () => this.closedListeners.delete(listener)
         }
       },
-      authorize: () => true
+      // 派生 agent 的 AgentView 订阅（后台任务详情、子代理转写）靠它路由到根会话与对话；
+      // 漏接时 viewServer 对所有 agent 目标一律抛 not_found，面板只剩 register/end 余项与 result 兜底
+      resolveAgent: (agentId) => this.subAgentManager?.locate(agentId),
+      authorize: () => true,
+      logger: {
+        info: (m) => iosAppLog.append('info', 'view', m),
+        warn: (m) => iosAppLog.append('warn', 'view', m),
+        error: (m) => iosAppLog.append('error', 'view', m)
+      }
     })
 
     await this.recoverPendingDeletions()

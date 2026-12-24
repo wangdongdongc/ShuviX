@@ -312,12 +312,12 @@ describe('buildBuiltinPolicies', () => {
     expect(policy.rules[0].prompt).toBeTruthy()
   })
 
-  it('XS-10 ask-on-session-access：三条 ask × session，desktop 限定 —— #0 查看（read）只看 vars.aclSessionRead，#1 对话（write）只看 vars.aclSessionWrite，两条都先看 !object.ownTurn；#2 搬动（move）没有 match：每次都问', () => {
+  it('XS-10 ask-on-session-access：三条 ask × session，desktop / ios 限定 —— #0 查看（read）只看 vars.aclSessionRead，#1 对话（write）只看 vars.aclSessionWrite，两条都先看 !object.ownTurn；#2 搬动（move）没有 match：每次都问', () => {
     const policy = byName('ask-on-session-access')
     expect(policy.scope).toEqual({
       'subject.kind': ['agent'],
       'object.type': ['session'],
-      'env.host': ['desktop']
+      'env.host': ['desktop', 'ios']
     })
     expect(policy.lets).toBeUndefined()
     expect(policy.rules.map(withoutPrompt)).toEqual([

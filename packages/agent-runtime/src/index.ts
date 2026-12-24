@@ -424,6 +424,61 @@ export {
   type ToolResult,
   type ToolExecutionMode
 } from './tools/toolResult'
+// `session` 工具（宿主无关唯一实现 + 宿主端口与共享运行器规则/文本排版）
+export {
+  SESSION_TOOL_NAME,
+  SESSION_DESCRIPTION,
+  SessionParamsSchema,
+  SessionTool,
+  type SessionToolHost,
+  type SessionToolAccessRequest,
+  type SessionToolMoveAuthRequest
+} from './tools/sessionTool'
+export {
+  approvalSummary,
+  attrValue,
+  backgroundTasksOf,
+  blockedOnApproval,
+  renderBackgroundTasks,
+  renderPendingAsks,
+  type BackgroundTaskInfo,
+  type PendingAskInfo
+} from './tools/sessionToolText'
+export {
+  ACTIVE_LIST_MAX,
+  DEFAULT_FOLLOWING_TURN_TIMEOUT_SEC,
+  DEFAULT_WAIT_TIMEOUT_SEC,
+  type ActiveSessionRow,
+  type AnswerFields,
+  type AuthorizeSessionAccess,
+  type MoveCandidate,
+  type MoveProject,
+  type MoveRefusal,
+  type MovedSession,
+  type PromptOutcome,
+  type SessionMoveOutcome,
+  type SessionMovePlan,
+  type SessionRelation,
+  type SessionTarget,
+  type SessionToolRunner,
+  type SubSessionInfo,
+  type SubSessionStatus,
+  type WaitOutcome
+} from './tools/sessionToolTypes'
+export {
+  carrySessionRedactions,
+  SESSION_SEND_CONFIRM_MS,
+  isSessionSendUndelivered,
+  sessionActiveForWait,
+  pickSessionQuestion,
+  sessionAnswerResponse,
+  sessionBlockedErrorText,
+  sessionIntervenedIn,
+  sessionPendingAsksFromInputs,
+  spokenSessionMessages,
+  subSessionStatusOf,
+  validateActiveSessionRange
+} from './tools/sessionToolRunnerSupport'
 export {
   createFileToolSuite,
   writeFileContent,

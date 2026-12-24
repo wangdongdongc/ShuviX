@@ -8,7 +8,7 @@ description: エージェントは自分のサブセッションと、このセ�
 shuvix-policy-scope:
   subject.kind: [agent]
   object.type: [session]
-  env.host: [desktop]
+  env.host: [desktop, ios]
 shuvix-policy-rules:
   - effect: ask
     action: [read]

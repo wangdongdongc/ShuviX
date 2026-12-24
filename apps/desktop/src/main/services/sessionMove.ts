@@ -39,54 +39,22 @@ const log = createLogger('SessionMove')
 /** 一次调用最多点名多少条：再多，确认卡就不是人能看完的了 */
 export const SESSION_MOVE_MAX = 50
 
-export interface MoveProject {
-  id: string
-  name: string
-  path: string
-}
+import type {
+  MoveCandidate,
+  MoveProject,
+  MoveRefusal,
+  MovedSession,
+  SessionMoveOutcome,
+  SessionMovePlan
+} from '@shuvix/agent-runtime'
 
-/** 能搬的一条（根会话） */
-export interface MoveCandidate {
-  id: string
-  title: string
-  /** 它现在所在的项目（项目行读不到时名字与目录是空串） */
-  fromProject: MoveProject
-  /** 跟着走的子会话 */
-  children: string[]
-}
-
-/** 搬不了的一条；`reason` 是给模型看的一句话 */
-export interface MoveRefusal {
-  id: string
-  title?: string
-  reason: string
-}
-
-export interface SessionMovePlan {
-  /** 搬进去的项目：调用方所在的那个 */
-  project: MoveProject
-  candidates: MoveCandidate[]
-  /** 本来就在这个项目里的 */
-  already: Array<{ id: string; title: string }>
-  refused: MoveRefusal[]
-}
-
-export interface MovedSession {
-  id: string
-  title: string
-  fromProject: string
-  subSessions: number
-  /** 两个项目目录不同：这棵树从此在新目录里工作 */
-  directoryChanged: boolean
-  /** 目录变了、却没能重建系统提示词的会话数（重建那一刻它正忙） */
-  promptNotRebuilt: number
-}
-
-export interface SessionMoveOutcome {
-  project: MoveProject
-  moved: MovedSession[]
-  already: Array<{ id: string; title: string }>
-  refused: MoveRefusal[]
+export type {
+  MoveCandidate,
+  MoveProject,
+  MoveRefusal,
+  MovedSession,
+  SessionMoveOutcome,
+  SessionMovePlan
 }
 
 const NOT_ATTACHED =
