@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, ShieldAlert } from 'lucide-react'
 import { buildToolSummary } from '@shuvix/chat-protocol/toolSummaries'
 import { fallbackToolPresentation } from '@shuvix/chat-protocol/builtinMcpPresentations'
 import { useChatStore } from '../../stores/chatStore'
+import { useVirtuosoScrollAnchor } from '../../hooks/useVirtuosoScrollAnchor'
 import { clipLine } from '../../utils/clipLine'
 import { CountBadge, StepRow } from './StepRow'
 import { ReviewedMark, ReviewingIcon } from './ReviewTag'
@@ -39,6 +40,8 @@ import {
 export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Element {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const captureAnchor = useVirtuosoScrollAnchor(rootRef)
   const presentations = useChatStore((s) => s.toolPresentations)
 
   // 组内当前仍在执行的步骤（未落定且未跳过的工具调用，或正在生成的思考块）
@@ -208,65 +211,66 @@ export function StepGroup({ blocks }: { blocks: StepBlock[] }): React.JSX.Elemen
     'data-group-size': blocks.length
   }
 
-  if (!expanded) {
-    return (
-      <div {...rootData}>
-        <StepRow {...rowProps} trailing={trailing} expandable onClick={() => setExpanded(true)} />
-      </div>
-    )
+  // 原地展开/收起：钉住折叠行顶边（收起时若行顶已滚出视口上沿则落回距顶 12px），
+  // 抵消超高展开区塌缩时 Virtuoso 与浏览器的滚动补偿，避免把人弹到很远的对话位置
+  const toggleExpanded = (): void => {
+    captureAnchor(expanded) // 收起（当前 expanded=true）时把滚出上沿的行头带回视口内
+    setExpanded(!expanded)
   }
 
   return (
-    <div {...rootData}>
-      <StepRow {...rowProps} trailing={trailing} expandable onClick={() => setExpanded(false)} />
-      <div className="mt-1 mb-1.5 rounded-xl bg-bg-tertiary/30 px-2.5 py-1.5 space-y-0.5">
-        {blocks.map((b, idx) => {
-          if (b.type === 'thinking') {
-            return (
-              <ThinkingBlock
-                key={`thinking-${idx}`}
-                content={b.text}
-                isGenerating={isLiveThinkingGenerating(b)}
-              />
-            )
-          }
-          if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) {
-            const origin = backgroundNoticeOfArgs(b.args)
-            if (origin) return <BackgroundNoticeRow key={b.toolCallId} msg={origin} inline />
-          }
-          const liveMeta = liveToolMetaOf(b)
-          if (liveMeta) {
+    <div ref={rootRef} {...rootData} style={{ overflowAnchor: 'none' }}>
+      <StepRow {...rowProps} trailing={trailing} expandable onClick={toggleExpanded} />
+      {expanded && (
+        <div className="mt-1 mb-1.5 rounded-xl bg-bg-tertiary/30 px-2.5 py-1.5 space-y-0.5">
+          {blocks.map((b, idx) => {
+            if (b.type === 'thinking') {
+              return (
+                <ThinkingBlock
+                  key={`thinking-${idx}`}
+                  content={b.text}
+                  isGenerating={isLiveThinkingGenerating(b)}
+                />
+              )
+            }
+            if (b.toolName === BACKGROUND_NOTICE_TOOL_NAME) {
+              const origin = backgroundNoticeOfArgs(b.args)
+              if (origin) return <BackgroundNoticeRow key={b.toolCallId} msg={origin} inline />
+            }
+            const liveMeta = liveToolMetaOf(b)
+            if (liveMeta) {
+              return (
+                <ToolCallBlock
+                  key={b.toolCallId}
+                  toolName={b.toolName}
+                  args={liveMeta.status === 'pending' ? b.args : undefined}
+                  streamingArgsText={liveMeta.streamingArgsText}
+                  status={liveMeta.status}
+                />
+              )
+            }
             return (
               <ToolCallBlock
                 key={b.toolCallId}
                 toolName={b.toolName}
-                args={liveMeta.status === 'pending' ? b.args : undefined}
-                streamingArgsText={liveMeta.streamingArgsText}
-                status={liveMeta.status}
+                toolCallId={b.toolCallId}
+                args={b.args}
+                result={b.result}
+                details={b.details}
+                status={
+                  b.skipped
+                    ? 'skipped'
+                    : b.result === undefined
+                      ? 'running'
+                      : b.isError
+                        ? 'error'
+                        : 'done'
+                }
               />
             )
-          }
-          return (
-            <ToolCallBlock
-              key={b.toolCallId}
-              toolName={b.toolName}
-              toolCallId={b.toolCallId}
-              args={b.args}
-              result={b.result}
-              details={b.details}
-              status={
-                b.skipped
-                  ? 'skipped'
-                  : b.result === undefined
-                    ? 'running'
-                    : b.isError
-                      ? 'error'
-                      : 'done'
-              }
-            />
-          )
-        })}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   )
 }
