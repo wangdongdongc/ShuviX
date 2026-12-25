@@ -368,6 +368,13 @@ describe('列表的一生', () => {
     await chat.typeAndSend('start and then stop')
     await until(() => provider.holding(), 'answer turn held', 30_000)
     await until(async () => (await list.phase()) === 'running', 'task list running')
+    // fakeProvider 的 holdMs 只保证服务端已把 chunk 写进 socket，不保证客户端 pi-ai 已消费并上屏；
+    // 等 partial 正文真出现在对话流里再 abort，消除「服务端已 hold 但客户端尚未消费 chunk 就 abort」的时序竞争。
+    await until(
+      async () => (await chat.items()).some((it) => it.text.includes('partial')),
+      'partial answer streamed into chat before abort',
+      15_000
+    )
 
     await app.main.eval(`window.api.agent.abort(${JSON.stringify(sids.stop)})`)
     await events.waitFor('agent_end', { sessionId: sids.stop })
