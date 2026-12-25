@@ -59,6 +59,8 @@ export interface KnowledgeAgentManagerDeps {
     title: string
   ) => Promise<string>
   openSession: (sessionId: string) => Promise<DurableSession>
+  /** 每个后台任务 `job.finish` 落定后调用一次（供宿主 flush 提交并尝试单次 push；异常被吞掉不影响任务结果） */
+  afterTaskFinish?: (sessionId: string, bundleDir: string) => Promise<void>
   sessionExists: (sessionId: string) => Promise<boolean> | boolean
   signalsReady: (sessionId: string) => Promise<void>
   isInFront: (sessionId: string) => Promise<boolean> | boolean
@@ -275,6 +277,13 @@ export class KnowledgeAgentManager {
             } catch (err) {
               done = { error: errText(err) }
               this.log('warn', `knowledge librarian task ${item.taskId} failed: ${done.error}`)
+            }
+            if (this.deps.afterTaskFinish && entry.sessionId) {
+              try {
+                await this.deps.afterTaskFinish(entry.sessionId, entry.bundleDir)
+              } catch (err) {
+                this.log('info', `librarian afterTaskFinish hook failed silently: ${errText(err)}`)
+              }
             }
             item.resolveDone(done)
             entry.runningCurrent = false

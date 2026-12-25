@@ -4,7 +4,7 @@
  * 每个 op 声明：一行 description（进工具 description）、参数必选/可选、usage（参数错误时回显）。
  * tool.ts 的 schema / description、help.ts 的手册骨架都从这里生成，避免多处漂移。
  *
- * v1 仅本地操作（不含 clone/fetch/pull/push）；两端能力同集，暂无 caps。
+ * 本地操作 + HTTP(S) 远端薄操作（clone/remote/fetch/merge/push），isomorphic-git 单后端，两端同集。
  * 将来引入网络操作时再加 GitCaps + opsForCaps（OpSpec 已预留 cap? 键位）。
  */
 
@@ -20,7 +20,12 @@ export const GIT_ACTIONS = [
   'branch',
   'checkout',
   'restore',
-  'init'
+  'init',
+  'remote',
+  'fetch',
+  'merge',
+  'push',
+  'clone'
 ] as const
 export type GitAction = (typeof GIT_ACTIONS)[number]
 
@@ -41,6 +46,12 @@ export type GitParamKey =
   | 'authorName'
   | 'authorEmail'
   | 'topic'
+  | 'url'
+  | 'remote'
+  | 'remoteRef'
+  | 'prune'
+  | 'abortOnConflict'
+  | 'allowUnrelatedHistories'
 
 /** execute 收到的参数形状（扁平超集；每个 action 实际接受的键见 GIT_OPS） */
 export interface GitOpParams {
@@ -60,6 +71,12 @@ export interface GitOpParams {
   authorName?: string
   authorEmail?: string
   topic?: string
+  url?: string
+  remote?: string
+  remoteRef?: string
+  prune?: boolean
+  abortOnConflict?: boolean
+  allowUnrelatedHistories?: boolean
 }
 
 /**
@@ -101,7 +118,7 @@ export const GIT_OPS: readonly GitOpSpec[] = [
     description: 'Show the full git manual (optionally a single topic). Call when unsure.',
     required: [],
     optional: ['topic'],
-    usage: 'help(topic?: workflow|diff|branching|destructive|author)'
+    usage: 'help(topic?: workflow|diff|branching|destructive|author|remote)'
   },
   {
     name: 'status',
@@ -202,5 +219,57 @@ export const GIT_OPS: readonly GitOpSpec[] = [
     required: [],
     optional: [],
     usage: 'init()'
+  },
+  {
+    name: 'remote',
+    mutates: true,
+    description:
+      'Without url: list remotes. With url (and optional name, default origin): add or update a remote URL (https or userinfo URLs accepted).',
+    required: [],
+    optional: ['name', 'url'],
+    usage: 'remote(name?: string = origin, url?: string)'
+  },
+  {
+    name: 'fetch',
+    mutates: true,
+    description:
+      'Fetch objects and remote-tracking refs over HTTPS (pass ref to limit branch, prune:true to delete stale remote refs). Does not touch working tree.',
+    required: [],
+    optional: ['remote', 'url', 'ref', 'prune'],
+    usage: 'fetch(remote?: string = origin, url?: string, ref?: string, prune?: boolean)'
+  },
+  {
+    name: 'merge',
+    mutates: true,
+    description:
+      'Merge a branch/ref (e.g. "origin/main") into the current branch. abortOnConflict:false writes conflict markers to worktree for manual editing; allowUnrelatedHistories for first-time independent histories.',
+    required: ['ref'],
+    optional: [
+      'abortOnConflict',
+      'allowUnrelatedHistories',
+      'message',
+      'authorName',
+      'authorEmail'
+    ],
+    usage:
+      'merge(ref, abortOnConflict?: boolean = true, allowUnrelatedHistories?: boolean, message?)'
+  },
+  {
+    name: 'push',
+    mutates: true,
+    description:
+      'Push a local branch over HTTPS (default current branch to origin). Never retries automatically; on rejection fetch+merge first.',
+    required: [],
+    optional: ['remote', 'url', 'ref', 'remoteRef', 'force'],
+    usage: 'push(remote?: string = origin, ref?: string, remoteRef?: string, force?: boolean)'
+  },
+  {
+    name: 'clone',
+    mutates: true,
+    description:
+      'Clone an HTTPS remote URL into an empty working directory (sets up origin and branch checkout in one step).',
+    required: ['url'],
+    optional: ['remote', 'ref', 'depth'],
+    usage: 'clone(url, remote?: string = origin, ref?: string, depth?: number)'
   }
 ]

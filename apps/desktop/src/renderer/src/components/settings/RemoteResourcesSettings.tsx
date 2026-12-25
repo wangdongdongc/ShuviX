@@ -1,21 +1,21 @@
 /**
- * 远程资源（设置页）—— 集中管理 ShuviX 访问外部远程资源的连接配置：
- * - 数据库（`database`）：已保存的数据库连接凭据（由原 MCP 设置内迁入）
- * - SSH（`ssh`）：ShuviX 加密托管的 SSH 主机凭据（Desktop 与 iOS 共用）
+ * 远程资源（设置页）—— 集中管理 ShuviX 访问外部远程资源的连接与认证凭据：
+ * - 数据库（`database`）：已保存的数据库连接凭据
+ * - 凭据（`credentials`）：HTTP 凭据 + SSH 托管主机凭据（原 SSH 子 tab 已并入此处，同一组件同一表）
  *
- * 子分类走横向标签条（`PanelTabBar`，与监视器设置页一致），桌面与移动端共用。
+ * 子分类走横向标签条（`PanelTabBar`），桌面与移动端共用。
  */
 import { useTranslation } from 'react-i18next'
-import { Database, Terminal } from 'lucide-react'
+import { Database, KeyRound } from 'lucide-react'
 import { PanelTabBar } from '@shuvix/app-shell'
 import { getHostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import { DatabaseConnectionsSettings } from './DatabaseConnectionsSettings'
-import { SshConnectionsSettings } from './SshConnectionsSettings'
+import { CredentialsSettings } from './CredentialsSettings'
 
-export type RemoteResourcesSubTab = 'database' | 'ssh'
+export type RemoteResourcesSubTab = 'database' | 'credentials'
 
 /** 合法子 tab（供 hash 路由 `#settings/remoteResources/<sub>` 校验） */
-export const REMOTE_RESOURCES_SUB_TABS = new Set<string>(['database', 'ssh'])
+export const REMOTE_RESOURCES_SUB_TABS = new Set<string>(['database', 'credentials'])
 
 export function RemoteResourcesSettings({
   subTab,
@@ -34,8 +34,12 @@ export function RemoteResourcesSettings({
   if (caps.dbCredentials) {
     tabs.push({ key: 'database', label: t('settings.remoteSubTabDatabase'), Icon: Database })
   }
-  if (caps.sshCredentials) {
-    tabs.push({ key: 'ssh', label: t('settings.remoteSubTabSsh'), Icon: Terminal })
+  if (caps.httpCredentials) {
+    tabs.push({
+      key: 'credentials',
+      label: t('settings.remoteSubTabCredentials'),
+      Icon: KeyRound
+    })
   }
 
   const effectiveSubTab: RemoteResourcesSubTab = tabs.some((item) => item.key === subTab)
@@ -52,7 +56,11 @@ export function RemoteResourcesSettings({
       />
 
       <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
-        {effectiveSubTab === 'ssh' ? <SshConnectionsSettings /> : <DatabaseConnectionsSettings />}
+        {effectiveSubTab === 'credentials' ? (
+          <CredentialsSettings />
+        ) : (
+          <DatabaseConnectionsSettings />
+        )}
       </div>
     </div>
   )

@@ -80,7 +80,7 @@ vi.mock('../VoiceSettings', () => ({ VoiceSettings: () => null }))
 vi.mock('../TriggerSettings', () => ({ TriggerSettings: () => null }))
 vi.mock('../RemoteResourcesSettings', () => ({
   RemoteResourcesSettings: () => null,
-  REMOTE_RESOURCES_SUB_TABS: new Set(['database', 'ssh'])
+  REMOTE_RESOURCES_SUB_TABS: new Set(['database', 'credentials'])
 }))
 vi.mock('../BrowserSettingsLink', () => ({ BrowserSettingsLink: () => null }))
 vi.mock('../ChromeExtensionSettings', () => ({ ChromeExtensionSettings: () => null }))

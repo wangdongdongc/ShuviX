@@ -112,7 +112,12 @@ describe('GIT_OPS.askReason 判定表', () => {
     branch: [{}, { name: 'feat' }, { name: 'feat', delete: true }],
     checkout: [{ ref: 'main' }, { ref: 'main', force: true }],
     restore: [{ paths: ['a.txt'] }, { paths: ['a.txt'], ref: 'HEAD~1' }],
-    init: [{}]
+    init: [{}],
+    remote: [{}, { name: 'origin', url: 'https://example.com/r.git' }],
+    fetch: [{}],
+    merge: [{ ref: 'origin/main' }],
+    push: [{}],
+    clone: [{ url: 'https://example.com/r.git' }]
   }
 
   it.each(GIT_OPS.map((op) => [op.name, op] as const))(

@@ -26,6 +26,8 @@ export interface HostCapabilities {
   dbCredentials: boolean
   /** SSH 主机连接凭证（远程资源） */
   sshCredentials: boolean
+  /** HTTP / Git 认证凭据（远程资源 → 凭据） */
+  httpCredentials?: boolean
   /** 网页搜索 API / 浏览器引擎配置 */
   webSearchConfig: boolean
   /** 自动检查更新 */
@@ -51,6 +53,7 @@ export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   chromeExtension: true,
   dbCredentials: true,
   sshCredentials: true,
+  httpCredentials: true,
   webSearchConfig: true,
   autoUpdate: true,
   widgets: true,
@@ -69,6 +72,7 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   chromeExtension: false,
   dbCredentials: true,
   sshCredentials: true,
+  httpCredentials: true,
   webSearchConfig: false,
   autoUpdate: false,
   widgets: false,

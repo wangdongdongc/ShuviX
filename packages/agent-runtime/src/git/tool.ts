@@ -40,6 +40,9 @@ import {
   restoreOp,
   initOp
 } from './gitOps'
+import { remoteOp, fetchOp, mergeOp, pushOp, cloneOp } from './remoteOps'
+import type { GitHttpClientLike } from './httpTypes'
+import { withGitDirLock } from './dirMutex'
 import { diffOp } from './diffOps'
 
 export const GIT_TOOL_NAME = 'git'
@@ -86,6 +89,21 @@ export function buildGitParamsSchema(): Schema {
     ),
     authorName: opt(str({ description: 'commit: author name (must be paired with authorEmail)' })),
     authorEmail: opt(str({ description: 'commit: author email' })),
+    url: opt(str({ description: 'Remote repository URL (remote/fetch/push)' })),
+    remote: opt(str({ description: 'Remote name (default "origin") for fetch/push' })),
+    remoteRef: opt(
+      str({ description: 'push: destination branch/ref on the remote (default same as ref)' })
+    ),
+    prune: opt(bool({ description: 'fetch: delete stale local remote-tracking refs' })),
+    abortOnConflict: opt(
+      bool({
+        description:
+          'merge: default true (clean abort); false writes conflict markers into worktree'
+      })
+    ),
+    allowUnrelatedHistories: opt(
+      bool({ description: 'merge: allow merging two histories without a common ancestor' })
+    ),
     topic: opt(
       StringEnum(GIT_HELP_TOPICS, { description: 'help topic (omit for the full manual)' })
     )
@@ -95,13 +113,13 @@ export function buildGitParamsSchema(): Schema {
 /** 工具 description：action 一行式清单 + 铁律 */
 export function buildGitToolDescription(): string {
   const lines = GIT_OPS.map((op) => `${op.usage} — ${op.description}`)
-  return `Local git version control — one tool, many actions. Set "action" plus the parameters that action needs. Prefer this tool over shell git for local repository operations.
+  return `Git version control — one tool, many actions. Set "action" plus the parameters that action needs. Prefer this tool over shell git.
 
 Actions:
 ${lines.join('\n')}
 
 Rules:
-- Local operations only — no clone/fetch/pull/push (network git is out of scope).
+- Remote HTTP(S): clone(url) into an empty dir, or remote() + fetch() then merge() to bring in remote changes and resolve conflicts yourself with file tools; push() to publish. push() never retries automatically.
 - Operates on the working directory by default; pass "dir" to target another repository.
 - restore and checkout(force:true) DISCARD local changes; commit first when unsure.
 - On large repos pass paths/path filters to keep status/diff output small.`
@@ -138,6 +156,15 @@ export interface CreateGitToolOptions {
     taskId?: number
     conversationId?: number
   }) => Promise<void>
+  /**
+   * HTTP(S) 网络传输端口（宿主注入，模型不可见）：fetch / push 时按目标远端 URL 自动加载凭据的 HttpClient。
+   * 不注入则 fetch / push 返回「该环境未启用网络 git」业务错误（其余本地 action 照常可用）。
+   */
+  resolveHttp?: (ctx: {
+    dir: string
+    params: GitOpParams
+    signal?: AbortSignal
+  }) => Promise<GitHttpClientLike | undefined>
   /** abort 时抛出的错误文案；默认 'Aborted' */
   abortError?: string
   /** 工具显示名（宿主可传本地化值）；默认 'Git' */
@@ -152,6 +179,19 @@ function formatGitCommand(action: GitAction, params: GitOpParams): string {
   else if (action === 'restore') {
     if (params.ref) parts.push('--source', params.ref)
     parts.push(...(params.paths ?? []))
+  } else if (action === 'remote') {
+    if (params.name) parts.push(params.name)
+    if (params.url) parts.push(params.url)
+  } else if (action === 'fetch' || action === 'push') {
+    if (params.force) parts.push('--force')
+    if (params.remote) parts.push(params.remote)
+    else if (params.url) parts.push(params.url)
+    if (params.ref) parts.push(params.ref)
+  } else if (action === 'merge') {
+    if (params.abortOnConflict === false) parts.push('(allow-conflicts)')
+    parts.push(params.ref ?? '')
+  } else if (action === 'clone') {
+    if (params.url) parts.push(params.url)
   }
   if (params.dir) parts.push(`(dir: ${params.dir})`)
   return parts.filter(Boolean).join(' ')
@@ -198,7 +238,8 @@ async function dispatch(
   env: GitEnv,
   cache: GitCache,
   action: GitAction,
-  params: GitToolParams
+  params: GitToolParams,
+  http?: GitHttpClientLike
 ): Promise<GitOpOutput> {
   switch (action) {
     case 'status':
@@ -223,13 +264,23 @@ async function dispatch(
       return restoreOp(env, cache, params)
     case 'init':
       return initOp(env, cache, params)
+    case 'remote':
+      return remoteOp(env, cache, params)
+    case 'fetch':
+      return fetchOp(env, cache, params, { http })
+    case 'merge':
+      return mergeOp(env, cache, params, { http })
+    case 'push':
+      return pushOp(env, cache, params, { http })
+    case 'clone':
+      return cloneOp(env, cache, params, { http })
     default:
       throw new Error(`Unhandled git action "${action}"`)
   }
 }
 
 export function createGitTool(opts: CreateGitToolOptions): GitTool {
-  const { getEnv, resolveDir, askOp, abortError = 'Aborted', label = 'Git' } = opts
+  const { getEnv, resolveDir, resolveHttp, askOp, abortError = 'Aborted', label = 'Git' } = opts
   const specs = new Map(GIT_OPS.map((s) => [s.name, s]))
   /** isomorphic-git 共享缓存：工具实例（=会话）内按仓库目录隔离复用 */
   const caches = new Map<string, GitCache>()
@@ -316,7 +367,12 @@ export function createGitTool(opts: CreateGitToolOptions): GitTool {
       })
     }
 
-    const out = await dispatch(env, cacheFor(env.dir), spec.name, params)
+    const needsHttp = spec.name === 'fetch' || spec.name === 'push' || spec.name === 'clone'
+    const http =
+      needsHttp && resolveHttp ? await resolveHttp({ dir: env.dir, params, signal }) : undefined
+    const out = await withGitDirLock(env.dir, () =>
+      dispatch(env, cacheFor(env.dir), spec.name, params, http)
+    )
     if (signal?.aborted) throw new Error(abortError)
     return toResult(spec.name, out)
   }

@@ -4,7 +4,7 @@ shuvix-id: agent:builtin:knowledge-writer
 shuvix-builtin: true
 name: knowledge-writer
 description: ナレッジベースの司書であり、ベースに書き込む唯一のエージェント —— 他のエージェントが提出した内容のうち何をベースに残すかを決め、各ベースを整った状態に保つ。ShuviX が knowledge ツールからのみ起動する。
-shuvix-tools: knowledge, read, write, edit, move, delete, grep
+shuvix-tools: knowledge, git, read, write, edit, move, delete, grep
 shuvix-displayName: ナレッジ司書
 ---
 

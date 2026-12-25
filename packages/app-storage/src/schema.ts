@@ -33,6 +33,30 @@ export const APP_SCHEMA_MIGRATIONS: readonly AppSchemaMigration[] = [
         )
       `)
     }
+  },
+  {
+    version: 46,
+    description: 'HTTP 凭据表（http_credentials，SecretBox 加密 secret）',
+    async up(db) {
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS http_credentials (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          kind TEXT NOT NULL DEFAULT 'bearer',
+          host TEXT NOT NULL,
+          pathPrefix TEXT NOT NULL DEFAULT '',
+          username TEXT NOT NULL DEFAULT '',
+          headerName TEXT NOT NULL DEFAULT '',
+          secret TEXT NOT NULL DEFAULT '',
+          httpsOnly INTEGER NOT NULL DEFAULT 1,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          description TEXT NOT NULL DEFAULT '',
+          createdAt INTEGER NOT NULL,
+          updatedAt INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_http_credentials_scope ON http_credentials(host, pathPrefix);
+      `)
+    }
   }
 ]
 

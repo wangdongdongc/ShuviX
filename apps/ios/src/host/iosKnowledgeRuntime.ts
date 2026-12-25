@@ -70,6 +70,7 @@ export interface IosKnowledgeRuntimeDeps {
     ctx: { toolCallId?: string; signal?: AbortSignal; description?: string }
   ) => Promise<void>
   deleteAclCache: (sessionId: string) => Promise<void> | void
+  afterTaskFinish?: (sessionId: string, dir: string) => Promise<void>
   log: (level: 'info' | 'warn', message: string) => void
 }
 
@@ -169,6 +170,7 @@ export class IosKnowledgeRuntime {
       onExternalDelete: (listener) => {
         this.externalDeleteListeners.add(listener)
       },
+      afterTaskFinish: deps.afterTaskFinish,
       publishChanged: () => deps.emitAppEvent({ type: 'knowledge.librariansChanged' }),
       idleMs: 30 * 60 * 1000,
       now: () => Date.now(),

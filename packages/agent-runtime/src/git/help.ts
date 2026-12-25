@@ -4,7 +4,14 @@
  */
 import { GIT_OPS } from './ops'
 
-export const GIT_HELP_TOPICS = ['workflow', 'diff', 'branching', 'destructive', 'author'] as const
+export const GIT_HELP_TOPICS = [
+  'workflow',
+  'diff',
+  'branching',
+  'destructive',
+  'author',
+  'remote'
+] as const
 export type GitHelpTopic = (typeof GIT_HELP_TOPICS)[number]
 
 const SECTIONS: Record<GitHelpTopic, string> = {
@@ -40,7 +47,22 @@ and lists the conflicting files; commit them first, or pass force:true to DISCAR
   Their local modifications are LOST. There is no undo for uncommitted changes.
 - checkout(ref, force:true) — discards ALL conflicting local changes while switching.
 Prefer committing (commits are recoverable) before any destructive call.
-This tool has no clone/fetch/pull/push — network git is out of scope.`,
+Network HTTP(S) clone/fetch/push are supported via the host git HTTP transport (see topic "remote").`,
+
+  remote: `## remote — HTTPS remotes (remote, fetch, merge, push)
+
+Authentication is handled automatically by the host git transport (credentials configured in Settings → Remote resources → Credentials, or userinfo in the URL). You never handle tokens in git parameters.
+
+Sync loop:
+1. remote() lists remotes; remote(url:"https://...") sets remote "origin" (name:"other" for another name).
+2. Fresh empty directory: clone(url) is the simplest way to start (sets origin and checks out branch). Existing local commits: fetch(remote?: "origin", ref?: "main") downloads objects/refs without touching your files (merge requires a born local branch). Errors on network/auth are returned as text; do not loop retries.
+3. Inspect with log("origin/main", depth: 10) / status() / diff() to see what is new before merging.
+4. merge(ref:"origin/main") merges into the current branch (default abortOnConflict:true, clean abort on conflict).
+   - With abortOnConflict:false, conflict markers are written into conflicted files: read and edit each file to merge both sides, remove conflict markers, then add(paths) and commit(message) to complete the merge.
+   - For two repositories with independent roots (e.g. each initialized locally) pass allowUnrelatedHistories:true only when appropriate.
+5. push(remote?, ref?, force?: false) pushes once. If rejected (non-fast-forward), fetch + merge first, then push once more. Network push failures can be left to the next cycle.
+
+If no remote is configured, say so briefly. Do not invent remote URLs.`,
 
   author: `## author — commit identity resolution
 

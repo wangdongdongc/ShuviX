@@ -24,7 +24,7 @@ const IDLE_TTL: Duration = Duration::from_secs(600);
 
 static INIT_RUSTLS: Once = Once::new();
 
-fn ensure_rustls_provider() {
+pub(crate) fn ensure_rustls_provider() {
     INIT_RUSTLS.call_once(|| {
         let _ = rustls_rustcrypto::provider().install_default();
     });

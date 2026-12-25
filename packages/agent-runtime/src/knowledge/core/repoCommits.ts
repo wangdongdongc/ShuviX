@@ -3,6 +3,7 @@
  * 文件存在性走异步端口，GitEnv 由宿主注入（桌面 node fs / iOS host execd fs）。
  */
 import { addOp, commitOp, initOp, unstageOp } from '../../git/gitOps'
+import { withGitDirLock } from '../../git/dirMutex'
 import type { GitCache, GitEnv, GitOpOutput } from '../../git/env'
 import type { KnowledgePaths } from './paths'
 
@@ -74,6 +75,18 @@ export function createKnowledgeRepoCommits(deps: {
     batchPaths: string[],
     exclude: readonly string[] = []
   ): Promise<boolean> {
+    return withGitDirLock(env.dir, () =>
+      stageAndCommitInner(env, cache, message, batchPaths, exclude)
+    )
+  }
+
+  async function stageAndCommitInner(
+    env: GitEnv,
+    cache: GitCache,
+    message: string,
+    batchPaths: string[],
+    exclude: readonly string[] = []
+  ): Promise<boolean> {
     const addError = await stagePaths(env, cache, batchPaths)
     if (addError) {
       deps.warn(`git add failed in ${env.dir}: ${addError}`)
@@ -102,20 +115,16 @@ export function createKnowledgeRepoCommits(deps: {
     const dir = paths.bundleDir(bundle)
     try {
       if (!(await deps.fileExists(dir)) || (await deps.fileExists(paths.join(dir, '.git')))) return
-      const env = deps.gitEnvFor(dir)
-      const cache: GitCache = {}
-      const initError = failureOf(await initOp(env, cache, {}))
-      if (initError) {
-        deps.warn(`git init failed in ${dir}: ${initError}`)
-        return
-      }
-      const committed = await stageAndCommit(
-        env,
-        cache,
-        'kb(init): knowledge base',
-        ['.'],
-        opts.exclude
-      )
+      const committed = await withGitDirLock(dir, async () => {
+        const env = deps.gitEnvFor(dir)
+        const cache: GitCache = {}
+        const initError = failureOf(await initOp(env, cache, {}))
+        if (initError) {
+          deps.warn(`git init failed in ${dir}: ${initError}`)
+          return false
+        }
+        return stageAndCommitInner(env, cache, 'kb(init): knowledge base', ['.'], opts.exclude)
+      })
       deps.info?.(
         committed
           ? `initialized knowledge repo at ${dir}`

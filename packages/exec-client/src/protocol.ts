@@ -213,3 +213,19 @@ export class SepFrameDecoder {
     return frames
   }
 }
+
+export interface NetHttpParams {
+  url: string
+  method?: string
+  headers?: Record<string, string>
+  timeout_ms?: number
+  max_bytes?: number
+}
+
+export interface NetHttpResult {
+  status: number
+  statusText: string
+  url: string
+  method: string
+  headers: Record<string, string>
+}

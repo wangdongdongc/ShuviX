@@ -4,7 +4,7 @@ shuvix-id: agent:builtin:knowledge-writer
 shuvix-builtin: true
 name: knowledge-writer
 description: 知识库管理员，也是唯一写知识库的 agent —— 决定别的 agent 提交的内容里哪些值得留在库里，并让每个库保持整洁。只由 ShuviX 经 knowledge 工具调起。
-shuvix-tools: knowledge, read, write, edit, move, delete, grep
+shuvix-tools: knowledge, git, read, write, edit, move, delete, grep
 shuvix-displayName: 知识库管理员
 ---
 

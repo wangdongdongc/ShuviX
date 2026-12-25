@@ -5,6 +5,7 @@
 import { KnowledgeAgentManager, type KnowledgeAgentManagerDeps } from '@shuvix/agent-runtime'
 import { appEventBus } from '../utils/appEventBus'
 import { t } from '../i18n'
+import { desktopAfterLibrarianTaskFinish } from './knowledge/librarianRemoteSync'
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000
 
@@ -17,6 +18,7 @@ function desktopDeps(): KnowledgeAgentManagerDeps {
         { ephemeral: true, workingDirectory: bundleDir, knowledgeLibrarian: binding }
       ).id
     },
+    afterTaskFinish: desktopAfterLibrarianTaskFinish,
     openSession: async (sessionId) => {
       const { getSessionHost } = await import('./sessionHost')
       return getSessionHost().open(sessionId)

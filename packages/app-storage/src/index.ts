@@ -320,3 +320,4 @@ export {
   ephemeralStorageView,
   retainedStorageView
 } from './ephemeralSessions'
+export * from './httpCredentials'

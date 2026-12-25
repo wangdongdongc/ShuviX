@@ -167,3 +167,10 @@ export {
   type KnowledgeOutlineEntry,
   type KnowledgeOutlineFolder
 } from './bundleIndex'
+export {
+  installLibrarianRemoteSync,
+  buildLibrarianRemoteStatusNote,
+  pushLibrarianRemoteOnce,
+  type LibrarianRemoteSyncPorts,
+  type LibrarianRemoteSessionResolver
+} from './remoteSync'

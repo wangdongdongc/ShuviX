@@ -668,6 +668,19 @@ declare global {
         params: import('@shuvix/chat-protocol/types/sshCredential').SshCredentialTestParams
       ) => Promise<import('@shuvix/chat-protocol/types/sshCredential').SshCredentialTestResult>
     }
+    httpCredential: {
+      list: () => Promise<import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialSafe[]>
+      add: (
+        params: import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialAddParams
+      ) => Promise<{ id: string }>
+      update: (
+        params: import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialUpdateParams
+      ) => Promise<{ success: boolean }>
+      delete: (id: string) => Promise<{ success: boolean }>
+      testConnection: (
+        params: import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialTestParams
+      ) => Promise<import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialTestResult>
+    }
     subAgent: {
       list: () => Promise<SubAgentInfo[]>
       save: (params: SubAgentSaveParams) => Promise<{ success: boolean; error?: string }>

@@ -58,6 +58,7 @@ import { CODEMODE_BUILTIN_MCP_SERVERS } from './builtinMcp/names'
 import { getModelRegistry, providerCredentialPort } from './models'
 import { writeSessionMirror } from './sessionMirror'
 import { sessionRecords } from './sessionRecords'
+import { installDesktopLibrarianRemoteSync } from './knowledge/librarianRemoteSync'
 // 仅在函数体内调用（resolveAgentConfig）：sessionService 也 import 本模块，ESM 活绑定下无初始化环
 import { sessionService } from './sessionService'
 import { deleteSessionStorage, openSessionStorage, sessionStorageExists } from './sessionStorage'
@@ -226,8 +227,8 @@ export function buildSessionHostDeps(
 /** 建一个桌面宿主（ToolHost 的 `sessionOf` 指向它自己） */
 export function createDesktopSessionHost(overrides: Partial<SessionHostDeps> = {}): SessionHost {
   // sessionOf 只在之后的工具调用里读它（构造期不调），所以引用自己的初始化值是安全的
-  const host: SessionHost = createSessionHost(
-    buildSessionHostDeps(overrides, (sessionId) => host.get(sessionId))
+  const host: SessionHost = installDesktopLibrarianRemoteSync(
+    createSessionHost(buildSessionHostDeps(overrides, (sessionId) => host.get(sessionId)))
   )
   return host
 }

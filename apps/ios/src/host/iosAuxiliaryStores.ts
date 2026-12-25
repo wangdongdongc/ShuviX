@@ -8,18 +8,21 @@ import {
   AsyncClassifierLogSqliteDao,
   AsyncDbCredentialSqliteDao,
   AsyncHttpLogSqliteDao,
+  AsyncHttpCredentialSqliteDao,
   AsyncSshCredentialSqliteDao,
   AsyncTelegramBotSqliteDao,
   AsyncWebSearchKeySqliteDao,
   InMemoryClassifierLogDao,
   InMemoryDbCredentialDao,
   InMemoryHttpLogDao,
+  InMemoryHttpCredentialStore,
   InMemorySshCredentialDao,
   InMemoryTelegramBotDao,
   InMemoryWebSearchKeyDao,
   type AsyncClassifierLogStore,
   type AsyncDbCredentialStore,
   type AsyncHttpLogStore,
+  type AsyncHttpCredentialStore,
   type AsyncSecretBoxCodec,
   type AsyncSshCredentialStore,
   type AsyncTelegramBotStore,
@@ -32,6 +35,7 @@ export interface IosAuxiliaryStores {
   webSearchKeys: AsyncWebSearchKeyStore
   classifierLogs: AsyncClassifierLogStore
   httpLogs: AsyncHttpLogStore
+  httpCredentials: AsyncHttpCredentialStore
   dbCredentials: AsyncDbCredentialStore
   sshCredentials: AsyncSshCredentialStore
   telegramBots: AsyncTelegramBotStore
@@ -60,6 +64,7 @@ export async function createIosAuxiliaryStores(): Promise<IosAuxiliaryStores> {
       webSearchKeys: new AsyncWebSearchKeySqliteDao(db),
       classifierLogs: new AsyncClassifierLogSqliteDao(db),
       httpLogs: new AsyncHttpLogSqliteDao(db),
+      httpCredentials: new AsyncHttpCredentialSqliteDao(db, secretCodec),
       dbCredentials: new AsyncDbCredentialSqliteDao(db, secretCodec),
       sshCredentials: new AsyncSshCredentialSqliteDao(db, secretCodec),
       telegramBots: new AsyncTelegramBotSqliteDao(db)
@@ -69,6 +74,7 @@ export async function createIosAuxiliaryStores(): Promise<IosAuxiliaryStores> {
     webSearchKeys: new InMemoryWebSearchKeyDao(),
     classifierLogs: new InMemoryClassifierLogDao(),
     httpLogs: new InMemoryHttpLogDao(),
+    httpCredentials: new InMemoryHttpCredentialStore(),
     dbCredentials: new InMemoryDbCredentialDao(),
     sshCredentials: new InMemorySshCredentialDao(),
     telegramBots: new InMemoryTelegramBotDao()

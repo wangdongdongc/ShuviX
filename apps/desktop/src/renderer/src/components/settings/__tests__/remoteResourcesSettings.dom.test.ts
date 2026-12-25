@@ -155,6 +155,14 @@ const sshApiMocks = {
   testConnection: vi.fn<(params: SshCredentialTestParams) => Promise<SshCredentialTestResult>>()
 }
 
+const httpApiMocks = {
+  list: vi.fn<() => Promise<unknown[]>>(async () => []),
+  add: vi.fn(),
+  update: vi.fn(async () => ({ success: true })),
+  delete: vi.fn(async () => ({ success: true })),
+  testConnection: vi.fn()
+}
+
 function setHostCapabilities(capabilities?: Partial<HostCapabilities>): void {
   Object.defineProperty(window, 'api', {
     configurable: true,
@@ -165,7 +173,8 @@ function setHostCapabilities(capabilities?: Partial<HostCapabilities>): void {
       provider: { list: vi.fn(async () => []) },
       network: { getStatus: vi.fn(async () => ({ running: false })) },
       browserView: { listTabs: vi.fn(async () => []) },
-      sshCredential: sshApiMocks
+      sshCredential: sshApiMocks,
+      httpCredential: httpApiMocks
     }
   })
 }
@@ -265,21 +274,23 @@ describe('SettingsPanel & McpSettings (UI-01 .. UI-03)', () => {
     expect(iosTabs.some((t) => t.id === 'remoteResources')).toBe(true)
     expect(iosTabs.some((t) => t.id === 'network')).toBe(false)
 
-    // Both dbCredentials and sshCredentials false -> remoteResources hidden
+    // All remote sub-tab capabilities false (dbCredentials / sshCredentials / httpCredentials) -> hidden
     setHostCapabilities({
       ...DEFAULT_HOST_CAPABILITIES,
       dbCredentials: false,
-      sshCredentials: false
+      sshCredentials: false,
+      httpCredentials: false
     })
     await renderEl(createElement(Panel, { key: 'none' }))
     const hiddenTabs = rec.container.at(-1)!.tabs
     expect(hiddenTabs.some((t) => t.id === 'remoteResources')).toBe(false)
   })
 
-  it('UI-02: resolves hash routing for #settings/remoteResources/{database,ssh,unknown}', async () => {
+  it('UI-02: resolves hash routing for #settings/remoteResources/{database,credentials,legacy ssh,unknown}', async () => {
     const cases: Array<{ hash: string; expectedSubTab: RemoteResourcesSubTab }> = [
       { hash: '#settings/remoteResources/database', expectedSubTab: 'database' },
-      { hash: '#settings/remoteResources/ssh', expectedSubTab: 'ssh' },
+      { hash: '#settings/remoteResources/credentials', expectedSubTab: 'credentials' },
+      { hash: '#settings/remoteResources/ssh', expectedSubTab: 'credentials' },
       { hash: '#settings/remoteResources/unknown', expectedSubTab: 'database' }
     ]
 
@@ -314,55 +325,72 @@ describe('SettingsPanel & McpSettings (UI-01 .. UI-03)', () => {
 })
 
 describe('RemoteResourcesSettings (UI-04)', () => {
-  it('switches sub-tabs and prunes tabs based on HostCapabilities with automatic fallback', async () => {
+  it('switches database / credentials sub-tabs (SSH merged into credentials) and prunes by HostCapabilities', async () => {
     const onChange = vi.fn<(sub: RemoteResourcesSubTab) => void>()
+    const tabLabels = (): string[] =>
+      Array.from(container.querySelectorAll('[data-tab-key]')).map(
+        (b) => b.textContent?.trim() ?? ''
+      )
 
-    // Both capabilities enabled
+    setHostCapabilities({ ...DEFAULT_HOST_CAPABILITIES })
     await renderEl(
       createElement(RemoteResourcesSettings, { subTab: 'database', onSubTabChange: onChange })
     )
     expect(container.querySelector('[data-stub-db-connections]')).not.toBeNull()
-    const buttons = Array.from(container.querySelectorAll('button'))
-    expect(buttons.map((b) => b.textContent?.trim())).toEqual([
+    expect(tabLabels()).toEqual([
       en.settings.remoteSubTabDatabase,
-      en.settings.remoteSubTabSsh
+      en.settings.remoteSubTabCredentials
     ])
+    expect(tabLabels()).not.toContain('SSH')
 
     await act(async () => {
-      buttons[1].click()
+      container.querySelector<HTMLButtonElement>('[data-tab-key="credentials"]')!.click()
     })
-    expect(onChange).toHaveBeenCalledWith('ssh')
+    expect(onChange).toHaveBeenCalledWith('credentials')
 
-    // Only dbCredentials enabled -> ssh subTab falls back to database
+    // Only dbCredentials enabled -> credentials subTab falls back to database
     setHostCapabilities({
       ...DEFAULT_HOST_CAPABILITIES,
       dbCredentials: true,
-      sshCredentials: false
+      sshCredentials: true,
+      httpCredentials: false
     })
     await renderEl(
-      createElement(RemoteResourcesSettings, { subTab: 'ssh', onSubTabChange: onChange })
+      createElement(RemoteResourcesSettings, { subTab: 'credentials', onSubTabChange: onChange })
     )
     expect(container.querySelector('[data-stub-db-connections]')).not.toBeNull()
-    expect(container.querySelector('[data-ssh-connections-settings]')).toBeNull()
-    expect(
-      Array.from(container.querySelectorAll('button')).map((b) => b.textContent?.trim())
-    ).toEqual([en.settings.remoteSubTabDatabase])
+    expect(container.querySelector('[data-credentials-settings]')).toBeNull()
+    expect(tabLabels()).toEqual([en.settings.remoteSubTabDatabase])
 
-    // Only sshCredentials enabled -> database subTab falls back to ssh
+    // Only httpCredentials enabled -> database falls back to credentials (contains SSH section when sshCredentials on)
     setHostCapabilities({
       ...DEFAULT_HOST_CAPABILITIES,
       dbCredentials: false,
-      sshCredentials: true
+      sshCredentials: true,
+      httpCredentials: true
     })
     await renderEl(
       createElement(RemoteResourcesSettings, { subTab: 'database', onSubTabChange: onChange })
     )
     await flush()
+    expect(container.querySelector('[data-credentials-settings]')).not.toBeNull()
     expect(container.querySelector('[data-ssh-connections-settings]')).not.toBeNull()
     expect(container.querySelector('[data-stub-db-connections]')).toBeNull()
-    expect(
-      Array.from(container.querySelectorAll('button')).map((b) => b.textContent?.trim())
-    ).toContain(en.settings.remoteSubTabSsh)
+    expect(tabLabels()).toEqual([en.settings.remoteSubTabCredentials])
+
+    // Inside credentials tab, sshCredentials=false hides the SSH section while HTTP section remains
+    setHostCapabilities({
+      ...DEFAULT_HOST_CAPABILITIES,
+      dbCredentials: false,
+      sshCredentials: false,
+      httpCredentials: true
+    })
+    await renderEl(
+      createElement(RemoteResourcesSettings, { subTab: 'credentials', onSubTabChange: onChange })
+    )
+    await flush()
+    expect(container.querySelector('[data-http-credentials-settings]')).not.toBeNull()
+    expect(container.querySelector('[data-ssh-connections-settings]')).toBeNull()
   })
 })
 
@@ -668,7 +696,11 @@ describe('I18N-01: zh/en/ja remote resources & SSH locale keys and placeholders'
   const REQUIRED_KEYS = [
     'tabRemoteResources',
     'remoteSubTabDatabase',
-    'remoteSubTabSsh',
+    'remoteSubTabCredentials',
+    'httpCredTitle',
+    'httpCredSecretKeepPlaceholder',
+    'httpCredTestOk',
+    'httpCredTestFailed',
     'sshTitle',
     'sshDesc',
     'sshDesktopCompatNotice',

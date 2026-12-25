@@ -4,6 +4,7 @@
 pub mod crypto;
 pub mod exec_ops;
 pub mod fs_ops;
+pub mod http_ops;
 pub mod mcp_ops;
 pub mod protocol;
 pub mod pty_ops;

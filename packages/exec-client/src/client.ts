@@ -11,6 +11,7 @@ import {
   type SepErrorPayload,
   type SepFrame
 } from './protocol'
+import type { NetHttpParams, NetHttpResult } from './protocol'
 import type { ByteDuplex } from './transport'
 
 export interface SysInfo {
@@ -581,6 +582,20 @@ export class ExecClient {
       data
     )
     return result
+  }
+
+  async netHttp(
+    params: NetHttpParams,
+    body?: Uint8Array,
+    signal?: AbortSignal
+  ): Promise<NetHttpResult & { data: Uint8Array }> {
+    const { result, body: responseBody } = await this.request<NetHttpResult>(
+      'net.http',
+      params,
+      body,
+      signal
+    )
+    return { ...result, data: responseBody }
   }
 
   async readdir(path: string): Promise<FsDirEntry[]> {

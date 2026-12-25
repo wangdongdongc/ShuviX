@@ -167,9 +167,10 @@ export function SettingsPanel({
   })
   const [remoteResourcesSubTab, setRemoteResourcesSubTab] = useState<RemoteResourcesSubTab>(() => {
     const { tab, sub } = parseSettingsHash()
-    return tab === 'remoteResources' && sub && REMOTE_RESOURCES_SUB_TABS.has(sub)
-      ? (sub as RemoteResourcesSubTab)
-      : 'database'
+    if (tab !== 'remoteResources') return 'database'
+    // 兼容旧链接 `#settings/remoteResources/ssh`（独立 SSH 子 tab 已并入「凭据」）
+    if (sub === 'ssh') return 'credentials'
+    return sub && REMOTE_RESOURCES_SUB_TABS.has(sub) ? (sub as RemoteResourcesSubTab) : 'database'
   })
 
   useEffect(() => {
@@ -318,7 +319,7 @@ export function SettingsPanel({
   const caps = getHostCapabilities(window.api.app.capabilities)
   const visibleTabs = tabs.filter((tab) => {
     if (tab.id === 'mcp' && !caps.mcpExternal) return false
-    if (tab.id === 'remoteResources' && !caps.dbCredentials && !caps.sshCredentials) return false
+    if (tab.id === 'remoteResources' && !caps.dbCredentials && !caps.httpCredentials) return false
     if (tab.id === 'network' && !caps.networkServer) return false
     if (tab.id === 'voice' && !caps.localVoice) return false
     if (tab.id === 'triggers' && !caps.triggers) return false

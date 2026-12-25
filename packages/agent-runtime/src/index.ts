@@ -261,6 +261,10 @@ export {
   type GitTool,
   type CreateGitToolOptions
 } from './git/tool'
+export { remoteOp, fetchOp, mergeOp, pushOp, cloneOp, resolveRemoteUrl } from './git/remoteOps'
+export { withGitDirLock } from './git/dirMutex'
+export { createCredentialHttpClient, basicAuthHeader } from './git/credentialHttpClient'
+export type { GitHttpClientLike, GitHttpRequestLike, GitHttpResponseLike } from './git/httpTypes'
 export { buildGitHelp, GIT_HELP_TOPICS, type GitHelpTopic } from './git/help'
 export { resolveAuthor, AUTHOR_MISSING_MESSAGE } from './git/author'
 // 单 op 直用入口 —— 宿主自身的自动提交（如 widget 目录自举）复用同一套实现，不经工具壳，

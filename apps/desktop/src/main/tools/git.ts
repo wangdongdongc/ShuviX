@@ -18,7 +18,8 @@ import {
   type GitAskReason,
   type GitAuthor,
   type GitEnv,
-  type GitFsClient
+  type GitFsClient,
+  createCredentialHttpClient
 } from '@shuvix/agent-runtime'
 import { t } from '../i18n'
 import {
@@ -30,6 +31,9 @@ import {
   type ToolContext
 } from '../services/toolContext'
 import { registerBuiltinTool } from '../services/toolRegistry'
+import { createExecGitHttpClient } from '@shuvix/exec-client'
+import { createHttpCredentialAuthResolver } from '@shuvix/app-storage'
+import { getLocalExecClient } from '../utils/execd/localExecDriver'
 
 /** 提取 gitconfig 文本 [user] 段的 name/email（简易 ini；不处理 include/includeIf 指令） */
 function parseUserSection(content: string): Partial<GitAuthor> {
@@ -144,6 +148,16 @@ registerBuiltinTool({
     createGitTool({
       // 每次 execute 取最新 workingDirectory（会话配置可变）
       getEnv: () => createDesktopGitEnv(ctx.sessionId),
+      resolveHttp: async () =>
+        createCredentialHttpClient(
+          createExecGitHttpClient(() => getLocalExecClient()),
+          {
+            resolveAuthHeaders: createHttpCredentialAuthResolver({
+              findAll: async () =>
+                (await import('../dao/httpCredentialDao')).httpCredentialDao.findAll()
+            })
+          }
+        ),
       resolveDir: makeDesktopResolveDir(ctx),
       askOp: makeDesktopAskOp(ctx),
       abortError: TOOL_ABORTED,

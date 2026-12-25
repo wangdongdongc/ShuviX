@@ -80,7 +80,12 @@ import {
   type SyncSessionClosedReason,
   type TaskRegistry,
   type ToolHost,
-  type ViewServer
+  type ViewServer,
+  createCredentialHttpClient,
+  createGitTool,
+  installLibrarianRemoteSync,
+  pushLibrarianRemoteOnce,
+  type LibrarianRemoteSyncPorts
 } from '@shuvix/agent-runtime'
 import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
 import {
@@ -131,6 +136,7 @@ import type {
 import type { ThinkingLevel } from '@shuvix/chat-protocol/types/thinking'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import type { PtyHandle } from '@shuvix/exec-client'
+import { createExecGitFsClient, createExecGitHttpClient } from '@shuvix/exec-client'
 import { API_OVERRIDE_CHANNELS, API_TABLE } from '../../../desktop/src/shared/apiTable'
 import {
   buildApi,
@@ -194,7 +200,8 @@ import {
   type SessionSettings,
   type SettingsStore,
   EphemeralSessionStore,
-  ephemeralStorageView
+  ephemeralStorageView,
+  createHttpCredentialAuthResolver
 } from '@shuvix/app-storage'
 import { listHostDir, readHostText, writeHostText } from './iosNativeFs'
 import {
@@ -918,6 +925,9 @@ class IosAppHost {
           } as Parameters<SecurityContext['enforcePath']>[2])
         },
         deleteAclCache: (id) => this.aclService.deleteSession(id),
+        afterTaskFinish: async (_sessionId, dir) => {
+          await pushLibrarianRemoteOnce(this.iosLibrarianRemotePorts(), dir)
+        },
         log: (level, message) => iosAppLog.append(level, 'knowledge', message)
       })
       this.knowledgeRuntime = runtime
@@ -946,6 +956,72 @@ class IosAppHost {
     return session
       ? session.requestUserInput(request)
       : Promise.reject(new Error(`Session ${sessionId} is not active`))
+  }
+
+  private iosLibrarianRemotePorts(): LibrarianRemoteSyncPorts {
+    return {
+      gitEnvFor: (dir) => ({
+        fs: createExecGitFsClient(() => iosHostExecdDriver.ensureClient()) as never,
+        dir,
+        resolveAuthorFallback: async () => ({ name: 'ShuviX', email: 'shuvix@localhost' })
+      }),
+      httpFor: async () =>
+        createCredentialHttpClient(
+          createExecGitHttpClient(() => iosHostExecdDriver.ensureClient()),
+          {
+            resolveAuthHeaders: createHttpCredentialAuthResolver(
+              this.auxiliaryStores.httpCredentials
+            )
+          }
+        ),
+      flushCommits: async () => {
+        if (this.knowledgeRuntime) await this.knowledgeRuntime.core.flushKnowledgeChanges()
+      },
+      log: (level, message) => iosAppLog.append(level, 'knowledge-remote', message)
+    }
+  }
+
+  /** 共享 isomorphic-git `git` 工具在 iOS 上的挂载（fs 走会话 ExecClient，HTTP 走 execd net.http + 凭据库自动注入）。 */
+  private gitToolRegistration(sessionId: string): ToolRegistration {
+    return createGitTool({
+      label: 'Git',
+      abortError: 'Aborted',
+      getEnv: () => ({
+        fs: createExecGitFsClient(() => this.execClientForSession(sessionId)) as never,
+        dir: this.workspaceDirForSession(sessionId),
+        resolveAuthorFallback: async () => ({ name: 'ShuviX', email: 'shuvix@localhost' })
+      }),
+      resolveDir: async (requested, opts) => {
+        const target = resolvePosixPath(this.workspaceDirForSession(sessionId), requested)
+        await this.securityFor(sessionId).enforcePath(opts.mutates ? 'write' : 'read', target, {
+          toolCallId: opts.toolCallId,
+          toolName: 'git',
+          abortError: 'Aborted'
+        } as Parameters<SecurityContext['enforcePath']>[2])
+        return target
+      },
+      askOp: async (info) => {
+        await this.securityFor(sessionId).enforceGitOp(
+          { gitAction: info.action, command: info.command, force: info.force, delete: info.delete },
+          {
+            toolCallId: info.toolCallId,
+            taskId: info.taskId,
+            conversationId: info.conversationId,
+            toolName: 'git',
+            abortError: 'Aborted'
+          } as Parameters<SecurityContext['enforceGitOp']>[1]
+        )
+      },
+      resolveHttp: async () =>
+        createCredentialHttpClient(
+          createExecGitHttpClient(() => this.execClientForSession(sessionId)),
+          {
+            resolveAuthHeaders: createHttpCredentialAuthResolver(
+              this.auxiliaryStores.httpCredentials
+            )
+          }
+        )
+    }) as unknown as ToolRegistration
   }
 
   /** 按会话装配的共享交互工具；传空 id 只用于工具目录元数据，不会执行。 */
@@ -985,7 +1061,8 @@ class IosAppHost {
           }
         }
       ),
-      ...this.interactionTools(sessionId)
+      ...this.interactionTools(sessionId),
+      this.gitToolRegistration(sessionId)
     ]
     if (this.subAgentManager && this.userRegistries) {
       const lang = this.settings?.get('general.language') || 'zh'
@@ -1843,7 +1920,13 @@ class IosAppHost {
       today: () => localDate()
     })
 
-    this.sessionHost = this.wrapSessionHost(rawSessionHost)
+    this.sessionHost = installLibrarianRemoteSync(this.wrapSessionHost(rawSessionHost), {
+      resolveLibrarianDir: (sessionId) => {
+        const row = this.sessionCatalog?.getById(sessionId)
+        return row?.settings.knowledgeLibrarian ? this.workspaceDirForSession(sessionId) : undefined
+      },
+      ports: this.iosLibrarianRemotePorts()
+    })
 
     this.subAgentManager = createSubAgentManager({
       sessions: this.sessionHost,
@@ -4146,6 +4229,52 @@ class IosAppHost {
             success: false,
             error: translateIosKey(lang, 'settings.dbTestUnsupportedIos')
           }
+        }
+      },
+      httpCredential: {
+        list: async () => this.auxiliaryStores.httpCredentials.findAllSafe(),
+        add: async (
+          params: import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialAddParams
+        ) => {
+          const id = globalThis.crypto?.randomUUID
+            ? globalThis.crypto.randomUUID()
+            : `hc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+          await this.auxiliaryStores.httpCredentials.insert(id, params)
+          return { id }
+        },
+        update: async (
+          params: import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialUpdateParams
+        ) => {
+          const { id, secret, ...rest } = params
+          const fields: import('@shuvix/app-storage').HttpCredentialUpdateInput = { ...rest }
+          if (secret) fields.secret = secret
+          await this.auxiliaryStores.httpCredentials.update(id, fields)
+          return { success: true }
+        },
+        delete: async (id: string) => {
+          await this.auxiliaryStores.httpCredentials.deleteById(id)
+          return { success: true }
+        },
+        testConnection: async (
+          params: import('@shuvix/chat-protocol/types/httpCredential').HttpCredentialTestParams
+        ) => {
+          const { testHttpCredentialConnection } = await import('@shuvix/app-storage')
+          return testHttpCredentialConnection(
+            params,
+            { findById: (id) => this.auxiliaryStores.httpCredentials.findById(id) },
+            async ({ url, method, headers, timeoutMs }) => {
+              const client = Capacitor.isNativePlatform()
+                ? await iosHostExecdDriver.ensureClient()
+                : await iosUnkernelExecDriver.ensureClient()
+              const r = await client.netHttp({
+                url,
+                method,
+                headers,
+                timeout_ms: timeoutMs
+              })
+              return { status: r.status, statusText: r.statusText }
+            }
+          )
         }
       },
       sshCredential: {

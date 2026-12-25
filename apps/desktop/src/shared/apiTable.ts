@@ -233,6 +233,14 @@ export const API_TABLE = {
     delete: invoke('dbCredential:delete', 1),
     testConnection: invoke('dbCredential:testConnection', 1)
   },
+  /** HTTP 认证凭据（仅供设置页 UI） */
+  httpCredential: {
+    list: invoke('httpCredential:list', 0),
+    add: invoke('httpCredential:add', 1),
+    update: invoke('httpCredential:update', 1),
+    delete: invoke('httpCredential:delete', 1),
+    testConnection: invoke('httpCredential:testConnection', 1)
+  },
   /** SSH 托管主机凭据 */
   sshCredential: {
     list: invoke('sshCredential:list', 0),

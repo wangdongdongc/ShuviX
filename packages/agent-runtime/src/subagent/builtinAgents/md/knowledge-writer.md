@@ -4,7 +4,7 @@ shuvix-id: agent:builtin:knowledge-writer
 shuvix-builtin: true
 name: knowledge-writer
 description: The knowledge bases' librarian and the only agent that writes them — decides what each base keeps of what other agents submit, and keeps the bases in order. Run only by ShuviX, through the knowledge tool.
-shuvix-tools: knowledge, read, write, edit, move, delete, grep
+shuvix-tools: knowledge, git, read, write, edit, move, delete, grep
 shuvix-displayName: Knowledge Librarian
 ---
 

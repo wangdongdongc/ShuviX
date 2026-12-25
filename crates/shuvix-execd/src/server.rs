@@ -3,6 +3,7 @@ use crate::fs_ops::{
     self, GrepParams, ListFilesParams, ReadBytesParams, ReadLinkParams, ReadStreamParams,
     ReaddirParams, RealpathParams, RemoveParams, RenameParams, StatParams, WriteBytesParams,
 };
+use crate::http_ops::{self, HttpRequestParams};
 use crate::mcp_ops::{
     McpCallToolParams, McpDisconnectParams, McpListToolsParams, McpManager,
 };
@@ -283,6 +284,31 @@ fn dispatch_request(
                 "process, pty, ssh and mcp operations are disabled on this host",
             ),
         ));
+        return;
+    }
+
+    // Internal network HTTP transport (host tools only, e.g. isomorphic-git HttpClient); never spawns processes.
+    if method.starts_with("net.http") {
+        if method != "net.http" {
+            let _ = tx.send(Frame::res_err(
+                stream_id,
+                &SepError::new("UNSUPPORTED", format!("unknown method: {method}")),
+            ));
+            return;
+        }
+        let streams_clone = Arc::clone(&streams);
+        thread::spawn(move || {
+            let response = parse_and_run::<HttpRequestParams, _>(req.params, |p| {
+                http_ops::handle_http_request(p, &body, max_frame_bytes)
+            })
+            .map(|(r, bytes)| Frame::res_ok(stream_id, &r, bytes));
+            let frame = match response {
+                Ok(f) => f,
+                Err(e) => Frame::res_err(stream_id, &e),
+            };
+            let _ = tx.send(frame);
+            streams_clone.remove(stream_id);
+        });
         return;
     }
 
