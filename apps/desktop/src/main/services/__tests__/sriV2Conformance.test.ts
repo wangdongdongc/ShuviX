@@ -177,7 +177,9 @@ function createFakeDriver(
   )
   const getClient = vi.fn(overrides.getClient ?? (() => undefined))
   const runningEnvIds = vi.fn(overrides.runningEnvIds ?? (() => []))
-  const mountWorkspace = vi.fn(overrides.mountWorkspace ?? (async () => null))
+  const mountWorkspace = vi.fn(
+    overrides.mountWorkspace ?? (async (_env, mountKey) => `/workspace/${mountKey}`)
+  )
   const unmountWorkspace = vi.fn(overrides.unmountWorkspace ?? (async () => undefined))
   const stop = vi.fn(overrides.stop ?? (async () => undefined))
   const stopAll = vi.fn(overrides.stopAll ?? (async () => undefined))
@@ -640,18 +642,18 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
     expect(expectedRemoteWorkspaceCwd('sess-remote')).toBe('/workspace/proj-42')
   })
 
-  it('SRI-ENV-05 resolveSessionExecEnv for remote session without project or when mountWorkspace returns null falls back to client.info.home_dir or /home/user', async () => {
+  it('SRI-ENV-05 resolveSessionExecEnv for remote session without project mounts host temp workspace; rejects fail-closed when mountWorkspace returns empty', async () => {
     const ukEnv = makeEnv({ id: 'uk-home', kind: 'unikernel' })
     vi.spyOn(runtimeEnvStore, 'get').mockReturnValue(ukEnv)
     mocks.sessionPickSettings.mockReturnValue({ runtimeEnvId: 'uk-home' })
 
-    // 1) No project -> falls back to client.info.home_dir
+    // 1) No project -> mounts host temp workspace at /workspace/session-<id>
     const clientWithHome = {
       info: makeSysInfo({ home_dir: '/root' })
     } as unknown as ExecClient
     const driver1 = createFakeDriver('unikernel', {
       ensureClient: async () => clientWithHome,
-      mountWorkspace: async () => '/workspace/should-not-be-called'
+      mountWorkspace: async (_env, mountKey) => `/workspace/${mountKey}`
     })
     vi.spyOn(runtimeDriverRegistry, 'get').mockReturnValue(driver1.driver)
     mocks.sessionFindById.mockReturnValue({
@@ -662,17 +664,21 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
 
     const r1 = await resolveSessionExecEnv('sess-no-proj')
     expect(r1.isRemote).toBe(true)
-    expect(r1.remoteCwd).toBe('/root')
-    expect(driver1.mountWorkspace).not.toHaveBeenCalled()
-    expect(expectedRemoteWorkspaceCwd('sess-no-proj')).toBe('/home/user')
+    expect(r1.remoteCwd).toBe('/workspace/session-sess-no-proj')
+    expect(driver1.mountWorkspace).toHaveBeenCalledWith(
+      ukEnv,
+      'session-sess-no-proj',
+      '/tmp/shuvix-sri-conformance/temp_workspace/sess-no-proj'
+    )
+    expect(expectedRemoteWorkspaceCwd('sess-no-proj')).toBe('/workspace/session-sess-no-proj')
 
-    // 2) Project exists but mountWorkspace returns null -> falls back to client.info.home_dir
+    // 2) Driver fails to mount (returns empty/null) -> fail-closed error, never falls back to /home/user
     const clientAlpine = {
       info: makeSysInfo({ home_dir: '/home/alpine' })
     } as unknown as ExecClient
     const driver2 = createFakeDriver('unikernel', {
       ensureClient: async () => clientAlpine,
-      mountWorkspace: async () => null
+      mountWorkspace: async () => '' as string
     })
     vi.spyOn(runtimeDriverRegistry, 'get').mockReturnValue(driver2.driver)
     mocks.sessionFindById.mockReturnValue({
@@ -682,25 +688,10 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
     })
     mocks.projectFindById.mockReturnValue({ id: 'proj-1', path: '/Users/me/proj-1' })
 
-    const r2 = await resolveSessionExecEnv('sess-null-mount')
+    await expect(resolveSessionExecEnv('sess-null-mount')).rejects.toThrow(
+      /failed to mount host working directory/i
+    )
     expect(driver2.mountWorkspace).toHaveBeenCalledWith(ukEnv, 'proj-1', '/Users/me/proj-1')
-    expect(r2.remoteCwd).toBe('/home/alpine')
-
-    // 3) No project AND client.info is null -> falls back to '/home/user'
-    const clientNullInfo = { info: null } as unknown as ExecClient
-    const driver3 = createFakeDriver('unikernel', {
-      ensureClient: async () => clientNullInfo
-    })
-    vi.spyOn(runtimeDriverRegistry, 'get').mockReturnValue(driver3.driver)
-    mocks.sessionFindById.mockReturnValue({
-      id: 'sess-no-info',
-      projectId: null,
-      settings: { runtimeEnvId: 'uk-home' }
-    })
-
-    const r3 = await resolveSessionExecEnv('sess-no-info')
-    expect(r3.remoteCwd).toBe('/home/user')
-    expect(r3.sysInfo).toBeNull()
   })
 
   it('SRI-ENV-06 fail-closed when bound environment was deleted (rejects mentioning envId, never calls getLocalExecClient)', async () => {
@@ -786,17 +777,13 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
     )
     // Parent directory itself blocked
     expect(mountedEnv.mapHostPath('/Users/me')).toBe('/Users/me')
-
-    // 3) Unmounted remote workspace -> identity
-    const unmountedDriver = createFakeDriver('unikernel', {
-      ensureClient: async () => remoteClient,
-      mountWorkspace: async () => null
-    })
-    vi.spyOn(runtimeDriverRegistry, 'get').mockReturnValue(unmountedDriver.driver)
-
-    const unmountedEnv = await resolveSessionExecEnv('sess-map-mounted')
-    expect(unmountedEnv.mapHostPath('/Users/me/proj/src/index.ts')).toBe(
+    // Reverse mapping guest -> host
+    expect(mountedEnv.mapGuestPath('/workspace/proj-1')).toBe('/Users/me/proj')
+    expect(mountedEnv.mapGuestPath('/workspace/proj-1/src/index.ts')).toBe(
       '/Users/me/proj/src/index.ts'
+    )
+    expect(mountedEnv.mapGuestPath('/workspace/proj-10/secret.txt')).toBe(
+      '/workspace/proj-10/secret.txt'
     )
   })
 

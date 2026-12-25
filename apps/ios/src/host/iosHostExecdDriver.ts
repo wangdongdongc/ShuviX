@@ -30,8 +30,20 @@ interface ShuviXHostExecdNativePlugin {
   ): Promise<PluginListenerHandle>
 }
 
+export interface NativeWorkspacePaths {
+  /** iOS `<Documents>` 根（iOS「文件」App 可见） */
+  readonly documentsPath: string
+  /** `<Documents>/shuvix`（配置、知识库、DB、文件库、产物） */
+  readonly shuvixPath: string
+  /** `<Documents>/Projects`（用户自选项目原生文件区域，iOS「文件」App 可见） */
+  readonly projectsPath: string
+  /** `<Library>/Application Support/shuvix/temp_workspace`（临时对话每会话独立宿主工作区，对标桌面） */
+  readonly tempWorkspacesPath: string
+}
+
 interface ShuviXFsBasePathPlugin {
   basePath(): Promise<{ path: string }>
+  workspacePaths?(): Promise<Partial<NativeWorkspacePaths>>
 }
 
 let cachedNativePlugin: ShuviXHostExecdNativePlugin | null = null
@@ -48,6 +60,60 @@ export async function readNativeShuvixBasePath(): Promise<string> {
   const fsPlugin = registerPlugin<ShuviXFsBasePathPlugin>('ShuviXFs')
   const res = await fsPlugin.basePath()
   return res.path.replace(/\/+$/, '')
+}
+
+function stripSlash(p: string): string {
+  const trimmed = p.trim()
+  if (!trimmed || trimmed === '/') return trimmed
+  return trimmed.replace(/\/+$/, '')
+}
+
+function parentDirOf(p: string): string {
+  const clean = stripSlash(p)
+  const idx = clean.lastIndexOf('/')
+  return idx <= 0 ? '/' : clean.slice(0, idx)
+}
+
+/**
+ * 读取 iOS 原生两块工作目录区域（项目区 + 临时对话区）及宿主配置根路径。
+ * 兼容旧原生桥或测试桩仅提供 `basePath()` 的情况：按约定路径安全派生。
+ */
+export async function readNativeWorkspacePaths(): Promise<NativeWorkspacePaths> {
+  const fsPlugin = registerPlugin<ShuviXFsBasePathPlugin>('ShuviXFs')
+  if (typeof fsPlugin.workspacePaths === 'function') {
+    try {
+      const res = await fsPlugin.workspacePaths()
+      if (
+        res &&
+        typeof res.shuvixPath === 'string' &&
+        typeof res.projectsPath === 'string' &&
+        typeof res.tempWorkspacesPath === 'string'
+      ) {
+        const shuvixPath = stripSlash(res.shuvixPath)
+        const documentsPath =
+          typeof res.documentsPath === 'string' && res.documentsPath.trim()
+            ? stripSlash(res.documentsPath)
+            : parentDirOf(shuvixPath)
+        return {
+          documentsPath,
+          shuvixPath,
+          projectsPath: stripSlash(res.projectsPath),
+          tempWorkspacesPath: stripSlash(res.tempWorkspacesPath)
+        }
+      }
+    } catch {
+      // Fall back to basePath() derivation below
+    }
+  }
+  const shuvixPath = await readNativeShuvixBasePath()
+  const documentsPath = parentDirOf(shuvixPath)
+  const docsPrefix = documentsPath === '/' ? '' : documentsPath
+  return {
+    documentsPath,
+    shuvixPath,
+    projectsPath: `${docsPrefix}/Projects`,
+    tempWorkspacesPath: `${shuvixPath}/temp_workspace`
+  }
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

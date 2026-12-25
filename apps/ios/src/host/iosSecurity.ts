@@ -156,6 +156,8 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
 export interface IosToolWrapperDeps {
   sessionId: string
   workspaceDir: string | (() => string)
+  /** 可选：将 Guest 挂载路径（`/workspace/<mountKey>/…`）映射回宿主机原生路径用于 ACL / 安全策略判定 */
+  mapGuestPath?: (guestPath: string) => string
   redaction: () => Parameters<typeof restoreToolArguments>[1]['redaction']
   security: (workspaceDir: string) => SecurityContext
   realPath: (path: string) => Promise<string>
@@ -190,6 +192,8 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
     // resolve every relative target against the same directory even if the project path changes.
     const workspaceDir =
       typeof deps.workspaceDir === 'function' ? deps.workspaceDir() : deps.workspaceDir
+    const mapToHost = (p: string): string => (deps.mapGuestPath ? deps.mapGuestPath(p) : p)
+    const securityWorkspaceDir = mapToHost(workspaceDir)
     try {
       const restoredArgs = await restoreToolArguments(rawArgs, {
         redaction: deps.redaction(),
@@ -201,7 +205,7 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
       if ('blocked' in restoredArgs) return restoredArgs.blocked
 
       const args = restoredArgs.args as Record<string, unknown>
-      const security = deps.security(workspaceDir)
+      const security = deps.security(securityWorkspaceDir)
       const opts: EnforceOpts = {
         toolCallId: api.callId,
         ...(api.taskId === undefined ? {} : { taskId: api.taskId }),
@@ -230,10 +234,11 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
             `session ${deps.sessionId}: cannot resolve ${requestedPath}; judging the requested path: ${String(error)}`
           )
         }
-        await security.enforcePath(mode, resolvedPath, {
+        const hostResolvedPath = mapToHost(resolvedPath)
+        await security.enforcePath(mode, hostResolvedPath, {
           ...opts,
           displayPath: typeof path === 'string' ? path : requestedPath,
-          requestedPath,
+          requestedPath: mapToHost(requestedPath),
           onOther: 'throw'
         })
       }
@@ -243,7 +248,7 @@ export function wrapIosTool(tool: ToolRegistration, deps: IosToolWrapperDeps): T
           {
             command: typeof args.command === 'string' ? args.command : '',
             channel: 'bash',
-            cwd: args.cwd ? absolute(args.cwd) : workspaceDir,
+            cwd: mapToHost(args.cwd ? absolute(args.cwd) : workspaceDir),
             // Unkernel 是独立执行隔离单元，不是 macOS Seatbelt，也不是未圈住的宿主 shell。
             sandboxed: true,
             unconfinedReason: 'remote'

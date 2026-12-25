@@ -3,8 +3,13 @@
  *
  * 编排层（`pi-durable` + `@shuvix/agent-runtime`）完全运行在 WKWebView（Nitro JIT）中；
  * 仅当智能体实际调用运行时工具（bash / read / write / edit / move / delete / ls / grep / glob）
- * 或用户手动预热终端时，才按需启动轻量 Alpine Wasm Linux 并拉起 1.88 MiB 静态二进制
+ * 或用户手动预热终端时，才按需启动轻量 Alpine Wasm Linux 并拉起静态二进制
  * `/opt/shuvix/shuvix-execd --stdio`，经 SEP v1 `ExecClient` 执行全部工具调用。
+ *
+ * 工作目录不变量（与桌面端及未来多端完全统一）：
+ *  - 绝不把 Unkernel 内部虚拟盘当作持久化工作目录；
+ *  - 每次会话执行或终端打开前，强制通过 `mountWorkspace(mountKey, hostPath)` 将 iOS 原生宿主机
+ *    目录（项目目录或临时对话工作区）经 9p 实时挂载到 `/workspace/<mountKey>`。
  */
 import {
   autoMemoryMiB,
@@ -18,7 +23,9 @@ import {
   openDataDisk,
   type BlockDevice,
   type CowDisk,
+  type Fs,
   type KernelInstance,
+  type Mount,
   type NetBackend,
   type OpfsDisk,
   type Subprocess
@@ -26,9 +33,12 @@ import {
 import {
   ExecClient,
   createEncryptedDuplex,
+  createExecClientUnkernelFs,
   generateExecdPskHex,
   type ByteDuplex
 } from '@shuvix/exec-client'
+import { GUEST_WORKSPACE_ROOT } from '@shuvix/chat-protocol/sessionWorkspace'
+import { iosHostExecdDriver } from '../host/iosHostExecdDriver'
 import { createIosNetBackend } from './iosNetBackend'
 
 export type SandboxPhase = 'idle' | 'booting' | 'running' | 'error'
@@ -37,7 +47,22 @@ export interface SandboxStatus {
   phase: SandboxPhase
   detail?: string
   error?: string
+  mountedProjects?: string[]
 }
+
+export interface MountIosWorkspaceOptions {
+  readOnly?: boolean
+  getHostClient?: () => Promise<ExecClient>
+}
+
+interface MountedWorkspaceRecord {
+  hostPath: string
+  readOnly: boolean
+  guestPath: string
+  handle: Mount
+}
+
+const SAFE_MOUNT_KEY_RE = /^[a-zA-Z0-9_-]{1,128}$/
 
 function createMemoryBlockDevice(bytes: Uint8Array): BlockDevice {
   return {
@@ -161,12 +186,17 @@ export class IosUnkernelExecDriver {
   private execdProc: Subprocess | null = null
   private client: ExecClient | null = null
   private booting: Promise<ExecClient> | null = null
-  private status: SandboxStatus = { phase: 'idle' }
+  private readonly mountedWorkspaces = new Map<string, MountedWorkspaceRecord>()
+  private readonly mountLocks = new Map<string, Promise<string>>()
+  private status: SandboxStatus = { phase: 'idle', mountedProjects: [] }
   private readonly listeners = new Set<(status: SandboxStatus) => void>()
   private readonly logListeners = new Set<(line: string) => void>()
 
   getStatus(): SandboxStatus {
-    return this.status
+    return {
+      ...this.status,
+      mountedProjects: [...this.mountedWorkspaces.keys()]
+    }
   }
 
   onStatusChange(listener: (status: SandboxStatus) => void): () => void {
@@ -184,10 +214,14 @@ export class IosUnkernelExecDriver {
   }
 
   private emitStatus(status: SandboxStatus): void {
-    this.status = status
+    this.status = {
+      ...status,
+      mountedProjects: [...this.mountedWorkspaces.keys()]
+    }
+    const snapshot = this.getStatus()
     for (const fn of this.listeners) {
       try {
-        fn(status)
+        fn(snapshot)
       } catch {
         // ignore
       }
@@ -215,6 +249,74 @@ export class IosUnkernelExecDriver {
       this.booting = null
     })
     return await this.booting
+  }
+
+  /**
+   * 强制将 iOS 原生宿主机目录通过 9p 挂载到 Unkernel `/workspace/<mountKey>`。
+   * 挂载前会先在宿主机确保目录存在；同一 `mountKey` 的宿主路径变化时自动重新挂载。
+   */
+  async mountWorkspace(
+    mountKey: string,
+    hostPath: string,
+    opts: MountIosWorkspaceOptions = {}
+  ): Promise<string> {
+    if (!SAFE_MOUNT_KEY_RE.test(mountKey)) {
+      throw new Error(`Invalid workspace mountKey: ${mountKey}`)
+    }
+    const cleanHostPath = hostPath.trim().replace(/\/+$/, '') || '/'
+    if (!cleanHostPath.startsWith('/')) {
+      throw new Error(`Host workspace path must be absolute: ${hostPath}`)
+    }
+    const readOnly = opts.readOnly === true
+    const getHostClient = opts.getHostClient ?? (() => iosHostExecdDriver.ensureClient())
+
+    const run = async (): Promise<string> => {
+      await this.ensureClient()
+      if (!this.vm) {
+        throw new Error('Unkernel VM is not running after ensureClient')
+      }
+      const existing = this.mountedWorkspaces.get(mountKey)
+      if (existing && existing.hostPath === cleanHostPath && existing.readOnly === readOnly) {
+        return existing.guestPath
+      }
+      if (existing) {
+        await existing.handle.unmount().catch(() => undefined)
+        this.mountedWorkspaces.delete(mountKey)
+      }
+
+      const hostClient = await getHostClient()
+      if (typeof hostClient.mkdir === 'function') {
+        await hostClient.mkdir(cleanHostPath, { recursive: true })
+      }
+      const guestPath = `${GUEST_WORKSPACE_ROOT}/${mountKey}`
+      const hostFs = createExecClientUnkernelFs(getHostClient, cleanHostPath, { readOnly })
+      const handle = await this.vm.mount(guestPath, hostFs as unknown as Fs, { readOnly })
+      this.mountedWorkspaces.set(mountKey, {
+        hostPath: cleanHostPath,
+        readOnly,
+        guestPath,
+        handle
+      })
+      this.emitStatus(this.status)
+      return guestPath
+    }
+
+    const prev = this.mountLocks.get(mountKey)
+    const chained = (prev ? prev.then(run, run) : run()).finally(() => {
+      if (this.mountLocks.get(mountKey) === chained) {
+        this.mountLocks.delete(mountKey)
+      }
+    })
+    this.mountLocks.set(mountKey, chained)
+    return await chained
+  }
+
+  async unmountWorkspace(mountKey: string): Promise<void> {
+    const existing = this.mountedWorkspaces.get(mountKey)
+    if (!existing) return
+    this.mountedWorkspaces.delete(mountKey)
+    await existing.handle.unmount().catch(() => undefined)
+    this.emitStatus(this.status)
   }
 
   private async bootAndConnect(): Promise<ExecClient> {
@@ -259,7 +361,7 @@ export class IosUnkernelExecDriver {
       this.dataDisk = await openDataDisk({
         name: 'shuvix-ios-execd-data',
         backend: 'idb',
-        size: 512 * 1024 * 1024, // 512 MiB sparse ext4 for user workspace
+        size: 512 * 1024 * 1024, // 512 MiB sparse ext4 for ephemeral guest root/pkg state
         template: bootMeta.datadisk,
         log: (line) => this.emitLog(line)
       })
@@ -279,11 +381,11 @@ export class IosUnkernelExecDriver {
         log: (line) => this.emitLog(line)
       })
 
-      // 将 1.88 MiB 静态二进制直接挂载进 /opt/shuvix（可执行权限）
+      // 将静态二进制直接挂载进 /opt/shuvix（可执行权限）
       const execFs = new MemoryFs()
       execFs.writeFile('/shuvix-execd', execdBytes, { mode: 0o755 })
       await this.vm.mount('/opt/shuvix', execFs, { readOnly: true })
-      await this.vm.exec('/bin/sh', ['-c', 'mkdir -p /data/workspace /data/home'], { user: 'root' })
+      await this.vm.exec('/bin/sh', ['-c', 'mkdir -p /workspace /data/home'], { user: 'root' })
 
       const psk = generateExecdPskHex()
       this.execdProc = await this.vm.spawn(
@@ -292,7 +394,7 @@ export class IosUnkernelExecDriver {
         {
           pty: false,
           user: 'root',
-          cwd: '/data/workspace',
+          cwd: '/tmp',
           env: {
             HOME: '/data/home',
             PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
@@ -338,6 +440,10 @@ export class IosUnkernelExecDriver {
     if (c && !c.isClosed) {
       await c.shutdown(true).catch(() => undefined)
     }
+    for (const mounted of this.mountedWorkspaces.values()) {
+      await mounted.handle.unmount().catch(() => undefined)
+    }
+    this.mountedWorkspaces.clear()
     if (this.execdProc) {
       try {
         this.execdProc.kill?.()

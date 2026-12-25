@@ -827,6 +827,7 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openDocumentsFolder", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openHostFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getLayoutMetrics", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setVerticalRail", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAppearance", returnType: CAPPluginReturnPromise),
@@ -880,6 +881,50 @@ public class ShuviXSystemPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         } catch {
             call.resolve(["success": false])
+        }
+    }
+
+    /// Open any host directory located inside `Documents/` in the native iOS Files app via `shareddocuments://`.
+    @objc func openHostFolder(_ call: CAPPluginCall) {
+        let rawPath = (call.getString("path") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawPath.isEmpty else {
+            call.resolve(["success": false])
+            return
+        }
+        do {
+            let docs = try FileManager.default.url(
+                for: .documentDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            ).standardizedFileURL
+            let target = URL(fileURLWithPath: rawPath, isDirectory: true).standardizedFileURL
+            let resolvedDocs = docs.resolvingSymlinksInPath().standardizedFileURL
+            let resolvedTarget = target.resolvingSymlinksInPath().standardizedFileURL
+            let insideDocs =
+                resolvedTarget.path == resolvedDocs.path ||
+                resolvedTarget.path.hasPrefix(resolvedDocs.path + "/")
+            guard insideDocs else {
+                call.resolve(["success": false, "path": rawPath])
+                return
+            }
+            if !FileManager.default.fileExists(atPath: resolvedTarget.path) {
+                try FileManager.default.createDirectory(at: resolvedTarget, withIntermediateDirectories: true)
+            }
+            var components = URLComponents()
+            components.scheme = "shareddocuments"
+            components.path = resolvedTarget.path
+            guard let filesUrl = components.url else {
+                call.resolve(["success": false, "path": resolvedTarget.path])
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(filesUrl, options: [:]) { ok in
+                    call.resolve(["success": ok, "path": resolvedTarget.path])
+                }
+            }
+        } catch {
+            call.resolve(["success": false, "path": rawPath])
         }
     }
 
@@ -1463,7 +1508,8 @@ public class ShuviXFsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "listDir", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stat", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "basePath", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "basePath", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "workspacePaths", returnType: CAPPluginReturnPromise)
     ]
 
     private let queue = DispatchQueue(label: "dev.shuvix.ios.fs", qos: .userInitiated)
@@ -1605,9 +1651,65 @@ public class ShuviXFsPlugin: CAPPlugin, CAPBridgedPlugin {
 
 
 extension ShuviXFsPlugin {
+    private func documentsDir() throws -> URL {
+        let docs = try FileManager.default.url(
+            for: .documentDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        return docs.standardizedFileURL
+    }
+
+    private func projectsDir() throws -> URL {
+        let root = try documentsDir().appendingPathComponent("Projects", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: root.path) {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
+        return root.standardizedFileURL
+    }
+
+    private func tempWorkspacesDir() throws -> URL {
+        let appSupport = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let root = appSupport
+            .appendingPathComponent("shuvix", isDirectory: true)
+            .appendingPathComponent("temp_workspace", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: root.path) {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
+        return root.standardizedFileURL
+    }
+
     @objc func basePath(_ call: CAPPluginCall) {
         do {
             call.resolve(["path": try baseDir().path])
+        } catch {
+            call.reject(error.localizedDescription)
+        }
+    }
+
+    /// Return the native iOS host workspace roots:
+    /// - `documentsPath`: `<Documents>` (exposed in iOS Files app)
+    /// - `shuvixPath`: `<Documents>/shuvix` (config, knowledge, db, library, artifacts)
+    /// - `projectsPath`: `<Documents>/Projects` (user-managed native project workspace area)
+    /// - `tempWorkspacesPath`: `<Library>/Application Support/shuvix/temp_workspace` (per-session temp workspaces, matching Desktop)
+    @objc func workspacePaths(_ call: CAPPluginCall) {
+        do {
+            let docs = try documentsDir()
+            let shuvix = try baseDir()
+            let projects = try projectsDir()
+            let tempWorkspaces = try tempWorkspacesDir()
+            call.resolve([
+                "documentsPath": docs.path,
+                "shuvixPath": shuvix.path,
+                "projectsPath": projects.path,
+                "tempWorkspacesPath": tempWorkspaces.path
+            ])
         } catch {
             call.reject(error.localizedDescription)
         }

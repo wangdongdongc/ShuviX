@@ -433,4 +433,76 @@ describe('RuntimeEnvSettings', () => {
     expect(statusListeners.size).toBe(0)
     expect(changedListeners.size).toBe(0)
   })
+
+  it('UI-04 挂载模式仅保留 rw / ro（无 none），卡片摘要与编辑/新建表单均正确展示', async () => {
+    const rwEnv = makeCustomEnv({
+      id: 'vm-rw',
+      name: 'RW VM',
+      config: { ...DEFAULT_UNIKERNEL_CONFIG, mountMode: 'rw' }
+    })
+    const roEnv = makeCustomEnv({
+      id: 'vm-ro',
+      name: 'RO VM',
+      config: { ...DEFAULT_UNIKERNEL_CONFIG, mountMode: 'ro' }
+    })
+    const rt = installRuntimeEnvApi(
+      {
+        environments: [makeHostEnv(), rwEnv, roEnv],
+        defaultEnvironmentId: HOST_ENVIRONMENT_ID,
+        statuses: {
+          [HOST_ENVIRONMENT_ID]: makeStatus(HOST_ENVIRONMENT_ID, { phase: 'running' }),
+          'vm-rw': makeStatus('vm-rw', { phase: 'stopped' }),
+          'vm-ro': makeStatus('vm-ro', { phase: 'stopped' })
+        }
+      },
+      { desktopCapabilities: true }
+    )
+
+    await mount()
+
+    // 1. 卡片摘要分别展示 rw / ro 挂载标签
+    expect(card('vm-rw')!.textContent).toContain(en.runtimeEnv.summaryMountRw)
+    expect(card('vm-ro')!.textContent).toContain(en.runtimeEnv.summaryMountRo)
+
+    // 2. 展开编辑表单：挂载选项分段选择器恰好仅含 [mountRw, mountRo] 两项
+    await clickAndFlush(card('vm-rw')!.firstElementChild!)
+    const mountRowInEditor = [...card('vm-rw')!.querySelectorAll('div')].find(
+      (el) =>
+        el.textContent?.includes(en.runtimeEnv.mountLabel) &&
+        el.querySelectorAll('button').length > 0 &&
+        el.querySelectorAll('button').length <= 3
+    )!
+    expect(
+      [...mountRowInEditor.querySelectorAll('button')].map((b) => b.textContent?.trim())
+    ).toEqual([en.runtimeEnv.mountRw, en.runtimeEnv.mountRo])
+
+    // 切换为 ro 并保存 -> update 收到 mountMode: 'ro'
+    const roBtn = [...mountRowInEditor.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === en.runtimeEnv.mountRo
+    )!
+    await clickAndFlush(roBtn)
+    const saveBtn = [...card('vm-rw')!.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === en.runtimeEnv.save
+    )!
+    await clickAndFlush(saveBtn)
+    expect(rt.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'vm-rw',
+        config: expect.objectContaining({ mountMode: 'ro' })
+      })
+    )
+
+    // 3. 新建对话框：挂载选项分段选择器同样恰好仅含 [mountRw, mountRo] 两项
+    await clickAndFlush(m!.container.querySelector('[data-runtime-env-add]')!)
+    const dialog = m!.container.querySelector('[data-runtime-env-create-dialog]')!
+    const mountRowInDialog = [...dialog.querySelectorAll('div')].find(
+      (el) =>
+        el.textContent?.includes(en.runtimeEnv.mountLabel) &&
+        el.querySelectorAll('button').length > 0 &&
+        el.querySelectorAll('button').length <= 3
+    )!
+    expect(
+      [...mountRowInDialog.querySelectorAll('button')].map((b) => b.textContent?.trim())
+    ).toEqual([en.runtimeEnv.mountRw, en.runtimeEnv.mountRo])
+  })
 })

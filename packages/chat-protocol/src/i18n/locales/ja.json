@@ -2153,11 +2153,10 @@
     "distroAutoDownloadHint": "初回起動時に ShuviX がオンデマンドでダウンロードしてキャッシュします。",
     "memoryLabel": "メモリ上限",
     "diskLabel": "永続ディスク上限",
-    "mountLabel": "ホストプロジェクトのマウント",
+    "mountLabel": "ホスト作業ディレクトリのマウント",
     "mountRw": "読み書き",
     "mountRo": "読み取り専用",
-    "mountNone": "マウントなし",
-    "mountHint": "プロジェクトセッションではホストのディレクトリを /workspace/<project> にマウントします。",
+    "mountHint": "すべてのセッション（プロジェクト・一時チャット）でホストの作業ディレクトリを /workspace/<id> に強制マウントします。",
     "networkLabel": "外部ネットワーク",
     "networkNone": "ホストチャネルのみ（オフライン）",
     "networkHostProxy": "ホストプロキシ経由",
@@ -2179,7 +2178,6 @@
     "deleteHint": "この環境の設定とディスクディレクトリを削除します。ホストに保存されたセッション履歴は保持されます。",
     "summaryMountRw": "読み書きマウント",
     "summaryMountRo": "読取専用マウント",
-    "summaryMountNone": "マウントなし",
     "summaryNetNone": "オフライン",
     "summaryNetProxy": "ホスト経由ネット",
     "loadError": "実行環境の読み込みに失敗しました",
@@ -2204,7 +2202,10 @@
     "pickFolderEmpty": "フォルダーがありません",
     "pickFolderTruncated": "最初の {{count}} 個のフォルダーだけを表示しています",
     "pickFolderShowHidden": "隠しフォルダーを表示",
-    "pickFolderChoose": "このフォルダーを選択"
+    "pickFolderChoose": "このフォルダーを選択",
+    "pickFolderNew": "新しいフォルダー",
+    "pickFolderNewPlaceholder": "フォルダー名を入力",
+    "pickFolderNewCreate": "作成"
   },
   "mobile": {
     "tabSessions": "チャット",

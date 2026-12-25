@@ -364,31 +364,34 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
 
   async mountWorkspace(
     env: RuntimeEnvironment,
-    projectId: string,
+    mountKey: string,
     hostPath: string
-  ): Promise<string | null> {
+  ): Promise<string> {
     const cfg = env.config ?? DEFAULT_UNIKERNEL_CONFIG
-    if (cfg.mountMode === 'none') return null
     await this.ensureClient(env)
     const inst = this.instances.get(env.id)
-    if (!inst) return null
+    if (!inst) {
+      throw new Error(`Unkernel instance "${env.id}" is not running after ensureClient`)
+    }
     const res = await inst.controlChannel.call<{ guestPath: string }>('host.mountProject', {
-      projectId,
+      projectId: mountKey,
       hostPath,
       readOnly: cfg.mountMode === 'ro'
     })
-    if (!inst.status.mountedProjects.includes(projectId)) {
-      inst.status.mountedProjects.push(projectId)
+    if (!inst.status.mountedProjects.includes(mountKey)) {
+      inst.status.mountedProjects.push(mountKey)
       this.emitStatus(inst)
     }
     return res.guestPath
   }
 
-  async unmountWorkspace(envId: string, projectId: string): Promise<void> {
+  async unmountWorkspace(envId: string, mountKey: string): Promise<void> {
     const inst = this.instances.get(envId)
     if (!inst || inst.controlChannel.isClosed) return
-    await inst.controlChannel.call('host.unmountProject', { projectId }).catch(() => undefined)
-    inst.status.mountedProjects = inst.status.mountedProjects.filter((id) => id !== projectId)
+    await inst.controlChannel
+      .call('host.unmountProject', { projectId: mountKey })
+      .catch(() => undefined)
+    inst.status.mountedProjects = inst.status.mountedProjects.filter((id) => id !== mountKey)
     this.emitStatus(inst)
   }
 

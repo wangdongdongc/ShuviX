@@ -78,13 +78,28 @@ const mockState = vi.hoisted(() => ({
   envs: new Map<string, RuntimeEnvironment>(),
   drivers: new Map<RuntimeEnvironmentKind, Partial<RuntimeEnvironmentDriver>>(),
   driverRegistryGet: vi.fn(),
-  fromId: vi.fn((_id: number): unknown => undefined)
+  fromId: vi.fn((_id: number): unknown => undefined),
+  sessionWorkingDirectory: vi.fn<(sessionId: string) => string>(() => ''),
+  projectFindById: vi.fn<(id: string) => { id: string; path: string } | undefined>(() => undefined),
+  tempWorkspaceBase: '/tmp/shuvix-term-test/temp_workspace'
 }))
 
 vi.mock('../../utils/execd/localExecDriver', () => ({
   getLocalExecClient: vi.fn(async () => ({
     ptyOpen: mockState.localPtyOpen
   }))
+}))
+vi.mock('../../utils/paths', () => ({
+  getTempWorkspaceBase: () => mockState.tempWorkspaceBase,
+  getTempWorkspace: (sessionId: string) => `${mockState.tempWorkspaceBase}/${sessionId}`
+}))
+vi.mock('../acl/workdir', () => ({
+  sessionWorkingDirectory: (sessionId: string) => mockState.sessionWorkingDirectory(sessionId)
+}))
+vi.mock('../../dao/projectDao', () => ({
+  projectDao: {
+    findById: (id: string) => mockState.projectFindById(id)
+  }
 }))
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
@@ -132,6 +147,8 @@ beforeEach(async () => {
   mockState.envs.clear()
   mockState.drivers.clear()
   mockState.driverRegistryGet.mockReset()
+  mockState.sessionWorkingDirectory.mockReset().mockReturnValue('')
+  mockState.projectFindById.mockReset().mockReturnValue(undefined)
   handled = new Map()
   /* eslint-disable boundaries/dependencies -- IPC 适配层夹具 */
   const { attachIpcAdapter } = await import('../../ipc/ipcAdapter')
@@ -253,7 +270,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
             info: { home_dir: '/home/user' }
           }) as unknown as ExecClient
       ),
-      mountWorkspace: vi.fn(async () => null)
+      mountWorkspace: vi.fn(async (_env, mountKey) => `/workspace/${mountKey}`)
     })
 
     const wc = new FakeWebContents(13)
@@ -271,7 +288,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
             info: { home_dir: '/home/user' }
           }) as unknown as ExecClient
       ),
-      mountWorkspace: vi.fn(async () => null)
+      mountWorkspace: vi.fn(async (_env, mountKey) => `/workspace/${mountKey}`)
     })
     const conn = fakeConnection(netClient(2))
     networkTransport.add(conn)
@@ -292,7 +309,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
             info: { home_dir: '/home/user' }
           }) as unknown as ExecClient
       ),
-      mountWorkspace: vi.fn(async () => null)
+      mountWorkspace: vi.fn(async (_env, mountKey) => `/workspace/${mountKey}`)
     })
 
     const wc = new FakeWebContents(14)
@@ -301,5 +318,82 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
       terminalId: string
     }
     expect(wc.sent).toEqual([['terminal:exit', { terminalId, exitCode: 42 }]])
+  })
+
+  it('DESK-05 远程终端强制挂载：无项目临时目录、仅 sessionId、仅 projectId、无 cwd 兜底及 mountWorkspace fail-closed', async () => {
+    const ptyOpen = vi.fn(async (_opts?: Record<string, unknown>) => createFakePtyCtrl().handle)
+    const mountWorkspace = vi.fn(async (_env, mountKey: string) => `/workspace/${mountKey}`)
+    mockState.envs.set(UNKERNEL_ENV.id, UNKERNEL_ENV)
+    mockState.drivers.set('unikernel', {
+      ensureClient: vi.fn(
+        async () => ({ ptyOpen, info: { home_dir: '/home/user' } }) as unknown as ExecClient
+      ),
+      mountWorkspace
+    })
+
+    const wc = new FakeWebContents(20)
+    const create = handled.get('terminal:create')!
+
+    // 1. 传无项目临时工作区目录（含共享 owner 目录）-> 复用 session-<ownerId>
+    const tempOwnerDir = `${mockState.tempWorkspaceBase}/owner-temp`
+    await create(
+      { sender: wc },
+      { runtimeEnvId: UNKERNEL_ENV.id, sessionId: 'child-1', cwd: tempOwnerDir }
+    )
+    expect(mountWorkspace).toHaveBeenLastCalledWith(
+      UNKERNEL_ENV,
+      'session-owner-temp',
+      tempOwnerDir
+    )
+    expect(ptyOpen).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cwd: '/workspace/session-owner-temp' })
+    )
+
+    // 2. 仅传 sessionId -> 经 sessionWorkingDirectory 解析宿主目录并强制挂载
+    mockState.sessionWorkingDirectory.mockReturnValueOnce('/Users/dev/session-notes')
+    await create({ sender: wc }, { runtimeEnvId: UNKERNEL_ENV.id, sessionId: 'sess-only-1' })
+    expect(mockState.sessionWorkingDirectory).toHaveBeenCalledWith('sess-only-1')
+    expect(mountWorkspace).toHaveBeenLastCalledWith(
+      UNKERNEL_ENV,
+      'session-sess-only-1',
+      '/Users/dev/session-notes'
+    )
+    expect(ptyOpen).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cwd: '/workspace/session-sess-only-1' })
+    )
+
+    // 3. 仅传 projectId -> 经 projectDao.findById 解析项目根并强制挂载
+    mockState.projectFindById.mockReturnValueOnce({ id: 'proj-9', path: '/Users/dev/repo-9' })
+    await create({ sender: wc }, { runtimeEnvId: UNKERNEL_ENV.id, projectId: 'proj-9' })
+    expect(mockState.projectFindById).toHaveBeenCalledWith('proj-9')
+    expect(mountWorkspace).toHaveBeenLastCalledWith(UNKERNEL_ENV, 'proj-9', '/Users/dev/repo-9')
+    expect(ptyOpen).toHaveBeenLastCalledWith(expect.objectContaining({ cwd: '/workspace/proj-9' }))
+
+    // 4. 无 cwd / 无 sessionId / 无 projectId -> 强制挂载宿主兜底临时目录，绝不回退 /home/user
+    await create({ sender: wc }, { runtimeEnvId: UNKERNEL_ENV.id })
+    expect(mountWorkspace).toHaveBeenLastCalledWith(
+      UNKERNEL_ENV,
+      'session-_terminal',
+      `${mockState.tempWorkspaceBase}/_terminal`
+    )
+    expect(ptyOpen).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cwd: '/workspace/session-_terminal' })
+    )
+    expect(ptyOpen.mock.calls.at(-1)?.[0]).not.toMatchObject({ cwd: '/home/user' })
+
+    // 5. mountWorkspace 抛错或返回空串 -> fail-closed，绝不调 ptyOpen
+    ptyOpen.mockClear()
+    mountWorkspace.mockRejectedValueOnce(new Error('9p mount failed'))
+    await expect(
+      create({ sender: wc }, { runtimeEnvId: UNKERNEL_ENV.id, cwd: '/Users/dev/p1' })
+    ).rejects.toThrow('9p mount failed')
+    expect(ptyOpen).not.toHaveBeenCalled()
+
+    mountWorkspace.mockResolvedValueOnce('')
+    await expect(
+      create({ sender: wc }, { runtimeEnvId: UNKERNEL_ENV.id, cwd: '/Users/dev/p1' })
+    ).rejects.toThrow(/failed to mount host working directory/i)
+    expect(ptyOpen).not.toHaveBeenCalled()
+    expect(mockState.localPtyOpen).not.toHaveBeenCalled()
   })
 })

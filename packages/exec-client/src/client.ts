@@ -35,6 +35,19 @@ export interface FsStatResult {
   is_symlink?: boolean
   size?: number
   mtime_ms?: number
+  atime_ms?: number
+  ctime_ms?: number
+  mode?: number
+  ino?: number
+  dev?: number
+  nlink?: number
+}
+
+export interface FsSetAttrParams {
+  mode?: number
+  size?: number
+  atimeMs?: number
+  mtimeMs?: number
 }
 
 export interface FsReadLinkResult {
@@ -569,7 +582,15 @@ export class ExecClient {
   async writeBytes(
     path: string,
     data: Uint8Array,
-    opts?: { createDirs?: boolean; atomic?: boolean; append?: boolean }
+    opts?: {
+      createDirs?: boolean
+      atomic?: boolean
+      append?: boolean
+      offset?: number
+      truncate?: boolean
+      createNew?: boolean
+      mode?: number
+    }
   ): Promise<FsWriteBytesResult> {
     const { result } = await this.request<FsWriteBytesResult>(
       'fs.write_bytes',
@@ -577,7 +598,11 @@ export class ExecClient {
         path,
         create_dirs: opts?.createDirs ?? true,
         atomic: opts?.atomic ?? false,
-        append: opts?.append ?? false
+        append: opts?.append ?? false,
+        ...(opts?.offset !== undefined ? { offset: opts.offset } : {}),
+        ...(opts?.truncate !== undefined ? { truncate: opts.truncate } : {}),
+        ...(opts?.createNew !== undefined ? { create_new: opts.createNew } : {}),
+        ...(opts?.mode !== undefined ? { mode: opts.mode } : {})
       },
       data
     )
@@ -616,8 +641,34 @@ export class ExecClient {
     })
   }
 
-  async remove(path: string): Promise<void> {
-    await this.request('fs.remove', { path })
+  async remove(path: string, opts?: { recursive?: boolean; dirOnly?: boolean }): Promise<void> {
+    await this.request('fs.remove', {
+      path,
+      ...(opts?.recursive !== undefined ? { recursive: opts.recursive } : {}),
+      ...(opts?.dirOnly !== undefined ? { dir_only: opts.dirOnly } : {})
+    })
+  }
+
+  async mkdir(path: string, opts?: { recursive?: boolean; mode?: number }): Promise<void> {
+    await this.request('fs.mkdir', {
+      path,
+      recursive: opts?.recursive ?? false,
+      ...(opts?.mode !== undefined ? { mode: opts.mode } : {})
+    })
+  }
+
+  async setattr(path: string, attr: FsSetAttrParams): Promise<void> {
+    await this.request('fs.setattr', {
+      path,
+      ...(attr.mode !== undefined ? { mode: attr.mode } : {}),
+      ...(attr.size !== undefined ? { size: attr.size } : {}),
+      ...(attr.atimeMs !== undefined ? { atime_ms: attr.atimeMs } : {}),
+      ...(attr.mtimeMs !== undefined ? { mtime_ms: attr.mtimeMs } : {})
+    })
+  }
+
+  async symlink(target: string, path: string): Promise<void> {
+    await this.request('fs.symlink', { target, path })
   }
 
   async listFiles(params: FsListFilesParams, signal?: AbortSignal): Promise<FsListFilesResult> {

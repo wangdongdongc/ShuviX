@@ -163,6 +163,8 @@ const mocks = vi.hoisted(() => {
       status = { phase: 'running' }
       return client
     }),
+    mountWorkspace: vi.fn(async (key: string) => `/workspace/${key}`),
+    unmountWorkspace: vi.fn(async () => undefined),
     stop: vi.fn(async () => {
       status = { phase: 'idle' }
     }),
@@ -740,7 +742,7 @@ describe('iosApiBridge · ask fields 与 redaction', () => {
     })
     const write = vi
       .mocked(mocks.client.writeBytes)
-      .mock.calls.find(([path]) => path === '/data/workspace/secret.txt')
+      .mock.calls.find(([path]) => path === `/workspace/session-${sessionId}/secret.txt`)
     expect(new TextDecoder().decode(write?.[1])).toBe(`username=alice; password=${SECRET}`)
     const bash = vi
       .mocked(mocks.client.execSpawn)
@@ -1199,9 +1201,9 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     expect(await mocks.sessionDeps.promptHost!.resolveProjectPrompt!('member')).toContain(
       'PROJ PROMPT'
     )
-    expect(initialPrompt.environment).toContain('/work/proj')
+    expect(initialPrompt.environment).toContain('/workspace/p1')
 
-    // 工具默认 cwd / 相对路径解析 / 安全上下文按项目路径
+    // 工具在 Unkernel 内执行于强制挂载点 /workspace/p1，而安全上下文与 ACL 按宿主原生路径 /work/proj 判定
     mocks.recordSecurity = true
     const readTool = await toolFor('member', 'read')
     const writeTool = await toolFor('member', 'write')
@@ -1217,34 +1219,35 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     mocks.client.execSpawn.mockClear()
 
     await execute(readTool, { path: 'notes.md' }, 'path-read')
-    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/work/proj/notes.md')
+    expect(mocks.driver.mountWorkspace).toHaveBeenCalledWith('p1', '/work/proj', expect.any(Object))
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/workspace/p1/notes.md')
     await execute(writeTool, { path: 'out.txt', content: 'x' }, 'path-write')
-    expect(mocks.client.writeBytes.mock.calls.at(-1)?.[0]).toBe('/work/proj/out.txt')
+    expect(mocks.client.writeBytes.mock.calls.at(-1)?.[0]).toBe('/workspace/p1/out.txt')
     await execute(lsTool, {}, 'path-ls')
-    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
     await execute(lsTool, { path: 'sub' }, 'path-ls-rel')
-    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj/sub')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1/sub')
     await execute(grepTool, { pattern: 'x' }, 'path-grep')
-    expect(mocks.client.grep.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
+    expect(mocks.client.grep.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
     await execute(globTool, { pattern: '*.ts' }, 'path-glob')
-    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
     const bashDefault = await execute(bashTool, { command: 'pwd', description: 'pwd' }, 'path-bash')
-    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj')
-    expect((bashDefault.details as { cwd?: string } | undefined)?.cwd).toBe('/work/proj')
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
+    expect((bashDefault.details as { cwd?: string } | undefined)?.cwd).toBe('/workspace/p1')
     const bashRelative = await execute(
       bashTool,
       { command: 'pwd', description: 'pwd rel', cwd: 'sub' },
       'path-bash-rel'
     )
-    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj/sub')
-    expect((bashRelative.details as { cwd?: string } | undefined)?.cwd).toBe('/work/proj/sub')
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1/sub')
+    expect((bashRelative.details as { cwd?: string } | undefined)?.cwd).toBe('/workspace/p1/sub')
     expect(mocks.enforcedPaths.some((entry) => entry.path === '/work/proj/notes.md')).toBe(true)
     expect(mocks.enforcedPaths.some((entry) => entry.path === '/work/proj/out.txt')).toBe(true)
     expect(mocks.enforcedCommands.some((entry) => entry.cwd === '/work/proj')).toBe(true)
     expect(mocks.enforcedCommands.some((entry) => entry.cwd === '/work/proj/sub')).toBe(true)
     expect(mocks.securityEnvs.at(-1)?.workspaceDir).toBe('/work/proj')
 
-    // 临时会话 / 仅有旧快照的会话使用自身路径
+    // 临时会话 / 仅有旧快照的会话使用自身宿主路径并挂载到 /workspace/session-<id>
     expect((await api.session.getById('temp'))?.workingDirectory).toBe('/tmp/own')
     expect((await mocks.sessionDeps.resolveAgentConfig('temp')).cwd).toBe('/tmp/own')
     expect((await api.session.getById('snap'))?.workingDirectory).toBe('/old/snapshot')
@@ -1258,9 +1261,14 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     mocks.client.stat.mockClear()
     mocks.client.execSpawn.mockClear()
     await execute(tempRead, { path: 'temp.txt' }, 'temp-read')
-    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/tmp/own/temp.txt')
+    expect(mocks.driver.mountWorkspace).toHaveBeenCalledWith(
+      'session-temp',
+      '/tmp/own',
+      expect.any(Object)
+    )
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/workspace/session-temp/temp.txt')
     await execute(tempBash, { command: 'pwd', description: 'temp' }, 'temp-bash')
-    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/tmp/own')
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/session-temp')
 
     const beforeState = JSON.parse(mocks.files.get('ios-sessions.json')!) as Array<{
       id: string
@@ -1287,7 +1295,7 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
       cwd: afterConfig.cwd ?? '',
       toolNames: []
     })
-    expect(afterPrompt.environment).toContain('/work/proj2')
+    expect(afterPrompt.environment).toContain('/workspace/p1')
 
     mocks.client.stat.mockClear()
     mocks.client.writeBytes.mockClear()
@@ -1298,17 +1306,22 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     mocks.enforcedCommands.length = 0
     mocks.securityEnvs.length = 0
     await execute(readTool, { path: 'after.md' }, 'after-read')
-    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/work/proj2/after.md')
+    expect(mocks.driver.mountWorkspace).toHaveBeenCalledWith(
+      'p1',
+      '/work/proj2',
+      expect.any(Object)
+    )
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/workspace/p1/after.md')
     await execute(writeTool, { path: 'after.txt', content: 'x' }, 'after-write')
-    expect(mocks.client.writeBytes.mock.calls.at(-1)?.[0]).toBe('/work/proj2/after.txt')
+    expect(mocks.client.writeBytes.mock.calls.at(-1)?.[0]).toBe('/workspace/p1/after.txt')
     await execute(lsTool, {}, 'after-ls')
-    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
     await execute(grepTool, { pattern: 'x' }, 'after-grep')
-    expect(mocks.client.grep.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    expect(mocks.client.grep.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
     await execute(globTool, { pattern: '*.md' }, 'after-glob')
-    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    expect(mocks.client.listFiles.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
     await execute(bashTool, { command: 'pwd', description: 'after' }, 'after-bash')
-    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/work/proj2')
+    expect(mocks.client.execSpawn.mock.calls.at(-1)?.[0].cwd).toBe('/workspace/p1')
     expect(mocks.enforcedPaths.some((entry) => entry.path === '/work/proj2/after.md')).toBe(true)
     expect(mocks.enforcedCommands.some((entry) => entry.cwd === '/work/proj2')).toBe(true)
     expect(mocks.securityEnvs.at(-1)?.workspaceDir).toBe('/work/proj2')
@@ -1318,7 +1331,7 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
     expect((await api.session.getById('snap'))?.workingDirectory).toBe('/old/snapshot')
     mocks.client.stat.mockClear()
     await execute(tempRead, { path: 'still-temp.txt' }, 'temp-read-2')
-    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/tmp/own/still-temp.txt')
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/workspace/session-temp/still-temp.txt')
     const snapTools = await mocks.sessionDeps.toolHost.buildBuiltinTools({
       sessionId: 'snap',
       sandboxed: true
@@ -1329,7 +1342,12 @@ describe('iosApiBridge · 项目路径真实执行一致性（PATH-01）', () =>
       { path: 'snap.md' },
       'snap-read'
     )
-    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/old/snapshot/snap.md')
+    expect(mocks.driver.mountWorkspace).toHaveBeenCalledWith(
+      'session-snap',
+      '/old/snapshot',
+      expect.any(Object)
+    )
+    expect(mocks.client.stat.mock.calls.at(-1)?.[0]).toBe('/workspace/session-snap/snap.md')
 
     // 成员会话 storage / 元数据行不被路径更新重写
     const afterState = JSON.parse(mocks.files.get('ios-sessions.json')!) as Array<{

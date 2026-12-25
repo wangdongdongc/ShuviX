@@ -35,6 +35,19 @@ export interface ListDirectoriesParams {
   readonly showHidden?: boolean
 }
 
+/** `fs:createDirectory` 的参数 */
+export interface CreateDirectoryParams {
+  /** 父目录绝对路径 */
+  readonly parentPath: string
+  /** 新建子目录名（单段，不可含路径分隔符或 `..`） */
+  readonly name: string
+}
+
+/** `fs:createDirectory` 的回包 */
+export type CreateDirectoryResult =
+  | { readonly ok: true; readonly path: string }
+  | { readonly ok: false; readonly error: string }
+
 /** `fs:locateFolder` 认得的目录（与各自「在文件管理器中打开」的通道打开的同一个） */
 export type ServerFolderKind = 'agents' | 'policies' | 'hooks' | 'bots' | 'knowledge'
 

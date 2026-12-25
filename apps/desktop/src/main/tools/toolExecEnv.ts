@@ -27,9 +27,9 @@ export function toolRuntimeEnvId(sessionId: string): string {
 export function expectedToolRemoteCwd(sessionId: string): string {
   try {
     const fn = (toolContext as unknown as ToolContextRuntimeEnvBridge).expectedRemoteWorkspaceCwd
-    return typeof fn === 'function' ? fn(sessionId) : '/home/user'
+    return typeof fn === 'function' ? fn(sessionId) : `/workspace/session-${sessionId}`
   } catch {
-    return '/home/user'
+    return `/workspace/session-${sessionId}`
   }
 }
 
@@ -49,6 +49,7 @@ export async function resolveToolExecEnv(sessionId: string): Promise<ResolvedSes
     isRemote: false,
     client,
     sysInfo: client.info,
-    mapHostPath: (p) => p
+    mapHostPath: (p) => p,
+    mapGuestPath: (p) => p
   }
 }

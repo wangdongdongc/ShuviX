@@ -21,6 +21,7 @@ export function registerTerminalHandlers(): void {
         rows?: number
         runtimeEnvId?: string
         projectId?: string
+        sessionId?: string
       }
     ) => createTerminal({ ...params, client: ctx.client })
   )

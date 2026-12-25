@@ -119,9 +119,29 @@ const mocks = vi.hoisted(() => {
     realpath: vi.fn<(path: string) => Promise<string>>(async (p) => p)
   }
 
+  const hostClient = {
+    stat: vi.fn<(path: string) => Promise<{ is_dir: boolean }>>(async () => ({ is_dir: true })),
+    readdir: vi.fn<(path: string) => Promise<FakeDirEntry[]>>(async () => []),
+    mkdir: vi.fn<(path: string, opts?: Record<string, unknown>) => Promise<void>>(
+      async () => undefined
+    ),
+    realpath: vi.fn<(path: string) => Promise<string>>(async (p) => p),
+    remove: vi.fn<(path: string, opts?: Record<string, unknown>) => Promise<void>>(
+      async () => undefined
+    )
+  }
+
+  const hostDriver = {
+    ensureClient: vi.fn<() => Promise<typeof hostClient>>(async () => hostClient)
+  }
+
   const driver = {
     getStatus: vi.fn<() => SandboxStatus>(() => ({ ...status })),
     ensureClient: vi.fn<() => Promise<typeof client>>(async () => client),
+    mountWorkspace: vi.fn<(key: string, hostPath: string) => Promise<string>>(
+      async (key) => `/workspace/${key}`
+    ),
+    unmountWorkspace: vi.fn<(key: string) => Promise<void>>(async () => undefined),
     stop: vi.fn<() => Promise<void>>(async () => {
       status = { phase: 'idle' }
     }),
@@ -135,6 +155,8 @@ const mocks = vi.hoisted(() => {
     files,
     shuvixSystem,
     client,
+    hostClient,
+    hostDriver,
     driver,
     nextPtyId(): number {
       return nextPtyId++
@@ -150,8 +172,16 @@ const mocks = vi.hoisted(() => {
       client.ptyOpen.mockReset()
       client.readdir.mockReset().mockResolvedValue([])
       client.realpath.mockReset().mockImplementation(async (p) => p)
+      hostClient.stat.mockReset().mockResolvedValue({ is_dir: true })
+      hostClient.readdir.mockReset().mockResolvedValue([])
+      hostClient.mkdir.mockReset().mockResolvedValue(undefined)
+      hostClient.realpath.mockReset().mockImplementation(async (p) => p)
+      hostClient.remove.mockReset().mockResolvedValue(undefined)
+      hostDriver.ensureClient.mockReset().mockResolvedValue(hostClient)
       driver.getStatus.mockClear()
       driver.ensureClient.mockReset().mockResolvedValue(client)
+      driver.mountWorkspace.mockReset().mockImplementation(async (key) => `/workspace/${key}`)
+      driver.unmountWorkspace.mockReset().mockResolvedValue(undefined)
       driver.stop.mockClear()
       driver.sync.mockClear()
       driver.onStatusChange.mockClear()
@@ -176,6 +206,17 @@ vi.mock('@earendil-works/pi-durable/storage/indexeddb', () => ({
 
 vi.mock('../../runtime/iosUnkernelExecDriver', () => ({
   iosUnkernelExecDriver: mocks.driver
+}))
+
+vi.mock('../iosHostExecdDriver', () => ({
+  iosHostExecdDriver: mocks.hostDriver,
+  readNativeShuvixBasePath: vi.fn(async () => '/documents/shuvix'),
+  readNativeWorkspacePaths: vi.fn(async () => ({
+    documentsPath: '/documents',
+    shuvixPath: '/documents/shuvix',
+    projectsPath: '/documents/Projects',
+    tempWorkspacesPath: '/temp_workspace'
+  }))
 }))
 
 vi.mock('../iosNativeFs', () => ({
@@ -406,40 +447,56 @@ describe('createIosWindowApi · terminal PTY contract', () => {
     offExit()
   })
 
-  it('IOS-TERM-05 terminal.create 校验 cwd 回退 /data/workspace（非绝对路径不调 stat），并夹紧 cols/rows', async () => {
+  it('IOS-TERM-05 terminal.create 强制挂载宿主机 cwd 到 /workspace/<key>（缺省回退宿主项目区），并夹紧 cols/rows', async () => {
     mocks.client.ptyOpen.mockImplementation(async () => createFakePtyHandle(mocks.nextPtyId()))
     const api = await createApi()
 
-    // 1. 绝对路径且 is_dir === true → 保留 cwd；缺省 cols/rows → 80×24
-    mocks.client.stat.mockResolvedValueOnce({ is_dir: true })
-    await api.terminal.create({ cwd: '/data/workspace/proj' })
-    expect(mocks.client.stat).toHaveBeenCalledWith('/data/workspace/proj')
+    // 1. 绝对路径 + projectId → 挂载到 /workspace/<projectId>；缺省 cols/rows → 80×24
+    await api.terminal.create({ cwd: '/documents/Projects/demo', projectId: 'proj-demo' })
+    expect(mocks.driver.mountWorkspace).toHaveBeenCalledWith(
+      'proj-demo',
+      '/documents/Projects/demo',
+      expect.any(Object)
+    )
     expect(mocks.client.ptyOpen).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cwd: '/data/workspace/proj', cols: 80, rows: 24 })
+      expect.objectContaining({ cwd: '/workspace/proj-demo', cols: 80, rows: 24 })
     )
 
-    // 2. is_dir === false → 回退 /data/workspace；越界 cols/rows 被夹紧
-    mocks.client.stat.mockResolvedValueOnce({ is_dir: false })
-    await api.terminal.create({ cwd: '/data/workspace/file.txt', cols: 2, rows: 999 })
+    // 2. 越界 cols/rows 被夹紧（下界 10×200，上界 500×4）
+    await api.terminal.create({ cwd: '/documents/Projects/demo', cols: 2, rows: 999 })
     expect(mocks.client.ptyOpen).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cwd: '/data/workspace', cols: 10, rows: 200 })
+      expect.objectContaining({
+        cwd: expect.stringMatching(/^\/workspace\/dir-[0-9a-f]{8}$/),
+        cols: 10,
+        rows: 200
+      })
     )
 
-    // 3. stat 抛错 → 回退 /data/workspace；另一端越界同样夹紧
-    mocks.client.stat.mockRejectedValueOnce(new Error('ENOENT'))
-    await api.terminal.create({ cwd: '/no/such/dir', cols: 999, rows: 1 })
+    await api.terminal.create({ cwd: '/documents/Projects/demo', cols: 999, rows: 1 })
     expect(mocks.client.ptyOpen).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cwd: '/data/workspace', cols: 500, rows: 4 })
+      expect.objectContaining({
+        cwd: expect.stringMatching(/^\/workspace\/dir-[0-9a-f]{8}$/),
+        cols: 500,
+        rows: 4
+      })
     )
 
-    // 4. 相对路径与空串 → 不调用 stat，直接回退 /data/workspace
-    mocks.client.stat.mockClear()
+    // 3. 相对路径与空串 → 回退宿主项目区 /documents/Projects 并挂载
+    mocks.driver.mountWorkspace.mockClear()
     await api.terminal.create({ cwd: 'relative/path' })
     await api.terminal.create({ cwd: '' })
     await api.terminal.create({ cwd: '   ' })
-    expect(mocks.client.stat).not.toHaveBeenCalled()
+    expect(mocks.driver.mountWorkspace).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^dir-[0-9a-f]{8}$/),
+      '/documents/Projects',
+      expect.any(Object)
+    )
     expect(mocks.client.ptyOpen).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cwd: '/data/workspace', cols: 80, rows: 24 })
+      expect.objectContaining({
+        cwd: expect.stringMatching(/^\/workspace\/dir-[0-9a-f]{8}$/),
+        cols: 80,
+        rows: 24
+      })
     )
   })
 })
@@ -482,89 +539,99 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
     expect(currentDirectoryPick()).toBeNull()
   })
 
-  it('IOS-DIR-03 fs.listDirectories 正确解析默认/~ /相对路径/根目录/一级目录及 parent/home', async () => {
+  it('IOS-DIR-03 fs.listDirectories 在宿主机原生项目区正确解析默认/~ /相对路径/根目录/一级目录及 parent/home', async () => {
     const api = await createApi()
 
-    // 缺省 / 空串 / 空白 / '~' 均解析为 /data/workspace
+    // 缺省 / 空串 / 空白 / '~' 均解析为原生项目区 /documents/Projects（经 hostClient，不启 Unkernel）
     for (const params of [undefined, {}, { path: '' }, { path: '   ' }, { path: '~' }]) {
-      mocks.client.readdir.mockClear()
-      mocks.client.readdir.mockResolvedValueOnce([{ name: 'demo', is_dir: true }])
+      mocks.hostClient.readdir.mockClear()
+      mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'demo', is_dir: true }])
       const res = await api.fs.listDirectories(params)
-      expect(mocks.client.readdir).toHaveBeenCalledWith('/data/workspace')
+      expect(mocks.hostClient.readdir).toHaveBeenCalledWith('/documents/Projects')
       expect(res).toEqual({
-        path: '/data/workspace',
-        parent: '/data',
-        home: '/data/workspace',
-        entries: [{ name: 'demo', path: '/data/workspace/demo' }]
+        path: '/documents/Projects',
+        parent: '/documents',
+        home: '/documents/Projects',
+        entries: [{ name: 'demo', path: '/documents/Projects/demo' }]
       })
     }
 
-    // '~/sub' 基于 /data/workspace 展开
-    mocks.client.readdir.mockResolvedValueOnce([])
+    // '~/sub' 基于 /documents/Projects 展开
+    mocks.hostClient.readdir.mockResolvedValueOnce([])
     const tildeSub = await api.fs.listDirectories({ path: '~/sub' })
-    expect(mocks.client.readdir).toHaveBeenLastCalledWith('/data/workspace/sub')
+    expect(mocks.hostClient.readdir).toHaveBeenLastCalledWith('/documents/Projects/sub')
     expect(tildeSub).toMatchObject({
-      path: '/data/workspace/sub',
-      parent: '/data/workspace',
-      home: '/data/workspace'
+      path: '/documents/Projects/sub',
+      parent: '/documents/Projects',
+      home: '/documents/Projects'
     })
 
-    // 相对路径 'a/b' 基于 /data/workspace 展开
-    mocks.client.readdir.mockResolvedValueOnce([])
+    // 相对路径 'a/b' 基于 /documents/Projects 展开
+    mocks.hostClient.readdir.mockResolvedValueOnce([])
     const rel = await api.fs.listDirectories({ path: 'a/b' })
-    expect(mocks.client.readdir).toHaveBeenLastCalledWith('/data/workspace/a/b')
+    expect(mocks.hostClient.readdir).toHaveBeenLastCalledWith('/documents/Projects/a/b')
     expect(rel).toMatchObject({
-      path: '/data/workspace/a/b',
-      parent: '/data/workspace/a',
-      home: '/data/workspace'
+      path: '/documents/Projects/a/b',
+      parent: '/documents/Projects/a',
+      home: '/documents/Projects'
+    })
+
+    // Documents 边界 '/documents'：parent 为 null
+    mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'Projects', is_dir: true }])
+    const docsRoot = await api.fs.listDirectories({ path: '/documents' })
+    expect(docsRoot).toEqual({
+      path: '/documents',
+      parent: null,
+      home: '/documents/Projects',
+      entries: [{ name: 'Projects', path: '/documents/Projects' }]
     })
 
     // 根目录 '/'：parent 为 null，子项路径无双斜杠 '//'
-    mocks.client.readdir.mockResolvedValueOnce([{ name: 'etc', is_dir: true }])
+    mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'etc', is_dir: true }])
     const root = await api.fs.listDirectories({ path: '/' })
-    expect(mocks.client.readdir).toHaveBeenLastCalledWith('/')
+    expect(mocks.hostClient.readdir).toHaveBeenLastCalledWith('/')
     expect(root).toEqual({
       path: '/',
       parent: null,
-      home: '/data/workspace',
+      home: '/documents/Projects',
       entries: [{ name: 'etc', path: '/etc' }]
     })
 
     // 一级目录 '/etc'：parent 为 '/'
-    mocks.client.readdir.mockResolvedValueOnce([])
+    mocks.hostClient.readdir.mockResolvedValueOnce([])
     const topLevel = await api.fs.listDirectories({ path: '/etc' })
     expect(topLevel).toMatchObject({
       path: '/etc',
       parent: '/',
-      home: '/data/workspace'
+      home: '/documents/Projects'
     })
   })
 
   it('IOS-DIR-04 fs.listDirectories 过滤普通文件与隐藏目录、按名称排序，并在 500 条上限处截断', async () => {
     const api = await createApi()
 
-    mocks.client.readdir.mockResolvedValueOnce([
+    mocks.hostClient.readdir.mockResolvedValueOnce([
       { name: 'zeta', is_dir: true },
       { name: '.git', is_dir: true },
       { name: 'README.md', is_dir: false },
       { name: 'alpha', is_dir: true },
       { name: '.hidden-file', is_dir: false }
     ])
-    const defaultList = await api.fs.listDirectories({ path: '/data/workspace' })
+    const defaultList = await api.fs.listDirectories({ path: '/documents/Projects' })
     expect(defaultList.entries).toEqual([
-      { name: 'alpha', path: '/data/workspace/alpha' },
-      { name: 'zeta', path: '/data/workspace/zeta' }
+      { name: 'alpha', path: '/documents/Projects/alpha' },
+      { name: 'zeta', path: '/documents/Projects/zeta' }
     ])
     expect(defaultList.truncated).toBeUndefined()
 
-    mocks.client.readdir.mockResolvedValueOnce([
+    mocks.hostClient.readdir.mockResolvedValueOnce([
       { name: 'zeta', is_dir: true },
       { name: '.git', is_dir: true },
       { name: 'README.md', is_dir: false },
       { name: 'alpha', is_dir: true }
     ])
     const withHidden = await api.fs.listDirectories({
-      path: '/data/workspace',
+      path: '/documents/Projects',
       showHidden: true
     })
     expect(withHidden.entries.map((e) => e.name)).toEqual(['.git', 'alpha', 'zeta'])
@@ -574,8 +641,8 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
       name: `dir-${String(i).padStart(4, '0')}`,
       is_dir: true
     }))
-    mocks.client.readdir.mockResolvedValueOnce(exact500)
-    const res500 = await api.fs.listDirectories({ path: '/data/workspace' })
+    mocks.hostClient.readdir.mockResolvedValueOnce(exact500)
+    const res500 = await api.fs.listDirectories({ path: '/documents/Projects' })
     expect(res500.entries).toHaveLength(500)
     expect('truncated' in res500).toBe(false)
 
@@ -584,8 +651,8 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
       name: `dir-${String(i).padStart(4, '0')}`,
       is_dir: true
     }))
-    mocks.client.readdir.mockResolvedValueOnce(over500)
-    const res501 = await api.fs.listDirectories({ path: '/data/workspace' })
+    mocks.hostClient.readdir.mockResolvedValueOnce(over500)
+    const res501 = await api.fs.listDirectories({ path: '/documents/Projects' })
     expect(res501.entries).toHaveLength(500)
     expect(res501.truncated).toBe(true)
   })
@@ -594,25 +661,25 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
     const api = await createApi()
 
     for (const code of ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'] as const) {
-      mocks.client.readdir.mockRejectedValueOnce(new Error(`readdir failed: ${code}: detail`))
+      mocks.hostClient.readdir.mockRejectedValueOnce(new Error(`readdir failed: ${code}: detail`))
       const res = await api.fs.listDirectories({ path: '/bad' })
       expect(res).toEqual({
         path: '/bad',
         parent: '/',
-        home: '/data/workspace',
+        home: '/documents/Projects',
         entries: [],
         error: code
       })
     }
 
-    mocks.client.readdir.mockRejectedValueOnce(new Error('sandbox crashed'))
+    mocks.hostClient.readdir.mockRejectedValueOnce(new Error('host fs crashed'))
     const generic = await api.fs.listDirectories({ path: '/bad' })
     expect(generic).toEqual({
       path: '/bad',
       parent: '/',
-      home: '/data/workspace',
+      home: '/documents/Projects',
       entries: [],
-      error: 'sandbox crashed'
+      error: 'host fs crashed'
     })
   })
 })

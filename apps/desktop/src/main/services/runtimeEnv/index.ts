@@ -80,7 +80,8 @@ function normalizeUnikernelConfig(
     memoryMiB: clampInt(input?.memoryMiB ?? base.memoryMiB, 128, 8192),
     diskSizeMiB: clampInt(input?.diskSizeMiB ?? base.diskSizeMiB, 256, 65536),
     networkMode: networkMode === 'host-proxy' ? 'host-proxy' : 'none',
-    mountMode: mountMode === 'ro' || mountMode === 'none' ? mountMode : 'rw'
+    // 强制挂载宿主机工作目录：历史配置中的 'none' 自动升级为 'rw'
+    mountMode: mountMode === 'ro' ? 'ro' : 'rw'
   }
 }
 

@@ -608,6 +608,7 @@ export const API_TABLE = {
   /** 服务端文件系统（server mode phase D：web 客户端的目录浏览器、「在文件管理器中打开」的路径） */
   fs: {
     listDirectories: invoke('fs:listDirectories', 1),
+    createDirectory: invoke('fs:createDirectory', 1),
     locateFolder: invoke('fs:locateFolder', 1)
   }
 } as const satisfies ApiTable

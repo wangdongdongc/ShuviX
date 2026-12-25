@@ -32,7 +32,10 @@ const mocks = vi.hoisted(() => {
       return { remove: removeListener }
     })
   }
-  const fsPlugin = {
+  const fsPlugin: {
+    basePath: ReturnType<typeof vi.fn<() => Promise<{ path: string }>>>
+    workspacePaths?: ReturnType<typeof vi.fn<() => Promise<Record<string, unknown>>>>
+  } = {
     basePath: vi.fn(async () => ({ path: '/var/mobile/.../Documents/我的 Library/shuvix///' }))
   }
   const connectExecdDuplex = vi.fn()
@@ -54,7 +57,8 @@ import {
   IosHostExecdDriver,
   base64ToBytes,
   bytesToBase64,
-  readNativeShuvixBasePath
+  readNativeShuvixBasePath,
+  readNativeWorkspacePaths
 } from '../iosHostExecdDriver'
 
 function fakeClient(isClosed = false): ExecClient {
@@ -90,7 +94,11 @@ beforeEach(() => {
   mocks.hostPlugin.write.mockClear()
   mocks.hostPlugin.close.mockClear()
   mocks.hostPlugin.addListener.mockClear()
-  mocks.fsPlugin.basePath.mockClear()
+  mocks.fsPlugin.basePath.mockReset()
+  mocks.fsPlugin.basePath.mockImplementation(async () => ({
+    path: '/var/mobile/.../Documents/我的 Library/shuvix///'
+  }))
+  delete mocks.fsPlugin.workspacePaths
   mocks.registerPlugin.mockClear()
   mocks.connectExecdDuplex.mockReset()
   mocks.removeListener.mockReset()
@@ -452,5 +460,77 @@ describe('readNativeShuvixBasePath', () => {
     )
     expect(mocks.fsPlugin.basePath).toHaveBeenCalledTimes(1)
     expect(mocks.registerPlugin).toHaveBeenCalledWith('ShuviXFs')
+  })
+})
+
+describe('readNativeWorkspacePaths（IOS-WS-01）', () => {
+  it('IOS-WS-01a 原生 workspacePaths() 完整返回时规范化尾斜杠且不回落 basePath()', async () => {
+    mocks.fsPlugin.workspacePaths = vi.fn(async () => ({
+      documentsPath: '/var/mobile/Documents///',
+      shuvixPath: '/var/mobile/Documents/shuvix/',
+      projectsPath: '/var/mobile/Documents/Projects//',
+      tempWorkspacesPath: '/var/mobile/Library/Application Support/shuvix/temp_workspace/'
+    }))
+
+    await expect(readNativeWorkspacePaths()).resolves.toEqual({
+      documentsPath: '/var/mobile/Documents',
+      shuvixPath: '/var/mobile/Documents/shuvix',
+      projectsPath: '/var/mobile/Documents/Projects',
+      tempWorkspacesPath: '/var/mobile/Library/Application Support/shuvix/temp_workspace'
+    })
+    expect(mocks.fsPlugin.workspacePaths).toHaveBeenCalledTimes(1)
+    expect(mocks.fsPlugin.basePath).not.toHaveBeenCalled()
+  })
+
+  it('IOS-WS-01b workspacePaths() 缺 documentsPath 时从 shuvixPath 父目录派生', async () => {
+    mocks.fsPlugin.workspacePaths = vi.fn(async () => ({
+      shuvixPath: '/var/mobile/Documents/shuvix/',
+      projectsPath: '/var/mobile/Documents/Projects',
+      tempWorkspacesPath: '/var/mobile/Library/temp_workspace'
+    }))
+
+    await expect(readNativeWorkspacePaths()).resolves.toEqual({
+      documentsPath: '/var/mobile/Documents',
+      shuvixPath: '/var/mobile/Documents/shuvix',
+      projectsPath: '/var/mobile/Documents/Projects',
+      tempWorkspacesPath: '/var/mobile/Library/temp_workspace'
+    })
+    expect(mocks.fsPlugin.basePath).not.toHaveBeenCalled()
+  })
+
+  it('IOS-WS-01c workspacePaths 缺失、不完整或失败时回落 basePath() 派生两块区域', async () => {
+    // 1. 插件没有 workspacePaths 方法
+    delete mocks.fsPlugin.workspacePaths
+    mocks.fsPlugin.basePath.mockResolvedValueOnce({ path: '/var/mobile/Documents/shuvix///' })
+    await expect(readNativeWorkspacePaths()).resolves.toEqual({
+      documentsPath: '/var/mobile/Documents',
+      shuvixPath: '/var/mobile/Documents/shuvix',
+      projectsPath: '/var/mobile/Documents/Projects',
+      tempWorkspacesPath: '/var/mobile/Documents/shuvix/temp_workspace'
+    })
+
+    // 2. workspacePaths 抛错 -> 回落 basePath()
+    mocks.fsPlugin.workspacePaths = vi.fn(async () => {
+      throw new Error('bridge not implemented')
+    })
+    mocks.fsPlugin.basePath.mockResolvedValueOnce({ path: '/var/mobile/Docs/shuvix' })
+    await expect(readNativeWorkspacePaths()).resolves.toEqual({
+      documentsPath: '/var/mobile/Docs',
+      shuvixPath: '/var/mobile/Docs/shuvix',
+      projectsPath: '/var/mobile/Docs/Projects',
+      tempWorkspacesPath: '/var/mobile/Docs/shuvix/temp_workspace'
+    })
+
+    // 3. workspacePaths 返回缺关键字段 -> 回落 basePath()
+    mocks.fsPlugin.workspacePaths = vi.fn(async () => ({
+      shuvixPath: '/var/mobile/Docs/shuvix'
+    }))
+    mocks.fsPlugin.basePath.mockResolvedValueOnce({ path: '/shuvix' })
+    await expect(readNativeWorkspacePaths()).resolves.toEqual({
+      documentsPath: '/',
+      shuvixPath: '/shuvix',
+      projectsPath: '/Projects',
+      tempWorkspacesPath: '/shuvix/temp_workspace'
+    })
   })
 })

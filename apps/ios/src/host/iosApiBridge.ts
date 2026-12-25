@@ -102,6 +102,7 @@ import {
 } from '@shuvix/chat-protocol/notification'
 import { IOS_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
 import { KNOWLEDGE_BUILTIN_PROJECT_ID, botKnowledgeKey } from '@shuvix/chat-protocol/knowledge'
+import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
 import {
@@ -111,6 +112,16 @@ import {
   type RuntimeEnvironment,
   type RuntimeEnvironmentStatus
 } from '@shuvix/chat-protocol/runtimeEnvironment'
+import {
+  assertMountedGuestWorkspace,
+  createWorkspacePathMapper,
+  isSafeWorkspaceId,
+  resolveSessionWorkingDirectory,
+  resolveWorkspaceMountSpec,
+  tempWorkspaceOwnerOf,
+  tempWorkspacePathOf,
+  type WorkspaceMountSpec
+} from '@shuvix/chat-protocol/sessionWorkspace'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
 import { TASK_LIST_TOOL_NAME } from '@shuvix/chat-protocol/taskList'
 import { isToolSelectionEntry } from '@shuvix/chat-protocol/toolSelection'
@@ -145,6 +156,8 @@ import {
   type WebApi
 } from '../../../desktop/src/shared/buildApi'
 import type {
+  CreateDirectoryParams,
+  CreateDirectoryResult,
   DirectoryListing,
   ListDirectoriesParams,
   LocateFolderParams
@@ -161,7 +174,12 @@ import { createIosMdMetaStore } from './iosMdMeta'
 import { addIosLibraryItem, createIosFileLibraryStore } from './iosLibrary'
 import { listIosArtifacts, readIosArtifact } from './iosArtifacts'
 import { IosKnowledgeRuntime } from './iosKnowledgeRuntime'
-import { iosHostExecdDriver, readNativeShuvixBasePath } from './iosHostExecdDriver'
+import {
+  iosHostExecdDriver,
+  readNativeShuvixBasePath,
+  readNativeWorkspacePaths,
+  type NativeWorkspacePaths
+} from './iosHostExecdDriver'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
 import { createNoopBackgroundNativePort, IosBackgroundController } from './iosBackground'
 import { createIosBackgroundNativePort } from './iosBackgroundNative'
@@ -224,12 +242,18 @@ import { createIosSecurityContext, wrapIosTool } from './iosSecurity'
 interface ShuviXSystemPlugin {
   openExternal(opts: { url: string }): Promise<{ success: boolean }>
   openDocumentsFolder?(opts: { relPath: string }): Promise<{ success: boolean; path?: string }>
+  openHostFolder?(opts: { path: string }): Promise<{ success: boolean; path?: string }>
 }
 
 const ShuviXSystem = registerPlugin<ShuviXSystemPlugin>('ShuviXSystem')
 
 const STATE_FILE = 'ios-state.json'
-const SANDBOX_CWD = '/data/workspace'
+const DEFAULT_IOS_WORKSPACE_PATHS: Readonly<NativeWorkspacePaths> = {
+  documentsPath: '/documents',
+  shuvixPath: '/documents/shuvix',
+  projectsPath: '/documents/Projects',
+  tempWorkspacesPath: '/temp_workspace'
+}
 const IOS_FIXED_BUILTIN_MCP_SERVERS: ReadonlySet<string> = new Set([
   'ssh',
   'browser',
@@ -460,7 +484,7 @@ interface RequiredCoreIosHandlers {
   >
   terminal: Pick<InvokeMethodsOf<'terminal'>, 'create' | 'destroy'>
   files: Pick<InvokeMethodsOf<'files'>, 'scan' | 'scanDir' | 'read'>
-  fs: Pick<InvokeMethodsOf<'fs'>, 'listDirectories' | 'locateFolder'>
+  fs: Pick<InvokeMethodsOf<'fs'>, 'listDirectories' | 'createDirectory' | 'locateFolder'>
   subAgent: Pick<InvokeMethodsOf<'subAgent'>, 'list' | 'openBuiltinNote' | 'openFolder'>
   policy: Pick<InvokeMethodsOf<'policy'>, 'list' | 'getSource' | 'openBuiltinNote' | 'openFolder'>
   hook: Pick<InvokeMethodsOf<'hook'>, 'list' | 'getSource' | 'openBuiltinNote' | 'openFolder'>
@@ -623,7 +647,7 @@ function sandboxStatusToEnvStatus(st: SandboxStatus): RuntimeEnvironmentStatus {
     phase,
     readiness: st.phase === 'error' ? 'error' : 'ready',
     ...(st.error ? { error: st.error } : {}),
-    mountedProjects: []
+    mountedProjects: [...(st.mountedProjects ?? [])]
   }
 }
 
@@ -684,19 +708,94 @@ class IosAppHost {
   private runningSessions = new Set<string>()
   private readonly pendingDeleteErrors = new Map<string, string>()
   private backgroundController: IosBackgroundController | null = null
+  private workspacePaths: NativeWorkspacePaths = { ...DEFAULT_IOS_WORKSPACE_PATHS }
 
-  /** Session workspace: project root for members, otherwise the session's path snapshot. */
+  /**
+   * 宿主机原生工作目录（统一经 `@shuvix/chat-protocol/sessionWorkspace` 计算）：
+   *  - 项目成员 → 项目原生目录（位于 `<Documents>/Projects/...` 或用户自选的原生目录）；
+   *  - 自带快照的会话（知识库管理员、bot、fork、临时子会话）→ `settings.workingDirectory`；
+   *  - 普通临时对话 → `<Library/Application Support>/shuvix/temp_workspace/<sessionId>`（对标桌面）。
+   */
   private workspaceDirForSession(sessionId: string): string {
+    if (!sessionId) return this.workspacePaths.projectsPath
     const session = this.sessionCatalog?.getById(sessionId)
-    if (!session) return SANDBOX_CWD
+    if (!session) {
+      return isSafeWorkspaceId(sessionId)
+        ? tempWorkspacePathOf(this.workspacePaths.tempWorkspacesPath, sessionId)
+        : this.workspacePaths.projectsPath
+    }
     if (session.settings.knowledgeLibrarian) {
-      return session.settings.workingDirectory || SANDBOX_CWD
+      return (
+        session.settings.workingDirectory ||
+        tempWorkspacePathOf(this.workspacePaths.tempWorkspacesPath, sessionId)
+      )
     }
-    if (session.projectId) {
-      const project = this.projectService.getById(session.projectId)
-      if (project?.path) return project.path
+    const projectPath = session.projectId
+      ? this.projectService?.getById(session.projectId)?.path
+      : undefined
+    return resolveSessionWorkingDirectory({
+      sessionId,
+      projectPath,
+      settingsWorkingDirectory: session.settings?.workingDirectory,
+      tempWorkspaceFor: (sid) => tempWorkspacePathOf(this.workspacePaths.tempWorkspacesPath, sid)
+    })
+  }
+
+  /** 为运行在 Unkernel（`ios-alpine`）中的会话计算强制 9p 挂载规格 */
+  private mountSpecForSession(sessionId: string): WorkspaceMountSpec {
+    const session = sessionId ? this.sessionCatalog?.getById(sessionId) : undefined
+    const hostWorkingDirectory = this.workspaceDirForSession(sessionId)
+    let mountProjectId: string | undefined = session?.projectId ?? undefined
+    if (!mountProjectId && session) {
+      const workProjId = projectContextIdOf(session)
+      const workProjPath = workProjId ? this.projectService?.getById(workProjId)?.path : undefined
+      if (workProjId && workProjPath && workProjPath === hostWorkingDirectory) {
+        mountProjectId = workProjId
+      }
     }
-    return session.settings?.workingDirectory || SANDBOX_CWD
+    return resolveWorkspaceMountSpec({
+      hostWorkingDirectory,
+      sessionId: sessionId || undefined,
+      projectId: mountProjectId,
+      tempWorkspaceBase: this.workspacePaths.tempWorkspacesPath
+    })
+  }
+
+  /** 会话工具与 `<environment>` 所见的工作目录：宿主运行时见原生路径；Unkernel 见强制挂载点 `/workspace/<mountKey>` */
+  private executionWorkspaceDirForSession(sessionId: string): string {
+    if (!sessionId || this.isHostRuntimeSession(sessionId)) {
+      return this.workspaceDirForSession(sessionId)
+    }
+    return this.mountSpecForSession(sessionId).guestPath
+  }
+
+  /** 将 Guest 挂载路径（`/workspace/<mountKey>/…`）映射回 iOS 原生宿主机路径 */
+  private mapGuestPathToHost(sessionId: string, guestPath: string): string {
+    if (!sessionId || this.isHostRuntimeSession(sessionId)) return guestPath
+    const spec = this.mountSpecForSession(sessionId)
+    return createWorkspacePathMapper(spec.hostPath, spec.guestPath).toHost(guestPath)
+  }
+
+  /** 清理已无人引用的宿主机临时对话工作目录（同步卸载 Unkernel 挂载点） */
+  private async removeTempWorkspaceIfUnused(dir: string, owner: string): Promise<void> {
+    if (!dir || !owner) return
+    if (this.sessionCatalog.has(owner)) return
+    const stillReferenced = this.sessionCatalog
+      .list()
+      .some((row) => row.settings.workingDirectory === dir)
+    if (stillReferenced) return
+    const spec = resolveWorkspaceMountSpec({
+      hostWorkingDirectory: dir,
+      sessionId: owner,
+      tempWorkspaceBase: this.workspacePaths.tempWorkspacesPath
+    })
+    await iosUnkernelExecDriver.unmountWorkspace?.(spec.mountKey).catch(() => undefined)
+    try {
+      const client = await iosHostExecdDriver.ensureClient()
+      await client.remove(dir, { recursive: true })
+    } catch {
+      // Directory may never have been materialized on disk; ignore ENOENT / preview errors.
+    }
   }
 
   private async openIosRegistryFolder(
@@ -743,26 +842,35 @@ class IosAppHost {
     return { path: null }
   }
 
-  private async listSandboxDirectories(params?: ListDirectoriesParams): Promise<DirectoryListing> {
+  /**
+   * 浏览 iOS 宿主机原生文件系统（起点为原生项目区 `<Documents>/Projects`，最高可上溯至 `<Documents>`），
+   * 不再列出 Unkernel 虚拟机内部目录。
+   */
+  private async listHostDirectories(params?: ListDirectoriesParams): Promise<DirectoryListing> {
     const MAX_DIR_ENTRIES = 500
+    const home = this.workspacePaths.projectsPath
+    const boundary = this.workspacePaths.documentsPath
     const raw = typeof params?.path === 'string' ? params.path.trim() : ''
     let target: string
     if (!raw || raw === '~') {
-      target = SANDBOX_CWD
+      target = home
     } else if (raw.startsWith('~/')) {
-      target = resolvePosixPath(SANDBOX_CWD, raw.slice(2))
+      target = resolvePosixPath(home, raw.slice(2))
     } else {
-      target = resolvePosixPath(SANDBOX_CWD, raw)
+      target = resolvePosixPath(home, raw)
     }
     const parent =
-      target === '/'
+      target === '/' || target === boundary
         ? null
         : (() => {
             const slash = target.lastIndexOf('/')
             return slash <= 0 ? '/' : target.slice(0, slash)
           })()
     try {
-      const client = await iosUnkernelExecDriver.ensureClient()
+      const client = await iosHostExecdDriver.ensureClient()
+      if (target === home && typeof client.mkdir === 'function') {
+        await client.mkdir(home, { recursive: true }).catch(() => undefined)
+      }
       const rawEntries = await client.readdir(target)
       const dirs = rawEntries
         .filter((e) => e.is_dir && (params?.showHidden || !e.name.startsWith('.')))
@@ -775,7 +883,7 @@ class IosAppHost {
       return {
         path: target,
         parent,
-        home: SANDBOX_CWD,
+        home,
         entries,
         ...(truncated ? { truncated: true } : {})
       }
@@ -785,10 +893,42 @@ class IosAppHost {
       return {
         path: target,
         parent,
-        home: SANDBOX_CWD,
+        home,
         entries: [],
         error: codeMatch ? codeMatch[1] : msg
       }
+    }
+  }
+
+  private async createHostDirectory(params: CreateDirectoryParams): Promise<CreateDirectoryResult> {
+    const name = typeof params?.name === 'string' ? params.name.trim() : ''
+    if (!isSafeWorkspaceId(name)) {
+      return { ok: false, error: 'EINVAL' }
+    }
+    const home = this.workspacePaths.projectsPath
+    const boundary = this.workspacePaths.documentsPath
+    const rawParent = typeof params?.parentPath === 'string' ? params.parentPath.trim() : ''
+    const parent = rawParent ? resolvePosixPath(home, rawParent) : home
+    const insideBoundary =
+      parent === boundary ||
+      parent.startsWith(boundary === '/' ? '/' : `${boundary}/`) ||
+      parent === home ||
+      parent.startsWith(home === '/' ? '/' : `${home}/`)
+    if (!insideBoundary) {
+      return { ok: false, error: 'EACCES' }
+    }
+    const target = parent === '/' ? `/${name}` : `${parent}/${name}`
+    try {
+      const client = await iosHostExecdDriver.ensureClient()
+      if (typeof client.mkdir !== 'function') {
+        return { ok: false, error: 'ENOSYS' }
+      }
+      await client.mkdir(target, { recursive: false })
+      return { ok: true, path: target }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const codeMatch = /\b(EEXIST|ENOENT|ENOTDIR|EACCES|EPERM)\b/.exec(msg)
+      return { ok: false, error: codeMatch ? codeMatch[1] : 'EIO' }
     }
   }
 
@@ -827,7 +967,7 @@ class IosAppHost {
   }
 
   private async realPath(path: string): Promise<string> {
-    const client = await iosUnkernelExecDriver.ensureClient()
+    const client = await iosHostExecdDriver.ensureClient()
     return await client.realpath(path, true)
   }
 
@@ -851,14 +991,24 @@ class IosAppHost {
     return !!row?.settings.knowledgeLibrarian || row?.settings.runtimeEnvId === HOST_ENVIRONMENT_ID
   }
 
-  private execClientForSession(sessionId: string) {
-    return this.isHostRuntimeSession(sessionId)
-      ? iosHostExecdDriver.ensureClient()
-      : iosUnkernelExecDriver.ensureClient()
+  private async execClientForSession(sessionId: string) {
+    if (this.isHostRuntimeSession(sessionId)) {
+      return await iosHostExecdDriver.ensureClient()
+    }
+    // 非宿主机运行环境（ios-alpine）：强制将当前会话的宿主机工作目录 9p 挂载进 /workspace/<mountKey>
+    const spec = this.mountSpecForSession(sessionId)
+    const mounted = await iosUnkernelExecDriver.mountWorkspace(spec.mountKey, spec.hostPath, {
+      getHostClient: () => iosHostExecdDriver.ensureClient()
+    })
+    assertMountedGuestWorkspace(mounted, spec.hostPath)
+    return await iosUnkernelExecDriver.ensureClient()
   }
 
   private async realPathForSession(sessionId: string, path: string): Promise<string> {
-    if (!this.isHostRuntimeSession(sessionId)) return this.realPath(path)
+    if (!this.isHostRuntimeSession(sessionId)) {
+      const client = await this.execClientForSession(sessionId)
+      return await client.realpath(path, true)
+    }
     const client = await iosHostExecdDriver.ensureClient()
     return await client.realpath(path, true)
   }
@@ -868,7 +1018,11 @@ class IosAppHost {
     if (this.knowledgeRuntime) return Promise.resolve(this.knowledgeRuntime)
     if (this.knowledgeRuntimePromise) return this.knowledgeRuntimePromise
     const p = (async () => {
-      const baseAbs = (await readNativeShuvixBasePath().catch(() => '')).replace(/\/+$/, '')
+      const nativeBase =
+        typeof readNativeShuvixBasePath === 'function'
+          ? await readNativeShuvixBasePath().catch(() => '')
+          : ''
+      const baseAbs = (nativeBase || this.workspacePaths.shuvixPath).replace(/\/+$/, '')
       const runtime = new IosKnowledgeRuntime({
         hostBaseAbs: baseAbs || '/host-shuvix',
         getClient: () => iosHostExecdDriver.ensureClient(),
@@ -981,18 +1135,19 @@ class IosAppHost {
     }
   }
 
-  /** 共享 isomorphic-git `git` 工具在 iOS 上的挂载（fs 走会话 ExecClient，HTTP 走 execd net.http + 凭据库自动注入）。 */
+  /** 共享 isomorphic-git `git` 工具在 iOS 上的挂载（直接对宿主机原生工作目录读写，无需冷启 Unkernel）。 */
   private gitToolRegistration(sessionId: string): ToolRegistration {
     return createGitTool({
       label: 'Git',
       abortError: 'Aborted',
       getEnv: () => ({
-        fs: createExecGitFsClient(() => this.execClientForSession(sessionId)) as never,
+        fs: createExecGitFsClient(() => iosHostExecdDriver.ensureClient()) as never,
         dir: this.workspaceDirForSession(sessionId),
         resolveAuthorFallback: async () => ({ name: 'ShuviX', email: 'shuvix@localhost' })
       }),
       resolveDir: async (requested, opts) => {
-        const target = resolvePosixPath(this.workspaceDirForSession(sessionId), requested)
+        const hostDir = this.workspaceDirForSession(sessionId)
+        const target = resolvePosixPath(hostDir, this.mapGuestPathToHost(sessionId, requested))
         await this.securityFor(sessionId).enforcePath(opts.mutates ? 'write' : 'read', target, {
           toolCallId: opts.toolCallId,
           toolName: 'git',
@@ -1014,7 +1169,7 @@ class IosAppHost {
       },
       resolveHttp: async () =>
         createCredentialHttpClient(
-          createExecGitHttpClient(() => this.execClientForSession(sessionId)),
+          createExecGitHttpClient(() => iosHostExecdDriver.ensureClient()),
           {
             resolveAuthHeaders: createHttpCredentialAuthResolver(
               this.auxiliaryStores.httpCredentials
@@ -1049,15 +1204,25 @@ class IosAppHost {
 
   /** 工具目录与实际装配共用同一份名单，后续交互工具只在这里增加。 */
   private catalogTools(sessionId = ''): ToolRegistration[] {
-    const workspaceDir = this.workspaceDirForSession(sessionId)
+    const execWorkspaceDir = this.executionWorkspaceDirForSession(sessionId)
     const tools: ToolRegistration[] = [
       ...buildIosRuntimeTools(
-        workspaceDir,
-        () => this.workspaceDirForSession(sessionId),
+        execWorkspaceDir,
+        () => this.executionWorkspaceDirForSession(sessionId),
         () => this.execClientForSession(sessionId),
         (e) => {
+          const hostPath = this.mapGuestPathToHost(sessionId, e.portPath)
           if (this.isHostRuntimeSession(sessionId)) {
-            this.knowledgeRuntime?.recordFileToolChange(e)
+            this.knowledgeRuntime?.recordFileToolChange({ ...e, portPath: hostPath })
+          }
+          if (sessionId) {
+            const root = this.workspaceDirForSession(sessionId)
+            this.emitAppEvent({
+              type: 'files.changed',
+              root,
+              paths: [hostPath],
+              kind: e.kind
+            })
           }
         }
       ),
@@ -1094,15 +1259,21 @@ class IosAppHost {
             },
             createSubSessionRow: async ({ id, parentId, title, agentProfile }) => {
               const parent = this.sessionCatalog.getById(parentId)
+              const projectId = parent?.projectId ?? null
+              // 无项目子会话继承父会话的宿主机临时工作区（与桌面 sessionService.ts 同一口径）
+              const inheritedWorkdir = !projectId
+                ? this.workspaceDirForSession(parentId)
+                : undefined
               const created = await this.sessionCatalog.createSession({
                 id,
                 ...(title?.trim() ? { title: title.trim() } : {}),
                 defaultTitle: 'Sub-session',
-                projectId: parent?.projectId ?? null,
+                projectId,
                 parentId,
                 settings: {
                   enabledTools: parent?.settings.enabledTools ?? [],
                   runtimeEnvId: this.resolveRuntimeEnvId(parent?.settings.runtimeEnvId),
+                  ...(inheritedWorkdir ? { workingDirectory: inheritedWorkdir } : {}),
                   ...(agentProfile ? { agentProfile } : {})
                 }
               })
@@ -1205,7 +1376,7 @@ class IosAppHost {
           : this.sessionHost.get(sessionId)?.agentIdentity(conversationId),
       isDirectory: async (path) => {
         try {
-          const client = await this.execClientForSession(sessionId)
+          const client = await iosHostExecdDriver.ensureClient()
           const stat = await client.stat(path)
           return stat.is_dir === true
         } catch {
@@ -1349,6 +1520,21 @@ class IosAppHost {
       if (!row) return true
       return isSessionInDeletionScope(row, record.scopeProjectId ?? null)
     })
+    // 删行之前记下待清理的宿主机临时工作区候选（会话自身 + 借用的 fork/父会话临时目录）
+    const tempWorkspaceCandidates = new Map<string, string>()
+    for (const sessionId of eligibleIds) {
+      if (isSafeWorkspaceId(sessionId)) {
+        tempWorkspaceCandidates.set(
+          sessionId,
+          tempWorkspacePathOf(this.workspacePaths.tempWorkspacesPath, sessionId)
+        )
+      }
+      const borrowed = this.sessionCatalog.getById(sessionId)?.settings.workingDirectory
+      const owner = tempWorkspaceOwnerOf(borrowed, this.workspacePaths.tempWorkspacesPath)
+      if (borrowed && owner && !tempWorkspaceCandidates.has(owner)) {
+        tempWorkspaceCandidates.set(owner, borrowed)
+      }
+    }
     for (const sessionId of eligibleIds) {
       this.hookRunner?.abortSession(sessionId)
       this.taskRegistry.killBySession(sessionId)
@@ -1364,6 +1550,9 @@ class IosAppHost {
     await this.finalizeDeletedSessionState(eligibleIds, record)
     this.releaseSealed(record.sessionIds)
     this.pendingDeleteErrors.delete(this.pendingDeletionKey(record))
+    for (const [owner, dir] of tempWorkspaceCandidates) {
+      await this.removeTempWorkspaceIfUnused(dir, owner)
+    }
   }
 
   private async deleteSession(id: string, scope?: { projectId: string }): Promise<void> {
@@ -1454,7 +1643,7 @@ class IosAppHost {
     return {
       id: () => makeId('proj'),
       now: Date.now,
-      normalizePath: (path) => path.trim() || SANDBOX_CWD,
+      normalizePath: (path) => path.trim(),
       defaultNameFromPath: (path) => path.split('/').filter(Boolean).pop() || path,
       validateDefaultAgent: (value) => {
         if (value !== 'work') throw new Error(`Unsupported iOS project agent: ${value}`)
@@ -1480,6 +1669,18 @@ class IosAppHost {
 
   async init(): Promise<void> {
     installIosNativeFetch()
+
+    if (Capacitor.isNativePlatform() && typeof readNativeWorkspacePaths === 'function') {
+      try {
+        this.workspacePaths = await readNativeWorkspacePaths()
+      } catch (err) {
+        iosAppLog.append(
+          'warn',
+          'workspace',
+          `failed to read native workspace paths; using defaults: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+    }
 
     this.settings = await createIosSettingsStore(DEFAULT_SETTINGS)
 
@@ -1687,7 +1888,8 @@ class IosAppHost {
     const wrapToolForSession = (tool: ToolRegistration, sessionId: string): ToolRegistration =>
       wrapIosTool(tool, {
         sessionId,
-        workspaceDir: () => this.workspaceDirForSession(sessionId),
+        workspaceDir: () => this.executionWorkspaceDirForSession(sessionId),
+        mapGuestPath: (guestPath) => this.mapGuestPathToHost(sessionId, guestPath),
         redaction: () => this.sessionHost.get(sessionId)?.redaction,
         security: (workspaceDir) => this.securityFor(sessionId, workspaceDir),
         realPath: (path) => this.realPathForSession(sessionId, path),
@@ -1805,7 +2007,7 @@ class IosAppHost {
         const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
         return {
           environment: renderEnvironment(lang, {
-            workingDirectory: this.workspaceDirForSession(rootSid),
+            workingDirectory: this.executionWorkspaceDirForSession(rootSid),
             shell: '/bin/sh',
             os: 'Alpine Linux (iOS on-device Wasm sandbox, zero-Node)',
             platform: 'linux',
@@ -2574,9 +2776,17 @@ class IosAppHost {
         },
         openSessionWithDraft: () => ({ success: true }),
         takeSessionDraft: () => null,
-        openFolder: (folderPath) => {
+        openFolder: async (folderPath) => {
           const trimmed = typeof folderPath === 'string' ? folderPath.trim() : ''
           if (!trimmed) return { success: false }
+          if (Capacitor.isNativePlatform() && typeof ShuviXSystem.openHostFolder === 'function') {
+            try {
+              const res = await ShuviXSystem.openHostFolder({ path: trimmed })
+              if (res?.success) return { success: true }
+            } catch (err) {
+              iosAppLog.append('warn', 'app', `openHostFolder(${trimmed}) failed: ${String(err)}`)
+            }
+          }
           showServerPath({ channel: 'app:open-folder', path: trimmed, target: 'folder' })
           return { success: true }
         },
@@ -2846,12 +3056,19 @@ class IosAppHost {
           const workProject = params?.workProject?.trim() || undefined
           const projectId = botName ? null : (params?.projectId ?? null)
           const project = projectId ? this.projectService.getById(projectId) : undefined
+          const workProjPath = workProject
+            ? this.projectService.getById(workProject)?.path
+            : undefined
           const rawTitle = typeof params?.title === 'string' ? params.title.trim() : ''
+          const inheritedWorkdir =
+            workProjPath ??
+            (!projectId && parentId ? this.workspaceDirForSession(parentId) : undefined)
           const settings: SessionSettings = {
             enabledTools: project?.settings.enabledTools ?? [],
             runtimeEnvId: this.resolveRuntimeEnvId(params?.runtimeEnvId),
             ...(botName ? { bot: botName } : {}),
-            ...(workProject ? { workProject } : {})
+            ...(workProject ? { workProject } : {}),
+            ...(inheritedWorkdir ? { workingDirectory: inheritedWorkdir } : {})
           }
           const session = await this.sessionCatalog.createSession({
             id: makeId('sess'),
@@ -3422,17 +3639,29 @@ class IosAppHost {
         create: async (params) => {
           const cols = Math.max(10, Math.min(500, Math.round(params?.cols ?? 80)))
           const rows = Math.max(4, Math.min(200, Math.round(params?.rows ?? 24)))
-          const client = await iosUnkernelExecDriver.ensureClient()
-          let cwd = SANDBOX_CWD
           const requestedCwd = typeof params?.cwd === 'string' ? params.cwd.trim() : ''
-          if (requestedCwd.startsWith('/')) {
-            try {
-              const st = await client.stat(requestedCwd)
-              if (st.is_dir) cwd = requestedCwd
-            } catch {
-              // Fall back to default sandbox workspace when requested cwd does not exist in Alpine
-            }
-          }
+          const sessionId =
+            typeof params?.sessionId === 'string' ? params.sessionId.trim() : undefined
+          const projectId =
+            typeof params?.projectId === 'string' ? params.projectId.trim() : undefined
+          const hostCwd = requestedCwd.startsWith('/')
+            ? requestedCwd
+            : sessionId
+              ? this.workspaceDirForSession(sessionId)
+              : projectId
+                ? (this.projectService.getById(projectId)?.path ?? this.workspacePaths.projectsPath)
+                : this.workspacePaths.projectsPath
+          const spec = resolveWorkspaceMountSpec({
+            hostWorkingDirectory: hostCwd,
+            projectId,
+            sessionId,
+            tempWorkspaceBase: this.workspacePaths.tempWorkspacesPath
+          })
+          const mounted = await iosUnkernelExecDriver.mountWorkspace(spec.mountKey, spec.hostPath, {
+            getHostClient: () => iosHostExecdDriver.ensureClient()
+          })
+          const cwd = assertMountedGuestWorkspace(mounted, spec.hostPath)
+          const client = await iosUnkernelExecDriver.ensureClient()
           const handle = await client.ptyOpen({
             argv: ['/bin/sh'],
             cwd,
@@ -3490,34 +3719,39 @@ class IosAppHost {
       },
 
       fs: {
-        listDirectories: (params) => this.listSandboxDirectories(params),
+        listDirectories: (params) => this.listHostDirectories(params),
+        createDirectory: (params) => this.createHostDirectory(params),
         locateFolder: (params) => this.locateIosFolder(params)
       },
 
       files: {
-        scan: async () => {
-          if (iosUnkernelExecDriver.getStatus().phase !== 'running') {
-            return { paths: [], truncated: false, root: SANDBOX_CWD }
-          }
+        scan: async (params) => {
+          const root = params?.sessionId
+            ? this.workspaceDirForSession(params.sessionId)
+            : this.workspacePaths.projectsPath
           try {
-            const client = await iosUnkernelExecDriver.ensureClient()
-            const entries = await client.readdir(SANDBOX_CWD)
+            const client = await iosHostExecdDriver.ensureClient()
+            const listed = await client.listFiles({
+              cwd: root,
+              include_hidden: true,
+              limit: 20000
+            })
             return {
-              paths: entries.map((e) => e.name),
-              truncated: false,
-              root: SANDBOX_CWD
+              paths: listed.files.map((f) => f.path),
+              truncated: listed.truncated,
+              root
             }
           } catch {
-            return { paths: [], truncated: false, root: SANDBOX_CWD }
+            return { paths: [], truncated: false, root }
           }
         },
         scanDir: async (params) => {
-          if (iosUnkernelExecDriver.getStatus().phase !== 'running') {
-            return { files: [], dirs: [], root: SANDBOX_CWD }
-          }
+          const root = params?.sessionId
+            ? this.workspaceDirForSession(params.sessionId)
+            : this.workspacePaths.projectsPath
           try {
-            const client = await iosUnkernelExecDriver.ensureClient()
-            const target = params.dir ? resolvePosixPath(SANDBOX_CWD, params.dir) : SANDBOX_CWD
+            const client = await iosHostExecdDriver.ensureClient()
+            const target = params.dir ? resolvePosixPath(root, params.dir) : root
             const entries = await client.readdir(target)
             const files: string[] = []
             const dirs: string[] = []
@@ -3525,9 +3759,9 @@ class IosAppHost {
               if (e.is_dir) dirs.push(e.name)
               else files.push(e.name)
             }
-            return { files, dirs, root: SANDBOX_CWD }
+            return { files, dirs, root }
           } catch {
-            return { files: [], dirs: [], root: SANDBOX_CWD }
+            return { files: [], dirs: [], root }
           }
         },
         watch: () => undefined,
@@ -3556,7 +3790,9 @@ class IosAppHost {
               params.path.startsWith(this.knowledgeRuntime.hostBaseAbs + '/'))
           ) {
             try {
-              const baseAbs = (this.knowledgeRuntime?.hostBaseAbs || '').replace(/\/+$/, '')
+              const baseAbs = (
+                this.knowledgeRuntime?.hostBaseAbs || this.workspacePaths.shuvixPath
+              ).replace(/\/+$/, '')
               const abs = params.path.startsWith('/')
                 ? params.path
                 : `${baseAbs || '/host-shuvix'}/${params.path}`
@@ -3580,12 +3816,15 @@ class IosAppHost {
               }
             }
           }
-          if (iosUnkernelExecDriver.getStatus().phase !== 'running') {
-            return { kind: 'error', path: params.path, message: 'Sandbox is not running' }
-          }
           try {
-            const client = await iosUnkernelExecDriver.ensureClient()
-            const target = resolvePosixPath(SANDBOX_CWD, params.path)
+            const root = params?.sessionId
+              ? this.workspaceDirForSession(params.sessionId)
+              : this.workspacePaths.projectsPath
+            const mapped = params?.sessionId
+              ? this.mapGuestPathToHost(params.sessionId, params.path)
+              : params.path
+            const target = resolvePosixPath(root, mapped)
+            const client = await iosHostExecdDriver.ensureClient()
             const r = await client.readBytes(target, 0, 512 * 1024)
             const content = decodeUtf8(r.data)
             const dot = target.lastIndexOf('.')

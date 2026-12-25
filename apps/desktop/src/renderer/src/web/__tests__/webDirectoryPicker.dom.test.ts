@@ -26,7 +26,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
-import type { DirectoryListing, ListDirectoriesParams } from '../../../../shared/serverFs'
+import type {
+  CreateDirectoryParams,
+  CreateDirectoryResult,
+  DirectoryListing,
+  ListDirectoriesParams
+} from '../../../../shared/serverFs'
 import { WebDirectoryPicker } from '../WebDirectoryPicker'
 import {
   currentDirectoryPick,
@@ -412,5 +417,130 @@ describe('DP-9 开着时又来一次', () => {
     await answer(listing('/two', ['y']))
     expect(entryNames()).toStrictEqual(['y'])
     expect(pathInput().value).toBe('/two')
+  })
+})
+
+describe('UI-01 / UI-02 / UI-03 新建文件夹与向后兼容', () => {
+  interface CreateCall {
+    params: CreateDirectoryParams
+    resolve: (res: CreateDirectoryResult) => void
+    reject: (err: unknown) => void
+  }
+
+  let createCalls: CreateCall[]
+  let createDirectory: ReturnType<
+    typeof vi.fn<(params: CreateDirectoryParams) => Promise<CreateDirectoryResult>>
+  >
+
+  function installWithCreate(): void {
+    createCalls = []
+    createDirectory = vi.fn(
+      (params: CreateDirectoryParams) =>
+        new Promise<CreateDirectoryResult>((resolve, reject) => {
+          createCalls.push({ params, resolve, reject })
+        })
+    )
+    ;(window as unknown as { api: unknown }).api = {
+      fs: { listDirectories, createDirectory }
+    }
+  }
+
+  it('UI-01 新建文件夹正向流程：打开输入框、校验空白禁用、成功创建后自动进入新目录', async () => {
+    installWithCreate()
+    request('/srv')
+    // 加载中按钮禁用
+    expect(must<HTMLButtonElement>('[data-web-dir-new]').disabled).toBe(true)
+    await answer(listing('/srv', ['existing']))
+    expect(must<HTMLButtonElement>('[data-web-dir-new]').disabled).toBe(false)
+
+    await click('[data-web-dir-new]')
+    const input = must<HTMLInputElement>('[data-web-dir-new-input]')
+    const submit = must<HTMLButtonElement>('[data-web-dir-new-submit]')
+    expect(submit.disabled).toBe(true)
+
+    await typeInto(input, '   ')
+    expect(submit.disabled).toBe(true)
+
+    await typeInto(input, '  my-folder  ')
+    expect(submit.disabled).toBe(false)
+
+    await click('[data-web-dir-new-submit]')
+    expect(createDirectory).toHaveBeenCalledTimes(1)
+    expect(createCalls[0].params).toStrictEqual({ parentPath: '/srv', name: 'my-folder' })
+
+    await act(async () => {
+      createCalls[0].resolve({ ok: true, path: '/srv/my-folder' })
+      await flush()
+    })
+
+    // 创建成功后自动导航进入新目录并收起新建表单
+    expect($('[data-web-dir-new-input]')).toBeNull()
+    expect(lastParams()).toStrictEqual({ path: '/srv/my-folder', showHidden: false })
+    await answer(listing('/srv/my-folder', []))
+    expect(pathInput().value).toBe('/srv/my-folder')
+  })
+
+  it('UI-02 新建错误码、reject、禁用态与在途防并发重入', async () => {
+    installWithCreate()
+    request('/srv')
+    await answer(listing('/srv', ['existing']))
+
+    // 1. 在途禁用 + 重复提交防重入
+    await click('[data-web-dir-new]')
+    await typeInto(must<HTMLInputElement>('[data-web-dir-new-input]'), 'dup-test')
+    const form = must<HTMLInputElement>('[data-web-dir-new-input]').closest('form')!
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+    })
+    expect(createDirectory).toHaveBeenCalledTimes(1)
+    expect(must<HTMLInputElement>('[data-web-dir-new-input]').disabled).toBe(true)
+    expect(must<HTMLButtonElement>('[data-web-dir-new-submit]').disabled).toBe(true)
+
+    // 在途再次 submit / 点击不应触发第二次 RPC
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      must<HTMLButtonElement>('[data-web-dir-new-submit]').click()
+      await flush()
+    })
+    expect(createDirectory).toHaveBeenCalledTimes(1)
+
+    // 返回错误码 EEXIST -> 展示错误、表单保留、恢复可输入、不触发 listDirectories 跳转
+    const callsBeforeErr = listDirectories.mock.calls.length
+    await act(async () => {
+      createCalls[0].resolve({ ok: false, error: 'EEXIST' })
+      await flush()
+    })
+    expect(must('[data-web-dir-new-error]').textContent).toBe('EEXIST')
+    expect(must<HTMLInputElement>('[data-web-dir-new-input]').disabled).toBe(false)
+    expect(must<HTMLButtonElement>('[data-web-dir-new-submit]').disabled).toBe(false)
+    expect(listDirectories).toHaveBeenCalledTimes(callsBeforeErr)
+
+    // 2. createDirectory reject -> 展示 EIO、恢复可用
+    await click('[data-web-dir-new-submit]')
+    expect(createDirectory).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      createCalls[1].reject(new Error('ipc disconnected'))
+      await flush()
+    })
+    expect(must('[data-web-dir-new-error]').textContent).toBe('EIO')
+    expect(must<HTMLInputElement>('[data-web-dir-new-input]').disabled).toBe(false)
+
+    // 3. 列表出错时新建按钮禁用
+    await click('[data-web-dir-home]')
+    await answer(listing('/nope', [], { error: 'EACCES' }))
+    expect(must<HTMLButtonElement>('[data-web-dir-new]').disabled).toBe(true)
+  })
+
+  it('UI-03 宿主未提供 createDirectory 时隐藏新建按钮并保持浏览与选择可用', async () => {
+    // 默认 beforeEach 仅挂 listDirectories，不含 createDirectory
+    const box = request('/srv')
+    await answer(listing('/srv', ['proj']))
+    expect($('[data-web-dir-new]')).toBeNull()
+    expect($('[data-web-dir-new-input]')).toBeNull()
+
+    await click('[data-web-dir-choose]')
+    expect(box.value).toBe('/srv')
   })
 })

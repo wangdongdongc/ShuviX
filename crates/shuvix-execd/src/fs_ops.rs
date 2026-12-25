@@ -13,12 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn mtime_ms(meta: &fs::Metadata) -> f64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+fn time_to_ms(t: io::Result<SystemTime>) -> Option<f64> {
+    t.ok()
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
+}
+
+fn mtime_ms(meta: &fs::Metadata) -> f64 {
+    time_to_ms(meta.modified()).unwrap_or(0.0)
 }
 
 fn strip_trailing_noop(p: &str) -> String {
@@ -147,6 +149,18 @@ pub struct StatResult {
     pub size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mtime_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub atime_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ctime_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ino: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dev: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nlink: Option<u64>,
 }
 
 pub fn handle_stat(params: StatParams) -> Result<StatResult, SepError> {
@@ -159,6 +173,19 @@ pub fn handle_stat(params: StatParams) -> Result<StatResult, SepError> {
     match meta {
         Ok(m) => {
             let ft = m.file_type();
+            #[cfg(unix)]
+            let (mode, ino, dev, nlink, ctime_ms) = {
+                use std::os::unix::fs::MetadataExt;
+                (
+                    Some(m.mode() & 0o7777),
+                    Some(m.ino()),
+                    Some(m.dev()),
+                    Some(m.nlink()),
+                    Some(m.ctime() as f64 * 1000.0 + (m.ctime_nsec() as f64 / 1_000_000.0)),
+                )
+            };
+            #[cfg(not(unix))]
+            let (mode, ino, dev, nlink, ctime_ms) = (None, None, None, None, None);
             Ok(StatResult {
                 exists: true,
                 is_file: Some(ft.is_file()),
@@ -166,6 +193,12 @@ pub fn handle_stat(params: StatParams) -> Result<StatResult, SepError> {
                 is_symlink: Some(ft.is_symlink()),
                 size: Some(m.len()),
                 mtime_ms: Some(mtime_ms(&m)),
+                atime_ms: time_to_ms(m.accessed()),
+                ctime_ms,
+                mode,
+                ino,
+                dev,
+                nlink,
             })
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(StatResult {
@@ -175,6 +208,12 @@ pub fn handle_stat(params: StatParams) -> Result<StatResult, SepError> {
             is_symlink: None,
             size: None,
             mtime_ms: None,
+            atime_ms: None,
+            ctime_ms: None,
+            mode: None,
+            ino: None,
+            dev: None,
+            nlink: None,
         }),
         Err(e) => Err(SepError::from_io(e)),
     }
@@ -444,6 +483,14 @@ pub struct WriteBytesParams {
     pub atomic: bool,
     #[serde(default)]
     pub append: bool,
+    #[serde(default)]
+    pub offset: Option<u64>,
+    #[serde(default)]
+    pub truncate: Option<bool>,
+    #[serde(default)]
+    pub create_new: Option<bool>,
+    #[serde(default)]
+    pub mode: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -462,7 +509,35 @@ pub fn handle_write_bytes(params: WriteBytesParams, body: &[u8]) -> Result<Write
         }
     }
 
-    if params.atomic && !params.append {
+    if params.create_new == Some(true) {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(m) = params.mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(m & 0o7777);
+        }
+        let mut f = opts.open(target).map_err(SepError::from_io)?;
+        if !body.is_empty() {
+            f.write_all(body).map_err(SepError::from_io)?;
+        }
+    } else if let Some(off) = params.offset {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true);
+        if params.truncate == Some(true) {
+            opts.truncate(true);
+        }
+        #[cfg(unix)]
+        if let Some(m) = params.mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(m & 0o7777);
+        }
+        let mut f = opts.open(target).map_err(SepError::from_io)?;
+        f.seek(SeekFrom::Start(off)).map_err(SepError::from_io)?;
+        if !body.is_empty() {
+            f.write_all(body).map_err(SepError::from_io)?;
+        }
+    } else if params.atomic && !params.append {
         let parent = target.parent().unwrap_or_else(|| Path::new("."));
         let file_name = target
             .file_name()
@@ -666,17 +741,137 @@ pub fn handle_rename(params: RenameParams) -> Result<OkResult, SepError> {
 #[derive(Debug, Deserialize)]
 pub struct RemoveParams {
     pub path: String,
+    #[serde(default)]
+    pub recursive: bool,
+    #[serde(default)]
+    pub dir_only: Option<bool>,
 }
 
 pub fn handle_remove(params: RemoveParams) -> Result<OkResult, SepError> {
     let path = Path::new(&params.path);
     let meta = fs::symlink_metadata(path).map_err(SepError::from_io)?;
-    if meta.is_dir() && !meta.file_type().is_symlink() {
-        fs::remove_dir(path).map_err(SepError::from_io)?;
+    let is_real_dir = meta.is_dir() && !meta.file_type().is_symlink();
+    if let Some(expect_dir) = params.dir_only {
+        if expect_dir && !is_real_dir {
+            return Err(SepError::new("ENOTDIR", format!("Not a directory: {}", params.path)));
+        }
+        if !expect_dir && is_real_dir {
+            return Err(SepError::new("EISDIR", format!("Is a directory: {}", params.path)));
+        }
+    }
+    if is_real_dir {
+        if params.recursive {
+            fs::remove_dir_all(path).map_err(SepError::from_io)?;
+        } else {
+            fs::remove_dir(path).map_err(SepError::from_io)?;
+        }
     } else {
         fs::remove_file(path).map_err(SepError::from_io)?;
     }
     Ok(OkResult { ok: true })
+}
+
+// ─── fs.mkdir ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct MkdirParams {
+    pub path: String,
+    #[serde(default)]
+    pub recursive: bool,
+    #[serde(default)]
+    pub mode: Option<u32>,
+}
+
+pub fn handle_mkdir(params: MkdirParams) -> Result<OkResult, SepError> {
+    let path = Path::new(&params.path);
+    if params.recursive {
+        fs::create_dir_all(path).map_err(SepError::from_io)?;
+    } else {
+        fs::create_dir(path).map_err(SepError::from_io)?;
+    }
+    #[cfg(unix)]
+    if let Some(m) = params.mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(m & 0o7777));
+    }
+    Ok(OkResult { ok: true })
+}
+
+// ─── fs.setattr ───────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct SetAttrParams {
+    pub path: String,
+    #[serde(default)]
+    pub mode: Option<u32>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub atime_ms: Option<f64>,
+    #[serde(default)]
+    pub mtime_ms: Option<f64>,
+}
+
+pub fn handle_setattr(params: SetAttrParams) -> Result<OkResult, SepError> {
+    let path = Path::new(&params.path);
+    if let Some(size) = params.size {
+        let f = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(SepError::from_io)?;
+        f.set_len(size).map_err(SepError::from_io)?;
+    }
+    #[cfg(unix)]
+    if let Some(m) = params.mode {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(m & 0o7777))
+            .map_err(SepError::from_io)?;
+    }
+    #[cfg(unix)]
+    if params.atime_ms.is_some() || params.mtime_ms.is_some() {
+        let meta = fs::metadata(path).map_err(SepError::from_io)?;
+        let cur_atime = time_to_ms(meta.accessed()).unwrap_or_else(|| mtime_ms(&meta));
+        let cur_mtime = mtime_ms(&meta);
+        let atime = params.atime_ms.unwrap_or(cur_atime).max(0.0);
+        let mtime = params.mtime_ms.unwrap_or(cur_mtime).max(0.0);
+        let to_tv = |ms: f64| -> libc::timeval {
+            let secs = (ms / 1000.0).floor() as libc::time_t;
+            let usecs = (((ms / 1000.0) - (secs as f64)) * 1_000_000.0).round() as libc::suseconds_t;
+            libc::timeval {
+                tv_sec: secs,
+                tv_usec: usecs.clamp(0, 999_999),
+            }
+        };
+        if let Ok(cpath) = std::ffi::CString::new(params.path.as_str()) {
+            let times = [to_tv(atime), to_tv(mtime)];
+            let rc = unsafe { libc::utimes(cpath.as_ptr(), times.as_ptr()) };
+            if rc != 0 {
+                return Err(SepError::from_io(io::Error::last_os_error()));
+            }
+        }
+    }
+    Ok(OkResult { ok: true })
+}
+
+// ─── fs.symlink ───────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct SymlinkParams {
+    pub target: String,
+    pub path: String,
+}
+
+pub fn handle_symlink(params: SymlinkParams) -> Result<OkResult, SepError> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&params.target, &params.path).map_err(SepError::from_io)?;
+        Ok(OkResult { ok: true })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = params;
+        Err(SepError::new("EOPNOTSUPP", "symlink is not supported on this host"))
+    }
 }
 
 // ─── fs.list_files (replaces rgFilesList) ─────────────────────────────

@@ -214,11 +214,7 @@ export function RuntimeEnvSettings(): React.JSX.Element {
 function formatEnvSummary(env: RuntimeEnvironment, t: (key: string) => string): string | undefined {
   if (env.kind !== 'unikernel' || !env.config) return undefined
   const mountLabel =
-    env.config.mountMode === 'rw'
-      ? t('runtimeEnv.summaryMountRw')
-      : env.config.mountMode === 'ro'
-        ? t('runtimeEnv.summaryMountRo')
-        : t('runtimeEnv.summaryMountNone')
+    env.config.mountMode === 'ro' ? t('runtimeEnv.summaryMountRo') : t('runtimeEnv.summaryMountRw')
   const netLabel =
     env.config.networkMode === 'host-proxy'
       ? t('runtimeEnv.summaryNetProxy')
@@ -628,8 +624,7 @@ function UnikernelConfigFields({
 
   const mountOptions: { value: UnikernelMountMode; label: string }[] = [
     { value: 'rw', label: t('runtimeEnv.mountRw') },
-    { value: 'ro', label: t('runtimeEnv.mountRo') },
-    { value: 'none', label: t('runtimeEnv.mountNone') }
+    { value: 'ro', label: t('runtimeEnv.mountRo') }
   ]
 
   const networkOptions: { value: UnikernelNetworkMode; label: string }[] = [

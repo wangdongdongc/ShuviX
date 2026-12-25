@@ -2,11 +2,15 @@
  * 路径相关工具函数 — 所有数据目录的统一入口
  */
 
-import { basename, join, resolve, dirname, delimiter } from 'path'
+import { join, resolve, dirname, delimiter } from 'path'
 import { homedir } from 'os'
 import { mkdirSync, existsSync } from 'fs'
 import { app } from 'electron'
 import i18next from 'i18next'
+import {
+  isSafeWorkspaceId,
+  tempWorkspaceOwnerOf as sharedTempWorkspaceOwnerOf
+} from '@shuvix/chat-protocol/sessionWorkspace'
 
 /** 确保目录存在并返回路径 */
 function ensureDir(dir: string): string {
@@ -73,7 +77,7 @@ export function getSessionArtifactsDir(rootSessionId: string): string {
  * 两处共用这一个判定，别各写一份。
  */
 export function isSafeSessionId(id: string): boolean {
-  return !!id && !/[/\\]/.test(id) && id !== '.' && id !== '..' && !id.includes('..')
+  return isSafeWorkspaceId(id)
 }
 
 /** 全局 Skills 目录：~/.shuvix/skills/（不自动创建，由 skillService 管理） */
@@ -291,9 +295,7 @@ export function getTempWorkspace(sessionId: string, opts?: { create?: boolean })
  * 只比路径，不碰磁盘（会话 fork、临时会话的子会话共用别的会话的临时工作区，删除时据此判断它归谁）。
  */
 export function tempWorkspaceOwnerOf(dir: string): string | undefined {
-  if (dirname(dir) !== getTempWorkspaceBase()) return undefined
-  const id = basename(dir)
-  return isSafeSessionId(id) ? id : undefined
+  return sharedTempWorkspaceOwnerOf(dir, getTempWorkspaceBase())
 }
 
 /**

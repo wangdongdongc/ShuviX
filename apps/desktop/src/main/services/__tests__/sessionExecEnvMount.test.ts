@@ -1,0 +1,220 @@
+/**
+ * 桌面端会话执行环境工作区挂载与卸载单测（DESK-01 / DESK-02 / DESK-03）：
+ *
+ *   - DESK-01：fork / 子会话共享临时工作区时，挂载键复用 `session-<ownerId>`；无项目自定义目录挂载 `session-<sessionId>`
+ *   - DESK-02：`expectedRemoteWorkspaceCwd` 纯计算、不落盘创建临时工作区目录
+ *   - DESK-03：`unmountTempWorkspaceFromRuntimeEnvs` 对多驱动/多运行实例尽力卸载且单失败不阻断
+ */
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  DEFAULT_ENVIRONMENT_CAPABILITIES,
+  DEFAULT_UNIKERNEL_CONFIG,
+  type RuntimeEnvironment,
+  type RuntimeEnvironmentKind
+} from '@shuvix/chat-protocol/runtimeEnvironment'
+import type { ExecClient, SysInfo } from '@shuvix/exec-client'
+import type { RuntimeEnvironmentDriver } from '../runtimeEnv/driver'
+
+const mocks = vi.hoisted(() => ({
+  userDataDir: '',
+  sessionPickSettings: vi.fn(),
+  sessionFindById: vi.fn(),
+  projectFindById: vi.fn()
+}))
+
+vi.mock('electron', () => ({
+  app: {
+    getVersion: () => '9.9.9',
+    getPath: () => mocks.userDataDir
+  }
+}))
+vi.mock('../../dao/sessionDao', () => ({
+  sessionDao: {
+    pick: vi.fn(),
+    pickSettings: mocks.sessionPickSettings,
+    findById: mocks.sessionFindById
+  }
+}))
+vi.mock('../../dao/projectDao', () => ({
+  projectDao: {
+    pick: vi.fn(),
+    findById: mocks.projectFindById
+  }
+}))
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
+}))
+
+import { runtimeEnvStore } from '../runtimeEnv'
+import { runtimeDriverRegistry } from '../runtimeEnv/driver'
+import {
+  expectedRemoteWorkspaceCwd,
+  resolveSessionExecEnv,
+  unmountTempWorkspaceFromRuntimeEnvs
+} from '../sessionExecEnv'
+
+function makeEnv(id: string, kind: RuntimeEnvironmentKind = 'unikernel'): RuntimeEnvironment {
+  return {
+    id,
+    name: id,
+    kind,
+    builtin: false,
+    config: { ...DEFAULT_UNIKERNEL_CONFIG },
+    capabilities: { ...DEFAULT_ENVIRONMENT_CAPABILITIES },
+    createdAt: 1,
+    updatedAt: 1
+  }
+}
+
+function makeSysInfo(): SysInfo {
+  return {
+    protocol: 1,
+    version: '0.1.0',
+    os: 'linux',
+    arch: 'arm64',
+    shell: '/bin/sh',
+    home_dir: '/home/user',
+    temp_dir: '/tmp',
+    pid: 100,
+    max_frame_bytes: 16 * 1024 * 1024,
+    capabilities: ['fs', 'exec', 'pty']
+  }
+}
+
+function makeDriver(
+  kind: RuntimeEnvironmentKind,
+  overrides: Partial<RuntimeEnvironmentDriver> = {}
+): RuntimeEnvironmentDriver {
+  const client = { info: makeSysInfo() } as unknown as ExecClient
+  return {
+    kind,
+    ensureClient: vi.fn(async () => client),
+    getClient: vi.fn(() => undefined),
+    runningEnvIds: vi.fn(() => []),
+    mountWorkspace: vi.fn(async (_env, mountKey) => `/workspace/${mountKey}`),
+    unmountWorkspace: vi.fn(async () => undefined),
+    stop: vi.fn(async () => undefined),
+    stopAll: vi.fn(async () => undefined),
+    getStatus: vi.fn((envId: string) => ({
+      envId,
+      phase: 'stopped' as const,
+      readiness: 'ready' as const,
+      mountedProjects: []
+    })),
+    onStatusChange: vi.fn(() => () => undefined),
+    ...overrides
+  }
+}
+
+beforeEach(() => {
+  mocks.userDataDir = mkdtempSync(join(tmpdir(), 'shuvix-exec-env-mount-'))
+  mocks.sessionPickSettings.mockReset()
+  mocks.sessionFindById.mockReset()
+  mocks.projectFindById.mockReset()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  rmSync(mocks.userDataDir, { recursive: true, force: true })
+})
+
+describe('sessionExecEnv 挂载键与清理契约（DESK-01..DESK-03）', () => {
+  it('DESK-01 fork/子会话共享临时工作区挂载键复用 session-<ownerId>；无项目自定义目录挂载 session-<sessionId>', async () => {
+    const ukEnv = makeEnv('uk-mount')
+    const driver = makeDriver('unikernel')
+    vi.spyOn(runtimeEnvStore, 'get').mockReturnValue(ukEnv)
+    vi.spyOn(runtimeDriverRegistry, 'get').mockReturnValue(driver)
+
+    // 1. fork / 子会话共享父会话的临时工作区 -> mountKey 复用 session-<ownerId>
+    const ownerTempDir = join(mocks.userDataDir, 'temp_workspace', 'parent-owner')
+    mocks.sessionPickSettings.mockReturnValue({ runtimeEnvId: 'uk-mount' })
+    mocks.sessionFindById.mockReturnValue({
+      id: 'child-fork-1',
+      projectId: null,
+      parentId: 'parent-owner',
+      settings: { runtimeEnvId: 'uk-mount', workingDirectory: ownerTempDir }
+    })
+
+    const childResolved = await resolveSessionExecEnv('child-fork-1')
+    expect(driver.mountWorkspace).toHaveBeenCalledWith(ukEnv, 'session-parent-owner', ownerTempDir)
+    expect(childResolved.remoteCwd).toBe('/workspace/session-parent-owner')
+    expect(childResolved.hostCwd).toBe(ownerTempDir)
+    expect(childResolved.mapHostPath(join(ownerTempDir, 'a.txt'))).toBe(
+      '/workspace/session-parent-owner/a.txt'
+    )
+    expect(childResolved.mapGuestPath('/workspace/session-parent-owner/a.txt')).toBe(
+      join(ownerTempDir, 'a.txt')
+    )
+    expect(expectedRemoteWorkspaceCwd('child-fork-1')).toBe('/workspace/session-parent-owner')
+
+    // 2. 无项目自定义目录（非 temp_workspace）-> mountKey 为 session-<sessionId>
+    const customDir = join(mocks.userDataDir, 'my-notes')
+    ;(driver.mountWorkspace as ReturnType<typeof vi.fn>).mockClear()
+    mocks.sessionFindById.mockReturnValue({
+      id: 'sess-custom-dir',
+      projectId: null,
+      settings: { runtimeEnvId: 'uk-mount', workingDirectory: customDir }
+    })
+
+    const customResolved = await resolveSessionExecEnv('sess-custom-dir')
+    expect(driver.mountWorkspace).toHaveBeenCalledWith(ukEnv, 'session-sess-custom-dir', customDir)
+    expect(customResolved.remoteCwd).toBe('/workspace/session-sess-custom-dir')
+    expect(customResolved.hostCwd).toBe(customDir)
+    expect(expectedRemoteWorkspaceCwd('sess-custom-dir')).toBe('/workspace/session-sess-custom-dir')
+  })
+
+  it('DESK-02 expectedRemoteWorkspaceCwd 纯计算预期路径且绝不在磁盘创建 temp_workspace 目录', () => {
+    mocks.sessionFindById.mockReturnValue({
+      id: 'sess-lazy-temp',
+      projectId: null,
+      settings: { runtimeEnvId: 'uk-1' }
+    })
+
+    const expected = expectedRemoteWorkspaceCwd('sess-lazy-temp')
+    expect(expected).toBe('/workspace/session-sess-lazy-temp')
+
+    const tempDir = join(mocks.userDataDir, 'temp_workspace', 'sess-lazy-temp')
+    expect(existsSync(tempDir)).toBe(false)
+    expect(existsSync(join(mocks.userDataDir, 'temp_workspace'))).toBe(false)
+  })
+
+  it('DESK-03 unmountTempWorkspaceFromRuntimeEnvs 对多驱动/多运行实例尽力卸载且单失败不阻断', async () => {
+    const tempDir = join(mocks.userDataDir, 'temp_workspace', 'owner-sess')
+    const unmountOrder: Array<[string, string, string]> = []
+
+    const ukDriver = makeDriver('unikernel', {
+      runningEnvIds: vi.fn(() => ['uk-1', 'uk-2']),
+      unmountWorkspace: vi.fn(async (envId, mountKey) => {
+        unmountOrder.push(['unikernel', envId, mountKey])
+        if (envId === 'uk-1') {
+          throw new Error('uk-1 unmount failed')
+        }
+      })
+    })
+    const dockerKind = 'docker' as RuntimeEnvironmentKind
+    const dockerDriver = makeDriver(dockerKind, {
+      runningEnvIds: vi.fn(() => ['dk-1']),
+      unmountWorkspace: vi.fn(async (envId, mountKey) => {
+        unmountOrder.push(['docker', envId, mountKey])
+      })
+    })
+
+    vi.spyOn(runtimeDriverRegistry, 'listKinds').mockReturnValue(['unikernel', dockerKind])
+    vi.spyOn(runtimeDriverRegistry, 'get').mockImplementation((kind) =>
+      kind === 'unikernel' ? ukDriver : kind === dockerKind ? dockerDriver : undefined
+    )
+
+    await expect(
+      unmountTempWorkspaceFromRuntimeEnvs('owner-sess', tempDir)
+    ).resolves.toBeUndefined()
+
+    expect(unmountOrder).toEqual([
+      ['unikernel', 'uk-1', 'session-owner-sess'],
+      ['unikernel', 'uk-2', 'session-owner-sess'],
+      ['docker', 'dk-1', 'session-owner-sess']
+    ])
+  })
+})

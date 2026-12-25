@@ -1,7 +1,8 @@
 use crate::exec_ops::{ExecKillParams, ExecManager, ExecSpawnParams};
 use crate::fs_ops::{
-    self, GrepParams, ListFilesParams, ReadBytesParams, ReadLinkParams, ReadStreamParams,
-    ReaddirParams, RealpathParams, RemoveParams, RenameParams, StatParams, WriteBytesParams,
+    self, GrepParams, ListFilesParams, MkdirParams, ReadBytesParams, ReadLinkParams,
+    ReadStreamParams, ReaddirParams, RealpathParams, RemoveParams, RenameParams, SetAttrParams,
+    StatParams, SymlinkParams, WriteBytesParams,
 };
 use crate::http_ops::{self, HttpRequestParams};
 use crate::mcp_ops::{
@@ -543,6 +544,12 @@ fn dispatch_request(
             "fs.rename" => parse_and_run::<RenameParams, _>(req.params, fs_ops::handle_rename)
                 .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
             "fs.remove" => parse_and_run::<RemoveParams, _>(req.params, fs_ops::handle_remove)
+                .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+            "fs.mkdir" => parse_and_run::<MkdirParams, _>(req.params, fs_ops::handle_mkdir)
+                .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+            "fs.setattr" => parse_and_run::<SetAttrParams, _>(req.params, fs_ops::handle_setattr)
+                .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+            "fs.symlink" => parse_and_run::<SymlinkParams, _>(req.params, fs_ops::handle_symlink)
                 .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
             "fs.list_files" => parse_and_run::<ListFilesParams, _>(req.params, |p| {
                 fs_ops::handle_list_files(p, &cancel)

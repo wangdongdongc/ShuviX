@@ -65,6 +65,8 @@ const mocks = vi.hoisted(() => {
       status = { phase: 'running' }
       return client
     }),
+    mountWorkspace: vi.fn(async (key: string) => `/workspace/${key}`),
+    unmountWorkspace: vi.fn(async () => undefined),
     stop: vi.fn(async () => {
       status = { phase: 'idle' }
     }),
@@ -437,7 +439,7 @@ describe('iosApiBridge · ACL 生命周期', () => {
     const initial = await api.session.listAcl(sessionId)
     expect(initial).toHaveLength(2)
     expect(initial.map((entry) => [entry.target, entry.access, entry.source])).toEqual([
-      ['/data/workspace', 'write', 'workdir'],
+      [`/temp_workspace/${sessionId}`, 'write', 'workdir'],
       ['/tmp', 'write', 'system']
     ])
 

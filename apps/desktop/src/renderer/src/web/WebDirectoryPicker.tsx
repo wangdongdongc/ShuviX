@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUp, Folder, Home, Loader2 } from 'lucide-react'
+import { ArrowUp, Folder, FolderPlus, Home, Loader2 } from 'lucide-react'
 import type { DirectoryListing } from '../../../shared/serverFs'
 import {
   currentDirectoryPick,
@@ -27,6 +27,11 @@ function PickerDialog({ request }: { request: DirectoryPickRequest }): React.JSX
   const [loading, setLoading] = useState(true)
   const [showHidden, setShowHidden] = useState(false)
   const [input, setInput] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [creatingBusy, setCreatingBusy] = useState(false)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [createError, setCreateError] = useState<string | null>(null)
+  const canCreateFolder = typeof window.api?.fs?.createDirectory === 'function'
   /** 最近一次请求自己失败了（断线 …）：列表那里说一声，而不是一片空白 */
   const [fetchFailed, setFetchFailed] = useState(false)
   /** 最近一次请求的序号：慢的旧回包不盖掉新的 */
@@ -56,7 +61,30 @@ function PickerDialog({ request }: { request: DirectoryPickRequest }): React.JSX
 
   const navigate = (path: string | undefined, hidden = showHidden): void => {
     setLoading(true)
+    setCreating(false)
+    setNewFolderName('')
+    setCreateError(null)
     fetchListing(path, hidden)
+  }
+
+  const handleCreateFolder = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault()
+    const name = newFolderName.trim()
+    if (creatingBusy || !name || !listing || listing.error || !window.api.fs.createDirectory) return
+    setCreatingBusy(true)
+    setCreateError(null)
+    try {
+      const res = await window.api.fs.createDirectory({ parentPath: listing.path, name })
+      if (!res.ok) {
+        setCreateError(res.error)
+        return
+      }
+      navigate(res.path)
+    } catch {
+      setCreateError('EIO')
+    } finally {
+      setCreatingBusy(false)
+    }
   }
 
   const cancel = useCallback((): void => settleDirectoryPick(request.id, null), [request.id])
@@ -126,7 +154,53 @@ function PickerDialog({ request }: { request: DirectoryPickRequest }): React.JSX
           <button type="submit" data-web-dir-go="" className={btn}>
             {t('web.pickFolderGo')}
           </button>
+          {canCreateFolder && (
+            <button
+              type="button"
+              data-web-dir-new=""
+              className={btn}
+              disabled={!listing || !!listing.error || loading}
+              onClick={() => {
+                setCreating((v) => !v)
+                setCreateError(null)
+                setNewFolderName('')
+              }}
+              title={t('web.pickFolderNew')}
+            >
+              <FolderPlus size={13} />
+            </button>
+          )}
         </form>
+        {creating && listing && !listing.error && (
+          <form
+            className="flex items-center gap-1.5 px-4 pb-2"
+            onSubmit={(e) => void handleCreateFolder(e)}
+          >
+            <input
+              data-web-dir-new-input=""
+              value={newFolderName}
+              disabled={creatingBusy}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder={t('web.pickFolderNewPlaceholder')}
+              autoFocus
+              spellCheck={false}
+              className="flex-1 min-w-0 h-7 px-2 text-[12px] rounded-md border border-border-secondary bg-bg-secondary focus:outline-none focus:border-accent disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              data-web-dir-new-submit=""
+              disabled={creatingBusy || !newFolderName.trim()}
+              className="px-2.5 py-1 text-[11px] rounded-md bg-accent text-white hover:bg-accent-hover disabled:opacity-40 transition-colors"
+            >
+              {t('web.pickFolderNewCreate')}
+            </button>
+            {createError && (
+              <span data-web-dir-new-error="" className="text-[11px] text-error">
+                {createError}
+              </span>
+            )}
+          </form>
+        )}
         <div className="flex-1 min-h-[200px] overflow-y-auto border-y border-border-secondary/60">
           {fetchFailed && !loading ? (
             <div data-web-dir-error="request" className="px-4 py-6 text-[12px] text-error">

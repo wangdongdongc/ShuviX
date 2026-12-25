@@ -1028,6 +1028,7 @@ declare global {
         rows?: number
         runtimeEnvId?: string
         projectId?: string
+        sessionId?: string
       }) => Promise<{ terminalId: string }>
       write: (params: { terminalId: string; data: string }) => void
       resize: (params: { terminalId: string; cols: number; rows: number }) => void
@@ -1478,6 +1479,10 @@ declare global {
       listDirectories: (
         params?: import('../shared/serverFs').ListDirectoriesParams
       ) => Promise<import('../shared/serverFs').DirectoryListing>
+      /** 在目录浏览器当前位置新建一个子目录 */
+      createDirectory: (
+        params: import('../shared/serverFs').CreateDirectoryParams
+      ) => Promise<import('../shared/serverFs').CreateDirectoryResult>
       /** 「在文件管理器中打开」那几条通道打开的目录（不在就建）/ 条目文件；认不得 → path: null */
       locateFolder: (
         params: import('../shared/serverFs').LocateFolderParams

@@ -25,6 +25,7 @@ import {
   makeHost,
   registerHostCleanup
 } from '../../../../../packages/agent-runtime/src/durable/__tests__/support/host'
+import { createWorkspacePathMapper } from '@shuvix/chat-protocol/sessionWorkspace'
 import { readIosBuiltinPolicyMd } from '../iosBuiltinRegistries'
 import { createIosSecurityContext, wrapIosTool } from '../iosSecurity'
 import { iosShellParser } from '../iosShellParser'
@@ -717,5 +718,114 @@ describe('wrapIosTool · 单次调用工作目录快照（PATH-SNAP-01）', () =
     ]
     expect(allPaths.every((path) => !String(path).startsWith('/old/root'))).toBe(true)
     expect(allPaths.every((path) => String(path).startsWith('/new/root'))).toBe(true)
+  })
+})
+
+describe('wrapIosTool · mapGuestPath 宿主映射与策略判定（IOS-WS-07）', () => {
+  it('IOS-WS-07 Guest 相对路径映射回宿主路径过 ACL 放行，越出挂载点 /etc/passwd 仍触发外部路径策略，原工具参数保持 Guest 路径', async () => {
+    const id = `ios-security-guest-map-${nextSession++}`
+    const hostWorkspace = '/var/mobile/Documents/Projects/demo'
+    const guestWorkspace = '/workspace/proj-demo'
+    const mapper = createWorkspacePathMapper(hostWorkspace, guestWorkspace)
+
+    const testHost = await makeHost({
+      ephemeral: [id],
+      redaction: createRedactionCrypto({ key: KEY })
+    })
+    const redaction = (await testHost.open(id)).redaction!
+    const requestUserInput = vi.fn(async () => ({
+      kind: 'ask' as const,
+      allowed: false
+    }))
+
+    const securityWorkspaces: string[] = []
+    const securityFor = (workspaceDir: string): SecurityContext => {
+      securityWorkspaces.push(workspaceDir)
+      return createIosSecurityContext({
+        sessionId: id,
+        workspaceDir,
+        language: () => 'en',
+        aclEntries: () => [
+          {
+            id: 'acl-workdir',
+            sessionId: id,
+            kind: 'path',
+            target: hostWorkspace,
+            access: 'write',
+            source: 'workdir',
+            sourceKey: 'workdir',
+            createdAt: 1,
+            updatedAt: 1
+          }
+        ],
+        persistGrant: vi.fn(),
+        requestUserInput,
+        isDirectory: async () => false,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+      })
+    }
+
+    const client = makeClient()
+    const rawTools = createExecRuntimeTools({
+      getClient: async () => client,
+      defaultCwd: guestWorkspace,
+      getDefaultCwd: () => guestWorkspace
+    })
+    const rawWrite = rawTools.find((t) => t.name === 'write')!
+    const rawWriteSpy = vi.spyOn(rawWrite, 'execute')
+    const rawRead = rawTools.find((t) => t.name === 'read')!
+    const rawReadSpy = vi.spyOn(rawRead, 'execute')
+
+    const wrapperDeps = {
+      sessionId: id,
+      workspaceDir: () => guestWorkspace,
+      mapGuestPath: mapper.toHost,
+      redaction: () => redaction,
+      security: securityFor,
+      realPath: async (p: string) => p,
+      onRedactionError: vi.fn(),
+      onPathError: vi.fn()
+    }
+    const wrappedWrite = wrapIosTool(rawWrite, wrapperDeps)
+    const wrappedRead = wrapIosTool(rawRead, wrapperDeps)
+
+    // 1. Guest 相对路径映射回宿主路径命中 workdir ACL 自动放行，原工具参数保持 Guest 路径
+    const okWriteRes = (await wrappedWrite.execute(
+      { path: 'src/index.ts', content: 'hello' },
+      API,
+      CONTEXT
+    )) as ToolExecutionResult
+    expect(okWriteRes.isError).not.toBe(true)
+    expect(requestUserInput).not.toHaveBeenCalled()
+    expect(securityWorkspaces).toEqual([hostWorkspace])
+    expect(rawWriteSpy).toHaveBeenCalledTimes(1)
+    expect(rawWriteSpy.mock.calls[0][0]).toEqual({
+      path: `${guestWorkspace}/src/index.ts`,
+      content: 'hello'
+    })
+    expect((client.writeBytes as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0]).toBe(
+      `${guestWorkspace}/src/index.ts`
+    )
+
+    const okReadRes = (await wrappedRead.execute(
+      { path: 'src/index.ts' },
+      API,
+      CONTEXT
+    )) as ToolExecutionResult
+    expect(okReadRes.isError).not.toBe(true)
+    expect(requestUserInput).not.toHaveBeenCalled()
+    expect(rawReadSpy).toHaveBeenCalledTimes(1)
+    expect(rawReadSpy.mock.calls[0][0]).toEqual({ path: `${guestWorkspace}/src/index.ts` })
+
+    // 2. 越出挂载点的路径 `/etc/passwd`（写）仍触发 ask-on-external-path 策略询问，原工具不执行
+    rawWriteSpy.mockClear()
+    const extWriteRes = (await wrappedWrite.execute(
+      { path: '/etc/passwd', content: 'x' },
+      API,
+      CONTEXT
+    )) as ToolExecutionResult
+    expect(requestUserInput).toHaveBeenCalledTimes(1)
+    expect(rawWriteSpy).not.toHaveBeenCalled()
+    expect(extWriteRes.isError).toBe(true)
   })
 })

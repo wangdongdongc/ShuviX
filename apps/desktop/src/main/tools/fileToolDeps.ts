@@ -13,6 +13,7 @@ import {
 } from '@shuvix/agent-runtime'
 import { posix as posixPath } from 'node:path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
+import { createWorkspacePathMapper } from '@shuvix/chat-protocol/sessionWorkspace'
 import {
   createDesktopExecFileSystemPort,
   nodeFileSystemPort
@@ -87,9 +88,18 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
   const sid = ctx.sessionId
   const isRemote = (): boolean => toolRuntimeEnvId(sid) !== HOST_ENVIRONMENT_ID
   let cachedRemoteCwd: string | undefined
+  let cachedMapGuestPath: ((guestPath: string) => string) | undefined
+  const mapGuestToHost = (p: string): string => {
+    if (!isRemote()) return p
+    if (cachedMapGuestPath) return cachedMapGuestPath(p)
+    const hostRoot = resolveProjectConfig(sid).workingDirectory
+    const guestRoot = cachedRemoteCwd ?? expectedToolRemoteCwd(sid)
+    return createWorkspacePathMapper(hostRoot, guestRoot).toHost(p)
+  }
   const remotePort = createDesktopExecFileSystemPort(async () => {
     const env = await resolveToolExecEnv(sid)
     if (env.remoteCwd) cachedRemoteCwd = env.remoteCwd
+    if (env.mapGuestPath) cachedMapGuestPath = env.mapGuestPath
     return env.client
   })
 
@@ -141,7 +151,14 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
       const cwd = resolveProjectConfig(sid).workingDirectory
       return mode === 'read' ? resolveReadPath(p, cwd) : resolveToCwd(p, cwd)
     },
-    security: getDesktopSecurityContext(ctx, () => resolveProjectConfig(sid)),
+    security: (() => {
+      const base = getDesktopSecurityContext(ctx, () => resolveProjectConfig(sid))
+      return {
+        ...base,
+        enforcePath: (mode, resolvedPath, opts) =>
+          base.enforcePath(mode, mapGuestToHost(resolvedPath), opts)
+      }
+    })(),
     // 契约 md 写后盖章的溯源字段用它（派生 agent 的 ctx.sessionId 即根会话 id）
     sessionId: sid,
     // OKF 知识库分支：落在某个 bundle 里的 md 落盘后校验 + 盖 `generated`（actor 按这次调用现取：
@@ -195,26 +212,27 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
     // move 到这里是两次（源 delete、目标 write）。挪走 / 删掉一整个目录时不给 paths：文件树里目录条目
     // 带结尾斜杠、其下已加载的条目也得跟着变，按「未知」保守整体刷新
     onFileChange: ({ portPath, kind, isDirectory }, call) => {
+      const hostPath = mapGuestToHost(portPath)
       const root = resolveProjectConfig(sid).workingDirectory
       if (root) {
         appEventBus.publish(
           isDirectory
             ? { type: 'files.changed', root }
-            : { type: 'files.changed', root, paths: [portPath], kind }
+            : { type: 'files.changed', root, paths: [hostPath], kind }
         )
       }
       // 笔记里引用了哪些库文件（`embedded` 关联，docs/file-library-design.md §6）：写了就按新正文重算，删了就清掉。
       // 整个目录的挪动、删除不在这里跟：失效的笔记关联由管理页打开时校验（L2）
       if (!isDirectory) {
-        if (kind === 'delete') forgetNoteLinks(portPath)
-        else void recordNoteLinks(portPath).catch(() => undefined)
+        if (kind === 'delete') forgetNoteLinks(hostPath)
+        else void recordNoteLinks(hostPath).catch(() => undefined)
       }
       // 落在某个 bundle 里的改动进变更管线（git 提交 + knowledge.changed），模块按需加载（loadKnowledgeModule）
-      if (bundleRelOf(portPath) !== null) {
+      if (bundleRelOf(hostPath) !== null) {
         const actor = agentActorOf(withCallAgent(ctx, call))
         const dir = isDirectory ? { isDirectory: true } : {}
         void loadKnowledgeModule()
-          .then((m) => m.notifyKnowledgeFileChanged(portPath, { kind, actor, ...dir }))
+          .then((m) => m.notifyKnowledgeFileChanged(hostPath, { kind, actor, ...dir }))
           .catch(() => {
             /* 变更管线是增益能力：加载失败不影响已完成的写入 */
           })

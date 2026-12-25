@@ -1,10 +1,15 @@
 import { mkdirSync } from 'fs'
 import { homedir } from 'os'
-import { dirname } from 'path'
+import { dirname, join } from 'path'
+import { isSafeWorkspaceId } from '@shuvix/chat-protocol/sessionWorkspace'
 import { defineHandler } from './registry'
 import { listDirectories, resolveListingPath } from '../services/directoryListing'
 import { networkPathVerdict } from '../frontend/network/pathGate'
-import type { ListDirectoriesParams } from '../../shared/serverFs'
+import type {
+  CreateDirectoryParams,
+  CreateDirectoryResult,
+  ListDirectoriesParams
+} from '../../shared/serverFs'
 import { entryFilePath, getUserKnowledgeRoot, locateBundle } from '../services/knowledge'
 import {
   getDefaultAgentsDir,
@@ -63,6 +68,32 @@ export function registerFsHandlers(): void {
     }
     return listDirectories(params)
   })
+
+  defineHandler(
+    'fs:createDirectory',
+    (ctx, params: CreateDirectoryParams): CreateDirectoryResult => {
+      const name = typeof params?.name === 'string' ? params.name.trim() : ''
+      if (!isSafeWorkspaceId(name)) {
+        return { ok: false, error: 'EINVAL' }
+      }
+      const parent = resolveListingPath(params?.parentPath, homedir())
+      const target = join(parent, name)
+      const verdict = networkPathVerdict(ctx, 'write', () => target, {
+        name: 'fs',
+        operation: 'createDirectory'
+      })
+      if (verdict && !verdict.allowed) {
+        return { ok: false, error: 'EACCES' }
+      }
+      try {
+        mkdirSync(target, { recursive: false })
+        return { ok: true, path: target }
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code
+        return { ok: false, error: typeof code === 'string' ? code : 'EIO' }
+      }
+    }
+  )
 
   defineHandler(
     'fs:locateFolder',

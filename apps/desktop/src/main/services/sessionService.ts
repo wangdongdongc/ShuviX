@@ -8,6 +8,7 @@ import {
   type SessionContextStatus,
   type SystemPromptSectionDiff
 } from '@shuvix/chat-protocol/contextStatus'
+import { resolveSessionWorkingDirectory } from '@shuvix/chat-protocol/sessionWorkspace'
 import { v7 as uuidv7 } from 'uuid'
 import {
   isSessionScopedToolName,
@@ -178,7 +179,12 @@ function workingDirectoryOf(
   projectPath: string | undefined,
   settings: SessionSettings | undefined
 ): string {
-  return projectPath || settings?.workingDirectory || getTempWorkspace(sessionId)
+  return resolveSessionWorkingDirectory({
+    sessionId,
+    projectPath,
+    settingsWorkingDirectory: settings?.workingDirectory,
+    tempWorkspaceFor: (sid) => getTempWorkspace(sid)
+  })
 }
 
 /**
@@ -188,6 +194,10 @@ function workingDirectoryOf(
 function removeTempWorkspaceIfUnused(dir: string, owner: string): void {
   if (!existsSync(dir)) return
   if (sessionRecords.pick(owner, ['id']) || sessionRecords.existsWithWorkingDirectory(dir)) return
+  // 若该临时目录仍挂载在运行中的 Unkernel/远程环境里，先异步尽力卸载再删宿主目录
+  void import('./sessionExecEnv')
+    .then((m) => m.unmountTempWorkspaceFromRuntimeEnvs?.(owner, dir))
+    .catch(() => undefined)
   try {
     rmSync(dir, { recursive: true, force: true })
   } catch {
@@ -1267,8 +1277,9 @@ export class SessionService {
     }
     if (deleted !== false && !ephemeral) broadcastSessionListChanged()
     // 清理临时工作区：它自己的那一个，以及它借用的那一个 —— 都只在已经没有会话用它的时候删
-    // （它的主人还在，或别的 fork 还指着它，就留着）。用户自己的目录（md 窗口）不是临时工作区，从不删
-    removeTempWorkspaceIfUnused(getTempWorkspace(id), id)
+    // （它的主人还在，或别的 fork 还指着它，就留着）。用户自己的目录（md 窗口）不是临时工作区，从不删；
+    // 传 create: false 避免删除项目会话或从未落盘的会话时先凭空新建再删。
+    removeTempWorkspaceIfUnused(getTempWorkspace(id, { create: false }), id)
     const borrowedFrom = sharedWorkspace ? tempWorkspaceOwnerOf(sharedWorkspace) : undefined
     if (sharedWorkspace && borrowedFrom && borrowedFrom !== id) {
       removeTempWorkspaceIfUnused(sharedWorkspace, borrowedFrom)

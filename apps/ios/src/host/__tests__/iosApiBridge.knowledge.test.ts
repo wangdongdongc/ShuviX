@@ -242,6 +242,8 @@ const mocks = vi.hoisted(() => {
       status = { phase: 'running' }
       return c.client
     }),
+    mountWorkspace: vi.fn(async (key: string) => `/workspace/${key}`),
+    unmountWorkspace: vi.fn(async () => undefined),
     stop: vi.fn(async () => {
       status = { phase: 'idle' }
     }),
@@ -981,7 +983,7 @@ describe('iosApiBridge · 知识库与临时管理员接线', () => {
     recordSpy.mockClear()
     clearRuntimeSpies()
     await execPlainTool(normalWrite, { path: 'n.md', content: 'sandbox' }, 'c-wn')
-    expect(mocks.unkernelFs.textOf('/data/workspace/n.md')).toBe('sandbox')
+    expect(mocks.unkernelFs.textOf(`/workspace/session-${normal.id}/n.md`)).toBe('sandbox')
     expect(mocks.hostFs.textOf(`${bundleDir}/n.md`)).toBeUndefined()
     expect(recordSpy).not.toHaveBeenCalled()
   })

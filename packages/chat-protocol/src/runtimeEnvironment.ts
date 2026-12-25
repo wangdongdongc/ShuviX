@@ -21,8 +21,8 @@ export type UnikernelDistroId = 'alpine'
 /** Unkernel Guest 外网访问模式（不影响 AF_VSOCK 宿主机受保护通道） */
 export type UnikernelNetworkMode = 'none' | 'host-proxy'
 
-/** 宿主机项目目录挂载到 Unkernel 内的默认权限 */
-export type UnikernelMountMode = 'rw' | 'ro' | 'none'
+/** 宿主机工作目录挂载到 Unkernel 内的权限（强制挂载，不允许不挂载） */
+export type UnikernelMountMode = 'rw' | 'ro'
 
 /** 通过受保护宿主机通道向运行环境开放的可选能力（大模型、知识库与资料库恒由宿主机提供） */
 export interface EnvironmentCapabilities {

@@ -86,6 +86,7 @@ vi.mock('../../services/directoryListing', async () => {
 import { listDefinitions } from '../registry'
 import { registerFsHandlers } from '../fsHandlers'
 import { registerKnowledgeHandlers } from '../knowledgeHandlers'
+import { setNetworkPathGate } from '../../frontend/network/pathGate'
 
 const netCtx: ClientContext = {
   client: { kind: 'network', id: 'ws:1', remoteAddress: '192.168.1.20', userAgent: 'UA/1' },
@@ -129,6 +130,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setNetworkPathGate(undefined)
   rmSync(state.root, { recursive: true, force: true })
   rmSync(state.home, { recursive: true, force: true })
 })
@@ -242,5 +244,83 @@ describe('FS-4 listDirectories', () => {
     expect(listing.path).toBe(state.home)
     expect(listing.home).toBe(state.home)
     expect(listing.entries.map((e) => e.name)).toStrictEqual(['Documents', 'Projects'])
+  })
+})
+
+describe('DESK-06 fs:createDirectory', () => {
+  const guardedNetCtx: ClientContext = {
+    ...netCtx,
+    network: {
+      peer: {
+        address: '192.168.1.20',
+        port: 51234,
+        localAddress: '192.168.1.10',
+        localPort: 3000,
+        family: 'ipv4'
+      },
+      http: {
+        headers: {},
+        device: 'dev-1',
+        userAgent: 'UA/1'
+      }
+    }
+  }
+
+  it('DESK-06 窗口合法建目录成功并返回真实路径；非法目录名返回 EINVAL；已存在返回 EEXIST；父目录不存在返回 ENOENT', () => {
+    const created = call(winCtx, 'fs:createDirectory', {
+      parentPath: state.root,
+      name: '  new-folder  '
+    }) as { ok: true; path: string }
+    expect(created).toStrictEqual({ ok: true, path: join(state.root, 'new-folder') })
+    expect(existsSync(join(state.root, 'new-folder'))).toBe(true)
+
+    // 已存在 -> EEXIST
+    expect(
+      call(winCtx, 'fs:createDirectory', { parentPath: state.root, name: 'new-folder' })
+    ).toStrictEqual({ ok: false, error: 'EEXIST' })
+
+    // 非法名称 -> EINVAL（不创建任何目录）
+    for (const badName of ['', '   ', '.', '..', 'a..b', 'a/b', 'a\\b']) {
+      expect(
+        call(winCtx, 'fs:createDirectory', { parentPath: state.root, name: badName }),
+        `badName=${JSON.stringify(badName)}`
+      ).toStrictEqual({ ok: false, error: 'EINVAL' })
+    }
+
+    // 父目录不存在 -> ENOENT
+    expect(
+      call(winCtx, 'fs:createDirectory', {
+        parentPath: join(state.root, 'does-not-exist'),
+        name: 'child'
+      })
+    ).toStrictEqual({ ok: false, error: 'ENOENT' })
+  })
+
+  it('DESK-06 网络上下文被 networkPathVerdict 拒绝时返回 EACCES 且不建目录', () => {
+    const gate = vi.fn(() => ({
+      allowed: false as const,
+      decision: {
+        effect: 'deny' as const,
+        matched: ['deny-rule'],
+        winning: 'deny-rule',
+        reason: 'denied by policy'
+      },
+      downgraded: false
+    }))
+    setNetworkPathGate(gate)
+
+    const res = call(guardedNetCtx, 'fs:createDirectory', {
+      parentPath: state.root,
+      name: 'blocked-dir'
+    })
+    expect(res).toStrictEqual({ ok: false, error: 'EACCES' })
+    expect(existsSync(join(state.root, 'blocked-dir'))).toBe(false)
+    expect(gate).toHaveBeenCalledWith(
+      guardedNetCtx.network,
+      guardedNetCtx.client.id,
+      'write',
+      join(state.root, 'blocked-dir'),
+      { name: 'fs', operation: 'createDirectory' }
+    )
   })
 })

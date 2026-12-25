@@ -9,6 +9,7 @@
  * 从没用过的会话删除时不该留下一个空目录。
  */
 import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
+import { resolveSessionWorkingDirectory } from '@shuvix/chat-protocol/sessionWorkspace'
 import { projectDao } from '../../dao/projectDao'
 import { getTempWorkspace } from '../../utils/paths'
 import { sessionRecords } from '../sessionRecords'
@@ -17,7 +18,10 @@ export function sessionWorkingDirectory(sessionId: string): string {
   const row = sessionRecords.pick(sessionId, ['projectId', 'settings'])
   const projectId = projectContextIdOf(row)
   const projectPath = projectId ? projectDao.pick(projectId, ['path'])?.path : undefined
-  return (
-    projectPath || row?.settings?.workingDirectory || getTempWorkspace(sessionId, { create: false })
-  )
+  return resolveSessionWorkingDirectory({
+    sessionId,
+    projectPath,
+    settingsWorkingDirectory: row?.settings?.workingDirectory,
+    tempWorkspaceFor: (sid) => getTempWorkspace(sid, { create: false })
+  })
 }

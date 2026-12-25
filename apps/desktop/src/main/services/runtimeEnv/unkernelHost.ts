@@ -374,7 +374,10 @@ parentChannel.onRequest('host.mountProject', async (raw) => {
   if (!vm) throw new Error('Unkernel VM is not running')
   const { projectId, hostPath, readOnly } = raw as MountProjectParams
   if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) {
-    throw new Error(`Invalid projectId for mount: ${projectId}`)
+    throw new Error(`Invalid workspace mountKey: ${projectId}`)
+  }
+  if (!existsSync(hostPath)) {
+    mkdirSync(hostPath, { recursive: true })
   }
   const realHostPath = realpathSync(hostPath)
   const existing = mountedProjects.get(projectId)

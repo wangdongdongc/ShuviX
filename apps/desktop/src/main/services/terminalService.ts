@@ -5,11 +5,18 @@
  * - 远程运行环境（Unkernel / 未来 Docker / SSH）：经 `runtimeDriverRegistry` 取得环境 `ExecClient`
  *   并按需挂载工作区，复用完全相同的 `ptyOpen` / `write` / `resize` / `kill` 生命周期。
  */
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
+import {
+  assertMountedGuestWorkspace,
+  resolveWorkspaceMountSpec
+} from '@shuvix/chat-protocol/sessionWorkspace'
 import type { ExecClient, PtyHandle } from '@shuvix/exec-client'
 import { isClientAlive, onClientGone, pushTo, type ClientRef } from '../ipc/registry'
 import { createLogger } from '../logger'
 import { getLocalExecClient } from '../utils/execd/localExecDriver'
+import { getTempWorkspace, getTempWorkspaceBase } from '../utils/paths'
 import { runtimeEnvStore } from './runtimeEnv'
 import { runtimeDriverRegistry } from './runtimeEnv/driver'
 
@@ -41,7 +48,26 @@ export interface CreateTerminalParams {
   runtimeEnvId?: string
   /** 当前项目 ID（远程环境用于挂载项目目录并将初始 cwd 落到挂载点） */
   projectId?: string
+  /** 当前会话 ID（无项目临时会话用于生成稳定的挂载键） */
+  sessionId?: string
   client: ClientRef
+}
+
+function safeTempWorkspaceBase(): string | undefined {
+  try {
+    return getTempWorkspaceBase()
+  } catch {
+    return undefined
+  }
+}
+
+function safeFallbackRemoteHostCwd(sessionId?: string): string {
+  const id = sessionId?.trim() || '_terminal'
+  try {
+    return getTempWorkspace(id)
+  } catch {
+    return join(tmpdir(), 'shuvix-temp-workspace', id)
+  }
 }
 
 function attachInstance(terminalId: string, instance: TerminalInstance, client: ClientRef): void {
@@ -58,7 +84,7 @@ async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
   env?: Record<string, string>
   envLabel: string
 }> {
-  const { runtimeEnvId, projectId, cwd } = params
+  const { runtimeEnvId, projectId, sessionId, cwd } = params
   if (!runtimeEnvId || runtimeEnvId === HOST_ENVIRONMENT_ID) {
     const execClient = await getLocalExecClient()
     const env: Record<string, string> = {}
@@ -84,10 +110,34 @@ async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
     throw new Error(`Runtime environment "${env.name}" has no registered execution driver`)
   }
   const execClient = await driver.ensureClient(env)
-  let guestCwd: string | undefined
-  if (projectId && cwd) {
-    guestCwd = (await driver.mountWorkspace(env, projectId, cwd)) ?? undefined
+  let hostCwd = cwd?.trim() || ''
+  if (!hostCwd && sessionId?.trim()) {
+    try {
+      const { sessionWorkingDirectory } = await import('./acl/workdir')
+      hostCwd = sessionWorkingDirectory(sessionId.trim())
+    } catch {
+      hostCwd = ''
+    }
   }
+  if (!hostCwd && projectId?.trim()) {
+    try {
+      const { projectDao } = await import('../dao/projectDao')
+      hostCwd = projectDao.findById(projectId.trim())?.path?.trim() || ''
+    } catch {
+      hostCwd = ''
+    }
+  }
+  if (!hostCwd) {
+    hostCwd = safeFallbackRemoteHostCwd(sessionId)
+  }
+  const spec = resolveWorkspaceMountSpec({
+    hostWorkingDirectory: hostCwd,
+    projectId,
+    sessionId,
+    tempWorkspaceBase: safeTempWorkspaceBase()
+  })
+  const mounted = await driver.mountWorkspace(env, spec.mountKey, spec.hostPath)
+  const guestCwd = assertMountedGuestWorkspace(mounted, spec.hostPath)
   return {
     execClient,
     argv: [
@@ -95,7 +145,7 @@ async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
       '-c',
       'if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'
     ],
-    cwd: guestCwd ?? execClient.info?.home_dir ?? '/home/user',
+    cwd: guestCwd,
     envLabel: runtimeEnvId
   }
 }

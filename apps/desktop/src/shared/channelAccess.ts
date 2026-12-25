@@ -486,6 +486,7 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
 
   // ─── fs：服务端文件系统（web 客户端的目录浏览器） ───
   'fs:listDirectories': 'read', // 宿主不限路径：网络客户端列的目录另过 path 点位（fs / listDirectories）
+  'fs:createDirectory': 'write', // 目录浏览器新建文件夹（网络客户端另过 path 点位）
   'fs:locateFolder': 'read', // 目录不在会先建好（与 openFolder 同口径），别无副作用
 
   // ─── sync：视图同步（override） ───

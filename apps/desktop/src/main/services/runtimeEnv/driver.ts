@@ -28,12 +28,12 @@ export interface RuntimeEnvironmentDriver {
   /** 同步获取已连接的 `ExecClient`（未运行返回 undefined） */
   getClient(envId: string): ExecClient | undefined
   runningEnvIds(): string[]
-  mountWorkspace(
-    env: RuntimeEnvironment,
-    projectId: string,
-    hostPath: string
-  ): Promise<string | null>
-  unmountWorkspace(envId: string, projectId: string): Promise<void>
+  /**
+   * 强制将宿主机工作目录（项目目录或临时对话工作目录）挂载到运行环境内的 `/workspace/<mountKey>`。
+   * 返回挂载后的 Guest 绝对路径；不允许静默回退到虚拟机内部目录。
+   */
+  mountWorkspace(env: RuntimeEnvironment, mountKey: string, hostPath: string): Promise<string>
+  unmountWorkspace(envId: string, mountKey: string): Promise<void>
   stop(envId: string): Promise<void>
   stopAll(): Promise<void>
   getStatus(envId: string): RuntimeEnvironmentStatus

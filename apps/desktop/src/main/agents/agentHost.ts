@@ -97,7 +97,11 @@ import { botService } from '../services/botService'
 import { providerDao } from '../dao/providerDao'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { sessionRecords } from '../services/sessionRecords'
-import { resolveSessionExecEnv, sessionRuntimeEnvId } from '../services/sessionExecEnv'
+import {
+  expectedRemoteWorkspaceCwd,
+  resolveSessionExecEnv,
+  sessionRuntimeEnvId
+} from '../services/sessionExecEnv'
 import { projectDao } from '../dao/projectDao'
 import { resolveInstructionContent } from '../services/instruction'
 import { chatFrontendRegistry } from '../frontend/core'
@@ -726,7 +730,9 @@ export async function desktopPromptBlocks(ctx: PromptBlocksCtx): Promise<PromptB
       // 环境已删除或尚未就绪时降级回落，不阻断提示词渲染
     }
   }
-  const workingDirectory = remoteCwd || ctx.cwd || rootWorkingDirectory(rootSessionId)
+  const workingDirectory = isRemoteEnv
+    ? remoteCwd || expectedRemoteWorkspaceCwd(rootSessionId)
+    : ctx.cwd || rootWorkingDirectory(rootSessionId)
   const shellTool = platformShellKind()
   const appVersion = (() => {
     try {
