@@ -153,6 +153,7 @@ class ShuviXViewController: CAPBridgeViewController, UIGestureRecognizerDelegate
         bridge?.registerPluginInstance(ShuviXStreamHttpPlugin())
         bridge?.registerPluginInstance(ShuviXNetPlugin())
         bridge?.registerPluginInstance(ShuviXFsPlugin())
+        bridge?.registerPluginInstance(ShuviXHostExecdPlugin())
         bridge?.registerPluginInstance(ShuviXSqlitePlugin())
         bridge?.registerPluginInstance(ShuviXSystemPlugin())
         bridge?.registerPluginInstance(ShuviXBackgroundPlugin())
@@ -1461,12 +1462,13 @@ public class ShuviXFsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "writeText", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listDir", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "stat", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "stat", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "basePath", returnType: CAPPluginReturnPromise)
     ]
 
     private let queue = DispatchQueue(label: "dev.shuvix.ios.fs", qos: .userInitiated)
 
-    private func baseDir() throws -> URL {
+    func baseDir() throws -> URL {
         let docs = try FileManager.default.url(
             for: .documentDirectory,
             in: .userDomainMask,
@@ -1597,6 +1599,17 @@ public class ShuviXFsPlugin: CAPPlugin, CAPBridgedPlugin {
             } catch {
                 call.reject(error.localizedDescription)
             }
+        }
+    }
+}
+
+
+extension ShuviXFsPlugin {
+    @objc func basePath(_ call: CAPPluginCall) {
+        do {
+            call.resolve(["path": try baseDir().path])
+        } catch {
+            call.reject(error.localizedDescription)
         }
     }
 }

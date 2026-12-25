@@ -300,6 +300,8 @@ export interface KnowledgeToolDeps {
   sessionId?: string
   /** 任务文本里拼 sources 相对路径用的提交方会话工作目录（只给管理员拼路径，不让它去读） */
   workingDirectory?: string
+  /** 管理员的文件工具吃纯路径（如 iOS 走 createExecRuntimeTools）时置 true，任务文本带上库目录提示 */
+  librarianPlainPaths?: boolean
   /**
    * 这次调用来自管理员自己（宿主按调用方档案判）：它看得到库目录，它的 `submit` 一律拒。缺省 = 按「不是」处理。
    */
@@ -817,6 +819,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         base,
         label: target.label,
         bundleDir: target.dir,
+        ...(this.deps.librarianPlainPaths ? { plainPathRoot: target.dir } : {}),
         content,
         ...(entry ? { entry } : {}),
         submittedBy
@@ -877,6 +880,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         base,
         label: target.label,
         bundleDir: target.dir,
+        ...(this.deps.librarianPlainPaths ? { plainPathRoot: target.dir } : {}),
         content,
         ...(entry ? { entry } : {}),
         submittedBy,
@@ -933,6 +937,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         base,
         label: target.label,
         bundleDir: target.dir,
+        ...(this.deps.librarianPlainPaths ? { plainPathRoot: target.dir } : {}),
         content: params.content?.trim() ?? '',
         submittedBy: this.deps.actor(call),
         organize: true
@@ -986,6 +991,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         base,
         label: target.label,
         bundleDir: target.dir,
+        ...(this.deps.librarianPlainPaths ? { plainPathRoot: target.dir } : {}),
         content: params.content?.trim() ?? '',
         submittedBy: this.deps.actor(call),
         organize: true,
@@ -1190,6 +1196,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         base,
         label: target.label,
         bundleDir: target.dir,
+        ...(this.deps.librarianPlainPaths ? { plainPathRoot: target.dir } : {}),
         content: '',
         submittedBy,
         migration: { from: source.label, entries: migrated }
@@ -1257,6 +1264,7 @@ export class KnowledgeTool extends BaseTool<typeof KnowledgeParamsSchema> {
         base,
         label: target.label,
         bundleDir: target.dir,
+        ...(this.deps.librarianPlainPaths ? { plainPathRoot: target.dir } : {}),
         content: '',
         submittedBy,
         migration: { from: source.label, entries: migrated },

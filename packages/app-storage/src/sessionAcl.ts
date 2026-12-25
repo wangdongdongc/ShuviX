@@ -398,6 +398,8 @@ export class InMemorySessionAclDao implements AsyncSessionAclRepository {
 
 export interface AsyncSessionAclHostDeps {
   sessionExists: (sessionId: string) => boolean
+  /** 纯内存临时会话（如知识库管理员会话）：ACL 派生/授予只写内存快照，从不落 repo */
+  isEphemeralSession?: (sessionId: string) => boolean
   derivePathEntries: (sessionId: string, writableWidgets: readonly string[]) => DerivedPathEntry[]
   getSessionTitle?: (sessionId: string) => string | undefined
   getWidgetName?: (widgetId: string) => string | undefined
@@ -444,6 +446,28 @@ export class AsyncSessionAclService {
       () => undefined
     )
     return next
+  }
+
+  private isEphemeral(sessionId: string): boolean {
+    return this.deps.isEphemeralSession?.(sessionId) === true
+  }
+
+  private mergeDerivedInMemory(sessionId: string, stored: AclEntry[]): AclEntry[] {
+    const derived = this.deps.derivePathEntries(sessionId, widgetAclView(stored).write)
+    const now = (this.deps.now ?? Date.now)()
+    const plan = planDerivedAclReconcile(stored, sessionId, derived, now, this.deps.createId)
+    const deleted = new Set(plan.toDelete)
+    const updated = new Map(plan.toUpdate.map((u) => [u.id, u]))
+    const merged: AclEntry[] = []
+    for (const row of stored) {
+      if (deleted.has(row.id)) continue
+      const u = updated.get(row.id)
+      merged.push(u ? { ...row, access: u.access, updatedAt: u.updatedAt } : { ...row })
+    }
+    merged.push(...plan.toInsert)
+    this.reconciled.set(sessionId, derivedAclFingerprint(derived))
+    this.refreshSessionCache(sessionId, merged)
+    return merged
   }
 
   private refreshSessionCache(sessionId: string, rows: AclEntry[]): void {
@@ -517,6 +541,14 @@ export class AsyncSessionAclService {
 
   private async reconcileLocked(sessionId: string): Promise<AclEntry[] | null> {
     if (!this.deps.sessionExists(sessionId)) return null
+    if (this.isEphemeral(sessionId)) {
+      const cached = this.confirmed.get(sessionId) ?? []
+      const derived = this.deps.derivePathEntries(sessionId, widgetAclView(cached).write)
+      if (this.reconciled.get(sessionId) !== derivedAclFingerprint(derived)) {
+        return this.mergeDerivedInMemory(sessionId, cached)
+      }
+      return cached.map((e) => ({ ...e }))
+    }
     const stored = await this.repo.findBySession(sessionId)
     const writableWidgets = widgetAclView(stored).write
     const derived = this.deps.derivePathEntries(sessionId, writableWidgets)
@@ -562,6 +594,19 @@ export class AsyncSessionAclService {
         this.deps.createId
       )
       if (plan.action === 'noop') return plan.entry
+      if (this.isEphemeral(sessionId)) {
+        const next =
+          plan.action === 'update'
+            ? rows.map((r) =>
+                r.id === plan.entry.id
+                  ? { ...r, access: plan.entry.access, updatedAt: now }
+                  : { ...r }
+              )
+            : [...rows, { ...plan.entry }]
+        this.refreshSessionCache(sessionId, next)
+        this.deps.notifySessionConfigChanged(sessionId)
+        return plan.entry
+      }
       if (plan.action === 'update') {
         await this.repo.updateAccess(sessionId, plan.entry.id, plan.entry.access, now)
       } else {
@@ -624,6 +669,14 @@ export class AsyncSessionAclService {
       const row = rows.find((e) => e.id === id)
       if (!row || !canChangeAclAccess(row) || row.access === access) return false
       const now = (this.deps.now ?? Date.now)()
+      if (this.isEphemeral(sessionId)) {
+        this.refreshSessionCache(
+          sessionId,
+          rows.map((r) => (r.id === id ? { ...r, access, updatedAt: now } : { ...r }))
+        )
+        this.deps.notifySessionConfigChanged(sessionId)
+        return true
+      }
       const changed = await this.repo.updateAccess(sessionId, id, access, now)
       if (changed) {
         const latest = await this.repo.findBySession(sessionId)
@@ -640,6 +693,14 @@ export class AsyncSessionAclService {
       if (!rows) return false
       const row = rows.find((e) => e.id === id)
       if (!row || !canRemoveAclEntry(row)) return false
+      if (this.isEphemeral(sessionId)) {
+        this.refreshSessionCache(
+          sessionId,
+          rows.filter((r) => r.id !== id)
+        )
+        this.deps.notifySessionConfigChanged(sessionId)
+        return true
+      }
       const removed = await this.repo.deleteById(sessionId, id)
       if (removed) {
         const latest = await this.repo.findBySession(sessionId)
@@ -668,7 +729,11 @@ export class AsyncSessionAclService {
           if (!copy) continue
           copies.push({ ...row, id: createId(), sessionId, createdAt: now, updatedAt: now })
         }
-        await this.repo.insertBatch(copies)
+        if (!this.isEphemeral(sessionId)) {
+          await this.repo.insertBatch(copies)
+        } else {
+          this.refreshSessionCache(sessionId, copies)
+        }
       }
       await this.reconcileLocked(sessionId)
     })
@@ -677,8 +742,10 @@ export class AsyncSessionAclService {
   deleteSession(sessionId: string): Promise<void> {
     return this.enqueue(async () => {
       this.reconciled.delete(sessionId)
-      await this.repo.deleteBySession(sessionId)
+      const ephemeral = this.isEphemeral(sessionId)
       this.confirmed.delete(sessionId)
+      if (ephemeral) return
+      await this.repo.deleteBySession(sessionId)
       try {
         const affected = await this.repo.findSessionsByTarget('session', sessionId)
         if (affected.length > 0) {

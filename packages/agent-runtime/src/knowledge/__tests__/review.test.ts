@@ -1044,3 +1044,107 @@ describe('统一管理员契约 KNOWLEDGE_LIBRARIAN_CONTRACT', () => {
     expect(parsed.folders).toEqual([{ folder: 'auth', description: 'second' }])
   })
 })
+
+describe('plainPathRoot 纯路径提示行', () => {
+  const REQ: KnowledgeSubmission = {
+    base: 'notes',
+    label: 'knowledge base "notes"',
+    bundleDir: '/u/notes',
+    content: 'Token refresh must happen before expiry (src/auth/refresh.ts).',
+    submittedBy: S
+  }
+  const PLAIN_ROOT = '/native/Documents/shuvix/knowledge/notes'
+  const plainLine = (root: string): string =>
+    `- Base directory on disk for file tools (also your working directory — for read/write/edit/move/delete/grep pass paths inside this directory instead of shuvix:// URIs): ${root}`
+
+  function expectOnlyPlainLineAdded(
+    basePrompt: string,
+    withPlainPrompt: string,
+    root: string
+  ): void {
+    const baseLines = basePrompt.split('\n')
+    const withLines = withPlainPrompt.split('\n')
+    const baseIdx = baseLines.findIndex((l) => l.startsWith('- Base:')) + 1
+    expect(baseIdx).toBeGreaterThan(0)
+    expect(withLines).toEqual([
+      ...baseLines.slice(0, baseIdx),
+      plainLine(root),
+      ...baseLines.slice(baseIdx)
+    ])
+    expect(withLines.filter((l) => l === plainLine(root))).toHaveLength(1)
+  }
+
+  it('RP-01 submit 分支有/无 plainPathRoot 的精确行差异，空串不出现该行', () => {
+    const base = buildKnowledgeAdminPrompt(REQ)
+    expect(base).not.toContain('Base directory on disk')
+    expect(buildKnowledgeAdminPrompt({ ...REQ, plainPathRoot: undefined })).toBe(base)
+    expect(buildKnowledgeAdminPrompt({ ...REQ, plainPathRoot: '' })).toBe(base)
+
+    expectOnlyPlainLineAdded(
+      base,
+      buildKnowledgeAdminPrompt({ ...REQ, plainPathRoot: PLAIN_ROOT }),
+      PLAIN_ROOT
+    )
+
+    const crowded = buildKnowledgeAdminPrompt({
+      ...REQ,
+      crowded: [{ folder: 'sub', entries: 14 }],
+      undescribed: ['other']
+    })
+    const crowdedWith = buildKnowledgeAdminPrompt({
+      ...REQ,
+      crowded: [{ folder: 'sub', entries: 14 }],
+      undescribed: ['other'],
+      plainPathRoot: PLAIN_ROOT
+    })
+    expectOnlyPlainLineAdded(crowded, crowdedWith, PLAIN_ROOT)
+  })
+
+  it('RP-02 migration 与 organize 分支同样输出纯路径行且不泄露源库目录', () => {
+    const migration = {
+      from: 'project "Big"',
+      sourceDir: '/secret/source-directory-should-not-leak',
+      entries: [{ entry: '/x.md', text: '---\na: 1\n---\nbody' }]
+    }
+    const cases: Array<{ label: string; req: KnowledgeSubmission }> = [
+      {
+        label: 'migration',
+        req: {
+          ...REQ,
+          base: 'project',
+          label: 'project "Acme"',
+          bundleDir: '/kb/p1',
+          content: '',
+          migration
+        }
+      },
+      {
+        label: 'organize',
+        req: {
+          ...REQ,
+          base: 'project',
+          label: 'project "Acme"',
+          bundleDir: '/kb/p1',
+          content: '',
+          organize: true
+        }
+      }
+    ]
+    for (const { label, req } of cases) {
+      const without = buildKnowledgeAdminPrompt(req)
+      const withEmpty = buildKnowledgeAdminPrompt({ ...req, plainPathRoot: '' })
+      const withPlain = buildKnowledgeAdminPrompt({ ...req, plainPathRoot: PLAIN_ROOT })
+      expect(without, label).not.toContain('Base directory on disk')
+      expect(withEmpty, label).toBe(without)
+      expectOnlyPlainLineAdded(without, withPlain, PLAIN_ROOT)
+
+      if (label === 'migration') {
+        expect(withPlain).toContain('project "Big"')
+        expect(withPlain).not.toContain('/secret/source-directory-should-not-leak')
+        expect(withPlain).toContain('<entry path="/x.md">')
+        expect(withPlain).toContain('</entry>')
+        expect(withPlain).toContain('---\na: 1\n---\nbody')
+      }
+    }
+  })
+})

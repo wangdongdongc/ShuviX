@@ -52,3 +52,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[lib]
+name = "shuvix_execd"
+crate-type = ["rlib", "staticlib"]
+
+[patch.crates-io]
+russh-cryptovec = { path = "vendor/russh-cryptovec" }

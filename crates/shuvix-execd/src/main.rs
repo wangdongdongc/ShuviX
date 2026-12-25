@@ -1,15 +1,7 @@
-mod crypto;
-mod exec_ops;
-mod fs_ops;
-mod mcp_ops;
-mod protocol;
-mod pty_ops;
-mod server;
-mod ssh_ops;
-mod sys_ops;
+use shuvix_execd::{crypto, server};
 
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::process::ExitCode;
 use zeroize::Zeroize;
@@ -17,36 +9,6 @@ use zeroize::Zeroize;
 enum Mode {
     Stdio,
     ListenTcp(String),
-}
-
-fn read_psk_line_from_stdin<R: Read>(reader: &mut R) -> Result<[u8; crypto::PSK_LEN], String> {
-    let mut line = Vec::with_capacity(crypto::PSK_LEN * 2 + 2);
-    let mut byte = [0u8; 1];
-    loop {
-        match reader.read(&mut byte) {
-            Ok(0) => break,
-            Ok(_) => {
-                if byte[0] == b'\n' {
-                    break;
-                }
-                if line.len() > crypto::PSK_LEN * 2 + 8 {
-                    line.zeroize();
-                    return Err("PSK line from stdin is too long".into());
-                }
-                line.push(byte[0]);
-            }
-            Err(e) => {
-                line.zeroize();
-                return Err(format!("failed reading PSK line from stdin: {e}"));
-            }
-        }
-    }
-    let res = match std::str::from_utf8(&line) {
-        Ok(s) => crypto::parse_psk_hex(s),
-        Err(_) => Err("PSK line from stdin is not valid UTF-8".into()),
-    };
-    line.zeroize();
-    res
 }
 
 fn main() -> ExitCode {
@@ -135,7 +97,7 @@ fn main() -> ExitCode {
             let mut stdin = io::stdin();
             let stdout = io::stdout();
             if psk_stdin_line {
-                match read_psk_line_from_stdin(&mut stdin) {
+                match shuvix_execd::read_psk_line(&mut stdin) {
                     Ok(k) => psk = Some(k),
                     Err(e) => {
                         eprintln!("[shuvix-execd] {e}");

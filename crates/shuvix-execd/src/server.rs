@@ -80,10 +80,25 @@ where
 }
 
 pub fn serve_connection_with_hook<R, W, F>(
+    reader: R,
+    writer: W,
+    expected_token: Option<String>,
+    on_authed: F,
+) -> io::Result<()>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+    F: FnMut(),
+{
+    serve_connection_with_options(reader, writer, expected_token, on_authed, true)
+}
+
+pub fn serve_connection_with_options<R, W, F>(
     mut reader: R,
     mut writer: W,
     expected_token: Option<String>,
     mut on_authed: F,
+    allow_process: bool,
 ) -> io::Result<()>
 where
     R: Read + Send + 'static,
@@ -219,6 +234,7 @@ where
                     Arc::clone(&ssh_mgr),
                     Arc::clone(&mcp_mgr),
                     &pool,
+                    allow_process,
                 );
             }
             _ => {}
@@ -250,8 +266,25 @@ fn dispatch_request(
     ssh_mgr: Arc<SshManager>,
     mcp_mgr: Arc<McpManager>,
     pool: &WorkerPool,
+    allow_process: bool,
 ) {
     let method = req.method.as_str();
+
+    if !allow_process
+        && (method.starts_with("exec.")
+            || method.starts_with("pty.")
+            || method.starts_with("ssh.")
+            || method.starts_with("mcp."))
+    {
+        let _ = tx.send(Frame::res_err(
+            stream_id,
+            &SepError::new(
+                "UNSUPPORTED",
+                "process, pty, ssh and mcp operations are disabled on this host",
+            ),
+        ));
+        return;
+    }
 
     // MCP operations run on dedicated threads so slow server startups/tool calls never starve fs/grep pool.
     if method.starts_with("mcp.") {

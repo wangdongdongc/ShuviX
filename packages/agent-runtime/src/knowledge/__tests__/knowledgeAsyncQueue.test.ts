@@ -111,6 +111,7 @@ interface RigOptions {
     entries: readonly string[]
   ) => Array<{ entry: string; reason: string }>
   withoutMigrateDeps?: boolean
+  librarianPlainPaths?: boolean
 }
 
 interface Rig {
@@ -227,7 +228,10 @@ function rig(opts: RigOptions = {}): Rig {
     resolveProjectBase: opts.withoutMigrateDeps ? undefined : async () => opts.source ?? SOURCE,
     authorizeProjectBase: opts.withoutMigrateDeps ? undefined : authorizeProjectBase,
     removeEntries: opts.withoutMigrateDeps ? undefined : removeEntries,
-    abortError: 'Aborted'
+    abortError: 'Aborted',
+    ...(opts.librarianPlainPaths !== undefined
+      ? { librarianPlainPaths: opts.librarianPlainPaths }
+      : {})
   }
   const tool = createKnowledgeTool(deps)
   const run = async (
@@ -798,3 +802,108 @@ async function jobFinishHelper(
   }
   return fin
 }
+
+describe('librarianPlainPaths 投递与提示词契约', () => {
+  const ACTIONS = ['submit', 'organize', 'migrate'] as const
+  type Action = (typeof ACTIONS)[number]
+
+  function paramsOf(action: Action): KnowledgeToolParams {
+    if (action === 'submit') return SUBMIT
+    if (action === 'organize') return { action: 'organize', base: 'project', content: 'merge auth' }
+    return {
+      action: 'migrate',
+      project: 'Big',
+      base: 'project',
+      entries: ['/auth/login.md', 'auth/refresh']
+    }
+  }
+
+  async function runAndCapture(
+    action: Action,
+    librarianPlainPaths?: boolean
+  ): Promise<{ r: Rig; job: KnowledgeAdminJob; prompt: string; settle: () => Promise<void> }> {
+    const r = rig(librarianPlainPaths === undefined ? {} : { librarianPlainPaths })
+    if (action === 'submit') {
+      const res = await r.run(paramsOf(action))
+      expect(res.isError, textOf(res)).toBeFalsy()
+      expect(r.tickets[0].deferred).toBeDefined()
+      const job = r.jobs[0]
+      const prompt = await job.prepare()
+      return {
+        r,
+        job,
+        prompt,
+        settle: async () => {
+          r.tickets[0].deferred.resolve({ error: 'captured' })
+        }
+      }
+    }
+
+    let settled = false
+    const pending = r.run(paramsOf(action)).then((res) => {
+      settled = true
+      return res
+    })
+    await flush()
+    expect(settled).toBe(false)
+    expect(r.jobs).toHaveLength(1)
+    const job = r.jobs[0]
+    const prompt = await job.prepare()
+    return {
+      r,
+      job,
+      prompt,
+      settle: async () => {
+        r.tickets[0].deferred.resolve({ error: 'captured' })
+        await pending
+      }
+    }
+  }
+
+  it.each(ACTIONS)(
+    'RP-03 librarianPlainPaths:true 时 %s 投递对象带 plainPathRoot=target.dir 且 prepare() 文本含该行',
+    async (action) => {
+      const { job, prompt, settle } = await runAndCapture(action, true)
+      try {
+        expect(job.submission.plainPathRoot).toBe(job.target.dir)
+        expect(job.submission.plainPathRoot).toBe(TARGET_DIR)
+        const plainLine = `- Base directory on disk for file tools (also your working directory — for read/write/edit/move/delete/grep pass paths inside this directory instead of shuvix:// URIs): ${job.target.dir}`
+        expect(prompt.split('\n').filter((l) => l === plainLine)).toHaveLength(1)
+        const baseIdx = prompt.split('\n').findIndex((l) => l.startsWith('- Base:'))
+        expect(prompt.split('\n')[baseIdx + 1]).toBe(plainLine)
+        expect(prompt).toContain(buildResultContractNote(KNOWLEDGE_LIBRARIAN_CONTRACT))
+        if (action === 'migrate') {
+          expect(prompt).not.toContain(SOURCE_DIR)
+        }
+      } finally {
+        await settle()
+      }
+    }
+  )
+
+  it.each([undefined, false] as const)(
+    'RP-04 librarianPlainPaths 为 %s（桌面契约）时 job.submission 无 plainPathRoot 键、提示词零变化',
+    async (flag) => {
+      for (const action of ACTIONS) {
+        const { job, prompt, settle } = await runAndCapture(action, flag)
+        try {
+          expect('plainPathRoot' in job.submission).toBe(false)
+          expect(prompt).not.toContain('Base directory on disk for file tools')
+          expect(prompt).toContain(buildResultContractNote(KNOWLEDGE_LIBRARIAN_CONTRACT))
+          if (action === 'submit') {
+            const expectedBody = buildKnowledgeAdminPrompt({
+              ...job.submission,
+              sessionId: 's1',
+              workingDirectory: '/work/ws'
+            })
+            expect(prompt).toBe(
+              `${expectedBody}\n\n${buildResultContractNote(KNOWLEDGE_LIBRARIAN_CONTRACT)}`
+            )
+          }
+        } finally {
+          await settle()
+        }
+      }
+    }
+  )
+})

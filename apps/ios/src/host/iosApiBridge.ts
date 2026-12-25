@@ -25,6 +25,9 @@ import {
   createCodemodeHostConfig,
   createDispatchAgentTool,
   createExecRuntimeTools,
+  renderKnowledgeGuide,
+  KNOWLEDGE_WRITER_PROFILE_NAME,
+  posixJoin,
   createHookRunner,
   createModelRegistry,
   createPermissionReviewService,
@@ -93,12 +96,13 @@ import {
   type AgentNotificationKind
 } from '@shuvix/chat-protocol/notification'
 import { IOS_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
-import { KNOWLEDGE_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
+import { KNOWLEDGE_BUILTIN_PROJECT_ID, botKnowledgeKey } from '@shuvix/chat-protocol/knowledge'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
 import {
   DEFAULT_RUNTIME_ENV_SETTING_KEY,
   DEFAULT_UNIKERNEL_CONFIG,
+  HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentStatus
 } from '@shuvix/chat-protocol/runtimeEnvironment'
@@ -150,7 +154,8 @@ import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
 import { addIosLibraryItem, createIosFileLibraryStore } from './iosLibrary'
 import { listIosArtifacts, readIosArtifact } from './iosArtifacts'
-import { IosKnowledgeManager } from './iosKnowledge'
+import { IosKnowledgeRuntime } from './iosKnowledgeRuntime'
+import { iosHostExecdDriver, readNativeShuvixBasePath } from './iosHostExecdDriver'
 import { createIosTriggerLogStore } from './iosTriggerLogs'
 import { createNoopBackgroundNativePort, IosBackgroundController } from './iosBackground'
 import { createIosBackgroundNativePort } from './iosBackgroundNative'
@@ -187,7 +192,9 @@ import {
   buildSessionMentions,
   type SessionDeletionPlan,
   type SessionSettings,
-  type SettingsStore
+  type SettingsStore,
+  EphemeralSessionStore,
+  ephemeralStorageView
 } from '@shuvix/app-storage'
 import { listHostDir, readHostText, writeHostText } from './iosNativeFs'
 import {
@@ -559,7 +566,7 @@ const IOS_LOCALE_TABLES: Record<string, Record<string, unknown>> = {
   ja: jaLocale as unknown as Record<string, unknown>
 }
 
-function translateIosKey(lang: string, key: string): string {
+function translateIosKey(lang: string, key: string, vars?: Record<string, unknown>): string {
   const short = (lang || 'zh').slice(0, 2).toLowerCase()
   const lookup = (table: Record<string, unknown>): string | undefined => {
     let cur: unknown = table
@@ -569,20 +576,29 @@ function translateIosKey(lang: string, key: string): string {
     }
     return typeof cur === 'string' ? cur : undefined
   }
-  return (
+  const raw =
     lookup(IOS_LOCALE_TABLES[short] ?? IOS_LOCALE_TABLES.en) ?? lookup(IOS_LOCALE_TABLES.en) ?? key
+  if (!vars) return raw
+  return raw.replace(/\{\{?(\w+)\}?\}/g, (whole, k: string) =>
+    k in vars ? String(vars[k]) : whole
   )
 }
 
 /** 构造经 `shuvix-execd` 执行的内置工具集合（复用 `@shuvix/agent-runtime` 单一真源） */
-function buildIosRuntimeTools(defaultCwd: string, getDefaultCwd: () => string): ToolRegistration[] {
+function buildIosRuntimeTools(
+  defaultCwd: string,
+  getDefaultCwd: () => string,
+  getClient: () => ReturnType<typeof iosUnkernelExecDriver.ensureClient>,
+  onFileChange?: (e: { portPath: string; kind: 'write' | 'edit' | 'delete' }) => void
+): ToolRegistration[] {
   return createExecRuntimeTools({
-    getClient: () => iosUnkernelExecDriver.ensureClient(),
+    getClient,
     defaultCwd,
     getDefaultCwd,
     environmentNote:
-      'Note: runs in a lightweight on-device Wasm Alpine Linux sandbox without systemd/cgroups/Docker daemon support.',
-    onLog: (level, scope, msg) => iosAppLog.append(level, scope, msg)
+      'Note: sandbox sessions run in a lightweight on-device Wasm Alpine Linux sandbox without systemd/cgroups/Docker daemon support; native host sessions run file tools on the native host filesystem without a shell.',
+    onLog: (level, scope, msg) => iosAppLog.append(level, scope, msg),
+    ...(onFileChange ? { onFileChange } : {})
   })
 }
 
@@ -625,7 +641,9 @@ class IosAppHost {
   private aclService!: Awaited<ReturnType<typeof createIosSessionAclService>>
   private mdMeta!: Awaited<ReturnType<typeof createIosMdMetaStore>>
   private fileLibrary!: AsyncFileLibraryStore
-  private knowledgeManager = new IosKnowledgeManager()
+  private readonly ephemeralSessions = new EphemeralSessionStore<Session>()
+  private knowledgeRuntime: IosKnowledgeRuntime | null = null
+  private knowledgeRuntimePromise: Promise<IosKnowledgeRuntime> | null = null
   private triggerLogs!: AsyncTriggerLogStore
   private mcpRuntime!: IosMcpRuntime
   private auxiliaryStores!: IosAuxiliaryStores
@@ -664,6 +682,9 @@ class IosAppHost {
   private workspaceDirForSession(sessionId: string): string {
     const session = this.sessionCatalog?.getById(sessionId)
     if (!session) return SANDBOX_CWD
+    if (session.settings.knowledgeLibrarian) {
+      return session.settings.workingDirectory || SANDBOX_CWD
+    }
     if (session.projectId) {
       const project = this.projectService.getById(session.projectId)
       if (project?.path) return project.path
@@ -765,7 +786,11 @@ class IosAppHost {
   }
 
   private aclFor(sessionId: string, workspaceOverride?: string): AclEntry[] {
-    if (this.sessionCatalog.isSealed(sessionId) || !this.sessionCatalog.has(sessionId)) return []
+    if (
+      this.sessionCatalog.isSealed(sessionId) ||
+      (!this.sessionCatalog.has(sessionId) && !this.ephemeralSessions.has(sessionId))
+    )
+      return []
     const entries = this.aclService.entriesForDisplay(sessionId)
     if (!workspaceOverride) return entries
     const currentWorkdir = this.workspaceDirForSession(sessionId)
@@ -797,6 +822,123 @@ class IosAppHost {
   private async realPath(path: string): Promise<string> {
     const client = await iosUnkernelExecDriver.ensureClient()
     return await client.realpath(path, true)
+  }
+
+  private botIdentityOf(bot: unknown): string {
+    const rec = bot as { name: string; id?: unknown; identity?: unknown }
+    if (typeof rec.identity === 'string' && rec.identity.trim()) return rec.identity
+    if (typeof rec.id === 'string' && rec.id.trim()) return rec.id
+    return rec.name
+  }
+
+  private botIdentityForRef(botRef: string): string {
+    const lang = this.settings.get('general.language') || 'zh'
+    const bots = this.userRegistries?.listBots(lang).bots ?? []
+    const found = bots.find((bot) => bot.name === botRef || this.botIdentityOf(bot) === botRef)
+    return found ? this.botIdentityOf(found) : botRef
+  }
+
+  /** 非默认宿主运行时（'host'，内嵌 shuvix-execd 直读写原生盘）只给知识库管理员等内部会话用 */
+  private isHostRuntimeSession(sessionId: string): boolean {
+    const row = this.sessionCatalog?.getById(sessionId)
+    return !!row?.settings.knowledgeLibrarian || row?.settings.runtimeEnvId === HOST_ENVIRONMENT_ID
+  }
+
+  private execClientForSession(sessionId: string) {
+    return this.isHostRuntimeSession(sessionId)
+      ? iosHostExecdDriver.ensureClient()
+      : iosUnkernelExecDriver.ensureClient()
+  }
+
+  private async realPathForSession(sessionId: string, path: string): Promise<string> {
+    if (!this.isHostRuntimeSession(sessionId)) return this.realPath(path)
+    const client = await iosHostExecdDriver.ensureClient()
+    return await client.realpath(path, true)
+  }
+
+  /** 懒装配共享 KnowledgeCore + KnowledgeAgentManager 的 iOS 适配实例（只装配一次） */
+  private ensureKnowledgeRuntime(): Promise<IosKnowledgeRuntime> {
+    if (this.knowledgeRuntime) return Promise.resolve(this.knowledgeRuntime)
+    if (this.knowledgeRuntimePromise) return this.knowledgeRuntimePromise
+    const p = (async () => {
+      const baseAbs = (await readNativeShuvixBasePath().catch(() => '')).replace(/\/+$/, '')
+      const runtime = new IosKnowledgeRuntime({
+        hostBaseAbs: baseAbs || '/host-shuvix',
+        getClient: () => iosHostExecdDriver.ensureClient(),
+        ephemeral: this.ephemeralSessions,
+        getSessionRow: (id) => this.sessionCatalog.getById(id),
+        openDurableSession: (id) => this.sessionHost.open(id),
+        sessionAgentIdentity: (id, conversationId) => {
+          const identity = this.sessionHost.get(id)?.agentIdentity(conversationId)
+          return identity
+            ? {
+                profileName: identity.profileName,
+                getModelConfig: () => identity.getModelConfig?.() ?? {}
+              }
+            : undefined
+        },
+        closeSession: async (id) => {
+          await this.sessionHost.close(id).catch(() => undefined)
+        },
+        signalsReady: (id) => this.backgroundController?.signalsReady(id) ?? Promise.resolve(),
+        isInFront: (id) => this.viewVisible && this.viewedSessionId === id,
+        projectById: (id) => this.projectService.getById(id) as never,
+        activeProjects: () =>
+          this.projectService.list().map((project) => ({
+            id: project.id,
+            name: project.name
+          })) as never,
+        activeProjectIdForSession: (id) => this.sessionCatalog.getById(id)?.projectId ?? null,
+        projectKnowledgeBases: (id) => {
+          const project = this.projectService.getById(id)
+          return project?.settings.knowledgeBases
+        },
+        botKeyOfSession: (id) => {
+          const botRef = this.sessionCatalog.getById(id)?.settings.bot
+          if (!botRef) return null
+          return botKnowledgeKey(this.botIdentityForRef(botRef)) ?? null
+        },
+        botDisplayNameOf: (key) => {
+          const lang = this.settings.get('general.language') || 'zh'
+          const bots = this.userRegistries?.listBots(lang).bots ?? []
+          const found = bots.find((bot) => botKnowledgeKey(this.botIdentityOf(bot)) === key)
+          return found?.name
+        },
+        emitAppEvent: (event) => this.emitAppEvent(event),
+        t: (key, vars) => translateIosKey(this.settings.get('general.language') || 'zh', key, vars),
+        language: () => this.settings.get('general.language') || 'zh',
+        enforceProjectBaseAcl: async (sessionId, dir, access, run) => {
+          await this.securityFor(sessionId).enforcePath(access, dir, {
+            toolCallId: run.toolCallId ?? 'knowledge',
+            toolName: 'knowledge',
+            displayPath: 'another project knowledge base',
+            ...(run.description ? { description: run.description } : {}),
+            ...(run.signal ? { signal: run.signal } : {}),
+            abortError: 'Aborted'
+          } as Parameters<SecurityContext['enforcePath']>[2])
+        },
+        deleteAclCache: (id) => this.aclService.deleteSession(id),
+        log: (level, message) => iosAppLog.append(level, 'knowledge', message)
+      })
+      this.knowledgeRuntime = runtime
+      try {
+        await runtime.init()
+        const listing = await runtime.core.listKnowledgeEntries()
+        const summary = `iOS host knowledge runtime ready: entries=${listing.entries.length}, roots=${listing.root} | ${listing.userRoot}`
+        console.info(`[knowledge] ${summary}`)
+        iosAppLog.append('info', 'knowledge', summary)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        iosAppLog.append('warn', 'knowledge', `knowledge host init/list failed: ${msg}`)
+        console.warn(`[knowledge] iOS host knowledge runtime init/list failed: ${msg}`)
+      }
+      return runtime
+    })().catch((err) => {
+      this.knowledgeRuntimePromise = null
+      throw err
+    })
+    this.knowledgeRuntimePromise = p
+    return p
   }
 
   private requestUserInput(sessionId: string, request: InputRequest): Promise<InputResponse> {
@@ -833,7 +975,16 @@ class IosAppHost {
   private catalogTools(sessionId = ''): ToolRegistration[] {
     const workspaceDir = this.workspaceDirForSession(sessionId)
     const tools: ToolRegistration[] = [
-      ...buildIosRuntimeTools(workspaceDir, () => this.workspaceDirForSession(sessionId)),
+      ...buildIosRuntimeTools(
+        workspaceDir,
+        () => this.workspaceDirForSession(sessionId),
+        () => this.execClientForSession(sessionId),
+        (e) => {
+          if (this.isHostRuntimeSession(sessionId)) {
+            this.knowledgeRuntime?.recordFileToolChange(e)
+          }
+        }
+      ),
       ...this.interactionTools(sessionId)
     ]
     if (this.subAgentManager && this.userRegistries) {
@@ -909,6 +1060,10 @@ class IosAppHost {
         )
       )
     }
+    if (this.knowledgeRuntime) {
+      tools.push(this.knowledgeRuntime.knowledgeToolRegistration(sessionId))
+      tools.push(this.knowledgeRuntime.librarianNextTool())
+    }
     return tools
   }
 
@@ -973,7 +1128,7 @@ class IosAppHost {
           : this.sessionHost.get(sessionId)?.agentIdentity(conversationId),
       isDirectory: async (path) => {
         try {
-          const client = await iosUnkernelExecDriver.ensureClient()
+          const client = await this.execClientForSession(sessionId)
           const stat = await client.stat(path)
           return stat.is_dir === true
         } catch {
@@ -1323,6 +1478,15 @@ class IosAppHost {
     )
     this.userRegistries = new IosUserRegistries()
     await this.userRegistries.initialize()
+    queueMicrotask(() => {
+      void this.ensureKnowledgeRuntime().catch((err) => {
+        iosAppLog.append(
+          'warn',
+          'knowledge',
+          `knowledge runtime warm-up deferred: ${err instanceof Error ? err.message : String(err)}`
+        )
+      })
+    })
     this.projectService = await createIosProjectService(this.projectPorts())
     this.sessionCatalog = await createIosSessionCatalog({
       membership: {
@@ -1330,9 +1494,12 @@ class IosAppHost {
       },
       publishEvent: (event) => this.emitAppEvent(event)
     })
+    this.sessionCatalog.setEphemeralLookup((id) => this.ephemeralSessions.rows.get(id))
     this.aclService = await createIosSessionAclService({
+      isEphemeralSession: (sessionId) => this.ephemeralSessions.has(sessionId),
       sessionExists: (sessionId) =>
-        !this.sessionCatalog.isSealed(sessionId) && this.sessionCatalog.has(sessionId),
+        !this.sessionCatalog.isSealed(sessionId) &&
+        (this.sessionCatalog.has(sessionId) || this.ephemeralSessions.has(sessionId)),
       derivePathEntries: (sessionId) => [
         {
           source: 'workdir',
@@ -1345,7 +1512,8 @@ class IosAppHost {
           sourceKey: 'tmp',
           target: '/tmp',
           access: 'write'
-        }
+        },
+        ...(this.knowledgeRuntime?.knowledgeAclEntriesFor(sessionId) ?? [])
       ],
       getSessionTitle: (sessionId) => this.sessionCatalog.getById(sessionId)?.title,
       notifySessionConfigChanged: (sessionId) => {
@@ -1445,7 +1613,7 @@ class IosAppHost {
         workspaceDir: () => this.workspaceDirForSession(sessionId),
         redaction: () => this.sessionHost.get(sessionId)?.redaction,
         security: (workspaceDir) => this.securityFor(sessionId, workspaceDir),
-        realPath: (path) => this.realPath(path),
+        realPath: (path) => this.realPathForSession(sessionId, path),
         onRedactionError: (message) => iosAppLog.append('error', 'redaction', message),
         onPathError: (message) => iosAppLog.append('warn', 'security', message)
       })
@@ -1586,27 +1754,47 @@ class IosAppHost {
           const lang = this.settings.get('general.language') || 'zh'
           return this.userRegistries.resolveBotContext(botName, lang)
         },
-        resolveKnowledgeBases: (rootSessionId) => {
-          const session = this.sessionCatalog.getById(rootSessionId)
-          const project = session?.projectId
-            ? this.projectService.getById(session.projectId)
-            : undefined
-          const selected =
-            session?.settings.knowledgeBases ?? project?.settings.knowledgeBases ?? []
-          return this.knowledgeManager.resolveGuide(selected)
+        resolveKnowledgeBases: async (rootSessionId) => {
+          try {
+            const rt = await this.ensureKnowledgeRuntime()
+            await rt.refreshDirSnapshot()
+            return renderKnowledgeGuide(await rt.core.enabledBaseGuide(rootSessionId))
+          } catch (err) {
+            iosAppLog.append(
+              'warn',
+              'knowledge',
+              `resolve knowledge bases guide failed: ${err instanceof Error ? err.message : String(err)}`
+            )
+            return ''
+          }
         }
       },
-      openStorage: (sessionId) => {
+      openStorage: async (sessionId) => {
+        if (this.ephemeralSessions.has(sessionId)) {
+          return ephemeralStorageView(this.ephemeralSessions, sessionId)
+        }
         if (!this.sessionCatalog.has(sessionId) || this.sessionCatalog.isSealed(sessionId)) {
           throw new Error(`Session ${sessionId} is not available`)
         }
         return sessionStorage.openStorage(sessionId)
       },
       storageExists: (sessionId) =>
-        this.sessionCatalog.has(sessionId) && !this.sessionCatalog.isSealed(sessionId)
-          ? sessionStorage.storageExists(sessionId)
-          : false,
-      deleteStorage: sessionStorage.deleteStorage,
+        this.ephemeralSessions.has(sessionId)
+          ? true
+          : this.sessionCatalog.has(sessionId) && !this.sessionCatalog.isSealed(sessionId)
+            ? sessionStorage.storageExists(sessionId)
+            : false,
+      deleteStorage: (sessionId) => {
+        if (
+          this.ephemeralSessions.has(sessionId) ||
+          this.ephemeralSessions.retired.has(sessionId)
+        ) {
+          this.ephemeralSessions.storages.delete(sessionId)
+          return Promise.resolve()
+        }
+        return sessionStorage.deleteStorage(sessionId)
+      },
+      isEphemeral: (sessionId) => this.ephemeralSessions.has(sessionId),
       isPinned: (sid) =>
         (this.taskRegistry?.runningCount(sid) ?? 0) > 0 ||
         (this.viewServer?.hasSubscribers(sid) ?? false),
@@ -1847,6 +2035,12 @@ class IosAppHost {
       if (!this.sessionCatalog.has(sessionId)) {
         throw new Error(`Session ${sessionId} does not exist`)
       }
+      // 打开会话前确保共享 KnowledgeCore / KnowledgeAgentManager 实例在位（同步构造即可）；管理员另等手册落盘与快照预热
+      if (this.sessionCatalog.getById(sessionId)?.settings.knowledgeLibrarian) {
+        await this.ensureKnowledgeRuntime().then((rt) => rt.init())
+      } else if (!this.knowledgeRuntime) {
+        void this.ensureKnowledgeRuntime().catch(() => undefined)
+      }
       const session = await open(sessionId)
       await this.backgroundController?.signalsReady(sessionId)
       return session
@@ -1988,26 +2182,32 @@ class IosAppHost {
       (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
       'off'
     const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
-    const profileName =
-      session?.settings.agentProfile ??
-      (session?.settings.bot ? 'bot' : undefined) ??
-      (session?.settings.notebookPath ? 'notebook' : undefined) ??
-      project?.settings.defaultAgent ??
-      'work'
+    const librarianBinding = session?.settings.knowledgeLibrarian
+    const profileName = librarianBinding
+      ? KNOWLEDGE_WRITER_PROFILE_NAME
+      : (session?.settings.agentProfile ??
+        (session?.settings.bot ? 'bot' : undefined) ??
+        (session?.settings.notebookPath ? 'notebook' : undefined) ??
+        project?.settings.defaultAgent ??
+        'work')
     const baseProfile =
       this.userRegistries.resolveAgentProfile(profileName, lang, this.mdMeta) ??
       resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
     const availableToolNames = new Set(this.catalogTools().map((tool) => tool.name))
+    const desiredTools = librarianBinding
+      ? [...new Set([...baseProfile.tools, 'next'])]
+      : baseProfile.tools
     return {
       profile: {
         ...baseProfile,
-        tools: baseProfile.tools.filter((name) => availableToolNames.has(name))
+        tools: desiredTools.filter((name) => availableToolNames.has(name))
       },
       ...(provider && modelId ? { model: { provider, modelId } } : {}),
       thinkingLevel,
-      cwd: workspaceDir,
-      toolOverlay:
-        override?.enabledTools !== undefined
+      cwd: librarianBinding ? session?.settings.workingDirectory || workspaceDir : workspaceDir,
+      toolOverlay: librarianBinding
+        ? []
+        : override?.enabledTools !== undefined
           ? [...override.enabledTools]
           : (session?.settings?.enabledTools ?? project?.settings.enabledTools ?? [])
     }
@@ -2044,6 +2244,7 @@ class IosAppHost {
   }
 
   private resolveRuntimeEnvId(id?: string | null): string {
+    // 对外契约：'host' 不在 runtimeEnvs() 中，用户设置/默认环境传入 host 一律归一化为沙箱；宿主运行时只由内部管理员绑定决定
     if (id && this.runtimeEnvs().some((env) => env.id === id)) return id
     return IOS_SANDBOX_ENV_ID
   }
@@ -3264,6 +3465,38 @@ class IosAppHost {
               ext: 'md'
             }
           }
+          if (
+            params.path.startsWith('knowledge/') ||
+            params.path.startsWith('projects/') ||
+            params.path.startsWith('bots/') ||
+            (this.knowledgeRuntime &&
+              params.path.startsWith(this.knowledgeRuntime.hostBaseAbs + '/'))
+          ) {
+            try {
+              const baseAbs = (this.knowledgeRuntime?.hostBaseAbs || '').replace(/\/+$/, '')
+              const abs = params.path.startsWith('/')
+                ? params.path
+                : `${baseAbs || '/host-shuvix'}/${params.path}`
+              const client = await iosHostExecdDriver.ensureClient()
+              const r = await client.readBytes(abs, 0, 4 * 1024 * 1024)
+              const content = new TextDecoder('utf-8', { fatal: false }).decode(r.data)
+              const dot = abs.lastIndexOf('.')
+              return {
+                kind: 'text',
+                path: abs,
+                content,
+                size: r.data.byteLength,
+                lines: content.split('\n').length,
+                ext: dot === -1 ? '' : abs.slice(dot + 1)
+              }
+            } catch (err) {
+              return {
+                kind: 'error',
+                path: params.path,
+                message: err instanceof Error ? err.message : String(err)
+              }
+            }
+          }
           if (iosUnkernelExecDriver.getStatus().phase !== 'running') {
             return { kind: 'error', path: params.path, message: 'Sandbox is not running' }
           }
@@ -3306,25 +3539,38 @@ class IosAppHost {
         listArchived: () => []
       },
       knowledge: {
-        list: () => this.knowledgeManager.listAll(this.settings.get('general.language') || 'zh'),
-        // iOS 暂无知识库管理员后台会话（共享侧栏会查这个口）：恒回空数组，避免共享侧栏拿到非数组兜底
-        listLibrarians: async () => [],
+        list: async () => {
+          const rt = await this.ensureKnowledgeRuntime()
+          await rt.refreshDirSnapshot()
+          return rt.core.listKnowledgeEntries()
+        },
+        listLibrarians: async () => (await this.ensureKnowledgeRuntime()).manager.listLibrarians(),
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
-            params.path.startsWith('knowledge/')
+            params.path.startsWith('knowledge/') ||
+              params.path.startsWith('projects/') ||
+              params.path.startsWith('bots/')
               ? params.path
               : `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${params.path}`,
             params.title || params.path.split('/').pop()?.replace(/\.md$/, '') || 'Guide'
           ),
         openFolder: () => this.openIosRegistryFolder('knowledge:openFolder', 'knowledge'),
         createBase: async (params) => {
-          const res = await this.knowledgeManager.createBase(params.name)
-          if (res.success) this.emitAppEvent({ type: 'knowledge.changed' })
+          const rt = await this.ensureKnowledgeRuntime()
+          const res = await rt.core.createBase(params.name)
+          await rt.refreshDirSnapshot()
+          return res
+        },
+        createFolder: async (params) => {
+          const rt = await this.ensureKnowledgeRuntime()
+          const res = await rt.core.createFolder(params.dir, params.name)
+          await rt.refreshDirSnapshot()
           return res
         },
         createEntry: async (params) => {
-          const res = await this.knowledgeManager.createEntry(params.dir, params.title)
-          if (res.success) this.emitAppEvent({ type: 'knowledge.changed' })
+          const rt = await this.ensureKnowledgeRuntime()
+          const res = await rt.core.createEntry(params.dir, params.title)
+          await rt.refreshDirSnapshot()
           return res
         }
       },
@@ -3827,8 +4073,11 @@ class IosAppHost {
         listArchived: () => []
       },
       mentions: {
-        listKnowledgeEntries: () =>
-          this.knowledgeManager.listMentions(this.settings.get('general.language') || 'zh'),
+        listKnowledgeEntries: async ({ sessionId }: { sessionId: string }) => {
+          const rt = await this.ensureKnowledgeRuntime()
+          await rt.refreshDirSnapshot()
+          return rt.core.listKnowledgeMentionEntries(sessionId)
+        },
         listSessions: ({ sessionId }) =>
           buildSessionMentions(
             this.sessionCatalog.list(),
@@ -4118,15 +4367,9 @@ class IosAppHost {
 
     return compileInvokeHandlers(handlers, {
       knowledgeBaseOptions: async (params) => {
-        const session = params?.sessionId
-          ? this.sessionCatalog.getById(params.sessionId)
-          : undefined
-        const project = session?.projectId
-          ? this.projectService.getById(session.projectId)
-          : undefined
-        const explicit = session?.settings.knowledgeBases !== undefined
-        const selected = session?.settings.knowledgeBases ?? project?.settings.knowledgeBases
-        return this.knowledgeManager.baseOptions(selected, explicit)
+        const rt = await this.ensureKnowledgeRuntime()
+        await rt.refreshDirSnapshot()
+        return rt.core.knowledgeBaseOptions(params?.sessionId)
       }
     })
   }

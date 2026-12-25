@@ -207,6 +207,10 @@ function parseSimpleFrontmatter(raw: string): {
   return out
 }
 
+export function builtinManualRawFiles(): Record<string, string> {
+  return MANUAL_MDS
+}
+
 export function listIosBuiltinKnowledge(language: string): {
   entries: KnowledgeEntry[]
   root: string

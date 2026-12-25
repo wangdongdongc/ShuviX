@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
 import {
@@ -6,6 +6,7 @@ import {
   InMemorySessionAclDao,
   SessionAclSqliteDao,
   migrateAppDatabase,
+  type AsyncSessionAclHostDeps,
   type DerivedPathEntry
 } from '../index'
 
@@ -164,5 +165,102 @@ describe.each(['sqlite', 'memory'] as const)('AsyncSessionAclService (%s)', (mod
     // Removing user grant works
     expect(await service.remove('s1', g1!.id)).toBe(true)
     expect(service.pathView('s1').write).not.toContain('/extra')
+  })
+})
+
+describe('AsyncSessionAclService ephemeral sessions (in-memory ACL only)', () => {
+  it('SAC-EPH-01 isEphemeralSession 为 true 时派生 reconcile 与手动 grant 只写内存、不写 repo，且不丢后续派生变化', async () => {
+    const dao = new InMemorySessionAclDao()
+    const applyReconcile = vi.spyOn(dao, 'applyReconcile')
+    const insert = vi.spyOn(dao, 'insert')
+    const insertBatch = vi.spyOn(dao, 'insertBatch')
+    const deleteBySession = vi.spyOn(dao, 'deleteBySession')
+    const updateAccess = vi.spyOn(dao, 'updateAccess')
+
+    const derived: DerivedPathEntry[] = [
+      { source: 'workdir', sourceKey: '', target: '/work/eph', access: 'write' }
+    ]
+    const deps: AsyncSessionAclHostDeps = {
+      isEphemeralSession: (id) => id === 'eph',
+      sessionExists: () => true,
+      derivePathEntries: () => derived.map((d) => ({ ...d })),
+      notifySessionConfigChanged: () => {}
+    }
+    const service = new AsyncSessionAclService(dao, deps)
+    await service.initialize()
+
+    await service.reconcileSession('eph')
+    await service.grantPath('eph', '/granted/one', 'read')
+    await service.grantPath('eph', '/granted/two', 'write')
+
+    const entries = service.entries('eph')
+    expect(entries.some((e) => e.source === 'workdir' && e.target === '/work/eph')).toBe(true)
+    expect(service.pathView('eph').write).toEqual(
+      expect.arrayContaining(['/work/eph', '/granted/two'])
+    )
+    expect(service.pathView('eph').read).toEqual(
+      expect.arrayContaining(['/work/eph', '/granted/one', '/granted/two'])
+    )
+
+    const grantedOne = entries.find((e) => e.target === '/granted/one')!
+    expect(await service.setAccess('eph', grantedOne.id, 'write')).toBe(true)
+    expect(service.pathView('eph').write).toContain('/granted/one')
+
+    derived.push({
+      source: 'knowledge',
+      sourceKey: 'notes',
+      target: '/kb/notes',
+      access: 'write'
+    })
+    await service.reconcileSession('eph')
+    expect(
+      service.entries('eph').some((e) => e.target === '/kb/notes' && e.source === 'knowledge')
+    ).toBe(true)
+    expect(service.pathView('eph').write).toEqual(
+      expect.arrayContaining(['/work/eph', '/granted/one', '/granted/two'])
+    )
+
+    expect(await dao.findAll()).toEqual([])
+    expect(applyReconcile).not.toHaveBeenCalled()
+    expect(insert).not.toHaveBeenCalled()
+    expect(insertBatch).not.toHaveBeenCalled()
+    expect(deleteBySession).not.toHaveBeenCalled()
+    expect(updateAccess).not.toHaveBeenCalled()
+  })
+
+  it('SAC-EPH-02 ephemeral deleteSession 只清内存不调 repo 删除，普通会话对照仍持久化', async () => {
+    const dao = new InMemorySessionAclDao()
+    const deleteBySession = vi.spyOn(dao, 'deleteBySession')
+    const alive = new Set(['eph', 'norm'])
+    const derivedFor = (id: string): DerivedPathEntry[] => [
+      { source: 'workdir', sourceKey: '', target: `/work/${id}`, access: 'write' }
+    ]
+    const deps: AsyncSessionAclHostDeps = {
+      isEphemeralSession: (id) => id === 'eph',
+      sessionExists: (id) => alive.has(id),
+      derivePathEntries: derivedFor,
+      notifySessionConfigChanged: () => {}
+    }
+    const service = new AsyncSessionAclService(dao, deps)
+    await service.initialize()
+
+    for (const id of ['eph', 'norm']) {
+      await service.reconcileSession(id)
+      await service.grantPath(id, `/granted/${id}`, 'write')
+    }
+
+    expect((await dao.findBySession('norm')).length).toBeGreaterThan(0)
+    expect(await dao.findBySession('eph')).toEqual([])
+
+    await service.deleteSession('eph')
+    alive.delete('eph')
+    expect(service.entries('eph')).toEqual([])
+    expect(deleteBySession).not.toHaveBeenCalledWith('eph')
+
+    await service.deleteSession('norm')
+    alive.delete('norm')
+    expect(deleteBySession).toHaveBeenCalledWith('norm')
+    expect(await dao.findBySession('norm')).toEqual([])
+    expect(service.entries('norm')).toEqual([])
   })
 })

@@ -37,7 +37,8 @@ import {
 import { getSessionsDir } from '../utils/paths'
 import { installSqliteWarningFilter } from '../utils/nodeWarnings'
 import { createLogger } from '../logger'
-import { sessionRecords } from './sessionRecords'
+import { retainedStorageView } from '@shuvix/app-storage'
+import { sessionRecords, desktopEphemeralStore } from './sessionRecords'
 import type { SessionSettings } from '../dao/types/session'
 
 const log = createLogger('SessionStorage')
@@ -69,24 +70,14 @@ export class SessionStorageUnavailableError extends Error {
   }
 }
 
-/** 活着的内存会话的存储：会话 id → MemoryStorage（删除会话时才丢弃） */
-const memoryStorages = new Map<string, MemoryStorage>()
+/** 活着的内存会话的存储：与共享 EphemeralSessionStore 共用同一张 Map */
+const memoryStorages = desktopEphemeralStore.storages
 
 /**
  * 交给 SessionHost 的内存存储视图：关闭是空操作（存储归这里管、活到会话删除为止），其余原样转发。
  * 这样被关掉（closeAll / 显式 close）再打开的内存会话拿到的还是原来那份内容。
  */
-function retainedView(storage: MemoryStorage): Storage {
-  return new Proxy(storage, {
-    get(target, prop) {
-      if (prop === 'close') return async () => {}
-      const value: unknown = Reflect.get(target, prop, target)
-      return typeof value === 'function'
-        ? (value as (...a: unknown[]) => unknown).bind(target)
-        : value
-    }
-  })
-}
+const retainedView = retainedStorageView
 
 /**
  * 这条会话的存储归哪一种：内存会话 → memory；新格式 → durable；其余（旧格式 / 不认识 / 没有这一行 /

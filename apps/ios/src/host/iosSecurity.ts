@@ -19,6 +19,7 @@ import {
 } from '@shuvix/agent-runtime'
 import {
   pathAclView,
+  resourceAclView,
   sessionAclView,
   widgetAclView,
   type AclEntry
@@ -62,6 +63,7 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
       const paths = pathAclView(entries)
       const sessions = sessionAclView(entries)
       const widgets = widgetAclView(entries)
+      const resources = resourceAclView(entries)
       return {
         workspace: deps.workspaceDir,
         toolResultsBase: '/tmp',
@@ -80,7 +82,9 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
         aclSessionRead: sessions.read,
         aclSessionWrite: sessions.write,
         aclWidgetRead: widgets.read,
-        aclWidgetWrite: widgets.write
+        aclWidgetWrite: widgets.write,
+        aclResourceRead: resources.read,
+        aclResourceWrite: resources.write
       }
     },
     getLanguage: deps.language,

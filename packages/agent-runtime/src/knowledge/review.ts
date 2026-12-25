@@ -266,6 +266,8 @@ export interface KnowledgeSubmission {
   label: string
   /** 库目录（绝对）—— 只给管理员 */
   bundleDir: string
+  /** 给了说明管理员文件工具吃纯路径（不识别 shuvix://），在提示词里点名这个工作目录路径 */
+  plainPathRoot?: string
   /** 提交的内容（markdown） */
   content: string
   /** 提交者点名的那一条（库内相对路径，不带前导 `/`）：这次是对它的更正或补充 */
@@ -379,6 +381,11 @@ export function buildKnowledgeAdminPrompt(
     'Record this submission in the knowledge base.',
     '',
     `- Base: "${req.base}" (${req.label}) — resource root ${knowledgeResourceUri(req.base)}/`,
+    ...(req.plainPathRoot
+      ? [
+          `- Base directory on disk for file tools (also your working directory — for read/write/edit/move/delete/grep pass paths inside this directory instead of shuvix:// URIs): ${req.plainPathRoot}`
+        ]
+      : []),
     ...crowdedLine(req.crowded),
     ...undescribedLine(req.undescribed),
     `- Submitted by: ${req.submittedBy}`,
@@ -415,6 +422,11 @@ function buildKnowledgeMigrationPrompt(
     'Take these entries into the knowledge base. They are being migrated from another base: each one you take in is removed from there afterwards.',
     '',
     `- Base: "${req.base}" (${req.label}) — resource root ${knowledgeResourceUri(req.base)}/`,
+    ...(req.plainPathRoot
+      ? [
+          `- Base directory on disk for file tools (also your working directory — for read/write/edit/move/delete/grep pass paths inside this directory instead of shuvix:// URIs): ${req.plainPathRoot}`
+        ]
+      : []),
     ...undescribedLine(req.undescribed),
     `- They come from: the base of ${migration.from}`,
     `- Migrated by: ${req.submittedBy}`,
@@ -442,6 +454,11 @@ function buildKnowledgeOrganizePrompt(req: KnowledgeSubmission): string {
     'Reorganize this knowledge base. Nothing is being submitted: go through everything it holds.',
     '',
     `- Base: "${req.base}" (${req.label}) — resource root ${knowledgeResourceUri(req.base)}/`,
+    ...(req.plainPathRoot
+      ? [
+          `- Base directory on disk for file tools (also your working directory — for read/write/edit/move/delete/grep pass paths inside this directory instead of shuvix:// URIs): ${req.plainPathRoot}`
+        ]
+      : []),
     ...crowdedLine(req.crowded),
     ...undescribedLine(req.undescribed),
     `- Asked for by: ${req.submittedBy}`,

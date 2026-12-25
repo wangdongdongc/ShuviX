@@ -23,15 +23,22 @@ import {
   type SessionSettings,
   SessionProjectConflictError,
   type SessionWriteOptions,
-  type SessionProjectMoveUpdate
+  type SessionProjectMoveUpdate,
+  EphemeralSessionStore
 } from '@shuvix/app-storage'
 import { sessionDao } from '../../dao/sessionDao'
 
+export const desktopEphemeralStore = new EphemeralSessionStore<SessionRow>()
+
 export class SessionRecords {
-  /** 活着的内存会话：id → 表行形状 */
-  private readonly ephemeral = new Map<string, SessionRow>()
-  /** 已删除的内存会话 id（一个 uuid 一条，进程内不回收 —— 量级是「开过几个窗口」） */
-  private readonly retired = new Set<string>()
+  /** 内存会话与已退役 id 存进共享 EphemeralSessionStore（与 iOS 同一实现）；persisted 行仍在 sessionDao */
+  private readonly ephStore = desktopEphemeralStore
+  private get ephemeral(): Map<string, SessionRow> {
+    return this.ephStore.rows
+  }
+  private get retired(): Set<string> {
+    return this.ephStore.retired
+  }
 
   /** 这条会话是不是一条**活着的**内存会话（只在内存里、从不落库）。O(1)，会话树的钉住判定也用它 */
   isEphemeral(id: string): boolean {

@@ -6,13 +6,14 @@
  * 跟着会话里勾的东西走，不是要人维护的白名单。读不到（库扫描失败之类）就少给 —— 多问，不放行。
  */
 import { basename } from 'path'
-import { botResourceUri, knowledgeResourceUri } from '@shuvix/chat-protocol/resourceUri'
+import { botResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import type { AclKind, DerivedAclSource, PathAccess } from '@shuvix/chat-protocol/sessionAcl'
 import { createLogger } from '../../logger'
 import { WIDGET_ID_REGEX } from '../widget/widgetRegistry'
 import { getBuiltinSkillsDir, widgetDirPath } from '../../utils/paths'
 import { resolveToCwd } from '../../utils/toolUtils/pathUtils'
 import { enabledTargets } from '../knowledge/sessionBundle'
+import { knowledgeAclDerivedEntries } from '@shuvix/agent-runtime'
 import { sessionOwnDirsView, settingDirForAcl } from '../sandbox'
 import { sessionRecords } from '../sessionRecords'
 import { sessionWorkingDirectory } from './workdir'
@@ -105,14 +106,8 @@ export function derivePathEntries(
   // 勾选的知识库（项目库隐式在内）：以逻辑资源 URI 派生（不再放进物理路径白名单与 bash 沙箱）；
   // 只读的内置库只读
   try {
-    for (const { name, target } of enabledTargets(sessionId)) {
-      out.push({
-        kind: 'resource',
-        source: 'knowledge',
-        sourceKey: name,
-        target: knowledgeResourceUri(name),
-        access: target.readonly ? 'read' : 'write'
-      })
+    for (const row of knowledgeAclDerivedEntries(enabledTargets(sessionId))) {
+      out.push(row)
     }
   } catch (err) {
     log.warn(`knowledge dirs unavailable: ${(err as Error).message}`)

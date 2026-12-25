@@ -635,9 +635,19 @@ export function createIosSessionToolHost(deps: IosSessionToolHostDeps): SessionT
         : 'This task is not attached to a session — there is nothing to rename.',
     updateTitle: (sessionId, title) => deps.renameSessionRow(sessionId, title),
     carryRedactionsTo: (fromId, toId, texts) =>
-      carrySessionRedactions([fromId], toId, texts, async (id) => (await deps.openSession(id)).redaction),
+      carrySessionRedactions(
+        [fromId],
+        toId,
+        texts,
+        async (id) => (await deps.openSession(id)).redaction
+      ),
     carryRedactionsFrom: (fromIds, toId, texts) =>
-      carrySessionRedactions(fromIds, toId, texts, async (id) => (await deps.openSession(id)).redaction),
+      carrySessionRedactions(
+        fromIds,
+        toId,
+        texts,
+        async (id) => (await deps.openSession(id)).redaction
+      ),
     authorizeAccess: async (req) => {
       await deps.security(deps.sessionId).enforceSession(
         req.access,

@@ -12,6 +12,7 @@
  *  - `read` / `edit` 统一 2 MiB 上限与二进制检测，`edit` 校验唯一匹配并生成 Unified Diff 供 `<DiffViewer>` 渲染；
  *  - 工具内部异常统一转 `isError: true` 结果（仅用户主动中止抛错，使 durable 正确记为取消）。
  */
+import type { FileChangeEvent } from './fileToolSuite'
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import type { JsonValue } from '@shuvix/chat-protocol/sync'
 
@@ -73,6 +74,8 @@ export interface CreateExecRuntimeToolsOptions {
   environmentNote?: string
   /** 可选日志回调（供宿主写入应用日志） */
   onLog?: (level: 'info' | 'warn' | 'error', scope: string, message: string) => void
+  /** 可选文件改动回调（与 fileToolSuite 同一 FileChangeEvent 契约：move 报 from delete + to write） */
+  onFileChange?: (e: FileChangeEvent) => void
 }
 
 function encodeUtf8(s: string): Uint8Array {
@@ -406,6 +409,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
             client.writeBytes(target, bytes, { createDirs: true, atomic: true }),
             signal
           )
+          opts.onFileChange?.({ portPath: target, kind: 'write' })
           return {
             output: [{ type: 'text', text: `Wrote ${bytes.byteLength} bytes to ${target}` }]
           }
@@ -461,6 +465,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
             client.writeBytes(target, encodeUtf8(next), { createDirs: true, atomic: true }),
             signal
           )
+          opts.onFileChange?.({ portPath: target, kind: 'edit' })
           return {
             output: [{ type: 'text', text: `Updated ${target}` }],
             details: { diff: makeSimpleUnifiedDiff(target, args.oldText, args.newText) }
@@ -594,6 +599,8 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
           const from = resolvePosixPath(root, args.from)
           const to = resolvePosixPath(root, args.to)
           await raceAbort(client.rename(from, to), signal)
+          opts.onFileChange?.({ portPath: from, kind: 'delete' })
+          opts.onFileChange?.({ portPath: to, kind: 'write' })
           return { output: [{ type: 'text', text: `Moved ${from} -> ${to}` }] }
         })
       }
@@ -615,6 +622,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
           const client = await raceAbort(getClient(), signal)
           const target = resolvePosixPath(currentCwd(), args.path)
           await raceAbort(client.remove(target), signal)
+          opts.onFileChange?.({ portPath: target, kind: 'delete' })
           return { output: [{ type: 'text', text: `Deleted ${target}` }] }
         })
       }

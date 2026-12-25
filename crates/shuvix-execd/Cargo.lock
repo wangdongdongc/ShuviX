@@ -2409,8 +2409,6 @@ dependencies = [
 [[package]]
 name = "russh-cryptovec"
 version = "0.50.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fcb7c127135848b47715b5bcb13d8a27ccd86ce1de1c15eab5982df91fe279a"
 dependencies = [
  "libc",
  "log",

@@ -506,13 +506,22 @@ export class IosSessionCatalog {
     return [...this.rows.values()].sort(sortSessionsByActivity).map(cloneSession)
   }
 
+  private ephemeralLookup: ((id: string) => Session | undefined) | null = null
+
+  /** 注册纯内存临时会话查找（如知识库管理员会话）：只参与 getById/has，不进 list() */
+  setEphemeralLookup(fn: ((id: string) => Session | undefined) | null): void {
+    this.ephemeralLookup = fn
+  }
+
   getById(id: string): Session | undefined {
+    const eph = this.ephemeralLookup?.(id)
+    if (eph) return cloneSession(eph)
     const row = this.rows.get(id)
     return row ? cloneSession(row) : undefined
   }
 
   has(id: string): boolean {
-    return this.rows.has(id)
+    return this.ephemeralLookup?.(id) !== undefined || this.rows.has(id)
   }
 
   findByNotebookPath(notebookPath: string): Session | undefined {

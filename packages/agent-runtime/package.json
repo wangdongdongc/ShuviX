@@ -21,6 +21,7 @@
     "diff": "^8.0.3",
     "gpt-tokenizer": "^4.1.2",
     "isomorphic-git": "^1.34.0",
+    "okf-minisearch": "^2.3.0",
     "turndown": "^7.2.2",
     "web-tree-sitter": "^0.26.12",
     "yaml": "^2.9.0"

@@ -106,6 +106,48 @@ export {
 } from './review'
 export { toKnowledgeEntry, toKnowledgeEntryFromNote } from './entryView'
 export {
+  createKnowledgePaths,
+  posixJoin,
+  botBundleId,
+  projectBundleId,
+  userBundleId,
+  builtinBundleId,
+  isBotBundle,
+  isUserBundle,
+  isBuiltinBundle,
+  isValidLibraryName,
+  PROJECTS_CONTAINER,
+  USER_CONTAINER,
+  BOTS_CONTAINER,
+  BUILTIN_CONTAINER,
+  type KnowledgePaths,
+  type KnowledgePathsOptions
+} from './core/paths'
+export {
+  createSessionKnowledgeResolver,
+  type SessionKnowledgeResolver,
+  type SessionKnowledgeResolverDeps,
+  type SessionKnowledgeCatalog,
+  type KnowledgeBaseOption,
+  type SessionBundleTarget
+} from './core/sessionResolve'
+export type { BundleScanResult } from './core/scanner'
+export type { KnowledgeChange } from './core/changesPipeline'
+export type { KnowledgeChangeOp, KnowledgeCommitEvent } from './core/repoCommits'
+export { createKnowledgeCore, type KnowledgeCore, type KnowledgeCoreDeps } from './core/core'
+export { KnowledgeAgentManager, type KnowledgeAgentManagerDeps } from './librarianManager'
+export { knowledgeAclDerivedEntries } from './core/aclDerived'
+export {
+  knowledgeNameError,
+  newBaseNameError,
+  parseCreateDirId,
+  pickNewEntryFileName,
+  buildManualEntryText,
+  dedupeDirEntryName,
+  HUMAN_CREATE_ACTOR,
+  type KnowledgeCreateResult
+} from './core/createOps'
+export {
   renderKnowledgeGuide,
   withoutKnowledgeOutline,
   type KnowledgeGuideBase

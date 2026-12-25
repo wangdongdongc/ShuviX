@@ -314,3 +314,9 @@ export {
   type SyncAuxSqlite,
   type TelegramBotRecord
 } from './auxiliaryStores'
+
+export {
+  EphemeralSessionStore,
+  ephemeralStorageView,
+  retainedStorageView
+} from './ephemeralSessions'
