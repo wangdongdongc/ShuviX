@@ -705,7 +705,11 @@ export async function testHttpCredentialConnection(
         reachable: true,
         status: resp.status,
         latencyMs,
-        error: `Authentication failed (HTTP ${resp.status}). Check the token/secret and its repository permissions.`
+        error: `Authentication failed (HTTP ${resp.status}). Check the token/secret and its repository permissions.${
+          kind === 'bearer' && host.toLowerCase().endsWith('github.com')
+            ? ' GitHub git endpoints expect Basic auth (username + token) rather than a Bearer header — switch Auth method to Basic.'
+            : ''
+        }`
       }
     }
     return {

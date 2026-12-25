@@ -38,7 +38,28 @@ export function HttpCredentialDialog({
   const isEdit = !!initial
 
   const [name, setName] = useState(initial?.name ?? '')
-  const [kind, setKind] = useState<HttpCredentialKind>(initial?.kind ?? 'bearer')
+  const [kind, setKindState] = useState<HttpCredentialKind>(initial?.kind ?? 'bearer')
+  const [kindTouched, setKindTouched] = useState(false)
+  const [autoSwitched, setAutoSwitched] = useState(false)
+  const setKind = (next: HttpCredentialKind): void => {
+    setKindTouched(true)
+    setKindState(next)
+  }
+
+  const handleSecretChange = (value: string): void => {
+    setSecret(value)
+    // 新建未手动选过鉴权方式时识别 GitHub Token 前缀：Git 传输需要 Basic 而非 Bearer
+    if (
+      !isEdit &&
+      !kindTouched &&
+      kind === 'bearer' &&
+      /^(github_pat_|ghp_|gho_|ghs_)/.test(value.trim())
+    ) {
+      setKindState('basic')
+      if (!username.trim()) setUsername('x-access-token')
+      setAutoSwitched(true)
+    }
+  }
   const [host, setHost] = useState(initial?.host ?? '')
   const [pathPrefix, setPathPrefix] = useState(initial?.pathPrefix ?? '')
   const [username, setUsername] = useState(initial?.username ?? '')
@@ -204,6 +225,7 @@ export function HttpCredentialDialog({
             />
             <SettingsRow
               title={t('settings.httpCredKind')}
+              description={t('settings.httpCredKindDesc')}
               control={
                 <InlineSelect
                   value={kind}
@@ -274,7 +296,7 @@ export function HttpCredentialDialog({
               control={
                 <InlineInput
                   value={secret}
-                  onChange={setSecret}
+                  onChange={handleSecretChange}
                   type="password"
                   placeholder={
                     isEdit && initial.hasSecret
@@ -330,6 +352,17 @@ export function HttpCredentialDialog({
               }
             />
           </SettingsSection>
+
+          {autoSwitched && (
+            <div className="px-3 py-2 rounded-lg text-[11px] border border-accent/30 bg-accent/10 text-accent">
+              {t('settings.httpCredAutoSwitchedNote')}
+            </div>
+          )}
+          {!autoSwitched && host.toLowerCase().includes('github.com') && kind === 'bearer' && (
+            <div className="px-3 py-2 rounded-lg text-[11px] border border-amber-500/30 bg-amber-500/10 text-amber-400">
+              {t('settings.httpCredGitHubBearerWarn')}
+            </div>
+          )}
 
           {testResult && (
             <div
