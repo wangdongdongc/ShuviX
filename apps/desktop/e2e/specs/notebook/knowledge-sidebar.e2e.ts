@@ -414,17 +414,22 @@ describe('知识库分组 × 用户知识库', () => {
     expect(await kb.dirOpen('knowledge/empty')).toBe(false)
   })
 
-  it('KE-6 目录行菜单：库本身与库里的目录都能往里新建；项目文件夹那一行同样是这两项', async () => {
+  it('KE-6 目录行菜单：库根带「知识库管理员」与新建两项、子目录只新建两项；项目库根同样带管理员项', async () => {
     await kb.expand()
     await kb.setDirOpen('knowledge/notes', true)
 
-    // 库本身与库里的一层：都是「新建条目 / 新建文件夹」
-    expect(await dirMenuIds('knowledge/notes')).toEqual(['new-entry', 'new-folder'])
+    // 库根多了「知识库管理员」（无独立后台会话时可手动建）；库里的子目录仍是「新建条目 / 新建文件夹」
+    expect(await dirMenuIds('knowledge/notes')).toEqual([
+      'open-librarian',
+      'new-entry',
+      'new-folder'
+    ])
     expect(await dirMenuIds('knowledge/notes/sub')).toEqual(['new-entry', 'new-folder'])
     // 项目库：文件夹那一行就是库本身，⋮ 与右键同一份
     await pk.expandGroup()
     const viaButton = await pk.menuShots()
     expect((viaButton ?? []).filter((it) => it.id).map((it) => it.id)).toEqual([
+      'open-librarian',
       'new-entry',
       'new-folder'
     ])
@@ -603,8 +608,12 @@ describe('知识库分组 × 用户知识库', () => {
     for (const dir of readonlyDirs) {
       expect(await kb.dirMenuShots(dir.path), dir.path).toBeNull()
     }
-    // 对照组：用户库那一行有
-    expect(await dirMenuIds('knowledge/notes')).toEqual(['new-entry', 'new-folder'])
+    // 对照组：用户库根有「知识库管理员」与新建两项
+    expect(await dirMenuIds('knowledge/notes')).toEqual([
+      'open-librarian',
+      'new-entry',
+      'new-folder'
+    ])
   })
 
   it('KE-13 内置库的条目行菜单仍有「在文件夹中显示 / 复制路径」；复制的绝对路径走清单的 bundleDirs（内置根 + 语言层），不是两个根拼的', async () => {

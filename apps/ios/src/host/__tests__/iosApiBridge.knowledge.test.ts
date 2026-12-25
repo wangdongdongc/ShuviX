@@ -1098,4 +1098,37 @@ describe('iosApiBridge · 知识库与临时管理员接线', () => {
     expect(enforcePathSpy.mock.calls.some(([m, p]) => m === 'write' && p === sourceDir)).toBe(true)
     expect(await api.knowledge.listLibrarians()).toEqual([])
   })
+
+  it('I01 openOrCreateLibrarian 先刷新目录快照再解析目标并返回管理员 sessionId', async () => {
+    const { api, rt } = await setupBridge()
+    mocks.hostFs.putFile(`${USER_ROOT}/fresh/f1.md`, 'fresh body')
+    const refreshSpy = vi.spyOn(rt, 'refreshDirSnapshot')
+    const targetSpy = vi.spyOn(rt.core, 'librarianTargetForBundle')
+    const openSpy = vi
+      .spyOn(rt.manager, 'openOrCreateLibrarianSession')
+      .mockResolvedValue('sess-ios-1')
+
+    const result = await api.knowledge.openOrCreateLibrarian({ bundle: 'knowledge/fresh' })
+    expect(refreshSpy).toHaveBeenCalledTimes(1)
+    expect(targetSpy).toHaveBeenCalledWith('knowledge/fresh')
+    expect(refreshSpy.mock.invocationCallOrder[0]).toBeLessThan(
+      targetSpy.mock.invocationCallOrder[0]
+    )
+    const resolvedTarget = targetSpy.mock.results[0]?.value
+    expect(resolvedTarget).not.toBeNull()
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({ bundle: 'knowledge/fresh' }))
+    expect(result).toEqual({ sessionId: 'sess-ios-1' })
+  })
+
+  it('I02 openOrCreateLibrarian 对内置库与不存在的库拒绝且不调用 manager', async () => {
+    const { api, rt } = await setupBridge()
+    const openSpy = vi.spyOn(rt.manager, 'openOrCreateLibrarianSession')
+    for (const bundle of ['builtin/shuvix', 'knowledge/no-such-lib']) {
+      await expect(api.knowledge.openOrCreateLibrarian({ bundle })).rejects.toThrow(
+        'Knowledge base not found or does not support a librarian'
+      )
+    }
+    expect(openSpy).not.toHaveBeenCalled()
+  })
 })
