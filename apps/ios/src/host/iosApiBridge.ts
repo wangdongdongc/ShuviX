@@ -12,6 +12,7 @@
  * - 网络请求：Swift `ShuviXStreamHttpPlugin`（原生 `URLSession` SSE，无 CORS 限制）；
  * - 工具与终端执行：按需懒启动零 Node.js Alpine Unkernel + 1.88 MiB 静态 `shuvix-execd`（SEP v1）。
  */
+import './nodeBufferPolyfill'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ToolRegistration } from '@earendil-works/pi-durable'

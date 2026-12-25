@@ -9,6 +9,7 @@
  *   cwd = 原生 `bundleDir`，绑定 `knowledge-writer` 档案 + `next` 工具；
  * - 目录同步快照：在需要同步 `dirExists` / `listSubdirectoriesSync` 前由宿主预取刷新。
  */
+import './nodeBufferPolyfill'
 import {
   KnowledgeAgentManager,
   KnowledgeTool,
