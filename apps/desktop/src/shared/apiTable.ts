@@ -586,6 +586,7 @@ export const API_TABLE = {
   knowledge: {
     list: invoke('knowledge:list', 0),
     listLibrarians: invoke('knowledge:listLibrarians', 0),
+    openOrCreateLibrarian: invoke('knowledge:openOrCreateLibrarian', 1),
     openNote: invoke('knowledge:openNote', 1),
     openFolder: invoke('knowledge:openFolder', 0),
     revealFile: invoke('knowledge:revealFile', 1),

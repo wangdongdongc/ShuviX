@@ -98,6 +98,8 @@ export interface KnowledgeGroupAdapter {
   listLibrarians?: () => Promise<KnowledgeLibrarianSummary[]>
   /** 点管理员行打开它的临时会话（如 setActiveSessionId） */
   openLibrarian?: (sessionId: string) => void | Promise<void>
+  /** 右键菜单「知识库管理员」：打开（没有则新建）该 bundle 的临时管理员会话（不注入则不显示该项） */
+  openOrCreateLibrarian?: (bundle: string) => void | Promise<void>
 }
 
 /** 内联新建行的三种落点 */
@@ -263,17 +265,38 @@ export function KnowledgeTreeView({
 
   /** 目录行的菜单：库本身与库里的每一层都能往里新建；固定文案的容器与只读的内置库不是落点 */
   const dirMenuItems = (node: KnowledgeTreeDir): ContextMenuItem[] => {
-    if (node.scopeDir !== null || node.readonly) return []
-    return [
-      ...(adapter.createEntry ? [{ id: 'new-entry', label: t('knowledge.newEntry') }] : []),
-      ...(adapter.createFolder ? [{ id: 'new-folder', label: t('knowledge.newFolder') }] : [])
-    ]
+    // scopeDir 仅对固定容器非空，普通子目录 scopeDir 也是 null：库根还须是单段库名的两段 bundle id
+    const canLibrarian =
+      node.scopeDir === null &&
+      node.path.split('/').length === 2 &&
+      !node.readonly &&
+      !!adapter.openOrCreateLibrarian
+    const createItems: ContextMenuItem[] =
+      node.scopeDir !== null || node.readonly
+        ? []
+        : [
+            ...(adapter.createEntry ? [{ id: 'new-entry', label: t('knowledge.newEntry') }] : []),
+            ...(adapter.createFolder ? [{ id: 'new-folder', label: t('knowledge.newFolder') }] : [])
+          ]
+    const librarianItems: ContextMenuItem[] = canLibrarian
+      ? [{ id: 'open-librarian', label: t('knowledge.librarianTitle') }]
+      : []
+    if (librarianItems.length > 0 && createItems.length > 0) {
+      return [...librarianItems, { type: 'separator' }, ...createItems]
+    }
+    return [...librarianItems, ...createItems]
   }
 
   const openDirMenu = (node: KnowledgeTreeDir, e: React.MouseEvent): void => {
     const items = dirMenuItems(node)
     if (items.length === 0) return
     void showContextMenu(e, items, (action) => {
+      if (action === 'open-librarian') {
+        void Promise.resolve(adapter.openOrCreateLibrarian?.(node.path)).catch((err) => {
+          console.error('[knowledge] open librarian session failed:', err)
+        })
+        return
+      }
       if (action === 'new-entry') startDraft('entry', node.path)
       if (action === 'new-folder') startDraft('folder', node.path)
     })

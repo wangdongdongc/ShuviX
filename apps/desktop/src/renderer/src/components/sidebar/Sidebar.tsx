@@ -847,6 +847,10 @@ export function Sidebar({
       openLibrarian: (sessionId: string) => {
         setActiveSessionId(sessionId)
       },
+      openOrCreateLibrarian: async (bundle: string) => {
+        const res = await window.api.knowledge.openOrCreateLibrarian({ bundle })
+        if (res?.sessionId) setActiveSessionId(res.sessionId)
+      },
       open: async (path, title) => {
         const session = await window.api.knowledge.openNote({ path, title })
         useChatStore.getState().setSessions(await getChatApi().session.list())

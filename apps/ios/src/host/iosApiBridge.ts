@@ -3628,6 +3628,14 @@ class IosAppHost {
           return rt.core.listKnowledgeEntries()
         },
         listLibrarians: async () => (await this.ensureKnowledgeRuntime()).manager.listLibrarians(),
+        openOrCreateLibrarian: async (params: { bundle: string }) => {
+          const rt = await this.ensureKnowledgeRuntime()
+          await rt.refreshDirSnapshot()
+          const target = rt.core.librarianTargetForBundle(params?.bundle ?? '')
+          if (!target) throw new Error('Knowledge base not found or does not support a librarian')
+          const sessionId = await rt.manager.openOrCreateLibrarianSession(target)
+          return { sessionId }
+        },
         openNote: (params) =>
           this.openOrReuseBuiltinNote(
             params.path.startsWith('knowledge/') ||

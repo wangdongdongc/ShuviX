@@ -10,7 +10,9 @@ import type { FileSystemPort } from '../../fileTools/port'
 import type { GitEnv } from '../../git/env'
 import type { KnowledgeSearchHit } from '../knowledgeTool'
 import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
-import { isBuiltinBundle, type KnowledgePaths } from './paths'
+import { isBuiltinBundle, isValidLibraryName, type KnowledgePaths } from './paths'
+import { isHiddenProjectId } from '@shuvix/chat-protocol/hiddenProjects'
+import { KNOWLEDGE_BOT_BASE, KNOWLEDGE_PROJECT_BASE } from '@shuvix/chat-protocol/knowledge'
 import { createKnowledgePaths, type KnowledgePathsOptions } from './paths'
 import { createKnowledgeScanner, type BundleScanResult } from './scanner'
 import { createKnowledgeSearch } from './searchIndex'
@@ -156,6 +158,13 @@ export function createKnowledgeCore(deps: KnowledgeCoreDeps): {
   fs: FileSystemPort
   isBuiltinBundle: (id: string) => boolean
   bundleIdOfDir: (dir: string) => string | null
+  librarianTargetForBundle: (rawBundle: string) => {
+    dir: string
+    bundle: string
+    baseAlias: string
+    label: string
+    folderDescriptions?: boolean
+  } | null
   recordFileToolChange: (e: { portPath: string; kind: 'write' | 'edit' | 'delete' }) => void
 } {
   const paths: KnowledgePaths = createKnowledgePaths(deps.paths)
@@ -308,11 +317,63 @@ export function createKnowledgeCore(deps: KnowledgeCoreDeps): {
     })
   }
 
+  /** 右键菜单「知识库管理员」：按 bundle id 解析建临时会话所需的 dir / baseAlias / label（内置库只读不给建） */
+  function librarianTargetForBundle(rawBundle: string): {
+    dir: string
+    bundle: string
+    baseAlias: string
+    label: string
+    folderDescriptions?: boolean
+  } | null {
+    const bundle = (rawBundle || '').trim().replace(/^\/+|\/+$/g, '')
+    if (!bundle || isBuiltinBundle(bundle)) return null
+    const segs = bundle.split('/')
+    if (segs[0] === 'projects' && segs.length === 2 && segs[1]) {
+      const project = deps.catalog.projectById(segs[1])
+      if (!project || isHiddenProjectId(project.id)) return null
+      const canonical = `projects/${project.id}`
+      return {
+        bundle: canonical,
+        dir: paths.bundleDir(canonical),
+        baseAlias: KNOWLEDGE_PROJECT_BASE,
+        label: `project "${project.name || project.id}"`,
+        folderDescriptions: true
+      }
+    }
+    if (segs[0] === 'bots' && segs.length === 2 && segs[1]) {
+      const key = segs[1]
+      if (!deps.botExists(key)) return null
+      const canonical = `bots/${key}`
+      const name = deps.catalog.botDisplayNameOf(key)?.trim()
+      return {
+        bundle: canonical,
+        dir: paths.bundleDir(canonical),
+        baseAlias: KNOWLEDGE_BOT_BASE,
+        label: name ? `bot "${name}"` : 'bot',
+        folderDescriptions: true
+      }
+    }
+    if (segs[0] === 'knowledge' && segs.length === 2 && isValidLibraryName(segs[1])) {
+      const wanted = segs[1].normalize('NFC')
+      const match = scanner.listUserLibraries().find((n) => n.normalize('NFC') === wanted)
+      if (!match) return null
+      const canonical = `knowledge/${match}`
+      return {
+        bundle: canonical,
+        dir: paths.bundleDir(canonical),
+        baseAlias: match,
+        label: `knowledge base "${match}"`
+      }
+    }
+    return null
+  }
+
   return {
     paths,
     fs: deps.fs,
     isBuiltinBundle,
     bundleIdOfDir,
+    librarianTargetForBundle,
     recordFileToolChange,
     ...scanner,
     ...search,

@@ -14,6 +14,7 @@ import {
 } from '../services/knowledge'
 import { openKnowledgeNote } from '../services/knowledgeNotes'
 import { knowledgeAgentManager } from '../services/knowledgeAgentManager'
+import { knowledgeCore } from '../services/knowledge/coreInstance'
 
 /**
  * 知识库 v2 IPC —— 侧栏「知识库」分组：条目清单 + 打开 / 复用笔记本会话（一文件至多一会话）
@@ -25,6 +26,13 @@ export function registerKnowledgeHandlers(): void {
   defineHandler('knowledge:list', () => listKnowledgeEntries())
   /** 侧栏「知识库管理员」行：直接查 manager 内存里的临时会话，不走 session.list */
   defineHandler('knowledge:listLibrarians', () => knowledgeAgentManager.listLibrarians())
+  /** 右键「知识库管理员」：打开（没有则新建）该库的临时管理员会话，返回 sessionId 供前端直接选中 */
+  defineHandler('knowledge:openOrCreateLibrarian', async (_ctx, params: { bundle: string }) => {
+    const target = knowledgeCore.librarianTargetForBundle(params?.bundle ?? '')
+    if (!target) throw new Error('Knowledge base not found or does not support a librarian')
+    const sessionId = await knowledgeAgentManager.openOrCreateLibrarianSession(target)
+    return { sessionId }
+  })
 
   /** 聊天输入框 `@` 引用「知识库」源候选：该会话启用库内的条目视图（含工具指针），只读 */
   defineHandler('knowledge:mentionEntries', (_ctx, params: { sessionId: string }) =>

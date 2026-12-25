@@ -252,17 +252,34 @@ export function KnowledgeGroup({ adapter, drill }: KnowledgeGroupProps): React.J
     const base = tree.dirs.find((dir) => dir.path === basePath)
     const writable = !!base && !base.readonly
     const openBaseMenu = (e: React.MouseEvent): void => {
-      const items: ContextMenuItem[] = [
+      const canLibrarian = !!base && !base.readonly && !!adapter.openOrCreateLibrarian
+      const createItems: ContextMenuItem[] = [
         ...(writable && adapter.createEntry
           ? [{ id: 'new-entry', label: t('knowledge.newEntry') }]
           : []),
         ...(writable && adapter.createFolder
           ? [{ id: 'new-folder', label: t('knowledge.newFolder') }]
+          : [])
+      ]
+      const librarianItems: ContextMenuItem[] = canLibrarian
+        ? [{ id: 'open-librarian', label: t('knowledge.librarianTitle') }]
+        : []
+      const items: ContextMenuItem[] = [
+        ...librarianItems,
+        ...(librarianItems.length > 0 && createItems.length > 0
+          ? [{ type: 'separator' as const }]
           : []),
-        ...(writable ? [{ type: 'separator' as const }] : []),
+        ...createItems,
+        ...(canLibrarian || createItems.length > 0 ? [{ type: 'separator' as const }] : []),
         { id: 'refresh', label: t('panel.filesRefresh') }
       ]
       void showContextMenu(e, items, (action) => {
+        if (action === 'open-librarian') {
+          void Promise.resolve(adapter.openOrCreateLibrarian?.(basePath)).catch((err) => {
+            console.error('[knowledge] open librarian session failed:', err)
+          })
+          return
+        }
         if (action === 'new-entry') drafts.start('entry', basePath)
         if (action === 'new-folder') drafts.start('folder', basePath)
         if (action === 'refresh') void scan()

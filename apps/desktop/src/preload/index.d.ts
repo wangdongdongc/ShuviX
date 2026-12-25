@@ -1436,6 +1436,7 @@ declare global {
       }>
       /** 侧栏「知识库管理员」行：直接查 knowledgeAgentManager 内存中的临时会话列表（不进 session.list） */
       listLibrarians: () => Promise<KnowledgeLibrarianSummary[]>
+      openOrCreateLibrarian: (params: { bundle: string }) => Promise<{ sessionId: string }>
       /** 打开条目笔记：一文件至多一笔记本会话，已存在则复用返回；title 为条目显示名 */
       openNote: (params: { path: string; title?: string }) => Promise<Session>
       /** 打开用户知识库根目录（OS 文件管理器；不存在先建） */

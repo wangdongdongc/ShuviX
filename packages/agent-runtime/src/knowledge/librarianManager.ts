@@ -121,6 +121,7 @@ function pureFallbackDeps(): KnowledgeAgentManagerDeps {
 export class KnowledgeAgentManager {
   private readonly deps: KnowledgeAgentManagerDeps
   private readonly entries = new Map<string, LibrarianEntry>()
+  private readonly sessionCreation = new Map<string, Promise<string>>()
   private readonly keyChains = new Map<string, Promise<void>>()
   private eventTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
@@ -237,6 +238,16 @@ export class KnowledgeAgentManager {
 
   private async ensureSession(entry: LibrarianEntry): Promise<string> {
     if (entry.sessionId && (await this.deps.sessionExists(entry.sessionId))) return entry.sessionId
+    const inflight = this.sessionCreation.get(entry.key)
+    if (inflight) {
+      const sid = await inflight
+      if (entry.disposed) {
+        await this.deps.deleteSession(sid).catch(() => undefined)
+        return ''
+      }
+      entry.sessionId = sid
+      return sid
+    }
     if (!this.externalDeleteWatched) {
       this.externalDeleteWatched = true
       this.deps.onExternalDelete((sessionId) => {
@@ -250,12 +261,69 @@ export class KnowledgeAgentManager {
         if (removed) this.publishNow()
       })
     }
-    const sessionId = await this.deps.createSession(entry.bundleDir, entry.binding, entry.title)
+    // 直接对原始 createSession Promise 挂旁路清理，不包 finally 子 Promise，避免正常路径多出微任务跳数
+    const rawP = this.deps.createSession(entry.bundleDir, entry.binding, entry.title)
+    this.sessionCreation.set(entry.key, rawP)
+    const cleanup = (): void => {
+      if (this.sessionCreation.get(entry.key) === rawP) this.sessionCreation.delete(entry.key)
+    }
+    void rawP.then(cleanup, cleanup)
+    const sessionId = await rawP
     if (entry.disposed) {
       await this.deps.deleteSession(sessionId).catch(() => undefined)
       return ''
     }
     entry.sessionId = sessionId
+    return sessionId
+  }
+
+  /**
+   * 侧栏右键「知识库管理员」手动打开 / 新建该库的临时管理员会话（不进 session.list）：
+   * 同库复用同一个内存 entry 与同一个临时会话（并发双击共享一次建会话），并立即刷新侧栏管理员行摘要。
+   */
+  async openOrCreateLibrarianSession(target: {
+    dir: string
+    bundle: string
+    baseAlias: string
+    label: string
+    folderDescriptions?: boolean
+  }): Promise<string> {
+    if (this.disposed) throw new Error('the knowledge librarian manager is shutting down')
+    const key = target.dir.replace(/[/\\]+$/, '')
+    if (!key || !target.dir) throw new Error('librarian target directory is required')
+    let entry = this.entries.get(key)
+    if (entry && entry.disposed) entry = undefined
+    if (!entry) {
+      entry = {
+        key,
+        bundleDir: target.dir,
+        baseAlias: target.baseAlias,
+        binding: {
+          bundle: target.bundle,
+          baseAlias: target.baseAlias,
+          label: target.label,
+          ...(target.folderDescriptions ? { folderDescriptions: true } : {})
+        },
+        sessionId: '',
+        title: this.deps.librarianTitle?.() ?? 'Knowledge librarian',
+        queue: [],
+        pumping: false,
+        runningCurrent: false,
+        disposed: false,
+        idleTimer: null,
+        lastTouched: this.deps.now()
+      }
+      this.entries.set(key, entry)
+    }
+    entry.lastTouched = this.deps.now()
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = null
+    }
+    const sessionId = await this.ensureSession(entry)
+    if (!sessionId) throw new Error('librarian session could not be created')
+    if (!entry.pumping && entry.queue.length === 0) this.scheduleIdle(entry)
+    this.publishNow()
     return sessionId
   }
 

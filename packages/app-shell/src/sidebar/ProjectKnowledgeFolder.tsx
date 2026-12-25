@@ -162,6 +162,12 @@ export function OwnedKnowledgeFolder({
 
   /** 文件夹这一行就是库本身：往库根里新建条目 / 文件夹 */
   const menuItems: ContextMenuItem[] = [
+    ...(adapter.openOrCreateLibrarian
+      ? [{ id: 'open-librarian', label: t('knowledge.librarianTitle') }]
+      : []),
+    ...(adapter.openOrCreateLibrarian && (adapter.createEntry || adapter.createFolder)
+      ? [{ type: 'separator' as const }]
+      : []),
     ...(adapter.createEntry ? [{ id: 'new-entry', label: t('knowledge.newEntry') }] : []),
     ...(adapter.createFolder ? [{ id: 'new-folder', label: t('knowledge.newFolder') }] : [])
   ]
@@ -169,6 +175,12 @@ export function OwnedKnowledgeFolder({
   const openMenu = (e: React.MouseEvent): void => {
     if (menuItems.length === 0) return
     void showContextMenu(e, menuItems, (action) => {
+      if (action === 'open-librarian') {
+        void Promise.resolve(adapter.openOrCreateLibrarian?.(bundle)).catch((err) => {
+          console.error('[knowledge] open librarian session failed:', err)
+        })
+        return
+      }
       if (action !== 'new-entry' && action !== 'new-folder') return
       // 输入框长在收着的地方没人看得见：先展开
       if (collapsed) {
