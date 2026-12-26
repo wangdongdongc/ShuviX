@@ -828,12 +828,8 @@ export {
 export {
   BUILTIN_MCP_NAMESPACE_DESCRIPTIONS,
   CODEMODE_BUILTIN_MCP_SERVERS,
-  CODEMODE_ENABLED_KEY,
-  CODEMODE_MCP_ONLY_KEY,
   CODEMODE_TOOL_NAME,
   isCodemodeBuiltinMcpServer,
-  isCodemodeEnabledSetting,
-  isCodemodeMcpOnlySetting,
   mcpNamespaceDescription,
   resolveCodemodeMcpCallers,
   describeCodemodeTool,

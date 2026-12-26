@@ -162,7 +162,6 @@ beforeAll(async () => {
   await events.install()
   fixture = await startFixtureServer()
   driver = browserDriver({ main: app.main, provider, events })
-  // browserDriver 关闭 codemode 直接调用顶层 mcp__browser__*，测试档案显式声明 mcp:browser
   writeAgentMd(app, 'work', { tools: 'read, bash, mcp:browser' })
 
   projDir = join(app.home, 'no-disturb-proj')

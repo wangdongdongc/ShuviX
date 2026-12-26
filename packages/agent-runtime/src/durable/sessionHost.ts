@@ -399,10 +399,6 @@ class SessionHostImpl implements SessionHost {
             : {
                 codemode: {
                   extension: codemodeExt,
-                  isEnabled: this.deps.codemode?.isEnabled ?? (() => true),
-                  ...(this.deps.codemode?.mcpToolsOnly === undefined
-                    ? {}
-                    : { mcpToolsOnly: this.deps.codemode.mcpToolsOnly }),
                   ...(this.deps.codemode?.defaultMcpServers === undefined
                     ? {}
                     : { defaultMcpServers: this.deps.codemode.defaultMcpServers })

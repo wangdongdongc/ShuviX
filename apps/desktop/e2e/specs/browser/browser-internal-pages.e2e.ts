@@ -31,16 +31,13 @@ import {
   type BrowserWallPane
 } from '../../harness/pages'
 import {
-  BROWSER_TOOL_NAMES,
   browserDriver,
-  browserTool,
   startFixtureServer,
   type BrowserDriver,
   type FixtureServer
 } from '../../harness/browserFixtures'
 
 const MODEL = 'e2e-model'
-const ALL_BROWSER_TOOLS = BROWSER_TOOL_NAMES.map(browserTool).sort()
 const SETTINGS_URL = 'shuvix://settings'
 /** 设置页标签的名字（三语） */
 const SETTINGS_LABELS = ['Settings', '设置', '設定']
@@ -87,14 +84,12 @@ async function tickedSession(title: string): Promise<string> {
     `window.api.session.updateEnabledTools(${JSON.stringify({ id, enabledTools: ['mcp:browser'] })})`
   )
   expect(wrote.success).toBe(true)
-  const info = await app.main.eval<{ tools: Array<{ name: string }> } | null>(
+  const info = await app.main.eval<{ systemPrompt: string } | null>(
     `window.api.agent.getInfo(${JSON.stringify(id)}, { ensure: true })`
   )
-  const tools = (info?.tools ?? [])
-    .map((t) => t.name)
-    .filter((n) => n.startsWith('mcp__browser__'))
-    .sort()
-  expect(tools).toEqual(ALL_BROWSER_TOOLS)
+  expect(info?.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? '').toContain(
+    '## browser'
+  )
   return id
 }
 
@@ -121,7 +116,6 @@ beforeAll(async () => {
   await events.install()
   fixture = await startFixtureServer()
   driver = browserDriver({ main: app.main, provider, events })
-  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
   writeAgentMd(app, 'chat', {
     description: 'Browser E2E chat profile',
     tools: 'read, bash, mcp:browser'

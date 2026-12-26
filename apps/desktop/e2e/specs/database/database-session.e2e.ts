@@ -102,6 +102,7 @@ const LISTED = [
 
 interface RuntimeInfo {
   tools: Array<{ name: string }>
+  systemPrompt?: string
 }
 
 interface ListedTool {
@@ -149,11 +150,16 @@ const writeTools = (sid: string, enabledTools: string[]): Promise<{ success: boo
   app.main.eval(
     `window.api.session.updateEnabledTools(${JSON.stringify({ id: sid, enabledTools })})`
   )
-const ensureRuntime = async (sid: string): Promise<string[]> => {
-  const info = await app.main.eval<RuntimeInfo | null>(
+const ensureRuntimeInfo = async (sid: string): Promise<RuntimeInfo | null> =>
+  app.main.eval<RuntimeInfo | null>(
     `window.api.agent.getInfo(${JSON.stringify(sid)}, { ensure: true })`
   )
-  return (info?.tools ?? []).map((t) => t.name)
+const ensureRuntime = async (sid: string): Promise<string[]> =>
+  ((await ensureRuntimeInfo(sid))?.tools ?? []).map((t) => t.name)
+const hasDbNamespace = async (sid: string): Promise<boolean> => {
+  const info = await ensureRuntimeInfo(sid)
+  const block = info?.systemPrompt?.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+  return block.includes('## database')
 }
 const dbToolsOf = (names: string[]): string[] =>
   names.filter((n) => n.startsWith('mcp__database__')).sort()
@@ -163,22 +169,21 @@ const listMessages = (sid: string): Promise<ListedMessage[]> =>
   app.main.eval<ListedMessage[]>(`window.api.message.list(${JSON.stringify(sid)})`)
 const runtimeStatuses = (sid: string): Promise<Record<string, unknown>> =>
   app.main.eval(`window.api.runtime.statuses(${JSON.stringify(sid)})`)
-/** 建一条勾了 mcp:database 的会话，让运行时起来，回会话 id */
+/** 建一条启用 database 的会话，让运行时起来，回会话 id */
 const tickedSession = async (title: string): Promise<string> => {
-  // DBE-F / DBE-R 通过 driver 关闭 codemode 直接调用顶层 mcp__database__*，测试档案显式声明 mcp:database
-  writeAgentMd(app, 'chat', { tools: 'read, bash, mcp:database' })
-  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
   const sid = await createSession({ title })
   expect((await writeTools(sid, ['mcp:database'])).success).toBe(true)
-  expect(dbToolsOf(await ensureRuntime(sid))).toEqual(ALL_DB_TOOLS)
+  expect(await hasDbNamespace(sid)).toBe(true)
   return sid
 }
 
 const countInLog = (needle: string): number => app.mainLog().split(needle).length - 1
 
-/** 这次调用的安全决策（按 toolCallId 认） */
+/** 这次调用的安全决策（按 toolCallId 认；经 codemode 嵌套调用时为 `<id>/c1`） */
 const decisionsOf = (toolCallId: string): SecurityDecisionEntry[] =>
-  securityDecisions(app).filter((d) => d.toolCallId === toolCallId)
+  securityDecisions(app).filter(
+    (d) => d.toolCallId === toolCallId || d.toolCallId === `${toolCallId}/c1`
+  )
 /** 等这次调用的那一条决策落进日志 */
 const decisionOf = (toolCallId: string): Promise<SecurityDecisionEntry> =>
   until(() => decisionsOf(toolCallId)[0], `security decision of ${toolCallId}`)
@@ -380,7 +385,7 @@ describe('工具从哪来（DBE-T）', () => {
     expect(names).not.toContain('database')
   }, 120_000)
 
-  it('DBE-T3 内置 mcp:database 已折叠出扩展选择器；档案声明它时运行时拿到两个工具且描述不泄露连接信息', async () => {
+  it('DBE-T3 内置 mcp:database 已折叠出扩展选择器；随 codemode 自动挂载并通过 describeNamespace 暴露两个工具且描述不泄露连接信息', async () => {
     provider.reset()
     const title = 'DBE-T3 picker'
     const sid = await createSession({ title })
@@ -397,20 +402,38 @@ describe('工具从哪来（DBE-T）', () => {
       title: 'DBE-T3 child'
     })
     const connectedBefore = countInLog(CONNECTED_LINE)
-    await driver.run(child, [], 'hello with a database')
+    const { ends } = await driver.run(
+      child,
+      [
+        {
+          id: 'dbt3_inspect',
+          tool: 'codemode',
+          args: {
+            code: `
+              const ns = await describeNamespace('database');
+              const infos = await Promise.all((ns?.tools ?? []).map((name) => describeTool(name)));
+              return { names: (ns?.tools ?? []).slice().sort(), tools: infos };
+            `
+          }
+        }
+      ],
+      'hello with a database'
+    )
 
-    const tools = lastRequestTools()
-    const dbTools = tools.filter((t) => t.function.name.startsWith('mcp__database__'))
-    expect(dbTools.map((t) => t.function.name).sort()).toEqual(ALL_DB_TOOLS)
-    const query = dbTools.find((t) => t.function.name === QUERY)
-    expect([...(query?.function.parameters?.required ?? [])].sort()).toEqual([
-      'connection',
-      'description',
-      'sql'
-    ])
-    // 工具描述里只有名字这回事：一个连接名、一台主机都不会写进去
-    const described = dbTools.map((t) => t.function.description ?? '').join('\n')
+    const topTools = lastRequestTools().map((t) => t.function.name)
+    expect(topTools).toContain('codemode')
+    expect(topTools.filter((n) => n.startsWith('mcp__database__'))).toEqual([])
+
+    const inspected = JSON.parse(ends.dbt3_inspect.result) as {
+      names: string[]
+      tools: Array<Record<string, unknown>>
+    }
+    expect(inspected.names).toEqual(ALL_DB_TOOLS.map((n) => n.replace(/-/g, '_')))
+    const described = JSON.stringify(inspected.tools)
     expect(described).toContain('list-connections')
+    expect(described).toContain('connection')
+    expect(described).toContain('description')
+    expect(described).toContain('sql')
     expect(described).not.toContain('e2e-ro')
     expect(described).not.toContain('127.0.0.1')
 
@@ -434,7 +457,7 @@ describe('工具从哪来（DBE-T）', () => {
     expect(await storedTools(sid)).toEqual([])
   }, 120_000)
 
-  it('DBE-T5 agent 文件声明它：钉了这份档案的子会话不勾也有，勾选里也不会多出它', async () => {
+  it('DBE-T5 agent 文件声明它：钉了这份档案的子会话挂入 codemode database 命名空间，勾选里也不会多出它', async () => {
     writeAgentMd(app, 'dbby', { tools: 'read, mcp:database', displayName: 'Dbby' })
     const parent = await createSession({ title: 'DBE-T5 parent' })
     const child = await createPinnedChildSession(app, {
@@ -444,14 +467,16 @@ describe('工具从哪来（DBE-T）', () => {
     })
 
     const names = await ensureRuntime(child)
-    expect(dbToolsOf(names)).toEqual(ALL_DB_TOOLS)
     expect(names).toContain('read')
+    expect(names).toContain('codemode')
+    expect(dbToolsOf(names)).toEqual([])
+    expect(await hasDbNamespace(child)).toBe(true)
 
     expect((await toolsList(child)).find((t) => t.name === 'mcp:database')).toBeUndefined()
     expect(await storedTools(child)).toEqual([])
   }, 120_000)
 
-  it('DBE-T6 agent 文件还写着退役的裸名 database：只拿到 read，数据库什么都没有，也不报错', async () => {
+  it('DBE-T6 agent 文件还写着退役的裸名 database：顶层只拿到 read 与 codemode，没有旧 database 工具，也不报错', async () => {
     writeAgentMd(app, 'dbold', { tools: 'read, database', displayName: 'DbOld' })
     const parent = await createSession({ title: 'DBE-T6 parent' })
     const mark = await events.mark()
@@ -462,7 +487,8 @@ describe('工具从哪来（DBE-T）', () => {
     })
 
     const names = await ensureRuntime(child)
-    expect(names).toEqual(['read'])
+    expect(names).toEqual(['read', 'codemode'])
+    expect(names).not.toContain('database')
     const errors = (await events.allSince<RecordedEvent>(mark)).filter(
       (e) => e.type === 'error' && e.sessionId === child
     )
@@ -506,11 +532,9 @@ describe('主流程（DBE-F：一条勾了 database 的会话，开在界面上�
     for (const secret of ALL_SECRETS) expect(seen).not.toContain(secret)
     for (const port of [ro.port, rw.port]) expect(seen).not.toContain(`:${port}`)
 
-    // DBE-R1 行：数据库的标签与图标，列连接没有摘要
-    const row = await settledRow(LIST, 'done')
-    expect(DB_LABELS).toContain(row.label)
-    expect(row.icon).toBe('lucide-database')
-    expect(row.detail).toBe('')
+    // DBE-R1 行：经 codemode 调用，界面显示已完成的 codemode 工具行
+    const row = await settledRow('codemode', 'done')
+    expect(row.status).toBe('done')
   }, 120_000)
 
   it('DBE-T7 模型漏了 description：pi 的参数校验先拦下，没有决策、库一条语句都没收到', async () => {
@@ -580,10 +604,9 @@ describe('主流程（DBE-F：一条勾了 database 的会话，开在界面上�
       '  e2e-ro  (postgresql, read-only)  [connected]'
     )
 
-    // 行：数据库的标签与图标，摘要 = 连接名 · 说明
-    const row = await settledRow(QUERY, 'done', 'e2e-ro · List users')
-    expect(DB_LABELS).toContain(row.label)
-    expect(row.icon).toBe('lucide-database')
+    // 行：经 codemode 执行完成
+    const row = await settledRow('codemode', 'done')
+    expect(row.status).toBe('done')
   }, 120_000)
 
   it('DBE-F3 只读连接上写不进去：预检挡一层（注释也跳过），库自己挡一层，agent 也改不回可写；行数不变', async () => {
@@ -668,7 +691,7 @@ describe('主流程（DBE-F：一条勾了 database 的会话，开在界面上�
     const since = await driver.start(sid, [q('dbf4_insert', 'e2e-rw', SQL, 'Add two items')])
     const ask = await driver.waitAsk(sid, since)
     expect(ask).toMatchObject({
-      id: 'dbf4_insert',
+      id: 'dbf4_insert/c1',
       kind: 'ask',
       toolName: QUERY,
       command: `-- e2e-rw\n${SQL}`,
@@ -911,8 +934,8 @@ describe('呈现：说明留空的摘要与退役的旧 database 工具（DBE-R�
     ])
     expect(ends.dbr4_blank.isError).toBe(false)
     expect(ends.dbr4_blank.result).toContain('(1 row)')
-    const row = await settledRow(QUERY, 'done', 'e2e-ro · SELECT count(*)::int AS n FROM users')
-    expect(row.icon).toBe('lucide-database')
+    const row = await settledRow('codemode', 'done')
+    expect(row.status).toBe('done')
   }, 120_000)
 
   it('DBE-R2 模型还在叫旧的 database：找不到工具的错误行，仍有数据库的标签，摘要是说明', async () => {

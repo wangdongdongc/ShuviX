@@ -208,12 +208,11 @@ export function buildSessionHostDeps(
       ),
     // 工具返回图片兜底适配（pi-durable/images/fit）：按当前模型限制校验 MIME、缩放超大图并过滤坏图
     imageProcessor: createElectronImageProcessor(),
-    // 持久化代码模式（pi-durable/codemode，Phase 1）：实验开关开启时为新创建的 root agent 启用，
+    // 持久化代码模式（pi-durable/codemode）：为所有新建 root agent 启用，
     // 沙箱内关闭 models.* 直调，并提供 Node env 供超长输出落临时文件
     env: (target) => new NodeExecutionEnv({ cwd: target.cwd || process.cwd() }),
     codemode: createCodemodeHostConfig({
       sandbox: getCodemodeSandbox(),
-      getSetting: (key) => settingsService.get(key),
       defaultMcpServers: CODEMODE_BUILTIN_MCP_SERVERS
     }),
     // Prompt Cache 后台保活（pi-ai cache-warming）：实验开关开启时按成本模型续期长对话缓存

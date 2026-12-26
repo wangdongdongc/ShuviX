@@ -14,8 +14,6 @@ export const EXPERIMENTAL_FEATURES = {
   tracking: 'experimental.hint',
   /** 目标（输入框的 `/goal`：fork 出一条管理员会话，docs/goal-mode-design.md §16） */
   goal: 'experimental.hint',
-  /** 持久化代码模式（QuickJS 沙箱编排多步工具调用与 MCP 收拢） */
-  codemode: 'experimental.hint',
   /** Prompt Cache 后台保活（长对话等待期间按成本核算自动续期缓存） */
   cacheWarming: 'experimental.hint',
   /** 实验性运行环境体系（将完整 Agent Runtime 部署至 Unkernel 等独立环境） */

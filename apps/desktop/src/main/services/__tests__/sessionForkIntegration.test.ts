@@ -111,7 +111,7 @@ vi.mock('../agentRuntimeAdapters', () => ({
   }
 }))
 vi.mock('../settingsService', () => ({
-  settingsService: { get: (key: string) => (key === 'session.codemode' ? 'false' : undefined) }
+  settingsService: { get: () => undefined }
 }))
 vi.mock('../toolAggregator', () => ({ filterAvailableTools: (tools: string[]) => tools }))
 vi.mock('../mcpService', () => ({
@@ -739,7 +739,7 @@ describe('SI-10 the fork keeps the source agent (cache-preserving)', () => {
       insert('s')
       kit.queue(answer('A1'))
       expect(await chatGateway.prompt('s', 'U1')).toEqual({})
-      expect(kit.requests.at(-1)!.tools.map((tool) => tool.name)).toEqual(['read', 'b'])
+      expect(kit.requests.at(-1)!.tools.map((tool) => tool.name)).toEqual(['read', 'b', 'codemode'])
       const persona = kit.requests.at(-1)!.systemPrompt
       expect(persona).toContain('2026-11-05')
 
@@ -749,7 +749,12 @@ describe('SI-10 the fork keeps the source agent (cache-preserving)', () => {
       await sessionService.invalidateAgent('s')
       kit.queue(answer('A2'))
       expect(await chatGateway.prompt('s', 'U2')).toEqual({})
-      expect(kit.requests.at(-1)!.tools.map((tool) => tool.name)).toEqual(['read', 'b', 'c'])
+      expect(kit.requests.at(-1)!.tools.map((tool) => tool.name)).toEqual([
+        'read',
+        'b',
+        'codemode',
+        'c'
+      ])
       expect(kit.requests.at(-1)!.systemPrompt).toBe(persona)
 
       vars.date = '2026-11-07'
@@ -769,7 +774,7 @@ describe('SI-10 the fork keeps the source agent (cache-preserving)', () => {
       expect(fromFork.systemPrompt).toBe(fromSource.systemPrompt)
       expect(fromFork.systemPrompt).toBe(persona)
       expect(fromFork.tools).toEqual(fromSource.tools)
-      expect(fromFork.tools.map((tool) => tool.name)).toEqual(['read', 'b', 'c'])
+      expect(fromFork.tools.map((tool) => tool.name)).toEqual(['read', 'b', 'codemode', 'c'])
       expect(fromFork.modelId).toBe(fromSource.modelId)
       expect(vars.calls).toBe(1)
       expect(openSession(forkId).lock!.toolNames).toEqual(openSession('s').lock!.toolNames)

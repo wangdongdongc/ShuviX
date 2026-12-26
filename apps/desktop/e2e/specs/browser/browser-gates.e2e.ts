@@ -109,9 +109,11 @@ const listPolicies = (): Promise<PolicyRow[]> =>
     `window.api.policy.list().then((l) => l.map((p) => ({ name: p.name, displayName: p.displayName, source: p.source })))`
   )
 
-/** 这次调用的安全决策（按 toolCallId 认；一次调用可能过好几道门） */
+/** 这次调用的安全决策（按 toolCallId 认；经 codemode 嵌套调用时为 `<id>/c1`） */
 const decisionsOf = (toolCallId: string): ReturnType<typeof securityDecisions> =>
-  securityDecisions(app).filter((d) => d.toolCallId === toolCallId)
+  securityDecisions(app).filter(
+    (d) => d.toolCallId === toolCallId || d.toolCallId === `${toolCallId}/c1`
+  )
 
 /** 这条会话里某次运行之后的全部工具结果与发给模型的请求 —— 「内容有没有漏出去」的取证面 */
 const everythingSince = async (since: number): Promise<string> => {
@@ -156,7 +158,6 @@ beforeAll(async () => {
   await events.install()
   fixture = await startFixtureServer()
   driver = browserDriver({ main: app.main, provider, events })
-  // browserDriver 关闭 codemode 直接调用顶层 mcp__browser__*，测试档案显式声明 mcp:browser
   writeAgentMd(app, 'work', { tools: 'read, bash, mcp:browser' })
   writeAgentMd(app, 'chat', { tools: 'read, bash, mcp:browser' })
   chat = chatPane(app.main)
@@ -225,16 +226,18 @@ describe('file:// 导航按读文件过门', () => {
     ])
     const ask = await driver.waitAsk(sid, since)
     expect(ask).toMatchObject({
-      id: 'brg2_open',
+      id: 'brg2_open/c1',
       toolName: browserTool('open_tab'),
       command: `Read(${abs})`
     })
-    // 盾牌画在这一次调用的那一行上 —— 卡片的 id 就是模型的 toolCallId，这是路由成立的证据
+    // 询问卡片在屏，且外层 codemode 行处于 running 状态
+    const card = await until(() => chat.pendingAskShot(), 'the open_tab ask card on screen')
+    expect(card.preview).toContain(abs)
     const waiting = await until(async () => {
       const rows = await chat.toolRowShots()
-      return rows.find((r) => r.awaiting) ?? null
-    }, 'the open_tab row shows the pending-ask shield')
-    expect(waiting.name).toBe(browserTool('open_tab'))
+      return rows.find((r) => r.name === 'codemode' && r.status === 'running') ?? null
+    }, 'the codemode row is running while awaiting approval')
+    expect(waiting.name).toBe('codemode')
     expect(waiting.status).toBe('running')
 
     await driver.answer(sid, ask.id, false)
@@ -267,7 +270,7 @@ describe('file:// 导航按读文件过门', () => {
     ])
     for (const expected of ['brg3_nav', 'brg3_cdp']) {
       const ask = await driver.waitAsk(sid, since)
-      expect(ask.id).toBe(expected)
+      expect(ask.id).toBe(`${expected}/c1`)
       expect(ask.command).toBe(`Read(${abs})`)
       await driver.answer(sid, ask.id, false)
     }
@@ -912,15 +915,21 @@ describe('名字与开关', () => {
     await app.main.eval(
       `window.api.session.updateEnabledTools(${JSON.stringify({ id: fresh, enabledTools: ['mcp:browser'] })})`
     )
-    const info = await app.main.eval<{ tools: Array<{ name: string }> }>(
+    const info = await app.main.eval<{ tools: Array<{ name: string }>; systemPrompt: string }>(
       `window.api.agent.getInfo(${JSON.stringify(fresh)}, { ensure: true })`
     )
-    expect(
-      info.tools
-        .map((t) => t.name)
-        .filter((n) => n.startsWith('mcp__browser__'))
-        .sort()
-    ).toEqual(ALL_BROWSER_TOOLS)
+    expect(info.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? '').toContain(
+      '## browser'
+    )
+    provider.reset()
+    const { ends: freshEnds } = await driver.run(fresh, [
+      {
+        id: 'brp5_fresh_ns',
+        tool: 'codemode',
+        args: { code: `return ((await describeNamespace('browser'))?.tools ?? []).slice().sort();` }
+      }
+    ])
+    expect(JSON.parse(freshEnds.brp5_fresh_ns.result)).toEqual(ALL_BROWSER_TOOLS)
 
     // 再启用之后：旧运行时的工具不是死的 —— 掉了的连接在下一次调用时原地重连一次（配置行还在、
     // 又启用了；见 mcpManager 的 usableConnection），调用照常完成

@@ -3521,7 +3521,6 @@ describe('phone layout: the shell', () => {
       )
       const events = eventRecorder(app.main)
       await events.install()
-      // browserDriver 关闭 codemode 直接调用顶层 mcp__browser__*，测试档案显式声明 mcp:browser
       writeAgentMd(app, 'chat', { tools: 'read, bash, mcp:browser' })
       const driver = browserDriver({ main: app.main, provider, events })
       const url = fx.localhostUrl('/counter.html?agent=1')

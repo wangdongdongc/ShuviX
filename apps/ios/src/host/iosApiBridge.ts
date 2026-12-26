@@ -1900,7 +1900,7 @@ class IosAppHost {
     const toolHost: ToolHost = {
       buildBuiltinTools: ({ sessionId }) =>
         this.catalogTools(sessionId).map((tool) => wrapToolForSession(tool, sessionId)),
-      resolveAgentTools: async ({ rootSessionId, mcpCallers, codemodeActive, extraTools }) => {
+      resolveAgentTools: async ({ rootSessionId, codemodeActive, extraTools }) => {
         const session = this.sessionCatalog.getById(rootSessionId)
         const project = session?.projectId
           ? this.projectService.getById(session.projectId)
@@ -1909,12 +1909,7 @@ class IosAppHost {
         const overlay = codemodeActive ? [...new Set([...baseOverlay, 'mcp:ssh'])] : baseOverlay
         const mcp =
           overlay.length > 0 && this.mcpRuntime
-            ? await this.mcpRuntime.resolveServersForOverlay(
-                overlay,
-                mcpCallers,
-                rootSessionId,
-                codemodeActive
-              )
+            ? await this.mcpRuntime.resolveServersForOverlay(overlay, rootSessionId, codemodeActive)
             : []
         return {
           sandboxed: true,
@@ -1933,14 +1928,10 @@ class IosAppHost {
         if (mcpEntries.length === 0 || !this.mcpRuntime) return extra
         const codemodeActive =
           Array.isArray(record.extensions) && record.extensions.includes('pi.codemode')
-        const mcpCallers: ToolRegistration['callers'] | undefined = record.codemodeMcpOnly
-          ? ['tools']
-          : undefined
         const mcp = mcpEntries
           .map(([server, declarations]) => {
             const effectiveCallers = resolveCodemodeMcpCallers(server, {
-              codemodeActive,
-              mcpCallers
+              codemodeActive
             })
             const tools = this.mcpRuntime!.manager.registrationsFromDeclarations(
               server,
@@ -1992,7 +1983,6 @@ class IosAppHost {
       toolHost,
       codemode: createCodemodeHostConfig({
         sandbox: getIosCodemodeSandbox(),
-        getSetting: (key) => this.settings.get(key),
         defaultMcpServers: ['ssh']
       }),
       redaction,
@@ -2890,7 +2880,7 @@ class IosAppHost {
               parameters: tool.parameters as Record<string, unknown>
             }
           })
-          // codemode 与桌面一致：不进入 tools.list 会话选择器，但在「设置 → LLM 工具」页展示只读定义与开关
+          // codemode 与桌面一致：不进入 tools.list 会话选择器，但在「设置 → LLM 工具」页展示只读定义
           const codemodePresentation = BUILTIN_TOOL_PRESENTATIONS[CODEMODE_TOOL_NAME]
           const codemodeMeta = describeCodemodeTool()
           defs.push({

@@ -22,21 +22,9 @@ import {
   type CodemodeToolOptions
 } from '@earendil-works/pi-durable/codemode'
 import type { JsonSchema } from '@earendil-works/pi-schema'
-import {
-  CODEMODE_ENABLED_KEY,
-  CODEMODE_MCP_ONLY_KEY,
-  isCodemodeEnabledSetting,
-  isCodemodeMcpOnlySetting
-} from '@shuvix/chat-protocol/codemodeSettings'
 import type { CodemodeHostConfig } from './seams'
 
-export {
-  CODEMODE_ENABLED_KEY,
-  CODEMODE_MCP_ONLY_KEY,
-  CODEMODE_TOOL_NAME,
-  isCodemodeEnabledSetting,
-  isCodemodeMcpOnlySetting
-}
+export { CODEMODE_TOOL_NAME }
 
 /** 启用 `codemode` 时默认收拢为 `callers: ['tools']`（仅在代码模式内调用）的内置能力服务器 */
 export const CODEMODE_BUILTIN_MCP_SERVERS = ['browser', 'ssh', 'database'] as const
@@ -49,15 +37,13 @@ export function isCodemodeBuiltinMcpServer(server: string): boolean {
 
 /**
  * 桌面与 iOS 统一的 MCP callers 决议规则：
- * - 显式传了 `mcpCallers`（如 `codemodeMcpOnly` 下的 `['tools']`）→ 全部 MCP 按它来；
  * - 启用了 `codemode` 时，内置能力服务器（`browser` / `ssh` / `database`）默认收拢为 `['tools']`，不进模型顶层声明；
- * - 其余情况 → 缺省直调（`undefined`）。
+ * - 其余情况（`tab` 专用的 `chrome`、第三方 MCP / 组件、或未装配 `codemode` 的宿主）→ 缺省直调（`undefined`）。
  */
 export function resolveCodemodeMcpCallers(
   server: string,
-  opts: { codemodeActive?: boolean; mcpCallers?: ToolRegistration['callers'] }
+  opts: { codemodeActive?: boolean } = {}
 ): ToolRegistration['callers'] | undefined {
-  if (opts.mcpCallers !== undefined) return opts.mcpCallers
   if (opts.codemodeActive === true && isCodemodeBuiltinMcpServer(server)) return ['tools']
   return undefined
 }
@@ -96,8 +82,6 @@ export function describeCodemodeTool(): { description: string; parameters: JsonS
 export interface CreateCodemodeHostConfigOptions {
   /** 宿主提供的 QuickJS 沙箱适配器（桌面 Node worker_threads / iOS Web Worker） */
   readonly sandbox: CodemodeHostConfig['sandbox']
-  /** 现读设置端口（读取 `session.codemode` / `session.codemodeMcpOnly`） */
-  readonly getSetting: (key: string) => string | null | undefined
   /** 启用代码模式时自动挂载的内置 MCP 服务器名 */
   readonly defaultMcpServers?: readonly string[]
   /** 是否在沙箱内暴露 `models.*`（缺省 false） */
@@ -107,7 +91,7 @@ export interface CreateCodemodeHostConfigOptions {
 }
 
 /**
- * 桌面与 iOS 共用的 `CodemodeHostConfig` 工厂：统一开关语义与默认策略，端侧只注入底层 `sandbox`。
+ * 桌面与 iOS 共用的 `CodemodeHostConfig` 工厂：统一默认策略，端侧只注入底层 `sandbox`。
  */
 export function createCodemodeHostConfig(
   options: CreateCodemodeHostConfigOptions
@@ -116,8 +100,6 @@ export function createCodemodeHostConfig(
     sandbox: options.sandbox,
     models: options.models ?? false,
     ...(options.inlineBudget === undefined ? {} : { inlineBudget: options.inlineBudget }),
-    isEnabled: () => isCodemodeEnabledSetting(options.getSetting(CODEMODE_ENABLED_KEY)),
-    mcpToolsOnly: () => isCodemodeMcpOnlySetting(options.getSetting(CODEMODE_MCP_ONLY_KEY)),
     ...(options.defaultMcpServers === undefined
       ? {}
       : { defaultMcpServers: options.defaultMcpServers })

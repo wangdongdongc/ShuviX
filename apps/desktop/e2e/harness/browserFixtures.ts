@@ -616,9 +616,45 @@ export interface RunOutcome {
 const toolNameOf = (tool: string): string =>
   (BROWSER_TOOL_NAMES as readonly string[]).includes(tool) ? browserTool(tool) : tool
 
+/** 内置 MCP（browser / ssh / database）在 codemode 常开后统一收拢为 `callers: ['tools']`，须经 `codemode` 沙箱调用 */
+const CODEMODE_ROUTED_MCP = /^mcp__(?:browser|ssh|database)__/
+
+function codemodeScriptFor(toolName: string, args: Record<string, unknown>): string {
+  return [
+    `const __r = await tools[${JSON.stringify(toolName)}](${JSON.stringify(args)});`,
+    `if (Array.isArray(__r)) {`,
+    `  for (const __b of __r) {`,
+    `    if (__b && __b.type === 'image') image(__b);`,
+    `    else if (__b && __b.type === 'text') text(__b.text);`,
+    `    else text(JSON.stringify(__b));`,
+    `  }`,
+    `} else if (__r && typeof __r === 'object' && __r.type === 'image') {`,
+    `  image(__r);`,
+    `} else {`,
+    `  return __r;`,
+    `}`
+  ].join('\n')
+}
+
+/**
+ * 去掉 `pi-durable/codemode` 输出壳（`Script completed/failed\nWall time …\nOutput:\n` 及失败时的栈/汇总），
+ * 还原内层单次 MCP 调用的原始文本，供 E2E 断言直接校验。
+ */
+function unwrapCodemodeResult(text: string, isError: boolean): string {
+  let out = text.replace(/^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n\n?/, '')
+  if (isError) {
+    out = out
+      .replace(/^Script error:\n(?:ToolError|Error): /, '')
+      .replace(/\n\nTool calls made before the failure[\s\S]*$/, '')
+      .replace(/\n\s+at [\s\S]*$/, '')
+  }
+  return out
+}
+
 /**
  * 排一次 agent 运行：`turns` 的每个元素是一轮 LLM 调用（数组 = 这一轮里并发的几个调用），
  * 最后再排一轮收尾文字。用量写小数值，免得轮末触发自动压缩（见 fakeProvider 文件头）。
+ * 内置 MCP（`mcp__browser__*` / `mcp__ssh__*` / `mcp__database__*`）自动包成 `codemode` 脚本调用。
  */
 export function scriptRun(
   provider: FakeProvider,
@@ -626,11 +662,21 @@ export function scriptRun(
   closing = 'done'
 ): void {
   const scripted: FakeTurn[] = turns.map((turn) => ({
-    toolCalls: (Array.isArray(turn) ? turn : [turn]).map((c) => ({
-      id: c.id,
-      name: toolNameOf(c.tool),
-      args: JSON.stringify(c.args)
-    })),
+    toolCalls: (Array.isArray(turn) ? turn : [turn]).map((c) => {
+      const name = toolNameOf(c.tool)
+      if (CODEMODE_ROUTED_MCP.test(name)) {
+        return {
+          id: c.id,
+          name: 'codemode',
+          args: JSON.stringify({ code: codemodeScriptFor(name, c.args) })
+        }
+      }
+      return {
+        id: c.id,
+        name,
+        args: JSON.stringify(c.args)
+      }
+    }),
     usage: { prompt: 90, completion: 6 }
   }))
   scripted.push({ text: closing, usage: { prompt: 110, completion: 4 } })
@@ -745,8 +791,6 @@ export function browserDriver(opts: {
     turns: Array<ScriptedCall | ScriptedCall[]>,
     prompt = 'go'
   ): Promise<number> => {
-    // browserDriver 直接脚本化调用 mcp__browser__* 顶层工具，需关闭 codemode 否则内置 MCP 仅限 codemode 内调用
-    await main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
     scriptRun(provider, turns)
     const since = await events.mark()
     const view = await probe.viewOf(sid)
@@ -761,7 +805,7 @@ export function browserDriver(opts: {
       sessionId: sid,
       toolCallId: r.toolCallId,
       toolName: r.toolName,
-      result: r.result,
+      result: r.toolName === 'codemode' ? unwrapCodemodeResult(r.result, r.isError) : r.result,
       isError: r.isError,
       ...(r.details === undefined
         ? {}

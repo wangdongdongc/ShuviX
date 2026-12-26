@@ -214,7 +214,6 @@ export class IosMcpRuntime {
 
   async resolveServersForOverlay(
     enabledTools: readonly string[],
-    mcpCallers?: ToolRegistration['callers'],
     sessionId?: string,
     codemodeActive?: boolean
   ): Promise<
@@ -268,8 +267,7 @@ export class IosMcpRuntime {
       }
       const wantAll = enabledTools.includes(`mcp:${serverName}`)
       const effectiveCallers = resolveCodemodeMcpCallers(serverName, {
-        codemodeActive,
-        mcpCallers
+        codemodeActive
       })
       const tools: ToolRegistration[] = []
       const declarations: McpToolDeclaration[] = []

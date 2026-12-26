@@ -6,16 +6,13 @@
  * - 开发 / 单测：若同目录存在打包后的 `codemodeWorker.js` 则用它，否则回落到 `@earendil-works/pi-codemode` 默认路径，
  *   wasm 默认解析 `quickjs-wasi/quickjs.wasm`。
  *
- * 懒单例：从未开启代码模式时不加载 wasm、不创建沙箱实例。
+ * 懒单例：从未实际执行代码模式时不加载 wasm、不创建沙箱实例。
  */
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app } from 'electron'
 import { CodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
-import { CODEMODE_ENABLED_KEY, CODEMODE_MCP_ONLY_KEY } from '@shuvix/chat-protocol/codemodeSettings'
-
-export { CODEMODE_ENABLED_KEY, CODEMODE_MCP_ONLY_KEY }
 
 let singleton: CodemodeSandbox | undefined
 

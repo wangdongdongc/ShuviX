@@ -920,11 +920,9 @@ export interface DurableSessionDeps {
   redactionPolicy?: RedactionPolicy
   /** 工具返回图片的自动适配处理器（`pi-durable/images/fit`）；缺省 = 不启用 */
   imageProcessor?: ImageProcessor
-  /** 持久化代码模式扩展与开关（`pi-durable/codemode`）；缺省 = 不启用 */
+  /** 持久化代码模式扩展（`pi-durable/codemode`）；缺省 = 不启用 */
   codemode?: {
     readonly extension: Extension
-    readonly isEnabled: () => boolean
-    readonly mcpToolsOnly?: () => boolean
     readonly defaultMcpServers?: readonly string[]
   }
 }

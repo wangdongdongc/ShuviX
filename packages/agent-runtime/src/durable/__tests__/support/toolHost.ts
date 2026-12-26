@@ -268,7 +268,7 @@ export function makeTestToolHost(
         mcp.push({
           server: server.name,
           declarations,
-          tools: declarations.map((decl) => mcpTool(server, decl, request.mcpCallers))
+          tools: declarations.map((decl) => mcpTool(server, decl))
         })
       }
       const extras =
@@ -299,9 +299,6 @@ export function makeTestToolHost(
         names: record.toolNames,
         ...('canSpawn' in record ? { canSpawn: record.canSpawn } : {})
       })
-      const mcpCallers: ToolRegistration['callers'] | undefined = record.codemodeMcpOnly
-        ? ['tools']
-        : undefined
       const set: AgentToolSet = {
         ...(dispatch ? { agent: dispatchOf(sessionId) } : {}),
         ...(record.skills.length > 0 ? { skill: skillTool(record.skills) } : {}),
@@ -309,7 +306,7 @@ export function makeTestToolHost(
           const server = servers.get(name) ?? fakeMcpServer(name, [])
           return {
             server: name,
-            tools: declarations.map((decl) => mcpTool(server, decl, mcpCallers))
+            tools: declarations.map((decl) => mcpTool(server, decl))
           }
         }),
         tools: [...agentToolsOf(sessionId, record.toolNames)]
@@ -359,8 +356,7 @@ export function makeTestToolHost(
           servers: [...request.servers],
           ...(request.codemodeActive === undefined
             ? {}
-            : { codemodeActive: request.codemodeActive }),
-          ...(request.mcpCallers === undefined ? {} : { mcpCallers: [...request.mcpCallers] })
+            : { codemodeActive: request.codemodeActive })
         },
         connect
       }
@@ -392,7 +388,7 @@ export function makeTestToolHost(
         mcp.push({
           server: server.name,
           declarations,
-          tools: declarations.map((decl) => mcpTool(server, decl, request.mcpCallers))
+          tools: declarations.map((decl) => mcpTool(server, decl))
         })
       }
       return {

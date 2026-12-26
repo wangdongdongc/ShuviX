@@ -95,7 +95,7 @@ vi.mock('../agentRuntimeAdapters', () => ({
   }
 }))
 vi.mock('../settingsService', () => ({
-  settingsService: { get: (key: string) => (key === 'session.codemode' ? 'false' : undefined) }
+  settingsService: { get: () => undefined }
 }))
 vi.mock('../sessionDayPromptService', () => ({
   recordUserEntry: mocks.recordUserEntry
@@ -316,8 +316,11 @@ describe('P3-06 C · ensure', () => {
     expect(filesOf('s1')).toEqual([])
     const info = await chatGateway.getAgentInfo('s1', { ensure: true })
     expect(info).not.toBeNull()
-    expect(info!.systemPrompt).toBe(PROMPT_WITH_NOTE)
-    expect(info!.tools.map((tool) => tool.name)).toEqual(['probe'])
+    expect(info!.systemPrompt.replace(/\n+<codemode>[\s\S]*?<\/codemode>$/, '')).toBe(
+      PROMPT_WITH_NOTE
+    )
+    expect(info!.systemPrompt).toContain('<codemode>')
+    expect(info!.tools.map((tool) => tool.name)).toEqual(['probe', 'codemode'])
     expect(info!.tools[0]!.parameters).toEqual(['target'])
     expect(info!.model.id).toBe('faux-1')
     expect(info!.messageCount).toBe(0)
@@ -434,7 +437,10 @@ describe('P3-06 C · ensure', () => {
     const resolves = counters.resolve
     const info = await chatGateway.getAgentInfo('s1', { ensure: true })
     expect(info).not.toBeNull()
-    expect(info!.systemPrompt).toBe(PROMPT_WITH_NOTE)
+    expect(info!.systemPrompt.replace(/\n+<codemode>[\s\S]*?<\/codemode>$/, '')).toBe(
+      PROMPT_WITH_NOTE
+    )
+    expect(info!.systemPrompt).toContain('<codemode>')
     expect(session.lock).toBeDefined()
     expect(counters.resolve).toBe(resolves + 1)
     expect(eventsOf('agent_created')).toHaveLength(1)

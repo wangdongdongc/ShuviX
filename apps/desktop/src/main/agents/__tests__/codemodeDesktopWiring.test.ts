@@ -2,7 +2,7 @@
  * Codemode Phase 2 · 桌面宿主接线（CM2-HOST-01..02）：
  *
  *   - CM2-HOST-01：`wrapDurableTool` 包装带 `callers: ['tools']` 的 `McpToolRegistration` 后经原型链保留 `callers: ['tools']`
- *   - CM2-HOST-02：`buildSessionHostDeps` 现读 `session.codemode` 与 `session.codemodeMcpOnly`，仅严格 `'true'` 返回 `true`
+ *   - CM2-HOST-02：`buildSessionHostDeps` 固定装配 `codemode`，不再读取 `session.codemode` / `session.codemodeMcpOnly`
  */
 import { arr, bool, obj, str, unsafe } from '@earendil-works/pi-schema'
 import type { AnyTool, McpToolRegistration, SecurityContext } from '@shuvix/agent-runtime'
@@ -41,8 +41,6 @@ vi.mock('../../services/settingsService', () => ({
   settingsService: { get: mocks.settingsGet }
 }))
 vi.mock('../../services/codemode/sandbox', () => ({
-  CODEMODE_ENABLED_KEY: 'session.codemode',
-  CODEMODE_MCP_ONLY_KEY: 'session.codemodeMcpOnly',
   getCodemodeSandbox: () => mocks.sandbox
 }))
 vi.mock('../../agents/agentHost', () => ({
@@ -114,44 +112,14 @@ describe('Codemode Phase 2 · 桌面宿主接线', () => {
     expect((wrapped as McpToolRegistration).mcpMeta).toEqual(reg.mcpMeta)
   })
 
-  it('CM2-HOST-02 buildSessionHostDeps 现读 session.codemode（默认开启，仅严格 "false" 关）与 session.codemodeMcpOnly（仅严格 "true" 开）', () => {
-    const store = new Map<string, string | undefined>()
-    mocks.settingsGet.mockImplementation((key) => store.get(key))
-
+  it('CM2-HOST-02 buildSessionHostDeps 固定装配 codemode（不再读 session.codemode / session.codemodeMcpOnly 设置键）', () => {
     const deps = buildSessionHostDeps({}, () => undefined)
     expect(deps.codemode).toBeDefined()
+    expect(deps.codemode?.sandbox).toBe(mocks.sandbox)
+    expect(deps.codemode?.models).toBe(false)
     expect(deps.codemode?.inlineBudget).toBeUndefined()
-    expect(deps.codemode?.isEnabled).toBeTypeOf('function')
-    expect(deps.codemode?.mcpToolsOnly).toBeTypeOf('function')
-
-    const nonTrueValues: Array<string | undefined> = [undefined, 'false', '1', '', 'TRUE']
-    const nonFalseValues: Array<string | undefined> = [undefined, 'true', '1', '', 'FALSE']
-
-    // session.codemode：默认开启，仅严格等于 'false' 时关闭
-    for (const val of nonFalseValues) {
-      store.set('session.codemode', val)
-      expect(deps.codemode!.isEnabled!(), `session.codemode=${String(val)}`).toBe(true)
-    }
-    store.set('session.codemode', 'false')
-    expect(deps.codemode!.isEnabled!()).toBe(false)
-    // 现读：再改回 true 立刻生效
-    store.set('session.codemode', 'true')
-    expect(deps.codemode!.isEnabled!()).toBe(true)
-
-    // session.codemodeMcpOnly：仅严格等于 'true' 时开启
-    for (const val of nonTrueValues) {
-      store.set('session.codemodeMcpOnly', val)
-      expect(deps.codemode!.mcpToolsOnly!(), `session.codemodeMcpOnly=${String(val)}`).toBe(false)
-    }
-    store.set('session.codemodeMcpOnly', 'true')
-    expect(deps.codemode!.mcpToolsOnly!()).toBe(true)
-    // 现读：再改回 undefined 立刻生效
-    store.set('session.codemodeMcpOnly', undefined)
-    expect(deps.codemode!.mcpToolsOnly!()).toBe(false)
-
-    // 确认只读了预期的两个设置键
-    expect(mocks.settingsGet).toHaveBeenCalledWith('session.codemode')
-    expect(mocks.settingsGet).toHaveBeenCalledWith('session.codemodeMcpOnly')
+    expect(mocks.settingsGet).not.toHaveBeenCalledWith('session.codemode')
+    expect(mocks.settingsGet).not.toHaveBeenCalledWith('session.codemodeMcpOnly')
   })
 
   it('SO-04 wrapDurableTool 桌面双层包装原型链保留 structuredOutputSchema；正常执行保留 structuredOutput，被 L1 安全门拦截时不带 structuredOutput', async () => {

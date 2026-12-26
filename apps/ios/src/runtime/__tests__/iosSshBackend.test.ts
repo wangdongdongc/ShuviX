@@ -448,7 +448,7 @@ describe('iosSshBackend & IosMcpRuntime ssh wiring (IOS-SSH-01 .. IOS-SSH-05)', 
     expect(createdSessions).toEqual([])
 
     // 2. 会话 A：全量 mcp:ssh（不含 sync）
-    const overlayA = await runtime.resolveServersForOverlay(['mcp:ssh'], undefined, 'sess-A')
+    const overlayA = await runtime.resolveServersForOverlay(['mcp:ssh'], 'sess-A')
     expect(overlayA).toHaveLength(1)
     expect(overlayA[0].server).toBe('ssh')
     expect(overlayA[0].tools.map((t) => t.name).sort()).toEqual([
@@ -462,7 +462,6 @@ describe('iosSshBackend & IosMcpRuntime ssh wiring (IOS-SSH-01 .. IOS-SSH-05)', 
     // 3. 会话 B：单工具过滤 + codemodeActive=true -> callers: ['tools'] & 匹配 declarations
     const overlayB = await runtime.resolveServersForOverlay(
       ['mcp__ssh__list-hosts'],
-      undefined,
       'sess-B',
       true
     )
@@ -473,7 +472,7 @@ describe('iosSshBackend & IosMcpRuntime ssh wiring (IOS-SSH-01 .. IOS-SSH-05)', 
     expect(overlayB[0].declarations.map((d) => d.name)).toEqual(['list-hosts'])
 
     // 4. 同会话再次解析复用原实例
-    await runtime.resolveServersForOverlay(['mcp:ssh'], undefined, 'sess-A')
+    await runtime.resolveServersForOverlay(['mcp:ssh'], 'sess-A')
     expect(createdSessions).toEqual(['sess-A', 'sess-B'])
 
     // 5. closeSession 仅触发目标会话的 backend.onClose()

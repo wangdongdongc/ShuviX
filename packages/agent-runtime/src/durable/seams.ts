@@ -62,14 +62,10 @@ export const DEFAULT_NOTICE_COALESCE_MS = 500
 /** 宿主注入的持久化代码模式（`pi-durable/codemode`）配置 */
 export interface CodemodeHostConfig {
   readonly sandbox: CodemodeToolOptions['sandbox']
-  /** 是否在沙箱内暴露 `models.*`（缺省 false：Phase 1 不允许脚本绕过会话直调模型） */
+  /** 是否在沙箱内暴露 `models.*`（缺省 false：不允许脚本绕过会话直调模型） */
   readonly models?: boolean
   /** `codemode` 提示词段落内联 TS 工具声明的 token 预算（缺省 3000） */
   readonly inlineBudget?: number
-  /** 现读开关：返回 true 时为新创建的 root agent 启用 `codemode`（缺省始终开启） */
-  readonly isEnabled?: () => boolean
-  /** 现读开关：返回 true 且 `isEnabled()` 为真时，新创建的 root agent 将 MCP 工具标为 `callers: ['tools']`（仅在代码模式内调用） */
-  readonly mcpToolsOnly?: () => boolean
   /**
    * 启用代码模式时自动挂载的内置 MCP 服务器名（如桌面端的 `['browser', 'ssh', 'database']`）。
    * 无需在 agent md 的 `shuvix-tools` 中显式声明；只要该服务器在设置中启用，就会随 `codemode` 一并挂载供 `searchTools()` 发现。
@@ -89,8 +85,8 @@ export interface SessionHostDeps {
    */
   cacheWarming?: CacheWarmingHostConfig
   /**
-   * 持久化 QuickJS 代码模式（`pi-durable/codemode`）：给了就在每条会话注册表安装 `codemode` 扩展；
-   * 新创建 agent 时按 `isEnabled()` 决定是否把 `codemode` 纳入会话扩展与工具列表。缺省 = 不启用
+   * 持久化 QuickJS 代码模式（`pi-durable/codemode`）：给了就在每条会话注册表安装 `codemode` 扩展，
+   * 并在创建 root agent 时自动纳入会话扩展与工具列表。缺省 = 不启用
    */
   codemode?: CodemodeHostConfig
   /**
@@ -355,8 +351,6 @@ export interface AgentToolsRequest {
   thinkingLevel?: ThinkingLevel
   /** 工作目录（可为空串） */
   cwd: string
-  /** MCP 工具的 callers 限制（缺省 = 模型与脚本皆可；`['tools']` = 仅代码模式脚本可调） */
-  mcpCallers?: ToolRegistration['callers']
   /** 本次创建的 agent 是否启用了 `codemode`（开启时宿主可将内置 MCP 单独收拢为 `callers: ['tools']`） */
   codemodeActive?: boolean
   /**
@@ -447,8 +441,6 @@ export interface AgentToolsReconfigureRequest {
   /** 归一后的新名单（档案全量 + 会话勾选） */
   names: readonly string[]
   servers: readonly string[]
-  /** 锁定的 MCP callers 限制（`lock.codemodeMcpOnly` 为真时为 `['tools']`，保证新接 MCP 与已有 MCP 口径一致） */
-  mcpCallers?: ToolRegistration['callers']
   /** 锁定的 agent 是否启用了 `codemode` */
   codemodeActive?: boolean
 }

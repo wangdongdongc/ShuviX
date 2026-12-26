@@ -1,6 +1,6 @@
 /**
  * codemode 工具（桌面元数据注册）—— 真实执行体由 `@earendil-works/pi-durable/codemode`
- * 扩展在会话运行时按 `session.codemode` 开关动态注入（见 agent-runtime `durable/sessionHost.ts`）。
+ * 扩展在会话运行时注入（见 agent-runtime `durable/sessionHost.ts`）。
  *
  * 这里只登记只读元数据（无 `factory`，且 `hidden: true` 不进入会话级工具选择器）：
  * - 向渲染层下发 `presentation`（本地化名称「代码」、Code 图标、JS 代码表单项）

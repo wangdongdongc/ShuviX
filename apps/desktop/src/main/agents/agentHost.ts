@@ -319,13 +319,12 @@ async function ensureMcpConnected(
 
 /**
  * 按服务器解析 MCP 工具的 callers 限制：
- *  - 显式传了 `mcpCallers`（如 `codemodeMcpOnly` 下的 `['tools']`）→ 全部 MCP 按它来；
- *  - 启用了 `codemode` 时，桌面内置 MCP（`browser` / `ssh` / `database`）默认收拢为 `['tools']`，不进模型顶层声明；
- *  - 其余情况（未开 `codemode`、或 `tab` 专用的 `chrome`、或未开 `codemodeMcpOnly` 的第三方 MCP / 组件）→ 缺省直调。
+ *  - 启用了 `codemode` 时，桌面内置 MCP（`browser` / `ssh` / `database`）收拢为 `['tools']`，不进模型顶层声明；
+ *  - 其余情况（未开 `codemode`、或 `tab` 专用的 `chrome`、或第三方 MCP / 组件）→ 缺省直调。
  */
 function resolveMcpCallers(
   server: string,
-  opts: { codemodeActive?: boolean; mcpCallers?: ToolRegistration['callers'] }
+  opts: { codemodeActive?: boolean }
 ): ToolRegistration['callers'] | undefined {
   return resolveCodemodeMcpCallers(server, opts)
 }
@@ -420,8 +419,7 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
             wrap,
             signal,
             resolveMcpCallers(server, {
-              codemodeActive: req.codemodeActive,
-              mcpCallers: req.mcpCallers
+              codemodeActive: req.codemodeActive
             })
           )
         )
@@ -452,7 +450,7 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
     },
 
     async reconfigureAgentTools(
-      { sessionId, servers, mcpCallers, codemodeActive }: AgentToolsReconfigureRequest,
+      { sessionId, servers, codemodeActive }: AgentToolsReconfigureRequest,
       { signal, connect }
     ): Promise<ReconfiguredAgentTools> {
       if (signal.aborted) throw signal.reason
@@ -469,7 +467,7 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
               ctx,
               wrap,
               signal,
-              resolveMcpCallers(server, { codemodeActive, mcpCallers })
+              resolveMcpCallers(server, { codemodeActive })
             )
           )
         )
@@ -486,7 +484,7 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
               server,
               sessionId,
               declarations,
-              mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive, mcpCallers }))
+              mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive }))
             )
             .map(wrap)
           const description = mcpNamespaceDescription(server)
@@ -520,9 +518,6 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
         lock.kind === 'root' &&
         Array.isArray(lock.extensions) &&
         lock.extensions.includes(CODEMODE_TOOL_NAME)
-      const mcpCallers: ToolRegistration['callers'] | undefined = lock.codemodeMcpOnly
-        ? ['tools']
-        : undefined
       const spawned = spawnedFieldsOf(lock)
       const offersAgent = offersDispatchTool({
         kind: lock.kind,
@@ -548,7 +543,7 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
                 server,
                 sessionId,
                 declarations,
-                mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive, mcpCallers }))
+                mcpOptions(ctx, resolveMcpCallers(server, { codemodeActive }))
               )
               .map(wrap),
             ...(description === undefined ? {} : { description })

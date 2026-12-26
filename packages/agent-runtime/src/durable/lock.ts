@@ -396,11 +396,9 @@ export interface AgentLockDeps {
   processRecord: SessionProcessRecord
   /** 内置扩展再带上的 hook（自动脱敏的 afterTool） */
   extraHooks?: readonly HookRegistration[]
-  /** 持久化代码模式扩展与现读开关（已安装到 registry；创建 agent 时按 isEnabled / mcpToolsOnly / defaultMcpServers 决定是否纳入与自动挂载内置 MCP） */
+  /** 持久化代码模式扩展（已安装到 registry；存在时创建 root agent 自动纳入并挂载内置 MCP） */
   codemode?: {
     readonly extension: Extension
-    readonly isEnabled: () => boolean
-    readonly mcpToolsOnly?: () => boolean
     readonly defaultMcpServers?: readonly string[]
   }
 }
@@ -685,11 +683,7 @@ export class AgentLock {
     const conversation = await this.deps.currentConversation()
     const kind: AgentKind = 'root'
     const { profile } = config
-    const codemodeActive = this.deps.codemode?.isEnabled() === true
-    const codemodeMcpOnly = codemodeActive && this.deps.codemode?.mcpToolsOnly?.() === true
-    const mcpCallers: ToolRegistration['callers'] | undefined = codemodeMcpOnly
-      ? ['tools']
-      : undefined
+    const codemodeActive = this.deps.codemode !== undefined
     const requested = withCodemodeDefaultMcp(
       normalizeToolNames(kind, profile.tools, config.toolOverlay),
       codemodeActive ? this.deps.codemode?.defaultMcpServers : undefined
@@ -709,8 +703,7 @@ export class AgentLock {
         model: resolution.model,
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         cwd,
-        ...(codemodeActive ? { codemodeActive: true } : {}),
-        ...(mcpCallers === undefined ? {} : { mcpCallers })
+        ...(codemodeActive ? { codemodeActive: true } : {})
       },
       { signal }
     )
@@ -858,7 +851,6 @@ export class AgentLock {
       skills: [...(resolved.skills ?? [])],
       // 按哪份勾选建的（`agent.init` 锁着时报它，option A）；配置没给勾选就不记
       ...(config.toolOverlay === undefined ? {} : { selection: [...new Set(config.toolOverlay)] }),
-      ...(codemodeMcpOnly ? { codemodeMcpOnly: true } : {}),
       createdAt: this.deps.now()
     }
 
@@ -1155,16 +1147,12 @@ export class AgentLock {
     const servers = desiredServers.filter(
       (server) => !lockServers.includes(server) && !requestedBefore.has(server)
     )
-    const mcpCallers: ToolRegistration['callers'] | undefined = lock.codemodeMcpOnly
-      ? ['tools']
-      : undefined
     const resolved = await toolHost.reconfigureAgentTools!(
       {
         sessionId,
         names,
         servers,
-        ...(codemodeActiveInLock ? { codemodeActive: true } : {}),
-        ...(mcpCallers === undefined ? {} : { mcpCallers })
+        ...(codemodeActiveInLock ? { codemodeActive: true } : {})
       },
       { signal: options.signal, connect: options.connect }
     )

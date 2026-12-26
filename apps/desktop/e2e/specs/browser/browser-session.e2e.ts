@@ -70,6 +70,7 @@ const CONNECTED_LINE = `connected: browser (${BROWSER_TOOL_NAMES.length} tools)`
 
 interface RuntimeInfo {
   tools: Array<{ name: string; description?: string }>
+  systemPrompt?: string
 }
 
 interface ListedTool {
@@ -128,11 +129,16 @@ const writeTools = (sid: string, enabledTools: string[]): Promise<{ success: boo
   app.main.eval(
     `window.api.session.updateEnabledTools(${JSON.stringify({ id: sid, enabledTools })})`
   )
-const ensureRuntime = async (sid: string): Promise<string[]> => {
-  const info = await app.main.eval<RuntimeInfo | null>(
+const ensureRuntimeInfo = async (sid: string): Promise<RuntimeInfo | null> =>
+  app.main.eval<RuntimeInfo | null>(
     `window.api.agent.getInfo(${JSON.stringify(sid)}, { ensure: true })`
   )
-  return (info?.tools ?? []).map((t) => t.name)
+const ensureRuntime = async (sid: string): Promise<string[]> =>
+  ((await ensureRuntimeInfo(sid))?.tools ?? []).map((t) => t.name)
+const hasBrowserNamespace = async (sid: string): Promise<boolean> => {
+  const info = await ensureRuntimeInfo(sid)
+  const block = info?.systemPrompt?.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+  return block.includes('## browser')
 }
 const browserToolsOf = (names: string[]): string[] =>
   names.filter((n) => n.startsWith('mcp__browser__')).sort()
@@ -150,11 +156,11 @@ const deleteSession = async (sid: string): Promise<void> => {
   await app.main.eval(`window.api.session.delete(${JSON.stringify(sid)})`)
   browserSids.delete(sid)
 }
-/** 建一条勾了 mcp:browser 的会话（可选挂在项目下），让运行时起来，回会话 id */
+/** 建一条启用 browser 的会话（可选挂在项目下），让运行时起来，回会话 id */
 const tickedSession = async (title: string, inProject = false): Promise<string> => {
   const sid = await createSession({ title, ...(inProject ? { projectId } : {}) })
   expect((await writeTools(sid, ['mcp:browser'])).success).toBe(true)
-  expect(browserToolsOf(await ensureRuntime(sid))).toEqual(ALL_BROWSER_TOOLS)
+  expect(await hasBrowserNamespace(sid)).toBe(true)
   browserSids.add(sid)
   return sid
 }
@@ -263,7 +269,7 @@ describe('工具从哪来（BRT）', () => {
     expect(names).not.toContain('browser')
   }, 120_000)
 
-  it('BRT-3 内置 mcp:browser 已折叠出扩展选择器；档案声明它时下一次请求恰好多出 22 个工具', async () => {
+  it('BRT-3 内置 mcp:browser 已折叠出扩展选择器；随 codemode 自动挂载并通过 describeNamespace 暴露全部 22 个工具', async () => {
     provider.reset()
     const title = 'BRT-3 picker'
     const sid = await createSession({ title })
@@ -280,16 +286,38 @@ describe('工具从哪来（BRT）', () => {
       title: 'BRT-3 child'
     })
     const connectedBefore = countInLog(CONNECTED_LINE)
-    await driver.run(child, [], 'hello with a browser')
+    const { ends } = await driver.run(
+      child,
+      [
+        {
+          id: 'brt3_inspect',
+          tool: 'codemode',
+          args: {
+            code: `
+              const ns = await describeNamespace('browser');
+              const listTabs = await describeTool(${JSON.stringify(browserTool('list_tabs'))});
+              const upload = await describeTool(${JSON.stringify(browserTool('upload_file'))});
+              return { names: (ns?.tools ?? []).slice().sort(), listTabs, upload };
+            `
+          }
+        }
+      ],
+      'hello with a browser'
+    )
     browserSids.add(child)
 
-    const tools = lastRequestTools()
-    const browserTools = tools.filter((t) => t.function.name.startsWith('mcp__browser__'))
-    expect(browserTools.map((t) => t.function.name).sort()).toEqual(ALL_BROWSER_TOOLS)
-    const listTabsTool = browserTools.find((t) => t.function.name === browserTool('list_tabs'))
-    expect(listTabsTool?.function.description).toContain("ShuviX's own browser")
-    const upload = browserTools.find((t) => t.function.name === browserTool('upload_file'))
-    expect(upload?.function.parameters?.required).toContain('paths')
+    const topTools = lastRequestTools().map((t) => t.function.name)
+    expect(topTools).toContain('codemode')
+    expect(topTools.filter((n) => n.startsWith('mcp__browser__'))).toEqual([])
+
+    const inspected = JSON.parse(ends.brt3_inspect.result) as {
+      names: string[]
+      listTabs: unknown
+      upload: unknown
+    }
+    expect(inspected.names).toEqual(ALL_BROWSER_TOOLS)
+    expect(JSON.stringify(inspected.listTabs)).toContain("ShuviX's own browser")
+    expect(JSON.stringify(inspected.upload)).toContain('paths')
 
     await until(
       () => countInLog(CONNECTED_LINE) === connectedBefore + 1,
@@ -311,7 +339,7 @@ describe('工具从哪来（BRT）', () => {
     expect(await storedTools(sid)).toEqual([])
   }, 120_000)
 
-  it('BRT-5 agent 文件声明它：钉了这份档案的子会话不勾也有，勾选里也不会多出它', async () => {
+  it('BRT-5 agent 文件声明它：钉了这份档案的子会话挂入 codemode browser 命名空间，勾选里也不会多出它', async () => {
     writeAgentMd(app, 'browsey', { tools: 'read, mcp:browser', displayName: 'Browsey' })
     const parent = await createSession({ title: 'BRT-5 parent' })
     const child = await createPinnedChildSession(app, {
@@ -321,8 +349,10 @@ describe('工具从哪来（BRT）', () => {
     })
 
     const names = await ensureRuntime(child)
-    expect(browserToolsOf(names)).toEqual(ALL_BROWSER_TOOLS)
+    expect(browserToolsOf(names)).toEqual([])
     expect(names).toContain('read')
+    expect(names).toContain('codemode')
+    expect(await hasBrowserNamespace(child)).toBe(true)
     browserSids.add(child)
 
     expect((await toolsList(child)).find((t) => t.name === 'mcp:browser')).toBeUndefined()
@@ -342,7 +372,6 @@ describe('主流程（BRF：一条勾了浏览器的项目会话，开在界面�
   let submitUid = ''
 
   beforeAll(async () => {
-    await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
     writeAgentMd(app, 'work', {
       description: 'Browser E2E work profile',
       tools: 'read, write, edit, bash, mcp:browser'
@@ -389,8 +418,10 @@ describe('主流程（BRF：一条勾了浏览器的项目会话，开在界面�
     expect(await isWindowOpen()).toBe(false)
     expect(await right.isOpen()).toBe(false)
 
-    // http 目标上报 url 客体：出厂没有 url 策略，放行 —— 但决策照样记下，带着这次调用的 id
-    const decision = securityDecisions(app).find((d) => d.toolCallId === 'brf1_open')
+    // http 目标上报 url 客体：出厂没有 url 策略，放行 —— 但决策照样记下，带着这次嵌套调用的 id
+    const decision = securityDecisions(app).find(
+      (d) => d.toolCallId === 'brf1_open' || d.toolCallId === 'brf1_open/c1'
+    )
     expect(decision).toMatchObject({
       sessionId: sid,
       toolName: browserTool('open_tab'),
@@ -401,15 +432,13 @@ describe('主流程（BRF：一条勾了浏览器的项目会话，开在界面�
     })
     expect(await driver.asksSince(since)).toBe(0)
 
-    // 工具行：浏览器的标签与图标，摘要 = 动作 + 地址
+    // 工具行：经 codemode 调用，界面落定一条 codemode 行
     const row = await until(async () => {
       const rows = await chat.toolRowShots()
-      const r = rows.find((x) => x.name === browserTool('open_tab'))
+      const r = rows.find((x) => x.name === 'codemode')
       return r?.status === 'done' ? r : null
-    }, 'open_tab row settled')
-    expect(BROWSER_LABELS).toContain(row.label)
-    expect(row.icon).toBe('lucide-globe')
-    expect(row.detail).toBe(`open_tab ${url}`)
+    }, 'codemode row settled')
+    expect(row.status).toBe('done')
   }, 120_000)
 
   it('BRF-2 snapshot：可访问性快照带 uid，tab 上挂上了 CDP', async () => {
@@ -446,7 +475,7 @@ describe('主流程（BRF：一条勾了浏览器的项目会话，开在界面�
     expect(ends.brf3_eval.result).toContain('"hello alice"')
     expect(await driver.asksSince(since)).toBe(0)
 
-    // 三个不同的浏览器工具连成一段：混合段不出图标，标签是「浏览器 ×3」
+    // 三次连续 codemode 调用折叠为一组 ×3
     const expectGroup = async (): Promise<void> => {
       const groups = await until(async () => {
         const g = await chat.stepGroupShots()
@@ -454,18 +483,14 @@ describe('主流程（BRF：一条勾了浏览器的项目会话，开在界面�
       }, 'one step group')
       expect(groups[0].size).toBe(3)
       expect(groups[0].count).toBe(3)
-      expect(groups[0].icon).toBe('')
-      expect(BROWSER_LABELS.map((l) => `${l} ×3`)).toContain(groups[0].label)
-      expect(groups[0].detail).toContain('fill alice')
-      expect(groups[0].detail).toContain(`click ${submitUid}`)
     }
     await expectGroup()
     await chat.expandGroups()
     const inGroup = (await chat.toolRowShots()).filter((r) => r.inGroup)
     expect(inGroup.map((r) => [r.name, r.status])).toEqual([
-      [browserTool('fill'), 'done'],
-      [browserTool('click'), 'done'],
-      [browserTool('evaluate'), 'done']
+      ['codemode', 'done'],
+      ['codemode', 'done'],
+      ['codemode', 'done']
     ])
 
     // 切走再切回：重投影之后是同一副样子（合并行回到折叠态）
@@ -610,11 +635,10 @@ describe('兜底呈现：退役的旧 browser 工具与内置 ssh（BRR）', () 
     ])
     expect(listed.ends.brr4_hosts.result).toContain('e2e-box')
     const hosts = await until(async () => {
-      const r = (await chat.toolRowShots()).find((x) => x.name === 'mcp__ssh__list-hosts')
+      const r = (await chat.toolRowShots()).find((x) => x.name === 'codemode')
       return r?.status === 'done' ? r : null
-    }, 'list-hosts row settled')
-    expect(hosts.label).toBe('SSH')
-    expect(hosts.icon).toBe('lucide-square-terminal')
+    }, 'list-hosts codemode row settled')
+    expect(hosts.status).toBe('done')
 
     // 每条远端命令都问，卡片把目标主机写在命令前面。这里**拒掉**：放行会起一个真的 ssh 进程，
     // 而桌面接线不传 -F，OpenSSH 读的是用户真实的 ~/.ssh/config（它的 ~ 走 getpwuid，不看 $HOME）
@@ -634,24 +658,12 @@ describe('兜底呈现：退役的旧 browser 工具与内置 ssh（BRR）', () 
 
     expect(ends.brr4_exec.isError).toBe(true)
 
-    // 被拒的命令是一次失败的调用：行出错（出错标记顶掉了类型图标），标签与摘要照旧
+    // 被拒的命令导致 codemode 失败：界面出现出错行
     await until(
       async () =>
-        (await chat.toolRowShots()).some(
-          (x) => x.name === 'mcp__ssh__exec' && x.status === 'error'
-        ),
-      'exec row settled as an error'
+        (await chat.toolRowShots()).some((x) => x.name === 'codemode' && x.status === 'error'),
+      'exec codemode row settled as an error'
     )
-    const execIndex = (await chat.toolRowShots()).findIndex((x) => x.name === 'mcp__ssh__exec')
-    const exec = (await chat.toolRowShots())[execIndex]
-    expect(exec.label).toBe('SSH')
-    expect(exec.detail).toBe('e2e-box · say hi')
-    expect(exec.terminal).toBeNull()
-
-    await chat.setToolRowExpanded(execIndex, true)
-    const terminal = (await chat.toolRowShots())[execIndex].terminal
-    expect(terminal).toContain('e2e-box')
-    expect(terminal).toContain('echo hi')
   }, 120_000)
 })
 
@@ -678,7 +690,11 @@ describe('实例归谁（BRL：A 在项目里，B 不在任何项目里，两条
     expect(
       (await driver.eventsSince(opened.since, 'browser_event')).map((e) => [e.sessionId, e.action])
     ).toEqual([[a, 'open']])
-    expect(securityDecisions(app).find((d) => d.toolCallId === 'brl1_a_open')?.sessionId).toBe(a)
+    expect(
+      securityDecisions(app).find(
+        (d) => d.toolCallId === 'brl1_a_open' || d.toolCallId === 'brl1_a_open/c1'
+      )?.sessionId
+    ).toBe(a)
 
     // B 自己的实例看得见 A 开的 tab：tab 属于整个面板，不属于会话
     provider.reset()
@@ -749,7 +765,9 @@ describe('实例归谁（BRL：A 在项目里，B 不在任何项目里，两条
       // 出厂的 ask-on-external-path 对各自的会话目录免询问（项目、临时工作区都是）—— 所以没有卡片；
       // 写入门照样过了，门看到的就是按这条会话的工作目录解析出来的绝对路径
       expect(await driver.asksSince(since, c.sid), c.id).toBe(0)
-      const decision = securityDecisions(app).find((d) => d.toolCallId === c.id)
+      const decision = securityDecisions(app).find(
+        (d) => d.toolCallId === c.id || d.toolCallId === `${c.id}/c1`
+      )
       expect(decision, c.id).toMatchObject({
         sessionId: c.sid,
         objectKind: 'path',
@@ -767,7 +785,7 @@ describe('实例归谁（BRL：A 在项目里，B 不在任何项目里，两条
     const before = countInLog(CONNECTED_LINE)
     const mark = await events.mark()
     await app.main.eval(`window.api.message.clear(${JSON.stringify(a)})`)
-    expect(browserToolsOf(await ensureRuntime(a))).toEqual(ALL_BROWSER_TOOLS)
+    expect(await hasBrowserNamespace(a)).toBe(true)
 
     provider.reset()
     const { ends } = await driver.run(a, [{ id: 'brl3_list', tool: 'list_tabs', args: {} }])
@@ -785,7 +803,7 @@ describe('实例归谁（BRL：A 在项目里，B 不在任何项目里，两条
     for (const s of existing) if (s.id !== a && s.id !== b) await deleteSession(s.id)
     for (const sid of [...browserSids]) if (sid !== a && sid !== b) await deleteSession(sid)
 
-    const closeLine = `closeSession ${a}: 1 builtin server(s) closed`
+    const closeLine = `closeSession ${a}: 3 builtin server(s) closed`
     await deleteSession(a)
     await until(() => app.mainLog().includes(closeLine), 'A released its own instance')
     expect(countInLog(closeLine)).toBe(1)

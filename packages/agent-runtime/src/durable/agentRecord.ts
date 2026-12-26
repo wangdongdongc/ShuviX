@@ -67,8 +67,6 @@ export interface LockRecord {
    * 报它（option A）。这个字段之前建的锁没有它 → 缺省
    */
   selection?: string[]
-  /** 创建时是否启用「MCP 工具仅通过代码模式调用」（重开与重配据此保持同一 callers；缺省 false） */
-  codemodeMcpOnly?: boolean
   createdAt: number
 }
 
@@ -92,7 +90,7 @@ function cloneJson<T>(value: T): T {
 /** 锁字段那一段的校验与拷贝（两种记录共用）；kind 只认 root / spawned */
 function parseLockFields(raw: Record<string, unknown>): LockRecord | undefined {
   const { conversationId, profileName, kind, model, thinkingLevel, toolNames } = raw
-  const { extensions, sandboxed, mcp, skills, selection, codemodeMcpOnly, createdAt } = raw
+  const { extensions, sandboxed, mcp, skills, selection, createdAt } = raw
   const defaults = raw.profileToolDefaults
   if (!isPositiveInteger(conversationId)) return undefined
   if (typeof profileName !== 'string') return undefined
@@ -131,7 +129,6 @@ function parseLockFields(raw: Record<string, unknown>): LockRecord | undefined {
       ? { profileToolDefaults: { tools: [...defaults.tools], displayName: defaults.displayName } }
       : {}),
     ...(isStringArray(selection) ? { selection: [...selection] } : {}),
-    ...(codemodeMcpOnly === true ? { codemodeMcpOnly: true } : {}),
     createdAt
   }
 }

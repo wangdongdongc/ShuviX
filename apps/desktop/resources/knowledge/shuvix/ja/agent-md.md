@@ -80,7 +80,7 @@ correctness risks first, then style, each with file and line. Never modify files
   保持；エージェント作成時に遅延接続される）。ShuviX にはプロセス内で動く三台が同梱されています：
   `mcp:browser`（ShuviX 自身のブラウザパネル）、`mcp:ssh`（`~/.ssh/config` のホスト）、
   `mcp:database`（ShuviX の設定に保存したデータベース接続）。これらは `shuvix-tools` に明示する
-  必要はありません：`codemode` が有効で設定でオンになっていれば自動でマウントされ、`searchTools()`
+  必要はありません：設定でオンになっていれば自動で `codemode` にマウントされ、`searchTools()`
   から検索できます；
 - `skill` —— `skill` ツール。その棚は、サイドバーの「スキル」で**オンになっているすべての skill**
   （ShuviX 同梱のものも含む）と、セッションのプロジェクトの `.claude/skills` から、`SKILL.md` に
@@ -105,7 +105,7 @@ correctness risks first, then style, each with file and line. Never modify files
 いるエージェントは作られたときの skill のまま、作り直すまで（エージェントチップの X）変わりません。リストを狭めることは ShuviX で役割を表す方法では
 **ありません**：`grep` の無いエージェントは `bash` で grep するだけです。組み込みの `work`、`chat`、`coding`
 は意図的に一つのリスト（`bash, powershell, read, write, edit, ask, suggest, update_plan, show_image, web_search, ls, grep, glob, agent, session,
-knowledge, artifact, widget, tool_search, shuvix, skill`）を共有し、本文だけが異なります。組み込み機能 MCP サーバー（`mcp:browser`、`mcp:ssh`、`mcp:database`）は `shuvix-tools` に明示する必要はありません：`codemode` が有効で設定でオンになっていれば自動的にマウントされ、`searchTools()` で検索できます。`tool_search` と `update_plan` はセッションのルートエージェントだけに渡されます：派遣されたエージェントはファイルに書いてあっても受け取りません。`tool_search` が有効にするのはセッション全体の選択で、`update_plan` が保つタスクリストはそのセッション自身の会話にだけ表示されるからです。
+knowledge, artifact, widget, tool_search, shuvix, skill`）を共有し、本文だけが異なります。組み込み機能 MCP サーバー（`mcp:browser`、`mcp:ssh`、`mcp:database`）は `shuvix-tools` に明示する必要はありません：設定でオンになっていれば自動的に `codemode` へマウントされ、`searchTools()` で検索できます。`tool_search` と `update_plan` はセッションのルートエージェントだけに渡されます：派遣されたエージェントはファイルに書いてあっても受け取りません。`tool_search` が有効にするのはセッション全体の選択で、`update_plan` が保つタスクリストはそのセッション自身の会話にだけ表示されるからです。
 
 ### 本文 —— システムプロンプト
 

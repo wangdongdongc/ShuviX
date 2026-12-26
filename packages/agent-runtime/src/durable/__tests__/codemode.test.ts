@@ -107,8 +107,7 @@ describe('Codemode Phase 1 · A. Runtime 集成与配置生命周期', () => {
         ephemeral: [SID],
         tools: [makeEchoTool()],
         codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true
+          sandbox: makeSandbox()
         }
       })
       const session = await t.open(SID)
@@ -145,7 +144,7 @@ describe('Codemode Phase 1 · A. Runtime 集成与配置生命周期', () => {
   )
 
   it(
-    'CM-RT-02 省略 isEnabled 时默认启用，模型拿到 codemode 工具',
+    'CM-RT-02 配置 codemode 时默认启用，模型拿到 codemode 工具',
     async () => {
       const t = await makeHost({
         ephemeral: [SID],
@@ -162,9 +161,8 @@ describe('Codemode Phase 1 · A. Runtime 集成与配置生命周期', () => {
   )
 
   it(
-    'CM-RT-03 codemode 为 undefined 或 isEnabled 返回 false 时，模型拿不到 codemode 且系统提示词不含 codemode 区块',
+    'CM-RT-03 codemode 为 undefined 时，模型拿不到 codemode 且系统提示词不含 codemode 区块',
     async () => {
-      // (1) codemode: undefined
       const tOff = await makeHost({
         ephemeral: ['off-1'],
         tools: [makeEchoTool()]
@@ -174,21 +172,6 @@ describe('Codemode Phase 1 · A. Runtime 集成与配置生命周期', () => {
       expect(await withTimeout(sOff.submitUser('hi'), TIMEOUT, 'submit off')).toEqual({})
       expect(tOff.kit.requests[0]!.tools.map((tool) => tool.name)).not.toContain('codemode')
       expect(tOff.kit.requests[0]!.systemPrompt).not.toMatch(/codemode/i)
-
-      // (2) isEnabled: () => false
-      const tDisabled = await makeHost({
-        ephemeral: ['off-2'],
-        tools: [makeEchoTool()],
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => false
-        }
-      })
-      const sDisabled = await tDisabled.open('off-2')
-      tDisabled.kit.queue(answer('ok'))
-      expect(await withTimeout(sDisabled.submitUser('hi'), TIMEOUT, 'submit disabled')).toEqual({})
-      expect(tDisabled.kit.requests[0]!.tools.map((tool) => tool.name)).not.toContain('codemode')
-      expect(tDisabled.kit.requests[0]!.systemPrompt).not.toMatch(/codemode/i)
     },
     TIMEOUT
   )
@@ -246,102 +229,6 @@ describe('Codemode Phase 1 · A. Runtime 集成与配置生命周期', () => {
       const boomCall = calls.find((c) => c.name === 'boom')
       expect(echoCall).toMatchObject({ name: 'echo', status: 'ok' })
       expect(boomCall).toMatchObject({ name: 'boom', status: 'error' })
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM-RT-06 开关 true → false：已落锁会话 reopen 后仍可执行 codemode，但新建会话不会获得 codemode',
-    async () => {
-      let enabled = true
-      const first = await makeHost({
-        tools: [makeEchoTool()],
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => enabled
-        }
-      })
-      const sOld = await first.open('old')
-      first.kit.queue(answer('first'))
-      expect(await withTimeout(sOld.submitUser('init'), TIMEOUT, 'init')).toEqual({})
-      expect(requestTools(first.kit, 0).map((tool) => tool.name)).toContain('codemode')
-
-      // 关掉开关并关闭旧会话（同进程 reopen 保留锁）
-      enabled = false
-      await withTimeout(first.host.close('old'), TIMEOUT, 'close old')
-
-      // 旧会话重开：仍持有锁里的 codemode 并可正常执行
-      const reopened = await first.open('old')
-      first.kit.queue(
-        callTool(
-          'codemode',
-          { code: `return await tools.echo({ text: 'still-works' });` },
-          'cm-reopen'
-        ),
-        answer('reopened-ok')
-      )
-      expect(await withTimeout(reopened.submitUser('run again'), TIMEOUT, 'reopen run')).toEqual({})
-      expect(requestTools(first.kit, 1).map((tool) => tool.name)).toContain('codemode')
-      const results = await toolResultEntries(reopened)
-      expect(results).toHaveLength(1)
-      expect(toolResultText(results[0]!)).toContain('echo:still-works')
-
-      // 新建会话：不获得 codemode
-      const sNew = await first.open('fresh')
-      first.kit.queue(answer('fresh-ok'))
-      expect(await withTimeout(sNew.submitUser('hello fresh'), TIMEOUT, 'fresh run')).toEqual({})
-      const freshReq = first.kit.requests.at(-1)!
-      expect(freshReq.tools.map((tool) => tool.name)).not.toContain('codemode')
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM-RT-07 开关 false → true：已锁定旧会话 reopen 与 reconfigure 后仍不获得 codemode；销毁重建 agent 或新建会话后获得',
-    async () => {
-      let enabled = false
-      const config = defaultAgentConfig()
-      const first = await makeHost({
-        makeKit: () => fauxKit({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] }),
-        agentConfig: config,
-        tools: [makeEchoTool()],
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => enabled
-        }
-      })
-      const sOld = await first.open('old')
-      first.kit.queue(answer('first'))
-      expect(await withTimeout(sOld.submitUser('init'), TIMEOUT, 'init')).toEqual({})
-      expect(requestTools(first.kit, 0).map((tool) => tool.name)).not.toContain('codemode')
-
-      // 打开开关并关闭再重开旧会话（同进程 reopen 保留旧锁）
-      enabled = true
-      await withTimeout(first.host.close('old'), TIMEOUT, 'close old')
-      const reopened = await first.open('old')
-      first.kit.queue(answer('after-reopen'))
-      expect(await withTimeout(reopened.submitUser('turn 2'), TIMEOUT, 'turn 2')).toEqual({})
-      expect(requestTools(first.kit, 1).map((tool) => tool.name)).not.toContain('codemode')
-
-      // reconfigure（切换模型）：旧锁不会凭空多出 codemode
-      config.model = { provider: 'faux', modelId: 'faux-2' }
-      const reconf = await withTimeout(reopened.reconfigureAgent(), TIMEOUT, 'reconfigure')
-      expect(reconf.applied).toBe(true)
-      first.kit.queue(answer('after-reconf'))
-      expect(await withTimeout(reopened.submitUser('turn 3'), TIMEOUT, 'turn 3')).toEqual({})
-      expect(requestTools(first.kit, 2).map((tool) => tool.name)).not.toContain('codemode')
-
-      // 销毁并重建 agent 后获得 codemode
-      await withTimeout(reopened.destroyAgent(), TIMEOUT, 'destroy')
-      first.kit.queue(answer('after-recreate'))
-      expect(await withTimeout(reopened.submitUser('turn 4'), TIMEOUT, 'turn 4')).toEqual({})
-      expect(requestTools(first.kit, 3).map((tool) => tool.name)).toContain('codemode')
-
-      // 新建会话同样获得 codemode
-      const sNew = await first.open('fresh')
-      first.kit.queue(answer('fresh-ok'))
-      expect(await withTimeout(sNew.submitUser('hello'), TIMEOUT, 'fresh')).toEqual({})
-      expect(first.kit.requests.at(-1)!.tools.map((tool) => tool.name)).toContain('codemode')
     },
     TIMEOUT
   )
@@ -605,437 +492,6 @@ describe('Codemode Phase 1 · B. callers: ["model"] 工具隔离', () => {
   )
 })
 
-describe('Codemode Phase 2 · MCP 工具收拢进代码模式', () => {
-  it(
-    'CM2-RT-01 双开主路径：模型原生工具隐藏 mcp__srv__ping、提示词含声明、沙箱可调且记入 details.calls、resolveCalls 与锁记录正确',
-    async () => {
-      const config = defaultAgentConfig()
-      config.toolOverlay = ['mcp:srv']
-      const t = await makeHost({
-        ephemeral: [SID],
-        agentConfig: config,
-        toolHost: {
-          agentTools: [makeEchoTool()],
-          mcp: { srv: [mcpDecl('ping', 'Ping remote server')] }
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => true
-        }
-      })
-
-      const session = await t.open(SID)
-      t.kit.queue(
-        callTool(
-          'codemode',
-          { code: `const r = await tools.mcp__srv__ping({}); return r;` },
-          'cm2-1'
-        ),
-        answer('done')
-      )
-
-      expect(await withTimeout(session.submitUser('call mcp ping'), TIMEOUT, 'submit')).toEqual({})
-
-      // ① 模型原生 tools 不含 mcp__srv__ping，但含内置/agent 工具与 codemode
-      const req0 = t.kit.requests[0]!
-      const nativeNames = req0.tools.map((tool) => tool.name)
-      expect(nativeNames).not.toContain('mcp__srv__ping')
-      expect(nativeNames).toContain('echo')
-      expect(nativeNames).toContain('codemode')
-
-      // ② systemPrompt 包含 srv 命名空间概览，不再展开单个工具签名
-      expect(req0.systemPrompt).toContain('## srv')
-      expect(req0.systemPrompt).not.toContain('### `mcp__srv__ping`')
-
-      // ③ codemode 脚本调用成功且 details.calls 记录该调用
-      const results = await toolResultEntries(session)
-      expect(results).toHaveLength(1)
-      expect(toolResultText(results[0]!)).toContain('srv.ping')
-      const calls = toolResultDetails(results[0]!)?.calls ?? []
-      expect(calls).toHaveLength(1)
-      expect(calls[0]).toMatchObject({ name: 'mcp__srv__ping', status: 'ok' })
-
-      // ④ resolveCalls[0].mcpCallers 为 ['tools']
-      expect(t.toolHost.resolveCalls).toHaveLength(1)
-      expect(t.toolHost.resolveCalls[0]!.mcpCallers).toEqual(['tools'])
-
-      // ⑤ 锁记录 codemodeMcpOnly === true
-      const lock = await storedLockOf(session)
-      expect(lock?.codemodeMcpOnly).toBe(true)
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM2-RT-02 isEnabled: true 但 mcpToolsOnly 省略或返回 false → 模型原生工具同时包含 mcp__srv__ping 与 codemode，mcpCallers 为 undefined，锁无 codemodeMcpOnly',
-    async () => {
-      for (const [label, codemode] of [
-        ['omitted', { sandbox: makeSandbox(), isEnabled: () => true }],
-        ['false', { sandbox: makeSandbox(), isEnabled: () => true, mcpToolsOnly: () => false }]
-      ] as const) {
-        const config = defaultAgentConfig()
-        config.toolOverlay = ['mcp:srv']
-        const sid = `cm2-02-${label}`
-        const t = await makeHost({
-          ephemeral: [sid],
-          agentConfig: config,
-          toolHost: {
-            agentTools: [makeEchoTool()],
-            mcp: { srv: [mcpDecl('ping', 'Ping remote server')] }
-          },
-          codemode
-        })
-        const session = await t.open(sid)
-        t.kit.queue(answer('ok'))
-        expect(await withTimeout(session.submitUser('hi'), TIMEOUT, `submit-${label}`)).toEqual({})
-
-        const nativeNames = requestTools(t.kit, 0).map((tool) => tool.name)
-        expect(nativeNames).toContain('mcp__srv__ping')
-        expect(nativeNames).toContain('codemode')
-        expect(t.toolHost.resolveCalls[0]!.mcpCallers).toBeUndefined()
-        const lock = await storedLockOf(session)
-        expect(lock?.codemodeMcpOnly).toBeUndefined()
-        expect('codemodeMcpOnly' in (lock ?? {})).toBe(false)
-      }
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM2-RT-03 防工具黑洞：isEnabled: false 且 mcpToolsOnly: true → 模型原生工具不含 codemode 但仍包含 mcp__srv__ping，mcpCallers 为 undefined，锁无 codemodeMcpOnly',
-    async () => {
-      const config = defaultAgentConfig()
-      config.toolOverlay = ['mcp:srv']
-      const t = await makeHost({
-        ephemeral: [SID],
-        agentConfig: config,
-        toolHost: {
-          agentTools: [makeEchoTool()],
-          mcp: { srv: [mcpDecl('ping', 'Ping remote server')] }
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => false,
-          mcpToolsOnly: () => true
-        }
-      })
-      const session = await t.open(SID)
-      t.kit.queue(answer('ok'))
-      expect(await withTimeout(session.submitUser('hi'), TIMEOUT, 'submit')).toEqual({})
-
-      const nativeNames = requestTools(t.kit, 0).map((tool) => tool.name)
-      expect(nativeNames).not.toContain('codemode')
-      expect(nativeNames).toContain('mcp__srv__ping')
-      expect(t.toolHost.resolveCalls[0]!.mcpCallers).toBeUndefined()
-      const lock = await storedLockOf(session)
-      expect(lock?.codemodeMcpOnly).toBeUndefined()
-      expect('codemodeMcpOnly' in (lock ?? {})).toBe(false)
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM2-RT-04 省略 isEnabled 且 mcpToolsOnly: () => true → 等效双开',
-    async () => {
-      const config = defaultAgentConfig()
-      config.toolOverlay = ['mcp:srv']
-      const t = await makeHost({
-        ephemeral: [SID],
-        agentConfig: config,
-        toolHost: {
-          agentTools: [makeEchoTool()],
-          mcp: { srv: [mcpDecl('ping', 'Ping remote server')] }
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          mcpToolsOnly: () => true
-        }
-      })
-      const session = await t.open(SID)
-      t.kit.queue(
-        callTool('codemode', { code: `return await tools.mcp__srv__ping({});` }, 'cm2-4'),
-        answer('ok')
-      )
-      expect(await withTimeout(session.submitUser('hi'), TIMEOUT, 'submit')).toEqual({})
-
-      const nativeNames = requestTools(t.kit, 0).map((tool) => tool.name)
-      expect(nativeNames).toContain('codemode')
-      expect(nativeNames).not.toContain('mcp__srv__ping')
-      expect(t.toolHost.resolveCalls[0]!.mcpCallers).toEqual(['tools'])
-      expect((await storedLockOf(session))?.codemodeMcpOnly).toBe(true)
-
-      const results = await toolResultEntries(session)
-      expect(results).toHaveLength(1)
-      expect(toolResultText(results[0]!)).toContain('srv.ping')
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM2-RT-05 同进程 Reopen 沿用锁记录，不受全局 mcpToolsOnly 翻转影响（true → false 与 false → true 双方向）',
-    async () => {
-      // 方向 1：true → false
-      {
-        let mcpOnly = true
-        const config = defaultAgentConfig()
-        config.toolOverlay = ['mcp:srv']
-        const t = await makeHost({
-          agentConfig: config,
-          toolHost: {
-            agentTools: [makeEchoTool()],
-            mcp: { srv: [mcpDecl('ping', 'Ping server')] }
-          },
-          codemode: {
-            sandbox: makeSandbox(),
-            isEnabled: () => true,
-            mcpToolsOnly: () => mcpOnly
-          }
-        })
-        const s1 = await t.open('reopen-t2f')
-        t.kit.queue(answer('first'))
-        expect(await withTimeout(s1.submitUser('turn 1'), TIMEOUT, 't2f-1')).toEqual({})
-        expect(requestTools(t.kit, 0).map((tool) => tool.name)).not.toContain('mcp__srv__ping')
-
-        mcpOnly = false
-        await withTimeout(t.host.close('reopen-t2f'), TIMEOUT, 'close t2f')
-        const s2 = await t.open('reopen-t2f')
-        t.kit.queue(
-          callTool('codemode', { code: `return await tools.mcp__srv__ping({});` }, 'cm2-reopen'),
-          answer('second')
-        )
-        expect(await withTimeout(s2.submitUser('turn 2'), TIMEOUT, 't2f-2')).toEqual({})
-
-        expect(requestTools(t.kit, 1).map((tool) => tool.name)).not.toContain('mcp__srv__ping')
-        expect((await storedLockOf(s2))?.codemodeMcpOnly).toBe(true)
-        const results = await toolResultEntries(s2)
-        expect(results).toHaveLength(1)
-        expect(toolResultText(results[0]!)).toContain('srv.ping')
-      }
-
-      // 方向 2：false → true
-      {
-        let mcpOnly = false
-        const config = defaultAgentConfig()
-        config.toolOverlay = ['mcp:srv']
-        const t = await makeHost({
-          agentConfig: config,
-          toolHost: {
-            agentTools: [makeEchoTool()],
-            mcp: { srv: [mcpDecl('ping', 'Ping server')] }
-          },
-          codemode: {
-            sandbox: makeSandbox(),
-            isEnabled: () => true,
-            mcpToolsOnly: () => mcpOnly
-          }
-        })
-        const s1 = await t.open('reopen-f2t')
-        t.kit.queue(answer('first'))
-        expect(await withTimeout(s1.submitUser('turn 1'), TIMEOUT, 'f2t-1')).toEqual({})
-        expect(requestTools(t.kit, 0).map((tool) => tool.name)).toContain('mcp__srv__ping')
-
-        mcpOnly = true
-        await withTimeout(t.host.close('reopen-f2t'), TIMEOUT, 'close f2t')
-        const s2 = await t.open('reopen-f2t')
-        t.kit.queue(answer('second'))
-        expect(await withTimeout(s2.submitUser('turn 2'), TIMEOUT, 'f2t-2')).toEqual({})
-
-        expect(requestTools(t.kit, 1).map((tool) => tool.name)).toContain('mcp__srv__ping')
-        expect((await storedLockOf(s2))?.codemodeMcpOnly).toBeUndefined()
-      }
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM2-RT-06 Reconfigure 新增 MCP 服务器沿用锁记录的 codemodeMcpOnly 口径（双方向）',
-    async () => {
-      // 方向 1：锁为 true，全局翻 false，新加 srv2 仍获 mcpCallers: ['tools']、隐藏出模型直调列表但沙箱可调
-      {
-        let mcpOnly = true
-        const config = defaultAgentConfig()
-        config.toolOverlay = ['mcp:srv1']
-        const t = await makeHost({
-          ephemeral: ['reconf-t2f'],
-          agentConfig: config,
-          toolHost: {
-            agentTools: [makeEchoTool()],
-            mcp: {
-              srv1: [mcpDecl('one', 'One')],
-              srv2: [mcpDecl('two', 'Two')]
-            }
-          },
-          codemode: {
-            sandbox: makeSandbox(),
-            isEnabled: () => true,
-            mcpToolsOnly: () => mcpOnly
-          }
-        })
-        const session = await t.open('reconf-t2f')
-        t.kit.queue(answer('init'))
-        expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
-
-        mcpOnly = false
-        config.toolOverlay = ['mcp:srv1', 'mcp:srv2']
-        expect((await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconf')).applied).toBe(
-          true
-        )
-
-        const reconfCall = t.toolHost.reconfigureCalls.at(-1)!
-        expect(reconfCall.request.servers).toEqual(['srv2'])
-        expect(reconfCall.request.mcpCallers).toEqual(['tools'])
-        expect((await storedLockOf(session))?.codemodeMcpOnly).toBe(true)
-
-        t.kit.queue(
-          callTool('codemode', { code: `return await tools.mcp__srv2__two({});` }, 'cm2-srv2'),
-          answer('done')
-        )
-        expect(await withTimeout(session.submitUser('call srv2'), TIMEOUT, 'run')).toEqual({})
-        const nativeNames = requestTools(t.kit, 1).map((tool) => tool.name)
-        expect(nativeNames).not.toContain('mcp__srv1__one')
-        expect(nativeNames).not.toContain('mcp__srv2__two')
-        const results = await toolResultEntries(session)
-        expect(results).toHaveLength(1)
-        expect(toolResultText(results[0]!)).toContain('srv2.two')
-      }
-
-      // 方向 2：锁为 false，全局翻 true，新加 srv2 仍获 mcpCallers: undefined、进模型直调列表
-      {
-        let mcpOnly = false
-        const config = defaultAgentConfig()
-        config.toolOverlay = ['mcp:srv1']
-        const t = await makeHost({
-          ephemeral: ['reconf-f2t'],
-          agentConfig: config,
-          toolHost: {
-            agentTools: [makeEchoTool()],
-            mcp: {
-              srv1: [mcpDecl('one', 'One')],
-              srv2: [mcpDecl('two', 'Two')]
-            }
-          },
-          codemode: {
-            sandbox: makeSandbox(),
-            isEnabled: () => true,
-            mcpToolsOnly: () => mcpOnly
-          }
-        })
-        const session = await t.open('reconf-f2t')
-        t.kit.queue(answer('init'))
-        expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
-
-        mcpOnly = true
-        config.toolOverlay = ['mcp:srv1', 'mcp:srv2']
-        expect((await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconf')).applied).toBe(
-          true
-        )
-
-        const reconfCall = t.toolHost.reconfigureCalls.at(-1)!
-        expect(reconfCall.request.servers).toEqual(['srv2'])
-        expect(reconfCall.request.mcpCallers).toBeUndefined()
-        expect((await storedLockOf(session))?.codemodeMcpOnly).toBeUndefined()
-
-        t.kit.queue(answer('done'))
-        expect(await withTimeout(session.submitUser('check tools'), TIMEOUT, 'run')).toEqual({})
-        const nativeNames = requestTools(t.kit, 1).map((tool) => tool.name)
-        expect(nativeNames).toContain('mcp__srv1__one')
-        expect(nativeNames).toContain('mcp__srv2__two')
-      }
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM2-RT-07 Reconfigure 移除 MCP 服务器不丢失 codemodeMcpOnly: true 标记',
-    async () => {
-      const config = defaultAgentConfig()
-      config.toolOverlay = ['mcp:srv1', 'mcp:srv2']
-      const t = await makeHost({
-        ephemeral: [SID],
-        agentConfig: config,
-        toolHost: {
-          agentTools: [makeEchoTool()],
-          mcp: {
-            srv1: [mcpDecl('one', 'One')],
-            srv2: [mcpDecl('two', 'Two')]
-          }
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => true
-        }
-      })
-      const session = await t.open(SID)
-      t.kit.queue(answer('init'))
-      expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
-      expect((await storedLockOf(session))?.codemodeMcpOnly).toBe(true)
-
-      // 移除 srv2
-      config.toolOverlay = ['mcp:srv1']
-      expect((await withTimeout(session.reconfigureAgent(), TIMEOUT, 'reconf')).applied).toBe(true)
-
-      const lock = await storedLockOf(session)
-      expect(lock?.codemodeMcpOnly).toBe(true)
-      expect(Object.keys(lock?.mcp ?? {})).toEqual(['srv1'])
-
-      t.kit.queue(answer('after'))
-      expect(await withTimeout(session.submitUser('after'), TIMEOUT, 'after')).toEqual({})
-      const nativeNames = requestTools(t.kit, 1).map((tool) => tool.name)
-      expect(nativeNames).not.toContain('mcp__srv1__one')
-      expect(nativeNames).not.toContain('mcp__srv2__two')
-    },
-    TIMEOUT
-  )
-
-  it(
-    'CM2-RT-08 destroyAgent() 后重新发送按此刻开关重新决定（双方向翻转）',
-    async () => {
-      let mcpOnly = true
-      const config = defaultAgentConfig()
-      config.toolOverlay = ['mcp:srv']
-      const t = await makeHost({
-        ephemeral: [SID],
-        agentConfig: config,
-        toolHost: {
-          agentTools: [makeEchoTool()],
-          mcp: { srv: [mcpDecl('ping', 'Ping server')] }
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => mcpOnly
-        }
-      })
-      const session = await t.open(SID)
-
-      // 初始为 true → 隐藏
-      t.kit.queue(answer('t1'))
-      expect(await withTimeout(session.submitUser('turn 1'), TIMEOUT, 't1')).toEqual({})
-      expect(requestTools(t.kit, 0).map((tool) => tool.name)).not.toContain('mcp__srv__ping')
-      expect((await storedLockOf(session))?.codemodeMcpOnly).toBe(true)
-
-      // 翻为 false 并销毁重建 → 暴露给模型直调
-      mcpOnly = false
-      await withTimeout(session.destroyAgent(), TIMEOUT, 'destroy-1')
-      t.kit.queue(answer('t2'))
-      expect(await withTimeout(session.submitUser('turn 2'), TIMEOUT, 't2')).toEqual({})
-      expect(requestTools(t.kit, 1).map((tool) => tool.name)).toContain('mcp__srv__ping')
-      expect((await storedLockOf(session))?.codemodeMcpOnly).toBeUndefined()
-
-      // 翻回 true 并销毁重建 → 重新隐藏
-      mcpOnly = true
-      await withTimeout(session.destroyAgent(), TIMEOUT, 'destroy-2')
-      t.kit.queue(answer('t3'))
-      expect(await withTimeout(session.submitUser('turn 3'), TIMEOUT, 't3')).toEqual({})
-      expect(requestTools(t.kit, 2).map((tool) => tool.name)).not.toContain('mcp__srv__ping')
-      expect((await storedLockOf(session))?.codemodeMcpOnly).toBe(true)
-    },
-    TIMEOUT
-  )
-})
-
 describe('Codemode · 结构化输出（SO-08..09）', () => {
   it(
     'SO-08 带 structuredOutputSchema 的工具在沙箱内直接 resolve 为 JS 对象，普通 echo 仍为字符串，describeTool 仍返回对象返回类型签名',
@@ -1181,8 +637,7 @@ describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03
           }
         },
         codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true
+          sandbox: makeSandbox()
         }
       })
       const session = await t.open(SID)
@@ -1218,8 +673,7 @@ describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03
           }
         },
         codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true
+          sandbox: makeSandbox()
         }
       })
       const session = await t.open(SID)
@@ -1255,8 +709,7 @@ describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03
           }
         },
         codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true
+          sandbox: makeSandbox()
         }
       })
       const session = await t.open(SID)
@@ -1287,7 +740,7 @@ describe('Codemode · 按 MCP 服务器划分 Extension.namespace（CM-NS-01..03
 
 describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', () => {
   it(
-    'CM-07 isEnabled() === true 时 create / preview / reconfigure 均向 ToolHost 透传 codemodeActive: true',
+    'CM-07 配置 codemode 时 create / preview / reconfigure 均向 ToolHost 透传 codemodeActive: true',
     async () => {
       const config = defaultAgentConfig()
       config.toolOverlay = ['mcp:srv1']
@@ -1302,9 +755,7 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
           }
         },
         codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => false
+          sandbox: makeSandbox()
         }
       })
       const session = await t.open(SID)
@@ -1314,7 +765,6 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
       expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
       expect(t.toolHost.resolveCalls).toHaveLength(1)
       expect(t.toolHost.resolveCalls[0]?.codemodeActive).toBe(true)
-      expect(t.toolHost.resolveCalls[0]?.mcpCallers).toBeUndefined()
 
       // 2) preview（新增 srv2 → reconfigureAgentTools connect: false）
       const nextConfig = { ...config, toolOverlay: ['mcp:srv1', 'mcp:srv2'] }
@@ -1322,7 +772,6 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
       expect(t.toolHost.reconfigureCalls).toHaveLength(1)
       expect(t.toolHost.reconfigureCalls[0]?.connect).toBe(false)
       expect(t.toolHost.reconfigureCalls[0]?.request.codemodeActive).toBe(true)
-      expect(t.toolHost.reconfigureCalls[0]?.request.mcpCallers).toBeUndefined()
 
       // 3) reconfigure（新增 srv2 → reconfigureAgentTools connect: true）
       config.toolOverlay = ['mcp:srv1', 'mcp:srv2']
@@ -1331,13 +780,12 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
       expect(t.toolHost.reconfigureCalls).toHaveLength(2)
       expect(t.toolHost.reconfigureCalls[1]?.connect).toBe(true)
       expect(t.toolHost.reconfigureCalls[1]?.request.codemodeActive).toBe(true)
-      expect(t.toolHost.reconfigureCalls[1]?.request.mcpCallers).toBeUndefined()
     },
     TIMEOUT
   )
 
   it(
-    'CM-07 isEnabled() === false 时 create / preview / reconfigure 不传 codemodeActive，即使 mcpToolsOnly() === true 也不传 mcpCallers',
+    'CM-07 未配置 codemode 时 create / preview / reconfigure 不传 codemodeActive',
     async () => {
       const config = defaultAgentConfig()
       config.toolOverlay = ['mcp:srv1']
@@ -1350,11 +798,6 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
             srv1: [mcpDecl('one', 'One')],
             srv2: [mcpDecl('two', 'Two')]
           }
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => false,
-          mcpToolsOnly: () => true
         }
       })
       const session = await t.open(SID)
@@ -1364,7 +807,6 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
       expect(await withTimeout(session.submitUser('init'), TIMEOUT, 'init')).toEqual({})
       expect(t.toolHost.resolveCalls).toHaveLength(1)
       expect(t.toolHost.resolveCalls[0]?.codemodeActive).toBeUndefined()
-      expect(t.toolHost.resolveCalls[0]?.mcpCallers).toBeUndefined()
 
       // 2) preview
       const nextConfig = { ...config, toolOverlay: ['mcp:srv1', 'mcp:srv2'] }
@@ -1372,7 +814,6 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
       expect(t.toolHost.reconfigureCalls).toHaveLength(1)
       expect(t.toolHost.reconfigureCalls[0]?.connect).toBe(false)
       expect(t.toolHost.reconfigureCalls[0]?.request.codemodeActive).toBeUndefined()
-      expect(t.toolHost.reconfigureCalls[0]?.request.mcpCallers).toBeUndefined()
 
       // 3) reconfigure
       config.toolOverlay = ['mcp:srv1', 'mcp:srv2']
@@ -1381,7 +822,6 @@ describe('Codemode · AgentLock 透传 codemodeActive 给 ToolHost（CM-07）', 
       expect(t.toolHost.reconfigureCalls).toHaveLength(2)
       expect(t.toolHost.reconfigureCalls[1]?.connect).toBe(true)
       expect(t.toolHost.reconfigureCalls[1]?.request.codemodeActive).toBeUndefined()
-      expect(t.toolHost.reconfigureCalls[1]?.request.mcpCallers).toBeUndefined()
     },
     TIMEOUT
   )
@@ -1405,8 +845,7 @@ describe('Codemode · 精简段落与命名空间描述集成（CC-10..CC-11）'
         ephemeral: [SID],
         tools: [makeEchoTool(), hiddenTool],
         codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true
+          sandbox: makeSandbox()
         }
       })
       const session = await t.open(SID)
@@ -1491,8 +930,7 @@ describe('Codemode · 精简段落与命名空间描述集成（CC-10..CC-11）'
           }
         },
         codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => true
+          sandbox: makeSandbox()
         }
       })
 
@@ -1549,7 +987,7 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
   /**
    * 模拟桌面端 callers 分流语义：
    *  - codemode 启用（resolve/reconfigure 收到 codemodeActive: true，或 root 锁含 codemode 扩展）时，
-   *    browser / ssh / database 收拢为 callers: ['tools']，其余按 mcpCallers / codemodeMcpOnly。
+   *    browser / ssh / database 收拢为 callers: ['tools']，其余保持直调（undefined）。
    */
   function makeDesktopLikeToolHost(
     options: TestToolHostOptions,
@@ -1559,12 +997,11 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
     onBuild?.(base)
     const applyCallers = <T extends { server: string; tools: readonly ToolRegistration[] }>(
       entries: readonly T[] | undefined,
-      codemodeActive: boolean,
-      mcpCallers?: ToolRegistration['callers']
+      codemodeActive: boolean
     ): T[] | undefined =>
       entries?.map((entry) => {
-        const callers =
-          mcpCallers ?? (codemodeActive && BUILTIN_SET.has(entry.server) ? ['tools'] : undefined)
+        const callers: ToolRegistration['callers'] | undefined =
+          codemodeActive && BUILTIN_SET.has(entry.server) ? ['tools'] : undefined
         if (callers === undefined) return entry
         return {
           ...entry,
@@ -1578,25 +1015,22 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         const resolved = await base.resolveAgentTools(req, ctx)
         return {
           ...resolved,
-          mcp: applyCallers(resolved.mcp, req.codemodeActive === true, req.mcpCallers)
+          mcp: applyCallers(resolved.mcp, req.codemodeActive === true)
         }
       },
       reconfigureAgentTools: async (req, ctx) => {
         const reconfigured = await base.reconfigureAgentTools!(req, ctx)
         return {
           ...reconfigured,
-          mcp: applyCallers(reconfigured.mcp, req.codemodeActive === true, req.mcpCallers) ?? []
+          mcp: applyCallers(reconfigured.mcp, req.codemodeActive === true) ?? []
         }
       },
       rebuildAgentTools: async (record, ctx) => {
         const rebuilt = await base.rebuildAgentTools(record, ctx)
         const active = record.kind === 'root' && record.extensions.includes('codemode')
-        const callers: ToolRegistration['callers'] | undefined = record.codemodeMcpOnly
-          ? ['tools']
-          : undefined
         return {
           ...rebuilt,
-          mcp: applyCallers(rebuilt.mcp, active, callers)
+          mcp: applyCallers(rebuilt.mcp, active)
         }
       }
     }
@@ -1624,8 +1058,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => false,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -1685,7 +1117,7 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
   )
 
   it(
-    'CM-DM-02 mcpToolsOnly: false 下自动挂载内置 MCP 与第三方 MCP 分流共存：内置收拢仅沙箱、第三方保持顶层直调且沙箱可调',
+    'CM-DM-02 自动挂载内置 MCP 与第三方 MCP 分流共存：内置收拢仅沙箱、第三方保持顶层直调且沙箱可调',
     async () => {
       const config = defaultAgentConfig()
       config.profile = testProfile({ name: 'work', tools: ['read'] })
@@ -1704,8 +1136,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
           }).toolHost,
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => false,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -1756,8 +1186,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => false,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -1777,9 +1205,9 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
   )
 
   it(
-    'CM-DM-05 关闭 codemode 时不自动挂载 defaultMcpServers；自定义档案显式声明 mcp:browser 时仅连 browser 且顶层直调',
+    'CM-DM-05 未配置 codemode 时不自动挂载内置 MCP；自定义档案显式声明 mcp:browser 时仅连 browser 且顶层直调',
     async () => {
-      // (1) 档案未声明 mcp:* → 不自动挂载 defaultMcpServers
+      // (1) 档案未声明 mcp:* → 不自动挂载内置 MCP
       const configPlain = defaultAgentConfig()
       configPlain.profile = testProfile({ name: 'work', tools: ['read'] })
       configPlain.toolOverlay = []
@@ -1790,11 +1218,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         toolHost: {
           scenario: 'w',
           mcp: builtinMcpDecls()
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => false,
-          defaultMcpServers: DEFAULT_SERVERS
         }
       })
       const sPlain = await tPlain.open('cm-dm-05-a')
@@ -1819,11 +1242,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         toolHost: {
           scenario: 'w',
           mcp: builtinMcpDecls()
-        },
-        codemode: {
-          sandbox: makeSandbox(),
-          isEnabled: () => false,
-          defaultMcpServers: DEFAULT_SERVERS
         }
       })
       const sExplicit = await tExplicit.open('cm-dm-05-b')
@@ -1860,7 +1278,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -1916,7 +1333,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -1969,7 +1385,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -2053,7 +1468,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -2120,7 +1534,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -2168,8 +1581,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
           }).toolHost,
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
-          mcpToolsOnly: () => false,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })
@@ -2260,7 +1671,6 @@ describe('Codemode · defaultMcpServers 自动挂载与生命周期（CM-DM-01..
         },
         codemode: {
           sandbox: makeSandbox(),
-          isEnabled: () => true,
           defaultMcpServers: DEFAULT_SERVERS
         }
       })

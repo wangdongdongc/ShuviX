@@ -90,20 +90,10 @@ describe('Codemode Phase 1 · D. Presentation、摘要与 i18n', () => {
     }
   })
 
-  it('CM2-I18N-01 EXPERIMENTAL_FEATURES.codemode 存在且三语翻译非空；三语均包含非空 codemode 设置页文案', () => {
-    const featureKey = EXPERIMENTAL_FEATURES.codemode
-    expect(typeof featureKey).toBe('string')
-    expect(featureKey.length).toBeGreaterThan(0)
+  it('CM2-I18N-01 codemode 已转正：不在 EXPERIMENTAL_FEATURES 中，且不再包含 codemode 设置页文案键', () => {
+    expect('codemode' in EXPERIMENTAL_FEATURES).toBe(false)
 
-    const resolveKey = (bundle: Record<string, unknown>, dotKey: string): unknown =>
-      dotKey.split('.').reduce<unknown>((acc, part) => {
-        if (acc !== null && typeof acc === 'object' && part in (acc as Record<string, unknown>)) {
-          return (acc as Record<string, unknown>)[part]
-        }
-        return undefined
-      }, bundle)
-
-    const settingsKeys = [
+    const removedKeys = [
       'codemodeSection',
       'codemodeSectionHint',
       'codemodeEnabled',
@@ -117,14 +107,8 @@ describe('Codemode Phase 1 · D. Presentation、摘要与 i18n', () => {
       ['zh', zh],
       ['ja', ja]
     ] as const) {
-      const expText = resolveKey(bundle as unknown as Record<string, unknown>, featureKey)
-      expect(typeof expText, `${locale}.${featureKey}`).toBe('string')
-      expect((expText as string).trim().length, `${locale}.${featureKey}`).toBeGreaterThan(0)
-
-      for (const key of settingsKeys) {
-        const val = bundle.settings[key]
-        expect(typeof val, `${locale}.settings.${key}`).toBe('string')
-        expect(val.trim().length, `${locale}.settings.${key}`).toBeGreaterThan(0)
+      for (const key of removedKeys) {
+        expect(key in bundle.settings, `${locale}.settings.${key}`).toBe(false)
       }
     }
   })

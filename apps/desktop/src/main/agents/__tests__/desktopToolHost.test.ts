@@ -2503,12 +2503,11 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
     )
   })
 
-  it('CM-02 resolveAgentTools 默认分流（codemodeActive: true, mcpCallers: undefined）：browser/ssh/database 收拢为 ["tools"]，chrome/第三方/widget 为 undefined', async () => {
+  it('CM-02 resolveAgentTools 默认分流（codemodeActive: true）：browser/ssh/database 收拢为 ["tools"]，chrome/第三方/widget 为 undefined', async () => {
     await host.resolveAgentTools(
       requestD({
         names: ALL_MCP_NAMES,
-        codemodeActive: true,
-        mcpCallers: undefined
+        codemodeActive: true
       }),
       { signal: signal() }
     )
@@ -2523,30 +2522,10 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
     })
   })
 
-  it('CM-03 resolveAgentTools 全收拢（codemodeActive: true, mcpCallers: ["tools"]）：所有服务器均收到 ["tools"]', async () => {
-    await host.resolveAgentTools(
-      requestD({
-        names: ALL_MCP_NAMES,
-        codemodeActive: true,
-        mcpCallers: ['tools']
-      }),
-      { signal: signal() }
-    )
-
-    expect(callersByServer()).toEqual({
-      browser: ['tools'],
-      ssh: ['tools'],
-      database: ['tools'],
-      chrome: ['tools'],
-      github: ['tools'],
-      'widget-expense': ['tools']
-    })
-  })
-
   it('CM-04 resolveAgentTools 关闭 codemode（false / undefined）与派生 agent（kind: spawned）：全部收到 undefined', async () => {
     for (const req of [
-      requestD({ names: ALL_MCP_NAMES, codemodeActive: false, mcpCallers: undefined }),
-      requestD({ names: ALL_MCP_NAMES, codemodeActive: undefined, mcpCallers: undefined }),
+      requestD({ names: ALL_MCP_NAMES, codemodeActive: false }),
+      requestD({ names: ALL_MCP_NAMES, codemodeActive: undefined }),
       SR_D({ names: ALL_MCP_NAMES })
     ]) {
       mocks.registrationsFromDeclarations.mockClear()
@@ -2562,8 +2541,8 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
     }
   })
 
-  it('CM-05 rebuildAgentTools 按锁重建保持 callers 分流（root codemode / codemodeMcpOnly / 无 codemode / spawned）', async () => {
-    // ① root 锁含 codemode 且未设 codemodeMcpOnly → 仅 browser/ssh/database 为 ['tools']
+  it('CM-05 rebuildAgentTools 按锁重建保持 callers 分流（root codemode / 无 codemode / spawned）', async () => {
+    // ① root 锁含 codemode → 仅 browser/ssh/database 为 ['tools']
     await host.rebuildAgentTools(
       lockD({
         toolNames: ALL_MCP_NAMES,
@@ -2581,27 +2560,7 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
       'widget-expense': undefined
     })
 
-    // ② root 锁含 codemode 且 codemodeMcpOnly: true → 全部为 ['tools']
-    mocks.registrationsFromDeclarations.mockClear()
-    await host.rebuildAgentTools(
-      lockD({
-        toolNames: ALL_MCP_NAMES,
-        mcp: ALL_MCP_DECLS,
-        extensions: ['codemode'],
-        codemodeMcpOnly: true
-      }),
-      { sessionId: 's1' }
-    )
-    expect(callersByServer()).toEqual({
-      browser: ['tools'],
-      ssh: ['tools'],
-      database: ['tools'],
-      chrome: ['tools'],
-      github: ['tools'],
-      'widget-expense': ['tools']
-    })
-
-    // ③ root 锁不含 codemode → 全部为 undefined
+    // ② root 锁不含 codemode → 全部为 undefined
     mocks.registrationsFromDeclarations.mockClear()
     await host.rebuildAgentTools(
       lockD({
@@ -2643,14 +2602,13 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
     async (connect) => {
       if (!connect) mocks.statusByName.mockReturnValue('connected')
 
-      // 默认分流：codemodeActive: true + mcpCallers: undefined
+      // 默认分流：codemodeActive: true
       await host.reconfigureAgentTools!(
         {
           sessionId: 's1',
           names: ALL_MCP_NAMES,
           servers: [...ALL_SERVERS],
-          codemodeActive: true,
-          mcpCallers: undefined
+          codemodeActive: true
         },
         { signal: signal(), connect }
       )
@@ -2663,36 +2621,14 @@ describe('Codemode 内置 MCP callers 分流（CM-02..06）', () => {
         'widget-expense': undefined
       })
 
-      // 全收拢：codemodeActive: true + mcpCallers: ['tools']
+      // 关闭 codemode：codemodeActive: false
       mocks.registrationsFromDeclarations.mockClear()
       await host.reconfigureAgentTools!(
         {
           sessionId: 's1',
           names: ALL_MCP_NAMES,
           servers: [...ALL_SERVERS],
-          codemodeActive: true,
-          mcpCallers: ['tools']
-        },
-        { signal: signal(), connect }
-      )
-      expect(callersByServer()).toEqual({
-        browser: ['tools'],
-        ssh: ['tools'],
-        database: ['tools'],
-        chrome: ['tools'],
-        github: ['tools'],
-        'widget-expense': ['tools']
-      })
-
-      // 关闭 codemode：codemodeActive: false + mcpCallers: undefined
-      mocks.registrationsFromDeclarations.mockClear()
-      await host.reconfigureAgentTools!(
-        {
-          sessionId: 's1',
-          names: ALL_MCP_NAMES,
-          servers: [...ALL_SERVERS],
-          codemodeActive: false,
-          mcpCallers: undefined
+          codemodeActive: false
         },
         { signal: signal(), connect }
       )

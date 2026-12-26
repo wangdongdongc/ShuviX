@@ -2,13 +2,12 @@
  * iOS 宿主 Codemode 装配、工具目录契约与生命周期单测（CM-12..CM-14）：
  *
  *   - CM-12：window.api.tools 契约（list 不含 codemode；definitions 含 codemode 且 icon/iconColor/description/parameters/label 匹配；切语言实时生效）
- *   - CM-13：SessionHost 遵循 session.codemode 开关（默认开启 / 'false' 关闭 / 'true' 恢复）与 IosMcpRuntime.resolveServersForOverlay 透传 mcpCallers
+ *   - CM-13：SessionHost 固定装配 codemode（models: false，defaultMcpServers: ['ssh']）与 IosMcpRuntime.resolveServersForOverlay 按 codemodeActive 分流内置/第三方 MCP callers
  *   - CM-14：连续两次 createIosWindowApi() 时前一个宿主 dispose() 触发 closeIosCodemodeSandbox() 并重置沙箱单例
  */
 import { defineTool } from '@earendil-works/pi-durable'
 import { obj, str } from '@earendil-works/pi-schema'
 import { InMemoryMcpServerDao } from '@shuvix/app-storage'
-import { CODEMODE_ENABLED_KEY, CODEMODE_MCP_ONLY_KEY } from '@shuvix/chat-protocol/codemodeSettings'
 import enLocale from '@shuvix/chat-protocol/i18n/locales/en.json'
 import zhLocale from '@shuvix/chat-protocol/i18n/locales/zh.json'
 import type { ToolPresentation } from '@shuvix/chat-protocol/types/toolPresentation'
@@ -159,30 +158,17 @@ describe('createIosWindowApi · Codemode 契约（CM-12..CM-14）', () => {
     expect(presEn[CODEMODE_TOOL_NAME]?.label).toBe(enLocale.tool.codemodeLabel)
   })
 
-  it('CM-13 SessionHost 遵循 session.codemode 开关（默认开启 / false 关闭 / true 恢复）', async () => {
-    const api = await createApi()
+  it('CM-13 SessionHost 固定装配 codemode（models: false、defaultMcpServers: ["ssh"]）', async () => {
+    await createApi()
 
     expect(mocks.capturedSessionHostOpts).toHaveLength(1)
     const codemodeCfg = mocks.capturedSessionHostOpts[0]!.codemode
     expect(codemodeCfg).toBeDefined()
     expect(codemodeCfg!.models).toBe(false)
-
-    // 默认开启（codemodeMcpOnly 默认关闭）
-    expect(codemodeCfg!.isEnabled!()).toBe(true)
-    expect(codemodeCfg!.mcpToolsOnly!()).toBe(false)
-
-    // 设为 'false' 关闭
-    await api.settings.set({ key: CODEMODE_ENABLED_KEY, value: 'false' })
-    expect(codemodeCfg!.isEnabled!()).toBe(false)
-
-    // 切回 'true' 恢复，同时验证 mcpToolsOnly 跟随 session.codemodeMcpOnly
-    await api.settings.set({ key: CODEMODE_ENABLED_KEY, value: 'true' })
-    await api.settings.set({ key: CODEMODE_MCP_ONLY_KEY, value: 'true' })
-    expect(codemodeCfg!.isEnabled!()).toBe(true)
-    expect(codemodeCfg!.mcpToolsOnly!()).toBe(true)
+    expect(codemodeCfg!.defaultMcpServers).toEqual(['ssh'])
   })
 
-  it('CM-13 IosMcpRuntime.resolveServersForOverlay 透传 mcpCallers（如 ["tools"]）且不修改原始注册对象', async () => {
+  it('CM-13 IosMcpRuntime.resolveServersForOverlay 在 codemodeActive 时仅收拢内置 ssh，第三方保持直调且不修改原始注册对象', async () => {
     const runtime = new IosMcpRuntime(new InMemoryMcpServerDao())
 
     const pingTool = defineTool({
@@ -218,8 +204,8 @@ describe('createIosWindowApi · Codemode 契约（CM-12..CM-14）', () => {
       }
     ])
 
-    // 1. 不传 mcpCallers → 保持原始 callers（undefined）
-    const defaultServers = await runtime.resolveServersForOverlay(['mcp:demo'])
+    // 1. 第三方 MCP 在 codemodeActive: true 下仍保持原始 callers（undefined）
+    const defaultServers = await runtime.resolveServersForOverlay(['mcp:demo'], 's1', true)
     expect(defaultServers).toHaveLength(1)
     expect(defaultServers[0]!.server).toBe('demo')
     expect(defaultServers[0]!.tools.map((t) => t.name)).toEqual([
@@ -227,24 +213,19 @@ describe('createIosWindowApi · Codemode 契约（CM-12..CM-14）', () => {
       'mcp__demo__info'
     ])
     expect(defaultServers[0]!.tools.every((t) => t.callers === undefined)).toBe(true)
-
-    // 2. 透传 mcpCallers: ['tools'] → 返回副本均带 callers: ['tools']，且原对象未被篡改
-    const codemodeOnlyServers = await runtime.resolveServersForOverlay(['mcp:demo'], ['tools'])
-    expect(codemodeOnlyServers).toHaveLength(1)
-    expect(codemodeOnlyServers[0]!.tools.map((t) => t.callers)).toEqual([['tools'], ['tools']])
-    expect(codemodeOnlyServers[0]!.declarations.map((d) => d.name)).toEqual([
-      'mcp__demo__ping',
-      'mcp__demo__info'
-    ])
     expect(pingTool.callers).toBeUndefined()
     expect(infoTool.callers).toBeUndefined()
 
-    // 3. 单工具选择器 mcp__demo__ping 同样透传 mcpCallers
-    const singleToolServers = await runtime.resolveServersForOverlay(['mcp__demo__ping'], ['tools'])
+    // 2. 单工具选择器 mcp__demo__ping 同样保持直调
+    const singleToolServers = await runtime.resolveServersForOverlay(
+      ['mcp__demo__ping'],
+      's1',
+      true
+    )
     expect(singleToolServers).toHaveLength(1)
     expect(singleToolServers[0]!.tools).toHaveLength(1)
     expect(singleToolServers[0]!.tools[0]!.name).toBe('mcp__demo__ping')
-    expect(singleToolServers[0]!.tools[0]!.callers).toEqual(['tools'])
+    expect(singleToolServers[0]!.tools[0]!.callers).toBeUndefined()
   })
 
   it('CM-14 连续两次 createIosWindowApi() 时前一个宿主 dispose() 触发 closeIosCodemodeSandbox() 并重置沙箱单例', async () => {

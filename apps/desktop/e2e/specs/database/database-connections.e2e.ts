@@ -52,7 +52,6 @@ import {
 } from '../../harness/databaseFixtures'
 
 const MODEL = 'e2e-model'
-const ALL_DB_TOOLS = DATABASE_TOOL_NAMES.map(dbTool).sort()
 const QUERY = dbTool('query')
 const LIST = dbTool('list-connections')
 const CONNECTED_LINE = `connected: database (${DATABASE_TOOL_NAMES.length} tools)`
@@ -84,14 +83,17 @@ const writeTools = (sid: string, enabledTools: string[]): Promise<{ success: boo
   app.main.eval(
     `window.api.session.updateEnabledTools(${JSON.stringify({ id: sid, enabledTools })})`
   )
-const ensureRuntime = async (sid: string): Promise<string[]> => {
-  const info = await app.main.eval<{ tools: Array<{ name: string }> } | null>(
+const ensureRuntimeInfo = async (
+  sid: string
+): Promise<{ tools: Array<{ name: string }>; systemPrompt: string } | null> =>
+  app.main.eval<{ tools: Array<{ name: string }>; systemPrompt: string } | null>(
     `window.api.agent.getInfo(${JSON.stringify(sid)}, { ensure: true })`
   )
-  return (info?.tools ?? []).map((t) => t.name)
+const hasDbNamespace = async (sid: string): Promise<boolean> => {
+  const info = await ensureRuntimeInfo(sid)
+  const block = info?.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? ''
+  return block.includes('## database')
 }
-const dbToolsOf = (names: string[]): string[] =>
-  names.filter((n) => n.startsWith('mcp__database__')).sort()
 const runtimeStatuses = (sid: string): Promise<Record<string, unknown>> =>
   app.main.eval(`window.api.runtime.statuses(${JSON.stringify(sid)})`)
 const destroyDb = (sid: string): Promise<{ success: boolean }> =>
@@ -107,17 +109,19 @@ const deletePolicy = (name: string): Promise<unknown> =>
 const mcpUpdate = (params: Record<string, unknown>): Promise<unknown> =>
   app.main.eval(`window.api.mcp.update(${JSON.stringify(params)})`)
 
-/** 建一条勾了 mcp:database 的会话，让运行时起来，回会话 id */
+/** 建一条启用 database 的会话，让运行时起来，回会话 id */
 const tickedSession = async (title: string): Promise<string> => {
   const sid = await createSession({ title })
   expect((await writeTools(sid, ['mcp:database'])).success).toBe(true)
-  expect(dbToolsOf(await ensureRuntime(sid))).toEqual(ALL_DB_TOOLS)
+  expect(await hasDbNamespace(sid)).toBe(true)
   return sid
 }
 
 const countInLog = (needle: string): number => app.mainLog().split(needle).length - 1
 const decisionsOf = (toolCallId: string): SecurityDecisionEntry[] =>
-  securityDecisions(app).filter((d) => d.toolCallId === toolCallId)
+  securityDecisions(app).filter(
+    (d) => d.toolCallId === toolCallId || d.toolCallId === `${toolCallId}/c1`
+  )
 const decisionOf = (toolCallId: string): Promise<SecurityDecisionEntry> =>
   until(() => decisionsOf(toolCallId)[0], `security decision of ${toolCallId}`)
 
@@ -173,7 +177,6 @@ beforeAll(async () => {
   rw = await startPgBridge('CREATE TABLE items (id serial PRIMARY KEY, label text NOT NULL);')
   flip = await startPgBridge('CREATE TABLE items (id serial PRIMARY KEY, label text NOT NULL);')
   const common = { dbType: 'postgresql' as const, host: '127.0.0.1', password: 'e2e-conn-pw' }
-  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
   writeAgentMd(app, 'chat', {
     description: 'Database E2E chat profile',
     tools: 'read, bash, mcp:database'
@@ -287,7 +290,7 @@ describe('连接归谁（DBE-L）', () => {
     const connected = countInLog(CONNECTED_LINE)
     const mark = await events.mark()
     await app.main.eval(`window.api.message.clear(${JSON.stringify(a)})`)
-    expect(dbToolsOf(await ensureRuntime(a))).toEqual(ALL_DB_TOOLS)
+    expect(await hasDbNamespace(a)).toBe(true)
 
     const end = await runQuery(a, 'dbl5_after_clear', 'e2e-ro', 'SELECT 5 AS l5_after_clear')
     expect(end.isError).toBe(false)
@@ -330,7 +333,7 @@ describe('连接归谁（DBE-L）', () => {
     ).toBe(false)
     const child = await createSession({ title: 'DBE-L6 child', parentId: parent })
     expect(await storedTools(child)).toEqual([])
-    expect(dbToolsOf(await ensureRuntime(child))).toEqual(ALL_DB_TOOLS)
+    expect(await hasDbNamespace(child)).toBe(true)
 
     const conns = ro.connections()
     const open = ro.open()
@@ -514,7 +517,7 @@ describe('用户自己的策略（DBE-P）', () => {
       ])
       const ask = await driver.waitAsk(s, since)
       expect(ask).toMatchObject({
-        id: 'dbp1_select',
+        id: 'dbp1_select/c1',
         toolName: QUERY,
         command: `-- e2e-ro\n${SQL}`
       })
@@ -584,7 +587,7 @@ describe('用户自己的策略（DBE-P）', () => {
         }
       ])
       const ask = await driver.waitAsk(s, since)
-      expect(ask).toMatchObject({ id: 'dbp3_query', toolName: QUERY, command: QUERY })
+      expect(ask).toMatchObject({ id: 'dbp3_query/c1', toolName: QUERY, command: QUERY })
       await driver.answer(s, ask.id, false)
       const { ends } = await driver.finish(s, since)
       // 宿主的包装层在 server 之前就挡下了：真正的工具错误，不带 [MCP Error] 前缀
@@ -627,7 +630,7 @@ describe('启用开关（DBE-L4）', () => {
       const mark = await events.mark()
       const off = await createSession({ title: 'DBE-L4 off' })
       expect((await writeTools(off, ['mcp:database'])).success).toBe(true)
-      expect(dbToolsOf(await ensureRuntime(off))).toEqual([])
+      expect(await hasDbNamespace(off)).toBe(false)
       const noise = (await events.allSince<RecordedEvent>(mark)).filter(
         (e) => e.sessionId === off && (e.type === 'error' || e.type === 'mcp_connecting')
       )
@@ -636,6 +639,6 @@ describe('启用开关（DBE-L4）', () => {
       await mcpUpdate({ id: DATABASE_SERVER_ID, isEnabled: true })
     }
     const on = await tickedSession('DBE-L4 on')
-    expect(dbToolsOf(await ensureRuntime(on))).toEqual(ALL_DB_TOOLS)
+    expect(await hasDbNamespace(on)).toBe(true)
   }, 120_000)
 })

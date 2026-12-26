@@ -41,9 +41,7 @@ import {
 } from '../../harness/seed'
 import { browserWallPane, type BrowserWallPane } from '../../harness/pages'
 import {
-  BROWSER_TOOL_NAMES,
   browserDriver,
-  browserTool,
   connectTabPage,
   interceptFileChoosers,
   startFixtureServer,
@@ -57,7 +55,6 @@ import {
 
 const MODEL = 'e2e-model'
 const TITLE = 'CR crashed tabs'
-const ALL_BROWSER_TOOLS = BROWSER_TOOL_NAMES.map(browserTool).sort()
 const S = PAGE_CRASHED_MESSAGE
 const CRASHED_ERROR = `[MCP Error] ${S}`
 
@@ -139,14 +136,12 @@ const tickedSession = async (title: string): Promise<string> => {
     `window.api.session.updateEnabledTools(${JSON.stringify({ id, enabledTools: ['mcp:browser'] })})`
   )
   expect(wrote.success).toBe(true)
-  const info = await app.main.eval<{ tools: Array<{ name: string }> } | null>(
+  const info = await app.main.eval<{ systemPrompt: string } | null>(
     `window.api.agent.getInfo(${JSON.stringify(id)}, { ensure: true })`
   )
-  const browserTools = (info?.tools ?? [])
-    .map((t) => t.name)
-    .filter((n) => n.startsWith('mcp__browser__'))
-    .sort()
-  expect(browserTools).toEqual(ALL_BROWSER_TOOLS)
+  expect(info?.systemPrompt.match(/<codemode>[\s\S]*?<\/codemode>/)?.[0] ?? '').toContain(
+    '## browser'
+  )
   return id
 }
 
@@ -263,7 +258,6 @@ beforeAll(async () => {
   await events.install()
   fixture = await startFixtureServer()
   driver = browserDriver({ main: app.main, provider, events })
-  await app.main.eval(`window.api.settings.set({ key: 'session.codemode', value: 'false' })`)
   writeAgentMd(app, 'chat', {
     description: 'Browser E2E chat profile',
     tools: 'read, bash, mcp:browser'

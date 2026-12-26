@@ -1,5 +1,4 @@
 import { BuiltinToolsView } from '@shuvix/app-shell'
-import { CodemodeSettings } from './CodemodeSettings'
 import { SandboxSettings } from './SandboxSettings'
 import { WebSearchSettings } from './WebSearchSettings'
 
@@ -9,7 +8,7 @@ import { WebSearchSettings } from './WebSearchSettings'
  * `database` 那一行（BrowserSettingsLink / DatabaseConnectionsSettings）。
  * 子智能体管理已移至侧栏的「智能体」分组（AgentGroup）。
  * bash 子页下方挂命令沙箱的开关（SandboxSettings，平台没有沙箱时不渲染）；web_search 子页下方挂搜索方式
- * （WebSearchSettings：内置浏览器或一家搜索 API 及其密钥）；codemode 子页下方挂代码模式开关（CodemodeSettings）。
+ * （WebSearchSettings：内置浏览器或一家搜索 API 及其密钥）。
  */
 export function ToolSettings(): React.JSX.Element {
   return (
@@ -20,8 +19,6 @@ export function ToolSettings(): React.JSX.Element {
           <SandboxSettings />
         ) : toolName === 'web_search' ? (
           <WebSearchSettings />
-        ) : toolName === 'codemode' ? (
-          <CodemodeSettings className="mt-4" />
         ) : null
       }
     />
