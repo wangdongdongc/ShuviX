@@ -2239,27 +2239,34 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
     expect(projectEvents(events)).toEqual([])
 
     // 内部 openNote：无 carrier 行也能打开，并复用同一会话
-    const firstNote = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
-    const secondNote = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
+    const firstNote = await api.knowledge.openNote({
+      path: 'builtin/shuvix/guide.md',
+      title: 'Guide'
+    })
+    const secondNote = await api.knowledge.openNote({
+      path: 'builtin/shuvix/guide.md',
+      title: 'Guide'
+    })
     expect(secondNote.id).toBe(firstNote.id)
     const notes = readSessionsFile(mocks.files).filter(
       (session) =>
-        (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
-        'ios-builtin://knowledge/guide.md'
+        session.projectId === KNOWLEDGE_BUILTIN_PROJECT_ID &&
+        (session.settings as { notebookPath?: string } | undefined)?.notebookPath === 'guide.md'
     )
     expect(notes).toHaveLength(1)
     expect(notes[0]!.id).toBe(firstNote.id)
-    expect([KNOWLEDGE_BUILTIN_PROJECT_ID, KNOWLEDGE_PROJECT_ID, null]).toContain(
-      notes[0]!.projectId ?? null
-    )
+    expect(notes[0]!.projectId).toBe(KNOWLEDGE_BUILTIN_PROJECT_ID)
 
-    const firstBotNote = await api.bot.openNote({ fileName: 'helper.md', title: 'Helper' })
-    const secondBotNote = await api.bot.openNote({ fileName: 'helper.md', title: 'Helper' })
+    const createdBot = await api.bot.createNew()
+    expect(createdBot.success).toBe(true)
+    const botFileName = createdBot.fileName!
+    const firstBotNote = await api.bot.openNote({ fileName: botFileName, title: 'Helper' })
+    const secondBotNote = await api.bot.openNote({ fileName: botFileName, title: 'Helper' })
     expect(secondBotNote.id).toBe(firstBotNote.id)
     const botNotes = readSessionsFile(mocks.files).filter(
       (session) =>
-        (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
-        'ios-builtin://bot/helper'
+        session.projectId === REGISTRY_NOTE_PROJECT_IDS.bot &&
+        (session.settings as { notebookPath?: string } | undefined)?.notebookPath === botFileName
     )
     expect(botNotes).toHaveLength(1)
     expect(botNotes[0]!.id).toBe(firstBotNote.id)
@@ -2285,10 +2292,13 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
       })
     )
     const api = await createApi()
-    const first = await api.knowledge.openNote({ path: 'old-guide.md', title: 'Old Guide' })
+    const first = await api.knowledge.openNote({
+      path: 'builtin/shuvix/old-guide.md',
+      title: 'Old Guide'
+    })
     expect(first.id).toBe('old-null')
     const hiddenFirst = await api.knowledge.openNote({
-      path: 'hidden-guide.md',
+      path: 'builtin/shuvix/hidden-guide.md',
       title: 'Hidden Guide'
     })
     expect(hiddenFirst.id).toBe('old-hidden')
@@ -2301,10 +2311,13 @@ describe('iOS project · 目标存在性与重载（final closure）', () => {
 
     vi.resetModules()
     const reloaded = await createApi()
-    const again = await reloaded.knowledge.openNote({ path: 'old-guide.md', title: 'Old Guide' })
+    const again = await reloaded.knowledge.openNote({
+      path: 'builtin/shuvix/old-guide.md',
+      title: 'Old Guide'
+    })
     expect(again.id).toBe('old-null')
     const hiddenAgain = await reloaded.knowledge.openNote({
-      path: 'hidden-guide.md',
+      path: 'builtin/shuvix/hidden-guide.md',
       title: 'Hidden Guide'
     })
     expect(hiddenAgain.id).toBe('old-hidden')
@@ -2620,7 +2633,7 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
     const events: AppEvent[] = []
     const off = api.events.subscribe((event) => events.push(event))
 
-    const note = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
+    const note = await api.knowledge.openNote({ path: 'builtin/shuvix/guide.md', title: 'Guide' })
     await expect(api.session.updateProject({ id: note.id, projectId: null })).resolves.toEqual({
       success: true
     })
@@ -2643,29 +2656,29 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
       mocks.files.set(path, text)
     })
 
-    await expect(api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })).rejects.toBe(failure)
+    await expect(
+      api.knowledge.openNote({ path: 'builtin/shuvix/guide.md', title: 'Guide' })
+    ).rejects.toBe(failure)
     expect(failedWrites).toBe(1)
     expect((await api.session.getById(note.id))?.projectId).toBeNull()
     expect(sessionsStateSessionProjectId(mocks.files, note.id)).toBeNull()
     expect(
       readSessionsFile(mocks.files).filter(
         (session) =>
-          (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
-          'ios-builtin://knowledge/guide.md'
+          (session.settings as { notebookPath?: string } | undefined)?.notebookPath === 'guide.md'
       )
     ).toHaveLength(1)
     expect(configChangedFor(events, note.id)).toEqual([])
     expect(projectEvents(events)).toEqual([])
 
-    const reused = await api.knowledge.openNote({ path: 'guide.md', title: 'Guide' })
+    const reused = await api.knowledge.openNote({ path: 'builtin/shuvix/guide.md', title: 'Guide' })
     expect(reused.id).toBe(note.id)
     expect((await api.session.getById(note.id))?.projectId).toBe(KNOWLEDGE_BUILTIN_PROJECT_ID)
     expect(sessionsStateSessionProjectId(mocks.files, note.id)).toBe(KNOWLEDGE_BUILTIN_PROJECT_ID)
     expect(
       readSessionsFile(mocks.files).filter(
         (session) =>
-          (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
-          'ios-builtin://knowledge/guide.md'
+          (session.settings as { notebookPath?: string } | undefined)?.notebookPath === 'guide.md'
       )
     ).toHaveLength(1)
 
@@ -2676,7 +2689,7 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
         const created = parsedSessionsText(text).find(
           (session) =>
             (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
-            'ios-builtin://knowledge/fail-new.md'
+            'fail-new.md'
         )
         if (created) {
           failNew = false
@@ -2685,28 +2698,30 @@ describe('iOS project · 归属写落盘确认（B-PV final closure）', () => {
       }
       mocks.files.set(path, text)
     })
-    await expect(api.knowledge.openNote({ path: 'fail-new.md' })).rejects.toBe(createFailure)
+    await expect(api.knowledge.openNote({ path: 'builtin/shuvix/fail-new.md' })).rejects.toBe(
+      createFailure
+    )
     expect(
       (await api.session.list()).some(
         (session) =>
           (session as { settings?: { notebookPath?: string } }).settings?.notebookPath ===
-          'ios-builtin://knowledge/fail-new.md'
+          'fail-new.md'
       )
     ).toBe(false)
     expect(
       readSessionsFile(mocks.files).some(
         (session) =>
           (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
-          'ios-builtin://knowledge/fail-new.md'
+          'fail-new.md'
       )
     ).toBe(false)
-    const createdAfterRetry = await api.knowledge.openNote({ path: 'fail-new.md' })
+    const createdAfterRetry = await api.knowledge.openNote({ path: 'builtin/shuvix/fail-new.md' })
     expect(createdAfterRetry.id).toBeTruthy()
     expect(
       readSessionsFile(mocks.files).filter(
         (session) =>
           (session.settings as { notebookPath?: string } | undefined)?.notebookPath ===
-          'ios-builtin://knowledge/fail-new.md'
+          'fail-new.md'
       )
     ).toHaveLength(1)
     off()

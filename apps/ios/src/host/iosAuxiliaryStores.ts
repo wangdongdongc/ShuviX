@@ -61,13 +61,13 @@ export async function createIosAuxiliaryStores(): Promise<IosAuxiliaryStores> {
     const db = await openIosAppDatabase()
     const secretCodec = createIosSecretBoxCodec()
     return {
-      webSearchKeys: new AsyncWebSearchKeySqliteDao(db),
+      webSearchKeys: new AsyncWebSearchKeySqliteDao(db, secretCodec),
       classifierLogs: new AsyncClassifierLogSqliteDao(db),
       httpLogs: new AsyncHttpLogSqliteDao(db),
       httpCredentials: new AsyncHttpCredentialSqliteDao(db, secretCodec),
       dbCredentials: new AsyncDbCredentialSqliteDao(db, secretCodec),
       sshCredentials: new AsyncSshCredentialSqliteDao(db, secretCodec),
-      telegramBots: new AsyncTelegramBotSqliteDao(db)
+      telegramBots: new AsyncTelegramBotSqliteDao(db, secretCodec)
     }
   }
   return {

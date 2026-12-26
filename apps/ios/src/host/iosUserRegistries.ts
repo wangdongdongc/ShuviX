@@ -1,37 +1,35 @@
 /**
- * iOS writable user registry store for Agents (`agents/*.md`), Policies (`policies/*.md`),
- * and Hooks (`hooks/*.md`) backed by `iosNativeFs` (`Documents/shuvix/` on native, `localStorage` on preview).
- *
- * Uses the exact same `@shuvix/agent-runtime` parsers and shadowing resolvers as desktop
- * (`parseAgentDefinitionFile` + `resolveShadowing`, `parsePolicyDefinitionFile` + `resolvePolicyFiles`,
- * `parseHookDefinitionFile` + `resolveShadowing`).
+ * iOS 注册表与技能统一宿主适配 —— 100% 复用 `@shuvix/agent-runtime` 的五大共享核心
+ * （`AgentRegistryCore` / `PolicyRegistryCore` / `HookRegistryCore` / `BotRegistryCore` / `SkillRegistryCore`），
+ * 仅提供基于 `iosNativeFs`（原生 `Documents/shuvix/`、预览 `localStorage`）的同步快照 + 写穿持久化端口。
  */
 import {
-  BUILTIN_BOT_SEEDS,
-  isKnownDisableableBuiltin,
-  parseAgentDefinitionFile,
-  parseBotDefinitionFile,
-  parseHookDefinitionFile,
-  parsePolicyDefinitionFile,
-  registryFileBase,
+  AgentRegistryCore,
+  ArtifactStoreCore,
+  BotRegistryCore,
+  DailyNotesCore,
+  HookRegistryCore,
+  PolicyRegistryCore,
+  SkillRegistryCore,
+  TrackingCore,
+  createMemoryRegistryFs,
   renderBotContext,
-  resolvePolicyFiles,
-  resolveShadowing,
   type AgentProfile,
+  type BuiltinBotTrustStore,
   type HookRegistryEntry,
-  type ParsedHookFile,
-  type ParsedPolicyFile,
+  type MemoryRegistryFs,
   type SubAgentRegistry,
   type UserPolicyFile
 } from '@shuvix/agent-runtime'
+import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
+import { KNOWLEDGE_BOTS_DIR } from '@shuvix/chat-protocol/knowledge'
 import * as nativeFs from './iosNativeFs'
 import {
-  buildIosBuiltinHooks,
-  listIosBuiltinAgents,
-  listIosBuiltinBots,
-  listIosBuiltinHooks,
-  listIosBuiltinPolicies,
-  resolveIosBuiltinAgentProfile,
+  IOS_BUILTIN_NOTE_PREFIX,
+  listIosBuiltinSkillRawEntries,
+  readIosBuiltinAgentMd,
+  readIosBuiltinHookMd,
+  readIosBuiltinPolicyMd,
   type IosRegistryMetaReader
 } from './iosBuiltinRegistries'
 
@@ -40,31 +38,235 @@ export interface InvalidRegistryEntry {
   error: string
 }
 
-function safeMdFileName(nameOrFile: string): string | null {
-  const trimmed = nameOrFile.trim()
-  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
-    return null
+export interface IosUserRegistriesDeps {
+  getLanguage?: () => string
+  t?: (key: string) => string
+  meta?: IosRegistryMetaReader
+  trustStore?: BuiltinBotTrustStore
+  onBotRename?: (oldName: string, newName: string) => void
+  listBoundBotNames?: () => string[]
+  deleteTrackingNoteSession?: (fileName: string) => Promise<string | null>
+  deleteDailyNoteSession?: (fileName: string) => Promise<string | null>
+  emitAppEvent?: (event: AppEvent) => void
+  logger?: {
+    info?: (msg: string) => void
+    warn?: (msg: string, err?: unknown) => void
   }
-  return trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`
 }
 
 export class IosUserRegistries {
-  private readonly userAgents = new Map<string, string>()
-  private readonly userPolicies = new Map<string, string>()
-  private readonly userHooks = new Map<string, string>()
-  private readonly userBots = new Map<string, string>()
+  readonly fs: MemoryRegistryFs
+  readonly agents: AgentRegistryCore
+  readonly policies: PolicyRegistryCore
+  readonly hooks: HookRegistryCore
+  readonly bots: BotRegistryCore
+  readonly skills: SkillRegistryCore
+  readonly tracking: TrackingCore
+  readonly daily: DailyNotesCore
+  readonly artifacts: ArtifactStoreCore
 
-  async initialize(): Promise<void> {
-    await Promise.all([
-      this.reloadDir('agents', this.userAgents),
-      this.reloadDir('policies', this.userPolicies),
-      this.reloadDir('hooks', this.userHooks),
-      this.reloadDir('bots', this.userBots)
-    ])
+  private flushChain: Promise<void> = Promise.resolve()
+  private currentLanguage: () => string
+  private currentMeta: IosRegistryMetaReader | undefined
+  private readonly trustMap = new Map<string, string>()
+  private readonly usesOwnTrustFile: boolean
+
+  constructor(deps: IosUserRegistriesDeps = {}) {
+    this.currentLanguage = deps.getLanguage ?? (() => 'zh')
+    this.currentMeta = deps.meta
+    this.usesOwnTrustFile = !deps.trustStore
+
+    const enqueue = (op: () => Promise<void>): void => {
+      this.flushChain = this.flushChain.then(op, op).catch((err) => {
+        deps.logger?.warn?.('iOS registry persistence op failed:', err)
+      })
+    }
+
+    this.fs = createMemoryRegistryFs(undefined, {
+      onWrite: (path, content) => enqueue(() => nativeFs.writeHostText(path, content)),
+      onDelete: (path) => enqueue(() => nativeFs.removeHostFile(path)),
+      onMove: (src, dest) => {
+        const content = this.fs.readText(dest)
+        enqueue(async () => {
+          if (content !== null) await nativeFs.writeHostText(dest, content)
+          await nativeFs.removeHostFile(src)
+        })
+      },
+      onRmDir: (dir) => enqueue(() => this.removeNativeSubtree(dir))
+    })
+
+    const emit = deps.emitAppEvent
+
+    this.agents = new AgentRegistryCore({
+      fs: this.fs,
+      getUserDir: () => 'agents',
+      getLanguage: () => this.currentLanguage(),
+      readBuiltinMd: readIosBuiltinAgentMd,
+      builtinMdPath: (fileName) => `${IOS_BUILTIN_NOTE_PREFIX}agent/${fileName}`,
+      getMetaFill: () => {
+        const meta = this.currentMeta
+        return meta?.fillFor ? (id) => meta.fillFor!(id, 'agent') : null
+      },
+      onChanged: () => emit?.({ type: 'agent.changed' }),
+      logger: deps.logger
+    })
+
+    this.policies = new PolicyRegistryCore({
+      fs: this.fs,
+      getUserDir: () => 'policies',
+      getLanguage: () => this.currentLanguage(),
+      readBuiltinPolicyMd: readIosBuiltinPolicyMd,
+      builtinMdPath: (fileName) => `${IOS_BUILTIN_NOTE_PREFIX}policy/${fileName}`,
+      isDisabledByObjectId: (id) => Boolean(this.currentMeta?.isDisabled?.(id)),
+      onChanged: () => emit?.({ type: 'policy.changed' }),
+      logger: deps.logger
+    })
+
+    this.hooks = new HookRegistryCore({
+      fs: this.fs,
+      getUserDir: () => 'hooks',
+      getLanguage: () => this.currentLanguage(),
+      readBuiltinHookMd: readIosBuiltinHookMd,
+      builtinMdPath: (fileName) => `${IOS_BUILTIN_NOTE_PREFIX}hook/${fileName}`,
+      isDisabledByObjectId: (id) => Boolean(this.currentMeta?.isDisabled?.(id)),
+      onChanged: () => emit?.({ type: 'hook.changed' }),
+      logger: deps.logger
+    })
+
+    this.bots = new BotRegistryCore({
+      fs: this.fs,
+      getUserDir: () => 'bots',
+      onRename: deps.onBotRename,
+      listBoundBotNames: deps.listBoundBotNames,
+      onChanged: () => emit?.({ type: 'bot.changed' }),
+      logger: deps.logger
+    })
+    if (deps.trustStore) {
+      this.bots.setBuiltinTrustStore(deps.trustStore)
+    } else {
+      this.bots.setBuiltinTrustStore({
+        get: (key) => this.trustMap.get(key),
+        set: (key, value) => {
+          this.trustMap.set(key, value)
+          const serialized = JSON.stringify(Object.fromEntries(this.trustMap))
+          enqueue(() => nativeFs.writeHostText('ios-bot-trust.json', serialized))
+        }
+      })
+    }
+
+    this.skills = new SkillRegistryCore({
+      fs: this.fs,
+      getDefaultSkillsDir: () => 'skills',
+      getBuiltinSkillsDir: () => `${IOS_BUILTIN_NOTE_PREFIX}skills`,
+      listBuiltinRawSkills: () => listIosBuiltinSkillRawEntries(this.currentLanguage()),
+      t: deps.t ?? ((key) => key),
+      onChanged: () => emit?.({ type: 'skill.changed' }),
+      logger: deps.logger
+    })
+
+    this.tracking = new TrackingCore({
+      fs: this.fs,
+      getTrackingDir: () => 'tracking',
+      deleteNoteSession: (fileName) =>
+        deps.deleteTrackingNoteSession
+          ? deps.deleteTrackingNoteSession(fileName)
+          : Promise.resolve(null),
+      flush: () => this.flush(),
+      onChanged: () => emit?.({ type: 'tracking.changed' })
+    })
+
+    this.daily = new DailyNotesCore({
+      fs: this.fs,
+      getDailyDir: () => 'daily',
+      doneHeading: () => (deps.t ? deps.t('daily.template.done') : 'Done'),
+      deleteNoteSession: (fileName) =>
+        deps.deleteDailyNoteSession ? deps.deleteDailyNoteSession(fileName) : Promise.resolve(null),
+      flush: () => this.flush(),
+      onChanged: () => emit?.({ type: 'daily.changed' })
+    })
+
+    this.artifacts = new ArtifactStoreCore({
+      fs: this.fs,
+      getSessionDir: (sessionId) => `artifacts/${sessionId}`
+    })
   }
 
-  private async reloadDir(dir: string, target: Map<string, string>): Promise<void> {
-    target.clear()
+  /** 等待所有待落盘的异步原生文件系统写入完成 */
+  async flush(): Promise<void> {
+    await this.flushChain
+  }
+
+  /** 启动时把原生 `Documents/shuvix/{agents,policies,hooks,bots,skills}` 装载到同步内存快照 */
+  async initialize(): Promise<void> {
+    if (this.usesOwnTrustFile) {
+      this.trustMap.clear()
+      try {
+        const raw = await nativeFs.readHostText('ios-bot-trust.json')
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [k, v] of Object.entries(parsed)) {
+              if (typeof v === 'string') this.trustMap.set(k, v)
+            }
+          }
+        }
+      } catch {
+        // ignore corrupt trust file — fail closed
+      }
+    }
+    await Promise.all([
+      this.reloadSubtree('agents', 1),
+      this.reloadSubtree('policies', 1),
+      this.reloadSubtree('hooks', 1),
+      this.reloadSubtree('bots', 2),
+      this.reloadSubtree('skills', 2),
+      this.reloadSubtree('tracking', 1),
+      this.reloadSubtree('daily', 1),
+      this.reloadSubtree('artifacts', 2, { allowAllExtensions: true })
+    ])
+    this.policies.invalidate()
+    this.hooks.invalidateScan()
+  }
+
+  private async reloadSubtree(
+    rootDir: string,
+    maxDepth: number,
+    opts?: { allowAllExtensions?: boolean }
+  ): Promise<void> {
+    const loaded = new Map<string, string>()
+    const walk = async (relDir: string, depth: number): Promise<void> => {
+      let entries: nativeFs.HostDirEntry[] = []
+      try {
+        entries = await nativeFs.listHostDir(relDir)
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const full = `${relDir}/${entry.name}`
+        if (entry.isDirectory) {
+          if (depth < maxDepth) {
+            await walk(full, depth + 1)
+          }
+          continue
+        }
+        const keep = opts?.allowAllExtensions
+          ? !entry.name.startsWith('.')
+          : /\.md$/i.test(entry.name) ||
+            entry.name === '.config.json' ||
+            entry.name === '.builtin-seeded'
+        if (!keep) continue
+        const content = await nativeFs.readHostText(full)
+        if (content !== null) {
+          const rel = full.slice(rootDir.length + 1)
+          loaded.set(rel, content)
+        }
+      }
+    }
+    await walk(rootDir, 1)
+    this.fs.replaceSubtree(rootDir, loaded)
+  }
+
+  private async removeNativeSubtree(dir: string): Promise<void> {
     let entries: nativeFs.HostDirEntry[] = []
     try {
       entries = await nativeFs.listHostDir(dir)
@@ -72,375 +274,139 @@ export class IosUserRegistries {
       return
     }
     for (const entry of entries) {
-      if (entry.isDirectory || !entry.name.endsWith('.md') || entry.name.startsWith('.')) continue
-      const content = await nativeFs.readHostText(`${dir}/${entry.name}`)
-      if (content !== null) target.set(entry.name, content)
-    }
-  }
-
-  private mapFor(kind: 'agent' | 'policy' | 'hook' | 'bot'): {
-    dir: string
-    map: Map<string, string>
-  } {
-    if (kind === 'agent') return { dir: 'agents', map: this.userAgents }
-    if (kind === 'policy') return { dir: 'policies', map: this.userPolicies }
-    if (kind === 'bot') return { dir: 'bots', map: this.userBots }
-    return { dir: 'hooks', map: this.userHooks }
-  }
-
-  readUserFile(kind: 'agent' | 'policy' | 'hook' | 'bot', fileName: string): string | null {
-    const safe = safeMdFileName(fileName)
-    if (!safe) return null
-    return this.mapFor(kind).map.get(safe) ?? null
-  }
-
-  async writeUserFile(
-    kind: 'agent' | 'policy' | 'hook' | 'bot',
-    nameOrFile: string,
-    content: string
-  ): Promise<{ success: boolean; fileName?: string; error?: string }> {
-    const safe = safeMdFileName(nameOrFile)
-    if (!safe) return { success: false, error: 'Invalid file name' }
-    const { dir, map } = this.mapFor(kind)
-    await nativeFs.writeHostText(`${dir}/${safe}`, content)
-    map.set(safe, content)
-    return { success: true, fileName: safe }
-  }
-
-  async deleteUserFile(
-    kind: 'agent' | 'policy' | 'hook' | 'bot',
-    nameOrFile: string
-  ): Promise<{ success: boolean }> {
-    const safe = safeMdFileName(nameOrFile)
-    if (!safe) return { success: false }
-    const { dir, map } = this.mapFor(kind)
-    if (!map.has(safe)) return { success: false }
-    await nativeFs.removeHostFile(`${dir}/${safe}`)
-    map.delete(safe)
-    return { success: true }
-  }
-
-  // ── Agents ──
-
-  listAgents(language: string, meta?: IosRegistryMetaReader): SubAgentInfo[] {
-    const builtins = listIosBuiltinAgents(language, meta)
-    const candidates: Array<{
-      name: string
-      source: 'builtin' | 'user'
-      fileName?: string
-      value: AgentProfile
-    }> = builtins.map((b) => ({
-      name: b.name,
-      source: 'builtin' as const,
-      value: b as unknown as AgentProfile
-    }))
-    for (const [fileName, content] of this.userAgents) {
-      const parsed = parseAgentDefinitionFile(
-        content,
-        registryFileBase(fileName),
-        undefined,
-        meta?.fillFor ? { fill: (id: string) => meta.fillFor!(id, 'agent') } : undefined
-      )
-      if (parsed) {
-        candidates.push({
-          name: parsed.name,
-          source: 'user',
-          fileName,
-          value: { ...parsed, source: 'user', basePath: `agents/${fileName}` }
-        })
+      const full = `${dir}/${entry.name}`
+      if (entry.isDirectory) {
+        await this.removeNativeSubtree(full)
+      } else {
+        await nativeFs.removeHostFile(full)
       }
     }
-    const resolved = resolveShadowing(candidates)
-    return resolved.map(({ value: profile, shadowedBy }) => ({
-      name: profile.name,
-      displayName: profile.displayName || profile.name,
-      description: profile.description,
-      systemPrompt: profile.systemPrompt,
-      tools: [...profile.tools],
-      ...(profile.model ? { model: profile.model } : {}),
-      promptBlocks: [...(profile.promptBlocks ?? [])],
-      source: profile.source,
-      basePath: profile.basePath,
-      ...(shadowedBy
-        ? {
-            overridden: true,
-            ...(shadowedBy.fileName ? { overriddenBy: shadowedBy.fileName } : {})
-          }
-        : {})
-    }))
+    await nativeFs.removeHostFile(dir).catch(() => undefined)
+  }
+
+  private withOverride<T>(
+    language: string | undefined,
+    meta: IosRegistryMetaReader | undefined,
+    fn: () => T
+  ): T {
+    const prevLang = this.currentLanguage
+    const prevMeta = this.currentMeta
+    if (language !== undefined) this.currentLanguage = () => language
+    if (meta !== undefined) this.currentMeta = meta
+    try {
+      return fn()
+    } finally {
+      this.currentLanguage = prevLang
+      this.currentMeta = prevMeta
+    }
+  }
+
+  // ── 便捷门面（全部委托共享核心，零独立逻辑） ──
+
+  listAgents(language?: string, meta?: IosRegistryMetaReader): SubAgentInfo[] {
+    return this.withOverride(language, meta, () =>
+      this.agents.listForSettings().map((profile) => ({
+        name: profile.name,
+        displayName: profile.displayName || profile.name,
+        description: profile.description,
+        systemPrompt: profile.systemPrompt,
+        tools: [...profile.tools],
+        ...(profile.model ? { model: profile.model } : {}),
+        promptBlocks: [...(profile.promptBlocks ?? [])],
+        source: profile.source,
+        basePath: profile.basePath,
+        ...(profile.overridden ? { overridden: true } : {}),
+        ...(profile.overriddenBy ? { overriddenBy: profile.overriddenBy } : {})
+      }))
+    )
   }
 
   resolveAgentProfile(
     name: string,
-    language: string,
+    language?: string,
     meta?: IosRegistryMetaReader
   ): AgentProfile | null {
-    const all = this.listAgents(language, meta)
-    const winner = all.find((a) => a.name === name && !a.overridden)
-    return (winner as unknown as AgentProfile) ?? null
+    return this.withOverride(language, meta, () => this.agents.getProfile(name) ?? null)
   }
 
-  listInvalidAgents(meta?: IosRegistryMetaReader): InvalidRegistryEntry[] {
-    const invalid: InvalidRegistryEntry[] = []
-    for (const [fileName, content] of this.userAgents) {
-      const reasons: string[] = []
-      const parsed = parseAgentDefinitionFile(
-        content,
-        registryFileBase(fileName),
-        (msg: string) => reasons.push(msg),
-        meta?.fillFor ? { fill: (id: string) => meta.fillFor!(id, 'agent') } : undefined
-      )
-      if (!parsed) invalid.push({ fileName, error: reasons.join('\n') || 'Invalid agent file' })
-    }
-    return invalid
+  asSubAgentRegistry(language?: string, meta?: IosRegistryMetaReader): SubAgentRegistry {
+    return this.withOverride(language, meta, () => this.agents.asSubAgentRegistry())
   }
-
-  // ── Policies ──
 
   getUserPolicies(): UserPolicyFile[] {
-    const valid: UserPolicyFile[] = []
-    for (const [fileName, content] of this.userPolicies) {
-      const policy = parsePolicyDefinitionFile(content, registryFileBase(fileName))
-      if (policy) valid.push({ ...policy, fileName })
-    }
-    return valid
+    return this.policies.getUserPolicies()
   }
 
-  listPolicies(language: string, meta?: IosRegistryMetaReader): PolicyInfo[] {
-    const builtins = listIosBuiltinPolicies(language, meta)
-    const userFiles = this.getUserPolicies()
-    const resolved = resolvePolicyFiles(builtins as unknown as ParsedPolicyFile[], userFiles)
-    return resolved.map(({ policy, sourceKind, fileName, shadowedBy }) => {
-      const disableable = policy.objectId
-        ? isKnownDisableableBuiltin(policy.objectId, 'policy')
-        : false
-      return {
-        name: policy.name,
-        displayName: policy.displayName || policy.name,
-        description: policy.description,
-        ...(policy.scope ? { scope: policy.scope as PolicyInfo['scope'] } : {}),
-        ...(policy.lets ? { lets: { ...policy.lets } } : {}),
-        rules: policy.rules as unknown as PolicyInfo['rules'],
-        body: policy.body,
-        source: sourceKind,
-        basePath: fileName ? `policies/${fileName}` : '',
-        ...(policy.objectId ? { objectId: policy.objectId } : {}),
-        disableable,
-        disabled:
-          disableable && policy.objectId ? Boolean(meta?.isDisabled?.(policy.objectId)) : false,
-        ...(shadowedBy
-          ? {
-              overridden: true,
-              ...(shadowedBy.fileName ? { overriddenBy: shadowedBy.fileName } : {})
-            }
-          : {})
-      }
-    })
+  listPolicies(language?: string, meta?: IosRegistryMetaReader): PolicyInfo[] {
+    return this.withOverride(language, meta, () =>
+      this.policies.listForSettings().map((p) => ({
+        name: p.name,
+        displayName: p.displayName || p.name,
+        description: p.description,
+        ...(p.scope ? { scope: p.scope as PolicyInfo['scope'] } : {}),
+        ...(p.lets ? { lets: { ...p.lets } } : {}),
+        rules: p.rules as unknown as PolicyInfo['rules'],
+        body: p.body,
+        source: p.source,
+        basePath: p.basePath,
+        ...(p.objectId ? { objectId: p.objectId } : {}),
+        ...(p.disableable ? { disableable: true } : {}),
+        ...(p.disabled ? { disabled: true } : {}),
+        ...(p.overridden ? { overridden: true } : {}),
+        ...(p.overriddenBy ? { overriddenBy: p.overriddenBy } : {})
+      }))
+    )
   }
 
-  listInvalidPolicies(): InvalidRegistryEntry[] {
-    const invalid: InvalidRegistryEntry[] = []
-    for (const [fileName, content] of this.userPolicies) {
-      const reasons: string[] = []
-      const policy = parsePolicyDefinitionFile(content, registryFileBase(fileName), (msg: string) =>
-        reasons.push(msg)
-      )
-      if (!policy) invalid.push({ fileName, error: reasons.join('\n') || 'Invalid policy file' })
-    }
-    return invalid
+  listHooks(language?: string, meta?: IosRegistryMetaReader): HookInfo[] {
+    return this.withOverride(language, meta, () => this.hooks.listForSettings())
   }
 
-  // ── Hooks ──
-
-  listHooks(language: string, meta?: IosRegistryMetaReader): HookInfo[] {
-    const builtins = listIosBuiltinHooks(language, meta)
-    const candidates: Array<{
-      name: string
-      source: 'builtin' | 'user'
-      fileName?: string
-      value: HookInfo
-    }> = builtins.map((h) => ({
-      name: h.name,
-      source: 'builtin' as const,
-      value: h
-    }))
-    for (const [fileName, content] of this.userHooks) {
-      const hook = parseHookDefinitionFile(content, registryFileBase(fileName))
-      if (hook) {
-        const disableable = hook.objectId ? isKnownDisableableBuiltin(hook.objectId, 'hook') : false
-        candidates.push({
-          name: hook.name,
-          source: 'user',
-          fileName,
-          value: {
-            name: hook.name,
-            displayName: hook.displayName || hook.name,
-            description: hook.description,
-            agent: hook.agent,
-            triggers: hook.bindings.map((b) => b.trigger),
-            source: 'user',
-            basePath: `hooks/${fileName}`,
-            ...(hook.objectId ? { objectId: hook.objectId } : {}),
-            disableable,
-            disabled:
-              disableable && hook.objectId ? Boolean(meta?.isDisabled?.(hook.objectId)) : false
-          }
-        })
-      }
-    }
-    const resolved = resolveShadowing(candidates)
-    return resolved.map(({ value: hook, shadowedBy }) => ({
-      ...hook,
-      ...(shadowedBy
-        ? {
-            overridden: true,
-            ...(shadowedBy.fileName ? { overriddenBy: shadowedBy.fileName } : {})
-          }
-        : {})
-    }))
+  listHooksForEngine(language?: string, meta?: IosRegistryMetaReader): HookRegistryEntry[] {
+    return this.withOverride(language, meta, () => this.hooks.listForEngine())
   }
 
-  listInvalidHooks(): InvalidRegistryEntry[] {
-    const invalid: InvalidRegistryEntry[] = []
-    for (const [fileName, content] of this.userHooks) {
-      const reasons: string[] = []
-      const hook = parseHookDefinitionFile(content, registryFileBase(fileName), (msg: string) =>
-        reasons.push(msg)
-      )
-      if (!hook) invalid.push({ fileName, error: reasons.join('\n') || 'Invalid hook file' })
-    }
-    return invalid
-  }
-
-  listBots(language: string): {
+  listBots(): {
     bots: BotInfo[]
     shadowed: ShadowedBotInfo[]
     invalid: InvalidBotFile[]
     archived: string[]
   } {
-    const builtins = listIosBuiltinBots(language)
-    const candidates: Array<{
-      name: string
-      source: 'builtin' | 'user'
-      fileName?: string
-      value: BotInfo
-    }> = builtins.map((bot) => ({
-      name: bot.name,
-      source: 'builtin',
-      fileName: bot.fileName,
-      value: bot
-    }))
-    const invalid: InvalidBotFile[] = []
-    for (const [fileName, content] of this.userBots) {
-      const reasons: string[] = []
-      const parsed = parseBotDefinitionFile(content, registryFileBase(fileName), (msg: string) =>
-        reasons.push(msg)
-      )
-      if (!parsed) {
-        invalid.push({
-          fileName,
-          error: reasons.join('\n') || 'Invalid bot file'
-        })
-        continue
+    const { valid, shadowed, invalid } = this.bots.listWithInvalid()
+    const toInfo = (b: { file: BotEntryFile; basePath: string }): BotInfo => {
+      const key = this.bots.knowledgeKeyForFile(b.file, b.basePath)
+      return {
+        name: b.file.name,
+        displayName: b.file.displayName || b.file.name,
+        description: b.file.description,
+        basePath: b.basePath,
+        fileName: this.fs.basename(b.basePath),
+        ...(key ? { knowledgeBundle: `${KNOWLEDGE_BOTS_DIR}/${key}` } : {})
       }
-      candidates.push({
-        name: parsed.name,
-        source: 'user',
-        fileName,
-        value: {
-          name: parsed.name,
-          displayName: parsed.displayName || parsed.name,
-          description: parsed.description,
-          basePath: `bots/${fileName}`,
-          fileName
-        }
-      })
-    }
-    const resolved = resolveShadowing(candidates)
-    const bots: BotInfo[] = []
-    const shadowed: ShadowedBotInfo[] = []
-    for (const item of resolved) {
-      if (item.shadowedBy) {
-        shadowed.push({
-          ...item.value,
-          shadowedBy: item.shadowedBy.fileName ?? item.shadowedBy.source
-        })
-      } else {
-        bots.push(item.value)
-      }
-    }
-    return { bots, shadowed, invalid, archived: [] }
-  }
-
-  asSubAgentRegistry(language: string): SubAgentRegistry {
-    const map = new Map<string, AgentProfile>()
-    for (const info of this.listAgents(language)) {
-      if (info.overridden) continue
-      const profile = this.resolveAgentProfile(info.name, language)
-      if (profile) map.set(profile.name, profile)
     }
     return {
-      get: (name: string) => map.get(name),
-      list: () => [...map.values()]
+      bots: valid.map(toInfo),
+      shadowed: shadowed.map((b) => ({ ...toInfo(b), shadowedBy: b.shadowedBy })),
+      invalid,
+      archived: [...new Set(this.bots.listArchived().map((b) => b.name))]
     }
   }
 
-  listHooksForEngine(language: string, meta?: IosRegistryMetaReader): HookRegistryEntry[] {
-    const builtins = buildIosBuiltinHooks(language)
-    const candidates: Array<{
-      name: string
-      source: 'builtin' | 'user'
-      fileName?: string
-      value: { file: ParsedHookFile; source: 'builtin' | 'user' }
-    }> = builtins.map((file) => ({
-      name: file.name,
-      source: 'builtin',
-      value: { file, source: 'builtin' }
-    }))
-    for (const [fileName, content] of this.userHooks) {
-      const parsed = parseHookDefinitionFile(content, registryFileBase(fileName))
-      if (!parsed) continue
-      candidates.push({
-        name: parsed.name,
-        source: 'user',
-        fileName,
-        value: { file: parsed, source: 'user' }
-      })
-    }
-    const resolved = resolveShadowing(candidates)
-    const active: HookRegistryEntry[] = []
-    for (const item of resolved) {
-      if (item.shadowedBy) continue
-      const { file, source } = item.value
-      if (file.objectId && meta?.isDisabled?.(file.objectId)) continue
-      active.push({ file, source })
-    }
-    return active
+  resolveBotContext(botName: string): string | null {
+    const entry = this.bots.get(botName)
+    if (!entry) return null
+    return renderBotContext({
+      name: entry.file.name,
+      displayName: entry.file.displayName || entry.file.name,
+      body: entry.file.body,
+      file: entry.basePath
+    })
   }
+}
 
-  resolveBotContext(botName: string, language: string): string | null {
-    for (const [fileName, content] of this.userBots) {
-      const parsed = parseBotDefinitionFile(content, registryFileBase(fileName))
-      if (parsed && parsed.name === botName) {
-        return renderBotContext({
-          name: parsed.name,
-          displayName: parsed.displayName || parsed.name,
-          body: parsed.body,
-          file: `bots/${fileName}`
-        })
-      }
-    }
-    for (const seed of BUILTIN_BOT_SEEDS) {
-      if (seed.name !== botName) continue
-      const parsed = parseBotDefinitionFile(seed.render(language), seed.name)
-      if (!parsed) continue
-      return renderBotContext({
-        name: parsed.name,
-        displayName: parsed.displayName || parsed.name,
-        body: parsed.body,
-        file: `bots/${seed.name}.md`
-      })
-    }
-    return null
-  }
+type BotEntryFile = {
+  name: string
+  displayName: string
+  description: string
+  objectId?: string
 }

@@ -147,6 +147,12 @@ export class IosMcpRuntime {
     return this.cache.get(id)
   }
 
+  findEnabled(): McpServer[] {
+    return [...this.cache.values()]
+      .filter((s) => s.isEnabled === 1)
+      .sort((a, b) => a.createdAt - b.createdAt)
+  }
+
   findByName(name: string): McpServer | undefined {
     const lower = name.toLowerCase()
     return [...this.cache.values()].find((r) => r.name.toLowerCase() === lower)

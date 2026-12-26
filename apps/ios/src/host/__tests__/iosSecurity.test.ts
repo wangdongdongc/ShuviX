@@ -12,13 +12,15 @@ import {
   createSecurityContext,
   egressDecisionOf,
   initShellParser,
+  parsePolicyDefinitionFile,
   type EnforceOpts,
   type EnforceOutcome,
   type ExecRuntimeClient,
   type SecurityContext,
   type SecurityEnvironment,
   type SecurityObject,
-  type SessionRedaction
+  type SessionRedaction,
+  type UserPolicyFile
 } from '@shuvix/agent-runtime'
 import { loadShellParserWasmFromNodeModules } from '../../../../../packages/agent-runtime/src/security/shell/nodeWasm'
 import {
@@ -827,5 +829,176 @@ describe('wrapIosTool · mapGuestPath 宿主映射与策略判定（IOS-WS-07）
     expect(requestUserInput).toHaveBeenCalledTimes(1)
     expect(rawWriteSpy).not.toHaveBeenCalled()
     expect(extWriteRes.isError).toBe(true)
+  })
+})
+
+describe('createIosSecurityContext · hostPaths CEL 路径变量（IOS-SEC-01..02）', () => {
+  const HOST_PATH_VAR_NAMES = [
+    'skillsDirs',
+    'botsDir',
+    'shuvixConfigDirs',
+    'builtinKnowledgeDir',
+    'sessionArtifactsDir',
+    'dailyDir',
+    'trackingDir'
+  ] as const
+
+  function makeVarPolicy(varName: (typeof HOST_PATH_VAR_NAMES)[number]): UserPolicyFile {
+    const policyName = `deny-${varName}`
+    const raw = [
+      '---',
+      'shuvix: policy v1',
+      `name: ${policyName}`,
+      'description: test host path variable',
+      'shuvix-policy-scope:',
+      '  subject.kind: [agent]',
+      '  object.type: [path]',
+      '  env.host: [ios]',
+      'shuvix-policy-rules:',
+      '  - effect: deny',
+      '    action: [read]',
+      `    match: 'inDir(object.path, vars.${varName})'`,
+      `    prompt: matched ${varName}`,
+      '---',
+      ''
+    ].join('\n')
+    const parsed = parsePolicyDefinitionFile(raw, policyName)
+    expect(parsed, policyName).not.toBeNull()
+    return { ...parsed!, fileName: `${policyName}.md` }
+  }
+
+  const allSevenVarPolicies = HOST_PATH_VAR_NAMES.map(makeVarPolicy)
+
+  it('IOS-SEC-01 传入完整 hostPaths 时 7 个 CEL 路径变量在真实 CEL 引擎中准确命中 inDir 并排除目录外路径', () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    const security = createIosSecurityContext({
+      sessionId: 'sec-host-paths-full',
+      workspaceDir: WORKSPACE,
+      hostPaths: {
+        skillsDirs: ['/host/skills/default', '/host/skills/ext'],
+        botsDir: '/host/bots',
+        shuvixConfigDirs: ['/host/shuvix-cfg', '/host/shuvix-alt'],
+        builtinKnowledgeDir: '/host/builtin-kb/shuvix',
+        sessionArtifactsDir: '/host/artifacts/sess-1',
+        dailyDir: '/host/daily',
+        trackingDir: '/host/tracking'
+      },
+      language: () => 'en',
+      aclEntries: () => [],
+      persistGrant: vi.fn(),
+      requestUserInput: vi.fn(),
+      isDirectory: async () => false,
+      getUserPolicies: () => allSevenVarPolicies,
+      logger
+    })
+
+    const expectedHits: Array<[string, string]> = [
+      ['/host/skills/default/drawing/SKILL.md', 'deny-skillsDirs#0'],
+      ['/host/skills/ext/custom/SKILL.md', 'deny-skillsDirs#0'],
+      ['/host/bots/helper.md', 'deny-botsDir#0'],
+      ['/host/shuvix-cfg/settings.json', 'deny-shuvixConfigDirs#0'],
+      ['/host/shuvix-alt/hooks/a.md', 'deny-shuvixConfigDirs#0'],
+      ['/host/builtin-kb/shuvix/en/guide.md', 'deny-builtinKnowledgeDir#0'],
+      ['/host/artifacts/sess-1/diagram.svg', 'deny-sessionArtifactsDir#0'],
+      ['/host/daily/2026-12-26.md', 'deny-dailyDir#0'],
+      ['/host/tracking/release.md', 'deny-trackingDir#0']
+    ]
+
+    for (const [targetPath, expectedRule] of expectedHits) {
+      expect(security.evaluate('read', pathObject(targetPath)), targetPath).toMatchObject({
+        effect: 'deny',
+        winning: expectedRule
+      })
+    }
+
+    // 目录外路径（含同前缀兄弟目录）不应被任何变量误命中
+    const outsidePaths = [
+      '/host/skills/other/SKILL.md',
+      '/host/bots-other/helper.md',
+      '/host/shuvix-cfg-backup/settings.json',
+      '/host/builtin-kb/other/guide.md',
+      '/host/artifacts/sess-2/diagram.svg',
+      '/host/daily-archive/2026-12-26.md',
+      '/host/tracking2/release.md',
+      '/opt/unrelated/file.txt'
+    ]
+    for (const outside of outsidePaths) {
+      expect(security.evaluate('read', pathObject(outside)).effect, outside).toBe('allow')
+    }
+    expect(logger.warn).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('IOS-SEC-02 省略 hostPaths 或仅传部分字段时向后兼容，未传字段 inDir 恒不命中且无缺键报错', () => {
+    // 1. 完全省略 hostPaths
+    const loggerOmitted = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    const omittedSecurity = createIosSecurityContext({
+      sessionId: 'sec-host-paths-omitted',
+      workspaceDir: WORKSPACE,
+      language: () => 'en',
+      aclEntries: () => [],
+      persistGrant: vi.fn(),
+      requestUserInput: vi.fn(),
+      isDirectory: async () => false,
+      getUserPolicies: () => allSevenVarPolicies,
+      logger: loggerOmitted
+    })
+
+    for (const candidate of [
+      '/host/skills/default/a.md',
+      '/host/bots/b.md',
+      '/host/daily/2026-12-26.md',
+      '/host/tracking/t.md',
+      '/any/path/file.txt'
+    ]) {
+      expect(omittedSecurity.evaluate('read', pathObject(candidate)).effect, candidate).toBe(
+        'allow'
+      )
+    }
+    expect(loggerOmitted.warn).not.toHaveBeenCalled()
+    expect(loggerOmitted.error).not.toHaveBeenCalled()
+
+    // 2. 仅传部分字段（skillsDirs + dailyDir）
+    const loggerPartial = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    const partialSecurity = createIosSecurityContext({
+      sessionId: 'sec-host-paths-partial',
+      workspaceDir: WORKSPACE,
+      hostPaths: {
+        skillsDirs: ['/host/skills/only'],
+        dailyDir: '/host/daily'
+      },
+      language: () => 'en',
+      aclEntries: () => [],
+      persistGrant: vi.fn(),
+      requestUserInput: vi.fn(),
+      isDirectory: async () => false,
+      getUserPolicies: () => allSevenVarPolicies,
+      logger: loggerPartial
+    })
+
+    expect(partialSecurity.evaluate('read', pathObject('/host/skills/only/a.md'))).toMatchObject({
+      effect: 'deny',
+      winning: 'deny-skillsDirs#0'
+    })
+    expect(partialSecurity.evaluate('read', pathObject('/host/daily/2026-12-26.md'))).toMatchObject(
+      {
+        effect: 'deny',
+        winning: 'deny-dailyDir#0'
+      }
+    )
+    // 未传字段（botsDir / trackingDir / builtinKnowledgeDir / sessionArtifactsDir / shuvixConfigDirs）不命中且无报错
+    for (const unsetPath of [
+      '/host/bots/a.md',
+      '/host/tracking/t.md',
+      '/host/builtin-kb/en/g.md',
+      '/host/artifacts/s1/a.svg',
+      '/host/shuvix-cfg/a.json'
+    ]) {
+      expect(partialSecurity.evaluate('read', pathObject(unsetPath)).effect, unsetPath).toBe(
+        'allow'
+      )
+    }
+    expect(loggerPartial.warn).not.toHaveBeenCalled()
+    expect(loggerPartial.error).not.toHaveBeenCalled()
   })
 })

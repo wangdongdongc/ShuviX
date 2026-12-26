@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core'
+import { KNOWLEDGE_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/knowledge'
 import {
   SessionCatalogDao,
   SessionCatalogService,
@@ -524,11 +525,32 @@ export class IosSessionCatalog {
     return this.ephemeralLookup?.(id) !== undefined || this.rows.has(id)
   }
 
-  findByNotebookPath(notebookPath: string): Session | undefined {
-    for (const row of this.rows.values()) {
-      if (row.settings.notebookPath === notebookPath) return cloneSession(row)
+  findByNotebookPath(notebookPath: string, projectId?: string | null): Session | undefined {
+    if (projectId === undefined) {
+      for (const row of this.rows.values()) {
+        if (row.settings.notebookPath === notebookPath) return cloneSession(row)
+      }
+      return undefined
     }
-    return undefined
+    let legacyNullMatch: Session | undefined
+    const legacyKnowledgeUri =
+      projectId === KNOWLEDGE_BUILTIN_PROJECT_ID ? `ios-builtin://knowledge/${notebookPath}` : null
+    for (const row of this.rows.values()) {
+      const matchesPath =
+        row.settings.notebookPath === notebookPath ||
+        (legacyKnowledgeUri !== null && row.settings.notebookPath === legacyKnowledgeUri)
+      if (!matchesPath) continue
+      if ((row.projectId ?? null) === projectId) return cloneSession(row)
+      if (
+        row.projectId === null &&
+        projectId !== null &&
+        (notebookPath.startsWith('ios-builtin://') || projectId === KNOWLEDGE_BUILTIN_PROJECT_ID) &&
+        !legacyNullMatch
+      ) {
+        legacyNullMatch = cloneSession(row)
+      }
+    }
+    return legacyNullMatch
   }
 
   listMembers(projectId: string): Array<{ id: string; parentId: string | null }> {
@@ -812,7 +834,7 @@ export class IosSessionCatalog {
 
   openOrReuseNote(input: IosNoteInput): Promise<Session> {
     return this.serialize(async () => {
-      const existing = this.findByNotebookPath(input.notebookPath)
+      const existing = this.findByNotebookPath(input.notebookPath, input.projectId)
       if (existing) {
         if (this.isSealed(existing.id)) throw new Error(`Session ${existing.id} is being deleted`)
         if (existing.projectId || input.projectId === null) {

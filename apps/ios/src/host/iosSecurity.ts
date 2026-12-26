@@ -28,9 +28,20 @@ import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/in
 import { readIosBuiltinPolicyMd } from './iosBuiltinRegistries'
 import { iosShellParser } from './iosShellParser'
 
+export interface IosSecurityHostPaths {
+  skillsDirs?: string[]
+  botsDir?: string
+  shuvixConfigDirs?: string[]
+  builtinKnowledgeDir?: string
+  sessionArtifactsDir?: string
+  dailyDir?: string
+  trackingDir?: string
+}
+
 export interface IosSecurityDeps {
   sessionId: string
   workspaceDir: string
+  hostPaths?: IosSecurityHostPaths
   language: () => string
   aclEntries: () => AclEntry[]
   persistGrant: (mode: 'read' | 'write', path: string) => void
@@ -67,16 +78,16 @@ export function createIosSecurityContext(deps: IosSecurityDeps): SecurityContext
       return {
         workspace: deps.workspaceDir,
         toolResultsBase: '/tmp',
-        skillsDirs: [],
-        botsDir: '',
-        shuvixConfigDirs: [],
-        builtinKnowledgeDir: '',
-        sessionArtifactsDir: '',
+        skillsDirs: deps.hostPaths?.skillsDirs ?? [],
+        botsDir: deps.hostPaths?.botsDir ?? '',
+        shuvixConfigDirs: deps.hostPaths?.shuvixConfigDirs ?? [],
+        builtinKnowledgeDir: deps.hostPaths?.builtinKnowledgeDir ?? '',
+        sessionArtifactsDir: deps.hostPaths?.sessionArtifactsDir ?? '',
         home: '/root',
         systemDirs: [],
         now: new Date().toISOString(),
-        dailyDir: '',
-        trackingDir: '',
+        dailyDir: deps.hostPaths?.dailyDir ?? '',
+        trackingDir: deps.hostPaths?.trackingDir ?? '',
         aclRead: paths.read,
         aclWrite: paths.write,
         aclSessionRead: sessions.read,

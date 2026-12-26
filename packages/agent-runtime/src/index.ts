@@ -1252,3 +1252,132 @@ export {
   type ResourceStat,
   type ResourceWriteReceipt
 } from './resources'
+// 注册表对象 id 盖章（agent / bot / hook / policy 新建共用）
+export { ensureObjectId } from './mdObjectId'
+// 注册表与技能业务核心（桌面与 iOS 单一真源：Agent / Policy / Hook / Bot / Skill + SharedSkillTool）
+export {
+  ARCHIVED_DIR_NAME,
+  BUILTIN_FILES_KEY,
+  BUILTIN_SEED_MARKER,
+  BUILTIN_SKILL_DIR_NAME,
+  POLICY_CHECK_INTERVAL_MS,
+  SHARED_SKILL_DIR_SPECS,
+  AgentRegistryCore,
+  BotRegistryCore,
+  HookRegistryCore,
+  PolicyRegistryCore,
+  SharedSkillTool,
+  SkillRegistryCore,
+  TrackingCore,
+  DailyNotesCore,
+  discoverCommandsFromFs,
+  discoverCommandsFromPort,
+  expandSlashCommand,
+  gatherSlashCommandsCore,
+  matchAndExpandSlashCommand,
+  parseSlashCommandFile,
+  createMemoryRegistryFs,
+  normalizePosixPath,
+  parseSkillMarkdown,
+  posixBasename,
+  posixDirname,
+  posixJoin,
+  type AgentListItem,
+  type AgentRegistryCoreDeps,
+  type ArchivedBot,
+  type BotEntry,
+  type BotRegistryCoreDeps,
+  type BuiltinBotTrustStore,
+  type BuiltinSkillRawEntry,
+  type DailyNotesCoreDeps,
+  type HookListItem,
+  type HookRegistryCoreDeps,
+  type InvalidAgentFile,
+  type InvalidBotFile,
+  type InvalidHookFile,
+  type InvalidPolicyFile,
+  type MemoryRegistryFs,
+  type MemoryRegistryFsHooks,
+  type ParsedSkillMarkdown,
+  type PolicyListItem,
+  type PolicyRegistryCoreDeps,
+  type RegistryFsPort,
+  type ShadowedBotEntry,
+  type SkillDirEntry,
+  type SkillEntry,
+  type SkillGroupEntry,
+  type SkillRegistryCoreDeps,
+  type SkillShelf,
+  type SkillSource,
+  type SkillToolHost,
+  type SkillUpdateInput,
+  type TrackingCoreDeps,
+  type ExpandedSlashCommand
+} from './registries'
+// 会话 Artifacts 存储、认领与工具共享核心（桌面与 iOS 单一真源）
+export {
+  ALLOWED_ARTIFACT_EXT,
+  ARTIFACT_DESCRIPTION,
+  ArtifactParamsSchema,
+  ArtifactStoreCore,
+  SharedArtifactTool,
+  adoptFigure,
+  figureArtifactName,
+  isSafeArtifactSessionId,
+  listAdoptableFigures,
+  titleOf,
+  withStandaloneCsp,
+  type AdoptableFigure,
+  type ArtifactInfo,
+  type ArtifactStoreCoreDeps,
+  type ArtifactToolDetails,
+  type ArtifactToolHost,
+  type FigureKind
+} from './artifacts'
+// 会话 Fork 与 Goal 模式共享核心（桌面与 iOS 单一真源）
+export {
+  forkSessionCore,
+  parseForkEntryId,
+  type ForkableSessionRow,
+  type SessionForkPorts
+} from './host/sessionForkCore'
+export {
+  GoalCore,
+  type GoalAgentHandle,
+  type GoalCorePorts,
+  type GoalSessionRow
+} from './host/goalCore'
+// 智能体监控、配置分享、商业搜索 API、Telegram Bot 校验共享核心（桌面与 iOS 单一真源）
+export {
+  listAgentRuntimesCore,
+  getAgentRuntimeDetailCore,
+  orderByLineage,
+  type AgentMonitorListPorts,
+  type AgentMonitorDetailPorts
+} from './host/agentMonitorCore'
+export {
+  ConfigShareCore,
+  type ConfigSharePorts,
+  type ConfigShareProviderRow,
+  type ConfigShareModelRow,
+  type ConfigShareMcpUpdatePatch
+} from './host/configShareCore'
+export {
+  WebSearchApiCore,
+  WebSearchApiError,
+  buildApiSearchRequest,
+  missingKeyError,
+  networkError,
+  parseApiSearchResponse,
+  withoutKey,
+  type ApiSearchRequest,
+  type ApiSearchResult,
+  type WebSearchCorePorts,
+  type WebSearchFetch
+} from './host/webSearchCore'
+export {
+  fetchTelegramBotIdentity,
+  validateTelegramBotToken,
+  type TelegramBotIdentity,
+  type TelegramFetch
+} from './host/telegramBotRegistry'

@@ -63,16 +63,21 @@ export interface AsyncWebSearchKeyStore {
 export class AsyncWebSearchKeySqliteDao implements AsyncWebSearchKeyStore {
   constructor(
     private readonly db: SqliteDatabase,
-    private readonly codec: SecretBoxCodec = PASS_THROUGH_CODEC
+    private readonly codec: SecretBoxCodec | AsyncSecretBoxCodec = PASS_THROUGH_CODEC
   ) {}
 
   async find(provider: string): Promise<string> {
     const row = await this.db.get<{ apiKey: string }>(WEB_SEARCH_KEY_SQL.find, provider)
-    return row ? this.codec.decryptOrEmpty(row.apiKey) : ''
+    return row ? await this.codec.decryptOrEmpty(row.apiKey) : ''
   }
 
   async set(provider: string, apiKey: string): Promise<void> {
-    await this.db.run(WEB_SEARCH_KEY_SQL.set, provider, this.codec.encrypt(apiKey), Date.now())
+    await this.db.run(
+      WEB_SEARCH_KEY_SQL.set,
+      provider,
+      await this.codec.encrypt(apiKey),
+      Date.now()
+    )
   }
 
   async delete(provider: string): Promise<void> {
@@ -1005,18 +1010,111 @@ export class TelegramBotSqliteDao {
 
 export interface AsyncTelegramBotStore {
   findAll(): Promise<TelegramBotRecord[]>
+  findById(id: string): Promise<TelegramBotRecord | undefined>
+  insert(bot: {
+    id: string
+    name: string
+    token: string
+    username: string
+  }): Promise<TelegramBotRecord>
+  update(
+    id: string,
+    fields: Partial<{
+      name: string
+      token: string
+      username: string
+      allowedUsers: string
+      isEnabled: number
+    }>
+  ): Promise<void>
   deleteById(id: string): Promise<void>
 }
 
 export class AsyncTelegramBotSqliteDao implements AsyncTelegramBotStore {
   constructor(
     private readonly db: SqliteDatabase,
-    private readonly codec: SecretBoxCodec = PASS_THROUGH_CODEC
+    private readonly codec: SecretBoxCodec | AsyncSecretBoxCodec = PASS_THROUGH_CODEC
   ) {}
 
   async findAll(): Promise<TelegramBotRecord[]> {
     const rows = await this.db.all<TelegramBotRecord>(TELEGRAM_BOT_SQL.findAll)
-    return rows.map((r) => ({ ...r, token: this.codec.decryptOrEmpty(r.token) }))
+    return await Promise.all(
+      rows.map(async (r) => ({ ...r, token: await this.codec.decryptOrEmpty(r.token) }))
+    )
+  }
+
+  async findById(id: string): Promise<TelegramBotRecord | undefined> {
+    const row = await this.db.get<TelegramBotRecord>(TELEGRAM_BOT_SQL.findById, id)
+    if (!row) return undefined
+    return { ...row, token: await this.codec.decryptOrEmpty(row.token) }
+  }
+
+  async insert(bot: {
+    id: string
+    name: string
+    token: string
+    username: string
+  }): Promise<TelegramBotRecord> {
+    const now = Date.now()
+    await this.db.run(
+      TELEGRAM_BOT_SQL.insert,
+      bot.id,
+      bot.name,
+      await this.codec.encrypt(bot.token),
+      bot.username,
+      now,
+      now
+    )
+    return {
+      id: bot.id,
+      name: bot.name,
+      token: bot.token,
+      username: bot.username,
+      allowedUsers: '[]',
+      isEnabled: 1,
+      metadata: '{}',
+      createdAt: now,
+      updatedAt: now
+    }
+  }
+
+  async update(
+    id: string,
+    fields: Partial<{
+      name: string
+      token: string
+      username: string
+      allowedUsers: string
+      isEnabled: number
+    }>
+  ): Promise<void> {
+    const sets: string[] = []
+    const values: SqliteValue[] = []
+    if (fields.name !== undefined) {
+      sets.push('name = ?')
+      values.push(fields.name)
+    }
+    if (fields.token !== undefined) {
+      sets.push('token = ?')
+      values.push(await this.codec.encrypt(fields.token))
+    }
+    if (fields.username !== undefined) {
+      sets.push('username = ?')
+      values.push(fields.username)
+    }
+    if (fields.allowedUsers !== undefined) {
+      sets.push('allowedUsers = ?')
+      values.push(fields.allowedUsers)
+    }
+    if (fields.isEnabled !== undefined) {
+      sets.push('isEnabled = ?')
+      values.push(fields.isEnabled)
+    }
+    if (sets.length === 0) return
+    sets.push('updatedAt = ?')
+    values.push(Date.now())
+    values.push(id)
+    await this.db.run(`UPDATE telegram_bots SET ${sets.join(', ')} WHERE id = ?`, ...values)
   }
 
   async deleteById(id: string): Promise<void> {
@@ -1028,7 +1126,57 @@ export class InMemoryTelegramBotDao implements AsyncTelegramBotStore {
   private rows: TelegramBotRecord[] = []
 
   async findAll(): Promise<TelegramBotRecord[]> {
-    return [...this.rows]
+    return this.rows.map((r) => ({ ...r }))
+  }
+
+  async findById(id: string): Promise<TelegramBotRecord | undefined> {
+    const row = this.rows.find((r) => r.id === id)
+    return row ? { ...row } : undefined
+  }
+
+  async insert(bot: {
+    id: string
+    name: string
+    token: string
+    username: string
+  }): Promise<TelegramBotRecord> {
+    const now = Date.now()
+    const record: TelegramBotRecord = {
+      id: bot.id,
+      name: bot.name,
+      token: bot.token,
+      username: bot.username,
+      allowedUsers: '[]',
+      isEnabled: 1,
+      metadata: '{}',
+      createdAt: now,
+      updatedAt: now
+    }
+    this.rows = [...this.rows.filter((r) => r.id !== bot.id), record]
+    return { ...record }
+  }
+
+  async update(
+    id: string,
+    fields: Partial<{
+      name: string
+      token: string
+      username: string
+      allowedUsers: string
+      isEnabled: number
+    }>
+  ): Promise<void> {
+    const idx = this.rows.findIndex((r) => r.id === id)
+    if (idx < 0) return
+    this.rows[idx] = {
+      ...this.rows[idx],
+      ...(fields.name !== undefined ? { name: fields.name } : {}),
+      ...(fields.token !== undefined ? { token: fields.token } : {}),
+      ...(fields.username !== undefined ? { username: fields.username } : {}),
+      ...(fields.allowedUsers !== undefined ? { allowedUsers: fields.allowedUsers } : {}),
+      ...(fields.isEnabled !== undefined ? { isEnabled: fields.isEnabled } : {}),
+      updatedAt: Date.now()
+    }
   }
 
   async deleteById(id: string): Promise<void> {

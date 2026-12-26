@@ -107,6 +107,8 @@ export {
 export { toKnowledgeEntry, toKnowledgeEntryFromNote } from './entryView'
 export {
   createKnowledgePaths,
+  resolveKnowledgeNoteTarget,
+  resolveKnowledgeNoteAbsPath,
   posixJoin,
   botBundleId,
   projectBundleId,
@@ -120,6 +122,8 @@ export {
   USER_CONTAINER,
   BOTS_CONTAINER,
   BUILTIN_CONTAINER,
+  type KnowledgeCarrierProjectId,
+  type ResolvedKnowledgeNoteTarget,
   type KnowledgePaths,
   type KnowledgePathsOptions
 } from './core/paths'

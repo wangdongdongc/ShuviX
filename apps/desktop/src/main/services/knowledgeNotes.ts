@@ -19,7 +19,7 @@ import {
   KNOWLEDGE_PROJECT_ID,
   KNOWLEDGE_USER_PROJECT_ID
 } from '@shuvix/chat-protocol/knowledge'
-import { normalizeBundlePath, titleFromPath } from '@shuvix/agent-runtime'
+import { resolveKnowledgeNoteTarget } from '@shuvix/agent-runtime'
 import { createLogger } from '../logger'
 import { projectService } from './projectService'
 import { sessionRecords } from './sessionRecords'
@@ -30,10 +30,7 @@ import {
   listBuiltinBundles,
   getShuvixKnowledgeRoot,
   getUserKnowledgeRoot,
-  isBuiltinBundle,
-  isUserBundle,
-  locateBundle,
-  USER_CONTAINER
+  locateBundle
 } from './knowledge'
 import type { Project, Session } from '../types'
 
@@ -105,30 +102,18 @@ export async function syncKnowledgeBuiltinProject(): Promise<void> {
  * 显示名，缺省文件名 stem。落不进任何 bundle 的路径（越界、指到容器或库目录本身）直接拒绝。
  */
 export async function openKnowledgeNote(relPath: string, title?: string): Promise<Session> {
-  const normalized = normalizeBundlePath(relPath)
-  // 渲染端只会传清单里的路径；这里仍守一道：必须解析得出所属 bundle。查重键从解析结果重新拼 ——
-  // `..` 在这一步被消解，绕回另一个根的写法（`knowledge/../knowledge-shuvix/…`）也落回规范形
-  const located = normalized ? locateBundle(entryFilePath(normalized)) : null
-  if (!located) throw new Error(`Invalid knowledge path: ${relPath}`)
-
-  const entryId = `${located.bundle}/${located.rel}`
-  const user = isUserBundle(located.bundle)
-  const builtin = isBuiltinBundle(located.bundle)
-  const project = builtin
-    ? await ensureKnowledgeBuiltinProject(located.bundle)
-    : user
-      ? await ensureKnowledgeUserProject()
-      : await ensureKnowledgeProject()
-  const notebookPath = builtin
-    ? located.rel
-    : user
-      ? entryId.slice(USER_CONTAINER.length + 1)
-      : entryId
-  const existing = sessionRecords.findByProjectAndNotebookPath(project.id, notebookPath)
+  const target = resolveKnowledgeNoteTarget({ entryFilePath, locateBundle }, relPath, title)
+  const project =
+    target.carrierProjectId === KNOWLEDGE_BUILTIN_PROJECT_ID
+      ? await ensureKnowledgeBuiltinProject(target.bundle)
+      : target.carrierProjectId === KNOWLEDGE_USER_PROJECT_ID
+        ? await ensureKnowledgeUserProject()
+        : await ensureKnowledgeProject()
+  const existing = sessionRecords.findByProjectAndNotebookPath(project.id, target.notebookPath)
   if (existing) return existing
   return sessionService.create({
     projectId: project.id,
-    notebookPath,
-    title: title?.trim() || titleFromPath(normalized)
+    notebookPath: target.notebookPath,
+    title: target.title
   })
 }

@@ -387,6 +387,7 @@ export interface AsyncFileLibraryStore {
   findItem(id: string): Promise<LibraryItemRow | null>
   insertItem(item: NewLibraryItem): Promise<void>
   addLink(link: LibraryLinkRow): Promise<void>
+  copyLinksOfTarget(targetType: LibraryLinkTarget, fromId: string, toId: string): Promise<number>
 }
 
 /** Asynchronous SQLite DAO for iOS native `shuvix.db`. */
@@ -444,6 +445,14 @@ export class AsyncFileLibrarySqliteDao implements AsyncFileLibraryStore {
       link.context as SqliteValue,
       link.createdAt
     )
+  }
+
+  async copyLinksOfTarget(
+    targetType: LibraryLinkTarget,
+    fromId: string,
+    toId: string
+  ): Promise<number> {
+    return await this.db.runCounted(FILE_LIBRARY_SQL.copyLinksOfTarget, toId, targetType, fromId)
   }
 }
 
@@ -527,5 +536,27 @@ export class InMemoryFileLibraryDao implements AsyncFileLibraryStore {
     } else {
       this.links.push({ ...link })
     }
+  }
+
+  async copyLinksOfTarget(
+    targetType: LibraryLinkTarget,
+    fromId: string,
+    toId: string
+  ): Promise<number> {
+    let inserted = 0
+    for (const link of [...this.links]) {
+      if (link.targetType !== targetType || link.targetId !== fromId) continue
+      const dup = this.links.some(
+        (l) =>
+          l.itemId === link.itemId &&
+          l.targetType === targetType &&
+          l.targetId === toId &&
+          l.relation === link.relation
+      )
+      if (dup) continue
+      this.links.push({ ...link, targetId: toId })
+      inserted++
+    }
+    return inserted
   }
 }

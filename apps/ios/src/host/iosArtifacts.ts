@@ -1,82 +1,59 @@
 /**
- * iOS Session Artifacts store — reads and lists per-session named artifacts under
- * `artifacts/<sessionId>/<name>` via `iosNativeFs`.
+ * iOS 会话 Artifacts 投影辅助 —— 存储与标题解析全部复用 `@shuvix/agent-runtime` `ArtifactStoreCore`。
  */
 import type { ArtifactRefContent, SessionArtifact } from '@shuvix/chat-protocol/artifacts'
-import * as nativeFs from './iosNativeFs'
+import type { ArtifactStoreCore, RegistryFsPort } from '@shuvix/agent-runtime'
 
-function safeName(name: string): string | null {
-  const trimmed = name.trim()
-  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
-    return null
-  }
-  return trimmed
+export interface IosArtifactListSource {
+  sessionId: string
+  subSessionTitle?: string
 }
 
-function titleFromContent(name: string, content: string): string {
-  const h1 = content.match(/^#\s+(.+)$/m)
-  if (h1) return h1[1].trim()
-  return name.replace(/\.[^.]+$/, '')
-}
-
-export async function listIosArtifacts(sessionId: string): Promise<SessionArtifact[]> {
-  const dir = `artifacts/${sessionId}`
-  let items: nativeFs.HostDirEntry[] = []
-  try {
-    items = await nativeFs.listHostDir(dir)
-  } catch {
-    return []
-  }
+export function listIosSessionArtifacts(
+  store: ArtifactStoreCore,
+  fs: RegistryFsPort,
+  sources: readonly IosArtifactListSource[]
+): SessionArtifact[] {
   const out: SessionArtifact[] = []
-  for (const item of items) {
-    if (item.isDirectory || item.name.startsWith('.')) continue
-    const path = `${dir}/${item.name}`
-    const content = (await nativeFs.readHostText(path)) ?? ''
-    out.push({
-      sessionId,
-      name: item.name,
-      title: titleFromContent(item.name, content),
-      path,
-      versions: 1,
-      updatedAt: Date.now()
-    })
+  for (const source of sources) {
+    const owned = store.listArtifacts(source.sessionId)
+    if (owned.length === 0) continue
+    const rows = owned.map(
+      (a): SessionArtifact => ({
+        sessionId: source.sessionId,
+        ...(source.subSessionTitle !== undefined
+          ? { subSessionTitle: source.subSessionTitle }
+          : {}),
+        name: a.name,
+        title: a.title,
+        path: a.path,
+        versions: 1,
+        updatedAt: fs.mtimeMs ? fs.mtimeMs(a.path) : 0
+      })
+    )
+    rows.sort((x, y) => y.updatedAt - x.updatedAt || x.name.localeCompare(y.name))
+    out.push(...rows)
   }
   return out
 }
 
-export async function readIosArtifact(
-  sessionId: string,
+export function readIosSessionArtifact(
+  store: ArtifactStoreCore,
+  sessionIds: readonly string[],
   name: string
-): Promise<ArtifactRefContent | null> {
-  const safe = safeName(name)
-  if (!safe) return null
-  const path = `artifacts/${sessionId}/${safe}`
-  const content = await nativeFs.readHostText(path)
-  if (content === null) return null
-  return {
-    sessionId,
-    name: safe,
-    title: titleFromContent(safe, content),
-    content,
-    path
+): ArtifactRefContent | null {
+  for (const sessionId of sessionIds) {
+    const found = store.findArtifact(sessionId, name)
+    if (!found) continue
+    const content = store.readArtifact(sessionId, found.name)
+    if (content === null) continue
+    return {
+      sessionId,
+      name: found.name,
+      title: found.title,
+      content,
+      path: found.path
+    }
   }
-}
-
-export async function writeIosArtifact(
-  sessionId: string,
-  name: string,
-  content: string
-): Promise<SessionArtifact | null> {
-  const safe = safeName(name)
-  if (!safe) return null
-  const path = `artifacts/${sessionId}/${safe}`
-  await nativeFs.writeHostText(path, content)
-  return {
-    sessionId,
-    name: safe,
-    title: titleFromContent(safe, content),
-    path,
-    versions: 1,
-    updatedAt: Date.now()
-  }
+  return null
 }

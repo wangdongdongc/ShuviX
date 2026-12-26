@@ -8,10 +8,14 @@
 import {
   KNOWLEDGE_BOTS_DIR,
   KNOWLEDGE_BUILTIN_DIR,
+  KNOWLEDGE_BUILTIN_PROJECT_ID,
+  KNOWLEDGE_PROJECT_ID,
   KNOWLEDGE_PROJECTS_DIR,
+  KNOWLEDGE_USER_PROJECT_ID,
   KNOWLEDGE_USER_ROOT_DIR
 } from '@shuvix/chat-protocol/knowledge'
-import { normalizeBundlePath } from '../bundlePaths'
+import { escapesBundle, normalizeBundlePath } from '../bundlePaths'
+import { titleFromPath } from '../conceptFile'
 
 export const PROJECTS_CONTAINER = KNOWLEDGE_PROJECTS_DIR
 export const USER_CONTAINER = KNOWLEDGE_USER_ROOT_DIR
@@ -141,6 +145,108 @@ export function createKnowledgePaths(opts: KnowledgePathsOptions): {
 }
 
 export type KnowledgePaths = ReturnType<typeof createKnowledgePaths>
+
+export type KnowledgeCarrierProjectId =
+  | typeof KNOWLEDGE_PROJECT_ID
+  | typeof KNOWLEDGE_USER_PROJECT_ID
+  | typeof KNOWLEDGE_BUILTIN_PROJECT_ID
+
+export interface ResolvedKnowledgeNoteTarget {
+  readonly bundle: string
+  readonly rel: string
+  readonly entryId: string
+  readonly carrierProjectId: KnowledgeCarrierProjectId
+  readonly notebookPath: string
+  readonly title: string
+  readonly readonly: boolean
+}
+
+/**
+ * 解析知识库笔记条目路径 → 规范承载项目 ID 与 `notebookPath`（桌面与 iOS 单一真源）。
+ * 越界、指到容器或库目录本身时抛错。
+ */
+export function resolveKnowledgeNoteTarget(
+  paths: Pick<KnowledgePaths, 'entryFilePath' | 'locateBundle'>,
+  relPath: string,
+  title?: string
+): ResolvedKnowledgeNoteTarget {
+  const normalized = normalizeBundlePath(relPath)
+  const located = normalized ? paths.locateBundle(paths.entryFilePath(normalized)) : null
+  if (!located) throw new Error(`Invalid knowledge path: ${relPath}`)
+  const entryId = `${located.bundle}/${located.rel}`
+  const builtin = isBuiltinBundle(located.bundle)
+  const user = isUserBundle(located.bundle)
+  const carrierProjectId: KnowledgeCarrierProjectId = builtin
+    ? KNOWLEDGE_BUILTIN_PROJECT_ID
+    : user
+      ? KNOWLEDGE_USER_PROJECT_ID
+      : KNOWLEDGE_PROJECT_ID
+  const notebookPath = builtin
+    ? located.rel
+    : user
+      ? entryId.slice(USER_CONTAINER.length + 1)
+      : entryId
+  return {
+    bundle: located.bundle,
+    rel: located.rel,
+    entryId,
+    carrierProjectId,
+    notebookPath,
+    title: title?.trim() || titleFromPath(normalized),
+    readonly: builtin
+  }
+}
+
+/**
+ * 校验并解析知识库笔记本会话的绝对文件路径（`files.read` / `files.write` fail-closed 守卫）。
+ * `requestedPath` 必须与会话自身的 `notebookPath` 精确匹配，且落回对应的合法 bundle 根内。
+ */
+export function resolveKnowledgeNoteAbsPath(
+  paths: Pick<KnowledgePaths, 'entryFilePath' | 'locateBundle'>,
+  carrierProjectId: string | null | undefined,
+  notebookPath: string | null | undefined,
+  requestedPath: string,
+  builtinBundleName = 'shuvix'
+): {
+  readonly absPath: string
+  readonly bundle: string
+  readonly rel: string
+  readonly readonly: boolean
+} | null {
+  if (!notebookPath || requestedPath !== notebookPath) return null
+  const normalized = normalizeBundlePath(notebookPath)
+  if (!normalized || normalized !== notebookPath || escapesBundle(notebookPath)) return null
+  if (carrierProjectId === KNOWLEDGE_BUILTIN_PROJECT_ID) {
+    const absPath = paths.entryFilePath(`${BUILTIN_CONTAINER}/${builtinBundleName}/${normalized}`)
+    const located = paths.locateBundle(absPath)
+    if (!located || !isBuiltinBundle(located.bundle) || located.rel !== notebookPath) return null
+    return { absPath, bundle: located.bundle, rel: located.rel, readonly: true }
+  }
+  if (carrierProjectId === KNOWLEDGE_USER_PROJECT_ID) {
+    const absPath = paths.entryFilePath(`${USER_CONTAINER}/${normalized}`)
+    const located = paths.locateBundle(absPath)
+    const canonical = located
+      ? `${located.bundle}/${located.rel}`.slice(USER_CONTAINER.length + 1)
+      : ''
+    if (!located || !isUserBundle(located.bundle) || canonical !== notebookPath) return null
+    return { absPath, bundle: located.bundle, rel: located.rel, readonly: false }
+  }
+  if (carrierProjectId === KNOWLEDGE_PROJECT_ID) {
+    const absPath = paths.entryFilePath(normalized)
+    const located = paths.locateBundle(absPath)
+    const canonical = located ? `${located.bundle}/${located.rel}` : ''
+    if (
+      !located ||
+      isUserBundle(located.bundle) ||
+      isBuiltinBundle(located.bundle) ||
+      canonical !== notebookPath
+    ) {
+      return null
+    }
+    return { absPath, bundle: located.bundle, rel: located.rel, readonly: false }
+  }
+  return null
+}
 
 /** 纯 POSIX 路径拼接（无 node:path 依赖，iOS WebView 可用） */
 export function posixJoin(...parts: string[]): string {

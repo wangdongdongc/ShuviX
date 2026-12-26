@@ -1,20 +1,16 @@
 /**
- * iOS 端内置资料库注册表：直接复用 `@shuvix/agent-runtime` 的内置 md 与解析器（单一真源），
- * 通过 Vite `import.meta.glob(..., { query: '?raw' })` 在构建期内联，无需本地文件系统读取。
+ * iOS 端内置资料库原始资产读取器：仅负责通过 Vite `import.meta.glob(..., { query: '?raw' })`
+ * 在构建期内联随包 md 资源，不承载任何注册表/分组/裁决业务逻辑（业务全部归 `@shuvix/agent-runtime`
+ * 共享的 `AgentRegistryCore` / `PolicyRegistryCore` / `HookRegistryCore` / `BotRegistryCore` / `SkillRegistryCore`）。
  */
 import {
   BUILTIN_BOT_SEEDS,
-  buildBuiltinHooks,
-  buildBuiltinPolicies,
   buildBuiltinProfiles,
   builtinMdFileNames,
-  isKnownDisableableBuiltin,
-  parseBotDefinitionFile,
-  type AgentProfile
+  type AgentProfile,
+  type BuiltinSkillRawEntry
 } from '@shuvix/agent-runtime'
 import type { MdObjectKind } from '@shuvix/chat-protocol/mdMeta'
-import type { KnowledgeEntry, KnowledgeMentionEntry } from '@shuvix/chat-protocol/knowledge'
-import type { Skill, SkillGroup } from '../../../desktop/src/main/types/skill'
 
 const AGENT_MDS = import.meta.glob<string>(
   '../../../../packages/agent-runtime/src/subagent/builtinAgents/md/*.md',
@@ -56,9 +52,47 @@ const readAgentMd = makeReader(AGENT_MDS)
 const readPolicyMd = makeReader(POLICY_MDS)
 const readHookMd = makeReader(HOOK_MDS)
 
+export function readIosBuiltinAgentMd(fileName: string): string | null {
+  return readAgentMd(fileName)
+}
+
 /** 安全引擎与策略注册表共用同一份构建期内联 md，避免“展示的”和“执行的”漂移。 */
 export function readIosBuiltinPolicyMd(fileName: string): string | null {
   return readPolicyMd(fileName)
+}
+
+export function readIosBuiltinHookMd(fileName: string): string | null {
+  return readHookMd(fileName)
+}
+
+export function builtinManualRawFiles(): Record<string, string> {
+  return MANUAL_MDS
+}
+
+export function listIosBuiltinSkillRawEntries(language: string): BuiltinSkillRawEntry[] {
+  const short = (language || 'zh').slice(0, 2).toLowerCase()
+  const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
+  const byDir = new Map<string, string>()
+  for (const [fullPath, content] of Object.entries(SKILL_MDS)) {
+    const m = fullPath.match(/\/skills\/(en|ja|zh)\/([^/]+)\/SKILL\.md$/)
+    if (!m) continue
+    const [, lang, dirName] = m
+    if (lang === preferredLang || (lang === 'en' && !byDir.has(dirName))) {
+      byDir.set(dirName, content)
+    }
+  }
+  return [...byDir.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dirEntry, raw]) => ({
+      dirEntry,
+      basePath: `${IOS_BUILTIN_NOTE_PREFIX}skill/${dirEntry}`,
+      raw
+    }))
+}
+
+export function readIosBuiltinSkillMd(dirEntry: string, language: string): string | null {
+  const hit = listIosBuiltinSkillRawEntries(language).find((e) => e.dirEntry === dirEntry)
+  return hit?.raw ?? null
 }
 
 export interface IosRegistryMetaReader {
@@ -81,255 +115,12 @@ export function resolveIosBuiltinAgentProfile(
   )
 }
 
-export function listIosBuiltinAgents(
-  language: string,
-  meta?: IosRegistryMetaReader
-): SubAgentInfo[] {
-  const profiles = buildBuiltinProfiles({
-    language,
-    readMd: readAgentMd,
-    ...(meta?.fillFor ? { fill: (id) => meta.fillFor!(id, 'agent') } : {})
-  })
-  return profiles.map((p) => ({
-    name: p.name,
-    displayName: p.displayName || p.name,
-    description: p.description,
-    systemPrompt: p.systemPrompt,
-    tools: [...p.tools],
-    ...(p.model ? { model: p.model } : {}),
-    promptBlocks: [...(p.promptBlocks ?? [])],
-    source: 'builtin' as const,
-    basePath: ''
-  }))
-}
-
-export function listIosBuiltinPolicies(
-  language: string,
-  meta?: IosRegistryMetaReader
-): PolicyInfo[] {
-  const policies = buildBuiltinPolicies({ language, readMd: readPolicyMd })
-  return policies.map((p) => {
-    const disableable = p.objectId ? isKnownDisableableBuiltin(p.objectId, 'policy') : false
-    return {
-      name: p.name,
-      displayName: p.displayName || p.name,
-      description: p.description,
-      ...(p.scope ? { scope: p.scope as PolicyInfo['scope'] } : {}),
-      ...(p.lets ? { lets: { ...p.lets } } : {}),
-      rules: p.rules as unknown as PolicyInfo['rules'],
-      body: p.body,
-      source: 'builtin' as const,
-      basePath: '',
-      ...(p.objectId ? { objectId: p.objectId } : {}),
-      disableable,
-      disabled: disableable && p.objectId ? Boolean(meta?.isDisabled?.(p.objectId)) : false
-    }
-  })
-}
-
-export function getIosBuiltinPolicySource(
-  name: string,
-  language: string
-): { text: string } | { error: string } {
-  for (const fileName of builtinMdFileNames(name, language)) {
-    const raw = readPolicyMd(fileName)
-    if (raw !== null) return { text: raw }
-  }
-  return { error: `Builtin policy not found: ${name}` }
-}
-
-export function buildIosBuiltinHooks(language: string) {
-  return buildBuiltinHooks({ language, readMd: readHookMd })
-}
-
-export function listIosBuiltinHooks(language: string, meta?: IosRegistryMetaReader): HookInfo[] {
-  const hooks = buildBuiltinHooks({ language, readMd: readHookMd })
-  return hooks.map((h) => {
-    const disableable = h.objectId ? isKnownDisableableBuiltin(h.objectId, 'hook') : false
-    return {
-      name: h.name,
-      displayName: h.displayName || h.name,
-      description: h.description,
-      agent: h.agent,
-      triggers: h.bindings.map((b) => b.trigger),
-      source: 'builtin' as const,
-      basePath: '',
-      ...(h.objectId ? { objectId: h.objectId } : {}),
-      disableable,
-      disabled: disableable && h.objectId ? Boolean(meta?.isDisabled?.(h.objectId)) : false
-    }
-  })
-}
-
-export function getIosBuiltinHookSource(
-  name: string,
-  language: string
-): { text: string } | { error: string } {
-  for (const fileName of builtinMdFileNames(name, language)) {
-    const raw = readHookMd(fileName)
-    if (raw !== null) return { text: raw }
-  }
-  return { error: `Builtin hook not found: ${name}` }
-}
-
-export function listIosBuiltinBots(language: string): BotInfo[] {
-  const out: BotInfo[] = []
-  for (const seed of BUILTIN_BOT_SEEDS) {
-    const parsed = parseBotDefinitionFile(seed.render(language), seed.name)
-    if (!parsed) continue
-    out.push({
-      name: parsed.name,
-      displayName: parsed.displayName || parsed.name,
-      description: parsed.description,
-      basePath: '',
-      fileName: `${seed.name}.md`
-    })
-  }
-  return out
-}
-
-function parseSimpleFrontmatter(raw: string): {
-  title?: string
-  description?: string
-  type?: string
-} {
-  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)
-  if (!m) return {}
-  const out: { title?: string; description?: string; type?: string } = {}
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = line.match(/^(title|description|type):\s*(.+)$/)
-    if (!kv) continue
-    const val = kv[2].trim().replace(/^['"]|['"]$/g, '')
-    if (kv[1] === 'title') out.title = val
-    else if (kv[1] === 'description') out.description = val
-    else if (kv[1] === 'type') out.type = val
-  }
-  return out
-}
-
-export function builtinManualRawFiles(): Record<string, string> {
-  return MANUAL_MDS
-}
-
-export function listIosBuiltinKnowledge(language: string): {
-  entries: KnowledgeEntry[]
-  root: string
-  userRoot: string
-  dirs: string[]
-  bundleNames: Record<string, string>
-  bundleDirs: Record<string, string>
-} {
-  const short = (language || 'zh').slice(0, 2).toLowerCase()
-  const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
-  const byFile = new Map<string, string>()
-  for (const [fullPath, content] of Object.entries(MANUAL_MDS)) {
-    const m = fullPath.match(/\/shuvix\/(en|ja|zh)\/([^/]+\.md)$/)
-    if (!m) continue
-    const [, lang, fileName] = m
-    if (lang === preferredLang || (lang === 'en' && !byFile.has(fileName))) {
-      byFile.set(fileName, content)
-    }
-  }
-  const entries: KnowledgeEntry[] = [...byFile.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([fileName, content]) => {
-      const fm = parseSimpleFrontmatter(content)
-      return {
-        path: `builtin/shuvix/${fileName}`,
-        bundle: 'builtin/shuvix',
-        type: fm.type || 'guide',
-        title: fm.title || fileName.replace(/\.md$/, ''),
-        description: fm.description || '',
-        status: 'stable',
-        tags: [],
-        trustTier: 'human-reviewed',
-        verifiedCurrent: true,
-        stale: false
-      }
-    })
-  return {
-    entries,
-    root: '',
-    userRoot: '',
-    dirs: [],
-    bundleNames: { 'builtin/shuvix': 'ShuviX' },
-    bundleDirs: {}
-  }
-}
-
-export function listIosKnowledgeMentions(language: string): KnowledgeMentionEntry[] {
-  const { entries } = listIosBuiltinKnowledge(language)
-  return entries.map((e) => ({
-    path: e.path,
-    baseName: 'shuvix',
-    bundlePath: '/' + e.path.replace(/^builtin\/shuvix\//, ''),
-    title: e.title,
-    description: e.description,
-    bundleLabel: 'ShuviX'
-  }))
-}
-
-function parseSkillFrontmatter(raw: string): { name?: string; description?: string; body: string } {
-  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/)
-  if (!m) return { body: raw }
-  const out: { name?: string; description?: string; body: string } = { body: m[2] }
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = line.match(/^(name|description):\s*(.+)$/)
-    if (!kv) continue
-    const val = kv[2].trim().replace(/^['"]|['"]$/g, '')
-    if (kv[1] === 'name') out.name = val
-    else if (kv[1] === 'description') out.description = val
-  }
-  return out
-}
-
-export function listIosBuiltinSkills(language: string): Skill[] {
-  const short = (language || 'zh').slice(0, 2).toLowerCase()
-  const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
-  const byDir = new Map<string, string>()
-  for (const [fullPath, content] of Object.entries(SKILL_MDS)) {
-    const m = fullPath.match(/\/skills\/(en|ja|zh)\/([^/]+)\/SKILL\.md$/)
-    if (!m) continue
-    const [, lang, dirName] = m
-    if (lang === preferredLang || (lang === 'en' && !byDir.has(dirName))) {
-      byDir.set(dirName, content)
-    }
-  }
-  return [...byDir.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([dirEntry, raw]) => {
-      const parsed = parseSkillFrontmatter(raw)
-      return {
-        name: parsed.name || dirEntry,
-        description: parsed.description || '',
-        content: parsed.body,
-        basePath: `ios-builtin://skill/${dirEntry}`,
-        isEnabled: true,
-        source: 'builtin' as const,
-        dirName: 'builtin'
-      }
-    })
-}
-
-export function listIosBuiltinSkillGroups(language: string): SkillGroup[] {
-  const skills = listIosBuiltinSkills(language)
-  if (skills.length === 0) return []
-  return [
-    {
-      dirName: 'builtin',
-      dirPath: 'ios-builtin://skills',
-      isDefault: true,
-      isShared: false,
-      label: 'ShuviX',
-      isEnabled: true,
-      skills
-    }
-  ]
-}
-
 export const IOS_BUILTIN_NOTE_PREFIX = 'ios-builtin://'
 
-/** 按 `ios-builtin://<kind>/<id>` 读取只读内置笔记原文，供 `files.read` 与笔记本查看器使用 */
+/**
+ * 兼容旧版已落库的 `ios-builtin://<kind>/<id>` 笔记本路径读取（新版统一使用与桌面一致的
+ * `projectId` + `fileName` / `<dir>/SKILL.md` 契约）。
+ */
 export function readIosBuiltinNote(uri: string, language: string): string | null {
   if (!uri.startsWith(IOS_BUILTIN_NOTE_PREFIX)) return null
   const rest = uri.slice(IOS_BUILTIN_NOTE_PREFIX.length)
@@ -346,12 +137,18 @@ export function readIosBuiltinNote(uri: string, language: string): string | null
     return null
   }
   if (kind === 'policy') {
-    const res = getIosBuiltinPolicySource(id, language)
-    return 'text' in res ? res.text : null
+    for (const fileName of builtinMdFileNames(id, language)) {
+      const raw = readPolicyMd(fileName)
+      if (raw !== null) return raw
+    }
+    return null
   }
   if (kind === 'hook') {
-    const res = getIosBuiltinHookSource(id, language)
-    return 'text' in res ? res.text : null
+    for (const fileName of builtinMdFileNames(id, language)) {
+      const raw = readHookMd(fileName)
+      if (raw !== null) return raw
+    }
+    return null
   }
   if (kind === 'bot') {
     const cleanName = id.replace(/\.md$/, '')
@@ -359,19 +156,8 @@ export function readIosBuiltinNote(uri: string, language: string): string | null
     return seed ? seed.render(language) : null
   }
   if (kind === 'skill') {
-    const short = (language || 'zh').slice(0, 2).toLowerCase()
-    const preferredLang = short === 'zh' || short === 'ja' ? short : 'en'
-    let fallback: string | null = null
-    for (const [fullPath, content] of Object.entries(SKILL_MDS)) {
-      const m = fullPath.match(/\/skills\/(en|ja|zh)\/([^/]+)\/SKILL\.md$/)
-      if (!m) continue
-      const [, lang, dirName] = m
-      const parsed = parseSkillFrontmatter(content)
-      if (dirName !== id && parsed.name !== id) continue
-      if (lang === preferredLang) return content
-      if (lang === 'en') fallback = content
-    }
-    return fallback
+    const cleanId = id.replace(/\/SKILL\.md$/i, '')
+    return readIosBuiltinSkillMd(cleanId, language)
   }
   if (kind === 'knowledge') {
     const fileName = id.replace(/^builtin\/shuvix\//, '')

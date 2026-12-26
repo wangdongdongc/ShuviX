@@ -22,13 +22,23 @@ import {
   buildMdMetaNoteView,
   buildMultimodalUserInput,
   CODEMODE_TOOL_NAME,
+  ConfigShareCore,
   createAskTool,
   createCodemodeHostConfig,
   createDispatchAgentTool,
   createExecRuntimeTools,
+  discoverCommandsFromPort,
+  fetchTelegramBotIdentity,
+  gatherSlashCommandsCore,
+  getAgentRuntimeDetailCore,
+  listAgentRuntimesCore,
   renderKnowledgeGuide,
   KNOWLEDGE_WRITER_PROFILE_NAME,
   posixJoin,
+  resolveKnowledgeNoteAbsPath,
+  resolveKnowledgeNoteTarget,
+  validateTelegramBotToken,
+  WebSearchApiCore,
   createHookRunner,
   createModelRegistry,
   createPermissionReviewService,
@@ -42,8 +52,10 @@ import {
   createViewServer,
   describeCodemodeTool,
   egressDecisionOf,
+  forkSessionCore,
   FrameLink,
   getSessionContextStatus,
+  GoalCore,
   inspectRedactionTexts,
   listCompactedMessages,
   listCompactedUserIndex,
@@ -61,10 +73,13 @@ import {
   resolvePosixPath,
   rollbackSessionMessage,
   SessionClosedError,
+  SharedArtifactTool,
+  SharedSkillTool,
   toInProcessAgentType,
   validateMdMetaFillTarget,
   validateMdMetaSetEnabled,
   validateMdMetaSetFill,
+  validateShuvixMdText,
   type AgentConfig,
   type DurableSession,
   type HookRunner,
@@ -102,10 +117,24 @@ import {
   type AgentNotificationKind
 } from '@shuvix/chat-protocol/notification'
 import { IOS_HOST_CAPABILITIES } from '@shuvix/chat-protocol/hostCapabilities'
-import { KNOWLEDGE_BUILTIN_PROJECT_ID, botKnowledgeKey } from '@shuvix/chat-protocol/knowledge'
-import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
-import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
-import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
+import {
+  KNOWLEDGE_BUILTIN_PROJECT_ID,
+  KNOWLEDGE_PROJECT_ID,
+  KNOWLEDGE_USER_PROJECT_ID
+} from '@shuvix/chat-protocol/knowledge'
+import { boundBotOf, projectContextIdOf, workProjectOf } from '@shuvix/chat-protocol/botSession'
+import {
+  isReadOnlyRegistryNoteProjectId,
+  REGISTRY_NOTE_PROJECT_IDS,
+  type RegistryNoteKind
+} from '@shuvix/chat-protocol/registryNotes'
+import {
+  isReadOnlySkillProjectId,
+  SKILL_BUILTIN_PROJECT_ID,
+  SKILL_DEFAULT_PROJECT_ID,
+  skillNotebookPath
+} from '@shuvix/chat-protocol/skillNotes'
+import { TRACKING_PROJECT_ID, isTrackingFileName } from '@shuvix/chat-protocol/trackingNotes'
 import {
   DEFAULT_RUNTIME_ENV_SETTING_KEY,
   DEFAULT_UNIKERNEL_CONFIG,
@@ -148,7 +177,16 @@ import type {
 import type { ThinkingLevel } from '@shuvix/chat-protocol/types/thinking'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import type { PtyHandle } from '@shuvix/exec-client'
-import { createExecGitFsClient, createExecGitHttpClient } from '@shuvix/exec-client'
+import {
+  createExecFileSystemPort,
+  createExecGitFsClient,
+  createExecGitHttpClient
+} from '@shuvix/exec-client'
+import {
+  SEARCH_ENGINES,
+  SEARCH_ENGINE_SETTING,
+  searchEngineOf
+} from '../../../desktop/src/shared/browserSearchEngines'
 import { API_OVERRIDE_CHANNELS, API_TABLE } from '../../../desktop/src/shared/apiTable'
 import {
   buildApi,
@@ -173,7 +211,7 @@ import { createIosUnreadAndCalendar, type IosUnreadAndCalendarHost } from './ios
 import { createIosSessionAclService } from './iosAcl'
 import { createIosMdMetaStore } from './iosMdMeta'
 import { addIosLibraryItem, createIosFileLibraryStore } from './iosLibrary'
-import { listIosArtifacts, readIosArtifact } from './iosArtifacts'
+import { listIosSessionArtifacts, readIosSessionArtifact } from './iosArtifacts'
 import { IosKnowledgeRuntime } from './iosKnowledgeRuntime'
 import {
   iosHostExecdDriver,
@@ -189,12 +227,12 @@ import { createIosAuxiliaryStores, type IosAuxiliaryStores } from './iosAuxiliar
 import { createIosSessionToolHost } from './iosSessionToolHost'
 import { IosUserRegistries } from './iosUserRegistries'
 import {
-  getIosBuiltinHookSource,
-  getIosBuiltinPolicySource,
   IOS_BUILTIN_NOTE_PREFIX,
-  listIosBuiltinSkillGroups,
-  listIosBuiltinSkills,
+  readIosBuiltinAgentMd,
+  readIosBuiltinHookMd,
   readIosBuiltinNote,
+  readIosBuiltinPolicyMd,
+  readIosBuiltinSkillMd,
   resolveIosBuiltinAgentProfile
 } from './iosBuiltinRegistries'
 import {
@@ -223,12 +261,7 @@ import {
   createHttpCredentialAuthResolver
 } from '@shuvix/app-storage'
 import { listHostDir, readHostText, writeHostText } from './iosNativeFs'
-import {
-  dailyExcerpt,
-  dailyFileName,
-  dayOfDailyFile,
-  isDayKey
-} from '@shuvix/chat-protocol/dailyNotes'
+import { DAILY_PROJECT_ID, isDayKey } from '@shuvix/chat-protocol/dailyNotes'
 import { createIosProjectService, iosProjectKnownFields } from './iosProjects'
 import { createIosProviderService } from './iosProviders'
 import { getIosLiteLLMResolver } from './iosLiteLLM'
@@ -448,7 +481,9 @@ interface RequiredCoreIosHandlers {
     | 'updateTitle'
     | 'updateProject'
     | 'updateEnabledTools'
+    | 'updateKnowledgeBases'
     | 'updateRuntimeEnv'
+    | 'fork'
     | 'delete'
     | 'unread'
     | 'markRead'
@@ -460,6 +495,9 @@ interface RequiredCoreIosHandlers {
     | 'newSessionDefaults'
     | 'init'
     | 'prompt'
+    | 'subAgentPrompt'
+    | 'subSessionDestroy'
+    | 'subSessionInterrupt'
     | 'steer'
     | 'followUp'
     | 'withdrawQueued'
@@ -472,6 +510,7 @@ interface RequiredCoreIosHandlers {
     | 'contextStatus'
     | 'systemPromptStatus'
     | 'previewChange'
+    | 'goalStart'
     | 'respondToInput'
     | 'pendingInputs'
   >
@@ -484,13 +523,86 @@ interface RequiredCoreIosHandlers {
     'list' | 'setDefault' | 'start' | 'prepare' | 'stop'
   >
   terminal: Pick<InvokeMethodsOf<'terminal'>, 'create' | 'destroy'>
-  files: Pick<InvokeMethodsOf<'files'>, 'scan' | 'scanDir' | 'read'>
+  files: Pick<InvokeMethodsOf<'files'>, 'scan' | 'scanDir' | 'read' | 'write'>
   fs: Pick<InvokeMethodsOf<'fs'>, 'listDirectories' | 'createDirectory' | 'locateFolder'>
-  subAgent: Pick<InvokeMethodsOf<'subAgent'>, 'list' | 'openBuiltinNote' | 'openFolder'>
-  policy: Pick<InvokeMethodsOf<'policy'>, 'list' | 'getSource' | 'openBuiltinNote' | 'openFolder'>
-  hook: Pick<InvokeMethodsOf<'hook'>, 'list' | 'getSource' | 'openBuiltinNote' | 'openFolder'>
-  skill: Pick<InvokeMethodsOf<'skill'>, 'list' | 'listGrouped' | 'openNote'>
-  bot: Pick<InvokeMethodsOf<'bot'>, 'list' | 'openNote' | 'openFolder'>
+  subAgent: Pick<
+    InvokeMethodsOf<'subAgent'>,
+    | 'list'
+    | 'listInvalid'
+    | 'getSource'
+    | 'createSource'
+    | 'create'
+    | 'save'
+    | 'delete'
+    | 'deleteByFile'
+    | 'openNote'
+    | 'openBuiltinNote'
+    | 'openFolder'
+  >
+  policy: Pick<
+    InvokeMethodsOf<'policy'>,
+    | 'list'
+    | 'listInvalid'
+    | 'getSource'
+    | 'create'
+    | 'delete'
+    | 'deleteByFile'
+    | 'openNote'
+    | 'openBuiltinNote'
+    | 'openFolder'
+  >
+  hook: Pick<
+    InvokeMethodsOf<'hook'>,
+    | 'list'
+    | 'listInvalid'
+    | 'getSource'
+    | 'create'
+    | 'delete'
+    | 'deleteByFile'
+    | 'openNote'
+    | 'openBuiltinNote'
+    | 'openFolder'
+  >
+  skill: Pick<
+    InvokeMethodsOf<'skill'>,
+    | 'list'
+    | 'listGrouped'
+    | 'update'
+    | 'deleteDefault'
+    | 'parseMarkdown'
+    | 'getDefaultDir'
+    | 'listExternalDirs'
+    | 'setGroupEnabled'
+    | 'openNote'
+  >
+  bot: Pick<
+    InvokeMethodsOf<'bot'>,
+    | 'list'
+    | 'openNote'
+    | 'openFolder'
+    | 'createNew'
+    | 'archive'
+    | 'listArchived'
+    | 'restore'
+    | 'deleteArchived'
+    | 'deleteSessions'
+    | 'deleteByFile'
+  >
+  shuvixMd: Pick<InvokeMethodsOf<'shuvixMd'>, 'validate'>
+  tracking: Pick<
+    InvokeMethodsOf<'tracking'>,
+    'list' | 'openNote' | 'openFolder' | 'deleteItem' | 'setStatus'
+  >
+  calendar: Pick<
+    InvokeMethodsOf<'calendar'>,
+    | 'daysInMonth'
+    | 'sessionsOnDay'
+    | 'reportDaysInMonth'
+    | 'firstEntryOnDay'
+    | 'reportOnDay'
+    | 'openReport'
+    | 'deleteReport'
+  >
   knowledge: Pick<InvokeMethodsOf<'knowledge'>, 'list' | 'openNote' | 'openFolder'>
   appLog: Pick<InvokeMethodsOf<'appLog'>, 'info' | 'tail'>
 }
@@ -685,6 +797,8 @@ class IosAppHost {
   private viewVisible = true
   private registry!: ModelRegistry
   private sessionHost!: SessionHost
+  private sessionStorage!: ReturnType<typeof createIosSessionStorage>
+  private goalCore!: GoalCore<Session>
   private taskRegistry!: TaskRegistry
   private subAgentManager!: SubAgentManager
   private hookRunner!: HookRunner
@@ -972,18 +1086,8 @@ class IosAppHost {
     return await client.realpath(path, true)
   }
 
-  private botIdentityOf(bot: unknown): string {
-    const rec = bot as { name: string; id?: unknown; identity?: unknown }
-    if (typeof rec.identity === 'string' && rec.identity.trim()) return rec.identity
-    if (typeof rec.id === 'string' && rec.id.trim()) return rec.id
-    return rec.name
-  }
-
   private botIdentityForRef(botRef: string): string {
-    const lang = this.settings.get('general.language') || 'zh'
-    const bots = this.userRegistries?.listBots(lang).bots ?? []
-    const found = bots.find((bot) => bot.name === botRef || this.botIdentityOf(bot) === botRef)
-    return found ? this.botIdentityOf(found) : botRef
+    return this.userRegistries?.bots.identityOfBotName(botRef) || botRef
   }
 
   /** 非默认宿主运行时（'host'，内嵌 shuvix-execd 直读写原生盘）只给知识库管理员等内部会话用 */
@@ -1058,14 +1162,9 @@ class IosAppHost {
         botKeyOfSession: (id) => {
           const botRef = this.sessionCatalog.getById(id)?.settings.bot
           if (!botRef) return null
-          return botKnowledgeKey(this.botIdentityForRef(botRef)) ?? null
+          return this.userRegistries?.bots.knowledgeKeyOfBotName(botRef) ?? null
         },
-        botDisplayNameOf: (key) => {
-          const lang = this.settings.get('general.language') || 'zh'
-          const bots = this.userRegistries?.listBots(lang).bots ?? []
-          const found = bots.find((bot) => botKnowledgeKey(this.botIdentityOf(bot)) === key)
-          return found?.name
-        },
+        botDisplayNameOf: (key) => this.userRegistries?.bots.displayNameOfKnowledgeKey(key),
         emitAppEvent: (event) => this.emitAppEvent(event),
         t: (key, vars) => translateIosKey(this.settings.get('general.language') || 'zh', key, vars),
         language: () => this.settings.get('general.language') || 'zh',
@@ -1309,6 +1408,23 @@ class IosAppHost {
         )
       )
     }
+    if (this.userRegistries) {
+      const lang = this.settings?.get('general.language') || 'zh'
+      tools.push(
+        new SharedArtifactTool({
+          sessionId,
+          label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS.artifact.labelKey),
+          store: this.userRegistries.artifacts,
+          listMessages: (sid) => listSessionMessages(this.sessionHost, sid),
+          getSecurity: () => this.securityFor(sessionId),
+          abortError: 'Aborted',
+          afterWrite: async () => {
+            await this.userRegistries.flush()
+            this.emitAppEvent({ type: 'artifacts.changed', sessionIds: [sessionId] })
+          }
+        }) as unknown as ToolRegistration
+      )
+    }
     if (this.knowledgeRuntime) {
       tools.push(this.knowledgeRuntime.knowledgeToolRegistration(sessionId))
       tools.push(this.knowledgeRuntime.librarianNextTool())
@@ -1353,9 +1469,28 @@ class IosAppHost {
 
   private securityFor(sessionId: string, workspaceOverride?: string): SecurityContext {
     const workspaceDir = workspaceOverride ?? this.workspaceDirForSession(sessionId)
+    const shuvixBase = (
+      this.knowledgeRuntime?.hostBaseAbs || this.workspacePaths.shuvixPath
+    ).replace(/\/+$/, '')
+    const hostPaths = shuvixBase
+      ? {
+          skillsDirs: [`${shuvixBase}/skills`],
+          botsDir: `${shuvixBase}/bots`,
+          shuvixConfigDirs: [
+            `${shuvixBase}/agents`,
+            `${shuvixBase}/policies`,
+            `${shuvixBase}/hooks`
+          ],
+          builtinKnowledgeDir: `${shuvixBase}/.shuvix-knowledge-builtin/shuvix`,
+          sessionArtifactsDir: sessionId ? `${shuvixBase}/artifacts/${sessionId}` : '',
+          dailyDir: `${shuvixBase}/daily`,
+          trackingDir: `${shuvixBase}/tracking`
+        }
+      : undefined
     return createIosSecurityContext({
       sessionId,
       workspaceDir,
+      hostPaths,
       language: () => this.settings.get('general.language') || 'zh',
       aclEntries: () => this.aclFor(sessionId, workspaceDir),
       getUserPolicies: () => this.userRegistries?.getUserPolicies() ?? [],
@@ -1402,6 +1537,42 @@ class IosAppHost {
       if (id === piProviderId) return row.isBuiltin ? (id ?? row.name) : row.name
     }
     return piProviderId
+  }
+
+  private configShareCore(): ConfigShareCore {
+    return new ConfigShareCore({
+      appVersion: () => 'ios',
+      providers: {
+        listAll: () => this.providerService.listAll(),
+        listEnabled: () => this.providerService.listEnabled(),
+        listEnabledModels: (providerId) => this.providerService.listEnabledModels(providerId),
+        importProviderConfigs: (exported, providerNames, modelKeys) =>
+          this.providerService.importProviderConfigs(exported, providerNames, modelKeys)
+      },
+      mcp: {
+        findEnabled: () => this.mcpRuntime.findEnabled(),
+        findByName: (name) => this.mcpRuntime.findByName(name),
+        insert: (server) => this.mcpRuntime.insert(server),
+        update: (id, patch) => this.mcpRuntime.update(id, patch),
+        disconnect: async (id) => {
+          await this.mcpRuntime.disconnect(id)
+        }
+      },
+      onError: (msg) => iosAppLog.append('warn', 'config-share', msg)
+    })
+  }
+
+  private webSearchCore(): WebSearchApiCore {
+    return new WebSearchApiCore({
+      getSetting: (key) => this.settings.get(key),
+      browserEngineName: () =>
+        SEARCH_ENGINES[searchEngineOf(this.settings.get(SEARCH_ENGINE_SETTING))].name,
+      findKey: (provider) => this.auxiliaryStores.webSearchKeys.find(provider),
+      setKey: (provider, apiKey) => this.auxiliaryStores.webSearchKeys.set(provider, apiKey),
+      deleteKey: (provider) => this.auxiliaryStores.webSearchKeys.delete(provider),
+      defaultFetch: (url, init) => fetch(url, init),
+      onInfo: (msg) => iosAppLog.append('info', 'web-search', msg)
+    })
   }
 
   private pendingDeletionKey(record: PendingSessionDeletion): string {
@@ -1542,12 +1713,14 @@ class IosAppHost {
       await this.viewServer.deleteSession(sessionId)
       await this.sessionHost.delete(sessionId)
       await this.aclService?.deleteSession(sessionId)
+      this.userRegistries?.artifacts.deleteSessionArtifacts(sessionId)
       await this.fileLibrary?.deleteLinksOfTarget('session', sessionId).catch(() => undefined)
       await this.auxiliaryStores?.httpLogs.deleteBySessionId(sessionId).catch(() => undefined)
       await this.unreadAndCalendar?.unread.forgetSession(sessionId)
       await this.unreadAndCalendar?.dayPrompts.forgetSession(sessionId)
     }
     await this.sessionCatalog.deletePreparedDeletion(plan)
+    await this.userRegistries?.flush().catch(() => undefined)
     await this.finalizeDeletedSessionState(eligibleIds, record)
     this.releaseSealed(record.sessionIds)
     this.pendingDeleteErrors.delete(this.pendingDeletionKey(record))
@@ -1755,7 +1928,55 @@ class IosAppHost {
         transport
       )
     )
-    this.userRegistries = new IosUserRegistries()
+    this.userRegistries = new IosUserRegistries({
+      getLanguage: () => this.settings.get('general.language') || 'zh',
+      t: (key) => translateIosKey(this.settings.get('general.language') || 'zh', key),
+      meta: this.mdMeta,
+      onBotRename: (oldName, newName) => {
+        for (const session of this.sessionCatalog?.list() ?? []) {
+          if (session.settings?.bot !== oldName) continue
+          const task = this.sessionCatalog
+            .updateSettings(session.id, { bot: newName })
+            .then((changed) => {
+              if (changed)
+                this.emitAppEvent({ type: 'session.configChanged', sessionId: session.id })
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              this.pendingBotRenames.delete(task)
+            })
+          this.pendingBotRenames.add(task)
+        }
+      },
+      listBoundBotNames: () =>
+        (this.sessionCatalog?.list() ?? [])
+          .map((s) => boundBotOf(s.settings))
+          .filter((n): n is string => !!n),
+      deleteTrackingNoteSession: async (fileName) => {
+        const note = this.sessionCatalog
+          ?.list()
+          .find((s) => s.projectId === TRACKING_PROJECT_ID && s.settings.notebookPath === fileName)
+        if (note) await this.deleteSession(note.id)
+        return note?.id ?? null
+      },
+      deleteDailyNoteSession: async (fileName) => {
+        const note = this.sessionCatalog
+          ?.list()
+          .find((s) => s.projectId === DAILY_PROJECT_ID && s.settings.notebookPath === fileName)
+        if (note) await this.deleteSession(note.id)
+        return note?.id ?? null
+      },
+      emitAppEvent: (event) => this.emitAppEvent(event),
+      logger: {
+        info: (msg) => iosAppLog.append('info', 'registry', msg),
+        warn: (msg, err) =>
+          iosAppLog.append(
+            'warn',
+            'registry',
+            err === undefined ? msg : `${msg} ${err instanceof Error ? err.message : String(err)}`
+          )
+      }
+    })
     await this.userRegistries.initialize()
     queueMicrotask(() => {
       void this.ensureKnowledgeRuntime().catch((err) => {
@@ -1774,6 +1995,8 @@ class IosAppHost {
       publishEvent: (event) => this.emitAppEvent(event)
     })
     this.sessionCatalog.setEphemeralLookup((id) => this.ephemeralSessions.rows.get(id))
+    this.userRegistries.bots.seedBuiltinBots(this.settings.get('general.language') || 'zh')
+    await this.userRegistries.flush()
     this.aclService = await createIosSessionAclService({
       isEphemeralSession: (sessionId) => this.ephemeralSessions.has(sessionId),
       sessionExists: (sessionId) =>
@@ -1900,7 +2123,7 @@ class IosAppHost {
     const toolHost: ToolHost = {
       buildBuiltinTools: ({ sessionId }) =>
         this.catalogTools(sessionId).map((tool) => wrapToolForSession(tool, sessionId)),
-      resolveAgentTools: async ({ rootSessionId, codemodeActive, extraTools }) => {
+      resolveAgentTools: async ({ rootSessionId, names, codemodeActive, extraTools }) => {
         const session = this.sessionCatalog.getById(rootSessionId)
         const project = session?.projectId
           ? this.projectService.getById(session.projectId)
@@ -1911,8 +2134,27 @@ class IosAppHost {
           overlay.length > 0 && this.mcpRuntime
             ? await this.mcpRuntime.resolveServersForOverlay(overlay, rootSessionId, codemodeActive)
             : []
+        const skillTool =
+          names.includes('skill') && this.userRegistries
+            ? new SharedSkillTool(
+                {
+                  label: translateIosKey(
+                    this.settings.get('general.language') || 'zh',
+                    BUILTIN_TOOL_PRESENTATIONS.skill.labelKey
+                  ),
+                  findModelInvocable: (p) => this.userRegistries.skills.findModelInvocable(p),
+                  findAll: (p) => this.userRegistries.skills.findAll(p)
+                },
+                'enabled'
+              )
+            : undefined
+        const skills = skillTool?.hasSkills ? skillTool.skillNames : []
         return {
           sandboxed: true,
+          ...(skillTool?.hasSkills
+            ? { skill: wrapToolForSession(skillTool as unknown as ToolRegistration, rootSessionId) }
+            : {}),
+          ...(skills.length > 0 ? { skills } : {}),
           ...(mcp.length > 0 ? { mcp } : {}),
           // 附加工具（派生 agent 结果契约的 next）：运行时实例化交来，与桌面一致包好原样透传
           ...(extraTools?.length
@@ -1924,8 +2166,27 @@ class IosAppHost {
         const extra = ctx.extraTools?.length
           ? { extraTools: ctx.extraTools.map((tool) => wrapToolForSession(tool, ctx.sessionId)) }
           : {}
+        const rebuiltSkill =
+          (record.skills?.length ?? 0) > 0 && this.userRegistries
+            ? {
+                skill: wrapToolForSession(
+                  new SharedSkillTool(
+                    {
+                      label: translateIosKey(
+                        this.settings.get('general.language') || 'zh',
+                        BUILTIN_TOOL_PRESENTATIONS.skill.labelKey
+                      ),
+                      findModelInvocable: (p) => this.userRegistries.skills.findModelInvocable(p),
+                      findAll: (p) => this.userRegistries.skills.findAll(p)
+                    },
+                    { known: record.skills! }
+                  ) as unknown as ToolRegistration,
+                  ctx.sessionId
+                )
+              }
+            : {}
         const mcpEntries = Object.entries(record.mcp ?? {})
-        if (mcpEntries.length === 0 || !this.mcpRuntime) return extra
+        if (mcpEntries.length === 0 || !this.mcpRuntime) return { ...rebuiltSkill, ...extra }
         const codemodeActive =
           Array.isArray(record.extensions) && record.extensions.includes('pi.codemode')
         const mcp = mcpEntries
@@ -1948,6 +2209,7 @@ class IosAppHost {
           })
           .filter((entry) => entry.tools.length > 0)
         return {
+          ...rebuiltSkill,
           ...(mcp.length > 0 ? { mcp } : {}),
           ...extra
         }
@@ -1959,7 +2221,10 @@ class IosAppHost {
       port: credPort
     }
 
-    const sessionStorage = createIosSessionStorage(this.knownStorages)
+    const sessionStorage = createIosSessionStorage(this.knownStorages, {
+      getShuvixPath: () => this.workspacePaths.shuvixPath
+    })
+    this.sessionStorage = sessionStorage
 
     this.taskRegistry = createTaskRegistry({
       broadcast: (task) =>
@@ -1995,7 +2260,7 @@ class IosAppHost {
       resolveAgentConfig: (sessionId): AgentConfig => this.resolveAgentConfigFor(sessionId),
       promptBlocks: (ctx) => {
         const rootSid = ctx.rootSessionId ?? ctx.sessionId
-        const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
+        const lang = this.settings.get('general.language') || 'zh'
         return {
           environment: renderEnvironment(lang, {
             workingDirectory: this.executionWorkspaceDirForSession(rootSid),
@@ -2021,8 +2286,7 @@ class IosAppHost {
           const session = this.sessionCatalog.getById(rootSessionId)
           const botName = session?.settings.bot
           if (!botName) return null
-          const lang = this.settings.get('general.language') || 'zh'
-          return this.userRegistries.resolveBotContext(botName, lang)
+          return this.userRegistries.resolveBotContext(botName)
         },
         resolveKnowledgeBases: async (rootSessionId) => {
           try {
@@ -2125,6 +2389,60 @@ class IosAppHost {
       sessions: this.sessionHost,
       broadcast: (event) => this.emit('agent:event', event),
       tasks: this.taskRegistry
+    })
+
+    this.goalCore = new GoalCore<Session>({
+      findSession: (id) => this.sessionCatalog.getById(id),
+      listSessions: () => this.sessionCatalog.list(),
+      isEphemeral: (id) => this.ephemeralSessions.has(id),
+      getGoalManagerOf: (id) => this.sessionCatalog.getById(id)?.settings.goalManagerOf,
+      getSessionRunStatus: (id) => {
+        const ds = this.sessionHost.get(id)
+        if (!ds) return 'idle'
+        if (this.pendingInputsForSession(id) > 0) return 'waiting-input'
+        return this.runningSessions.has(id) ? 'running' : 'idle'
+      },
+      runningSubSessionCount: (id) => this.taskRegistry.runningCount(id, 'sub-session'),
+      getDrivenRunParentId: (id) => this.sessionHost.get(id)?.drivenRun?.parentId,
+      forkSession: (id) => this.forkSession({ sessionId: id }),
+      markGoalManager: async (managerId, workerId) => {
+        await this.sessionCatalog.updateSettings(managerId, { goalManagerOf: workerId })
+      },
+      grantSessionWrite: async (managerId, workerId) => {
+        await this.aclService.grantSession(managerId, workerId, 'write')
+      },
+      ensureAgentHandle: async (managerId) => {
+        const ds = await this.sessionHost.open(managerId)
+        return {
+          maskTexts: (texts) =>
+            ds.redaction ? ds.redaction.maskTexts(texts) : Promise.resolve([...texts]),
+          maskComposerTexts: (texts, secrets) =>
+            ds.redaction
+              ? ds.redaction.maskComposerTexts(texts, secrets)
+              : Promise.resolve([...texts]),
+          admitSteer: async (text, opts) => {
+            const activity = this.sessionEntryCallbacks(managerId)
+            const res = await ds.steer(text, {
+              ...opts,
+              onAdmitted: activity.onAdmitted,
+              onPlaced: activity.onPlaced
+            })
+            return 'error' in res && res.error ? { error: res.error } : {}
+          }
+        }
+      },
+      updateManagerTitle: async (managerId, title) => {
+        await this.sessionCatalog.rename(managerId, title, 'user')
+      },
+      signalsReady: (managerId) =>
+        this.backgroundController?.signalsReady(managerId) ?? Promise.resolve(),
+      deleteSession: (managerId) => this.deleteSession(managerId),
+      broadcastSessionListChanged: () => this.emitAppEvent({ type: 'session.listChanged' }),
+      t: (key, vars) => translateIosKey(this.settings.get('general.language') || 'zh', key, vars),
+      logger: {
+        info: (m) => iosAppLog.append('info', 'goal', m),
+        warn: (m) => iosAppLog.append('warn', 'goal', m)
+      }
     })
 
     this.hookRunner = createHookRunner({
@@ -2457,7 +2775,7 @@ class IosAppHost {
       (session?.settings.thinkingLevel as ThinkingLevel | undefined) ||
       (this.settings.get('general.defaultThinkingLevel') as ThinkingLevel | undefined) ||
       'off'
-    const lang = this.settings.get('general.language') === 'en' ? 'en' : 'zh'
+    const lang = this.settings.get('general.language') || 'zh'
     const librarianBinding = session?.settings.knowledgeLibrarian
     const profileName = librarianBinding
       ? KNOWLEDGE_WRITER_PROFILE_NAME
@@ -2469,7 +2787,7 @@ class IosAppHost {
     const baseProfile =
       this.userRegistries.resolveAgentProfile(profileName, lang, this.mdMeta) ??
       resolveIosBuiltinAgentProfile(profileName, lang, this.mdMeta)
-    const availableToolNames = new Set(this.catalogTools().map((tool) => tool.name))
+    const availableToolNames = new Set([...this.catalogTools().map((tool) => tool.name), 'skill'])
     const desiredTools = librarianBinding
       ? [...new Set([...baseProfile.tools, 'next'])]
       : baseProfile.tools
@@ -2551,6 +2869,283 @@ class IosAppHost {
       projectId
     })
     return this.toSessionInfo(session)
+  }
+
+  private readonly registryWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly pendingBotRenames = new Set<Promise<void>>()
+
+  private async flushBotRenames(): Promise<void> {
+    if (this.pendingBotRenames.size > 0) {
+      await Promise.all([...this.pendingBotRenames])
+    }
+  }
+
+  private resolveSafeSkillNoteRelPath(
+    sessionNotebookPath: string | undefined,
+    requestedPath: string
+  ): string | null {
+    if (requestedPath.includes('\\')) return null
+    const cleanRel = requestedPath.replace(/^\/+/, '')
+    const segments = cleanRel.split('/')
+    if (
+      segments.length < 2 ||
+      segments.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))
+    ) {
+      return null
+    }
+    const ownDir = sessionNotebookPath?.split('/')[0]
+    if (ownDir && segments[0] !== ownDir) return null
+    return segments.join('/')
+  }
+
+  private pendingInputsForSession(sessionId: string): number {
+    return (this.sessionHost.get(sessionId)?.pendingInputs() ?? []).length
+  }
+
+  private async forkSession(
+    params: import('@shuvix/chat-protocol/sessionFork').SessionForkParams
+  ): Promise<import('@shuvix/chat-protocol/sessionFork').SessionForkResult> {
+    return forkSessionCore(params, {
+      findSession: (id) => this.sessionCatalog.getById(id),
+      isEphemeral: (id) => this.ephemeralSessions.has(id),
+      isDurableSession: (id) => this.sessionCatalog.has(id) && !this.sessionCatalog.isSealed(id),
+      peekSession: (id) => this.sessionHost.peek(id),
+      openSession: (id) => this.sessionHost.open(id),
+      adoptForkedAgent: (forkId) => this.sessionHost.adoptForkedAgent(forkId),
+      copyStorage: (fromId, toId) => this.sessionStorage.copyStorage(fromId, toId),
+      openCopiedStorage: (forkId) => this.sessionStorage.openStorage(forkId),
+      deleteStorage: (forkId) => this.sessionStorage.deleteStorage(forkId),
+      insertForkRow: async (source, forkId) => {
+        const from = source.settings
+        const lang = this.settings.get('general.language') || 'zh'
+        const settings: SessionSettings = {}
+        if (from.enabledTools) settings.enabledTools = normalizeIosEnabledTools(from.enabledTools)
+        if (from.knowledgeBases) settings.knowledgeBases = [...from.knowledgeBases]
+        if (from.bot) settings.bot = from.bot
+        const workProject = workProjectOf(from)
+        if (workProject) settings.workProject = workProject
+        if (from.agentProfile) settings.agentProfile = from.agentProfile
+        if (from.model) settings.model = { ...from.model }
+        if (from.thinkingLevel) settings.thinkingLevel = from.thinkingLevel
+        settings.runtimeEnvId = this.resolveRuntimeEnvId(from.runtimeEnvId)
+        settings.tempDirOwner = from.tempDirOwner ?? source.id
+        if (!source.projectId) {
+          settings.workingDirectory = this.workspaceDirForSession(source.id)
+        }
+        const defaultTitle = translateIosKey(lang, 'agent.defaultTitle')
+        const forkTitle =
+          source.title === defaultTitle
+            ? source.title
+            : translateIosKey(lang, 'agent.forkTitle', { title: source.title })
+        const created = await this.sessionCatalog.createSession({
+          id: forkId,
+          title: forkTitle,
+          defaultTitle: forkTitle,
+          projectId: source.projectId,
+          parentId: source.parentId,
+          settings
+        })
+        await this.aclService.initializeSession(created.id, {
+          sessionId: source.id,
+          fork: true
+        })
+        await this.unreadAndCalendar.dayPrompts.recordSessionCreated(created.id, created.createdAt)
+      },
+      deleteForkSession: (forkId) => this.deleteSession(forkId),
+      copyArtifacts: async (fromId, toId) => {
+        this.userRegistries.artifacts.copySessionArtifacts(fromId, toId)
+        await this.userRegistries.flush()
+      },
+      copyLibraryLinks: async (fromId, toId) => {
+        await this.fileLibrary.copyLinksOfTarget('session', fromId, toId)
+      },
+      broadcastSessionListChanged: () => this.emitAppEvent({ type: 'session.listChanged' }),
+      logger: {
+        info: (m) => iosAppLog.append('info', 'session-fork', m),
+        warn: (m) => iosAppLog.append('warn', 'session-fork', m)
+      }
+    })
+  }
+
+  private notifyRegistryNoteWritten(
+    kind: 'agent' | 'policy' | 'hook' | 'tracking' | 'daily'
+  ): void {
+    const type = `${kind}.changed` as
+      | 'agent.changed'
+      | 'policy.changed'
+      | 'hook.changed'
+      | 'tracking.changed'
+      | 'daily.changed'
+    const existing = this.registryWriteTimers.get(type)
+    if (existing) clearTimeout(existing)
+    this.registryWriteTimers.set(
+      type,
+      setTimeout(() => {
+        this.registryWriteTimers.delete(type)
+        this.emitAppEvent({ type })
+      }, 300)
+    )
+  }
+
+  private async openUserRegistryNote(
+    kind: 'agent' | 'policy' | 'hook' | 'bot',
+    fileName: string,
+    title?: string
+  ): Promise<IosSessionInfo> {
+    const dir =
+      kind === 'agent'
+        ? 'agents'
+        : kind === 'policy'
+          ? 'policies'
+          : kind === 'hook'
+            ? 'hooks'
+            : 'bots'
+    const valid =
+      /^[^/\\]+\.md$/i.test(fileName) &&
+      !fileName.startsWith('.') &&
+      this.userRegistries.fs.isFile(`${dir}/${fileName}`)
+    if (!valid) throw new Error(`Invalid ${kind} file: ${fileName}`)
+    return await this.openOrReuseBuiltinNote(
+      fileName,
+      title?.trim() || fileName.slice(0, -3),
+      REGISTRY_NOTE_PROJECT_IDS[kind]
+    )
+  }
+
+  private async openBuiltinRegistryNote(
+    kind: 'agentBuiltin' | 'policyBuiltin' | 'hookBuiltin',
+    fileName: string,
+    title?: string
+  ): Promise<IosSessionInfo> {
+    const valid = /^[^/\\]+\.md$/i.test(fileName) && !fileName.startsWith('.')
+    if (!valid) throw new Error(`Invalid ${kind} file: ${fileName}`)
+    return await this.openOrReuseBuiltinNote(
+      fileName,
+      title?.trim() || fileName.slice(0, -3),
+      REGISTRY_NOTE_PROJECT_IDS[kind]
+    )
+  }
+
+  private async openSkillNote(name: string, title?: string): Promise<IosSessionInfo> {
+    const skill = this.userRegistries.skills.findByName(name)
+    if (!skill) throw new Error(`Skill "${name}" not found`)
+    const dirEntry = this.userRegistries.fs.basename(skill.basePath)
+    const notebookPath = skillNotebookPath(dirEntry)
+    if (skill.source === 'builtin') {
+      const lang = this.settings.get('general.language') || 'zh'
+      if (readIosBuiltinSkillMd(dirEntry, lang) === null) {
+        throw new Error(`Skill file not found: ${notebookPath}`)
+      }
+      return await this.openOrReuseBuiltinNote(
+        notebookPath,
+        title?.trim() || dirEntry,
+        SKILL_BUILTIN_PROJECT_ID
+      )
+    }
+    if (skill.source === 'default') {
+      if (!this.userRegistries.fs.isFile(`skills/${notebookPath}`)) {
+        throw new Error(`Skill file not found: ${notebookPath}`)
+      }
+      return await this.openOrReuseBuiltinNote(
+        notebookPath,
+        title?.trim() || dirEntry,
+        SKILL_DEFAULT_PROJECT_ID
+      )
+    }
+    throw new Error(`Skill "${name}" has no notebook carrier`)
+  }
+
+  private resolveRegistryNoteForSession(sessionId: string): {
+    kind: 'agent' | 'policy' | 'hook' | 'bot'
+    builtin: boolean
+    fileName: string
+    relPath: string
+    legacyUri?: string
+  } | null {
+    const session = this.sessionCatalog.getById(sessionId)
+    const notePath = session?.settings?.notebookPath
+    if (!session || typeof notePath !== 'string' || !notePath) return null
+
+    // 兼容旧版落库的 ios-builtin://<kind>/<id>
+    if (notePath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
+      const rest = notePath.slice(IOS_BUILTIN_NOTE_PREFIX.length)
+      const slash = rest.indexOf('/')
+      if (slash < 0) return null
+      const rawKind = rest.slice(0, slash)
+      if (rawKind !== 'agent' && rawKind !== 'policy' && rawKind !== 'hook' && rawKind !== 'bot') {
+        return null
+      }
+      return {
+        kind: rawKind,
+        builtin: true,
+        fileName: rest.slice(slash + 1),
+        relPath: '',
+        legacyUri: notePath
+      }
+    }
+
+    const pid = session.projectId
+    if (!pid) return null
+    const noteKind = (Object.keys(REGISTRY_NOTE_PROJECT_IDS) as RegistryNoteKind[]).find(
+      (k) => REGISTRY_NOTE_PROJECT_IDS[k] === pid
+    )
+    if (!noteKind) return null
+    if (!/^[^/\\]+\.md$/i.test(notePath) || notePath.startsWith('.')) return null
+    const kind: 'agent' | 'policy' | 'hook' | 'bot' =
+      noteKind === 'agent' || noteKind === 'agentBuiltin'
+        ? 'agent'
+        : noteKind === 'policy' || noteKind === 'policyBuiltin'
+          ? 'policy'
+          : noteKind === 'hook' || noteKind === 'hookBuiltin'
+            ? 'hook'
+            : 'bot'
+    const builtin = noteKind.endsWith('Builtin')
+    const dir =
+      kind === 'agent'
+        ? 'agents'
+        : kind === 'policy'
+          ? 'policies'
+          : kind === 'hook'
+            ? 'hooks'
+            : 'bots'
+    return {
+      kind,
+      builtin,
+      fileName: notePath,
+      relPath: builtin ? '' : `${dir}/${notePath}`
+    }
+  }
+
+  private readRegistryNoteText(
+    note: {
+      kind: 'agent' | 'policy' | 'hook' | 'bot'
+      builtin: boolean
+      fileName: string
+      relPath: string
+      legacyUri?: string
+    },
+    lang: string
+  ): string | null {
+    if (note.legacyUri) return readIosBuiltinNote(note.legacyUri, lang)
+    if (!note.builtin) return this.userRegistries.fs.readText(note.relPath)
+    if (note.kind === 'agent') return readIosBuiltinAgentMd(note.fileName)
+    if (note.kind === 'policy') return readIosBuiltinPolicyMd(note.fileName)
+    if (note.kind === 'hook') return readIosBuiltinHookMd(note.fileName)
+    return null
+  }
+
+  private botSessionIds(name: string): string[] {
+    return this.sessionCatalog
+      .list()
+      .filter((s) => !s.parentId && boundBotOf(s.settings) === name)
+      .map((s) => s.id)
+  }
+
+  private botNameHeld(name: string): boolean {
+    return (
+      !!this.userRegistries.bots.get(name) ||
+      this.userRegistries.bots.listArchived().some((b) => b.name === name)
+    )
   }
 
   private sessionEntryCallbacks(sessionId: string): {
@@ -2817,7 +3412,7 @@ class IosAppHost {
         },
         list: (sessionId?: string, options?: { profile?: string }) => {
           const lang = this.settings.get('general.language') || 'zh'
-          const profileLang = lang === 'en' ? 'en' : 'zh'
+          const profileLang = lang
           const session = sessionId ? this.sessionCatalog.getById(sessionId) : undefined
           const project = session?.projectId
             ? this.projectService.getById(session.projectId)
@@ -2836,21 +3431,30 @@ class IosAppHost {
           const declaredBy = (name: string): string | undefined =>
             declared.has(name) ? profile?.displayName || profileName : undefined
 
-          const builtinTools = this.catalogTools().map((tool) => {
-            const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
-            return {
-              name: tool.name,
-              label: def ? translateIosKey(lang, def.labelKey) : tool.name,
+          const builtinTools = [
+            ...this.catalogTools().map((tool) => {
+              const def = BUILTIN_TOOL_PRESENTATIONS[tool.name]
+              return {
+                name: tool.name,
+                label: def ? translateIosKey(lang, def.labelKey) : tool.name,
+                group: 'general' as const,
+                hint:
+                  tool.name === 'ask'
+                    ? translateIosKey(lang, 'tool.askHint')
+                    : tool.name === TASK_LIST_TOOL_NAME
+                      ? translateIosKey(lang, 'tool.taskListHint')
+                      : tool.description,
+                defaultEnabled: declared.has(tool.name)
+              }
+            }),
+            {
+              name: 'skill',
+              label: translateIosKey(lang, BUILTIN_TOOL_PRESENTATIONS.skill.labelKey),
               group: 'general' as const,
-              hint:
-                tool.name === 'ask'
-                  ? translateIosKey(lang, 'tool.askHint')
-                  : tool.name === TASK_LIST_TOOL_NAME
-                    ? translateIosKey(lang, 'tool.taskListHint')
-                    : tool.description,
-              defaultEnabled: declared.has(tool.name)
+              hint: translateIosKey(lang, 'tool.skillHint'),
+              defaultEnabled: declared.has('skill')
             }
-          })
+          ]
 
           const mcpTools = this.mcpRuntime
             .getAllToolInfos()
@@ -2879,6 +3483,29 @@ class IosAppHost {
               description: tool.description,
               parameters: tool.parameters as Record<string, unknown>
             }
+          })
+          // skill 工具按 agent 装（与桌面一致）：在 LLM 工具页与 definitions 里可见
+          const skillPresentation = BUILTIN_TOOL_PRESENTATIONS.skill
+          const skillSample = new SharedSkillTool(
+            {
+              label: translateIosKey(lang, skillPresentation.labelKey),
+              findModelInvocable: (p) => this.userRegistries.skills.findModelInvocable(p),
+              findAll: (p) => this.userRegistries.skills.findAll(p)
+            },
+            'enabled'
+          )
+          defs.push({
+            name: skillSample.name,
+            label: skillSample.label,
+            group: 'general' as const,
+            ...(skillPresentation.presentation?.icon
+              ? { icon: skillPresentation.presentation.icon }
+              : {}),
+            ...(skillPresentation.presentation?.iconColor
+              ? { iconColor: skillPresentation.presentation.iconColor }
+              : {}),
+            description: skillSample.description,
+            parameters: skillSample.parameters as Record<string, unknown>
           })
           // codemode 与桌面一致：不进入 tools.list 会话选择器，但在「设置 → LLM 工具」页展示只读定义
           const codemodePresentation = BUILTIN_TOOL_PRESENTATIONS[CODEMODE_TOOL_NAME]
@@ -3133,6 +3760,16 @@ class IosAppHost {
           }
           return { success: true }
         },
+        updateKnowledgeBases: async (params) => {
+          if (!Array.isArray(params.knowledgeBases)) return { success: false }
+          const names = [...new Set(params.knowledgeBases.map((n) => n.trim()).filter(Boolean))]
+          const changed = await this.sessionCatalog.updateSettings(params.id, {
+            knowledgeBases: names
+          })
+          if (!changed) return { success: false }
+          this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
+          return { success: true }
+        },
         updateRuntimeEnv: async (params) => {
           const changed = await this.sessionCatalog.updateSettings(params.id, {
             runtimeEnvId: this.resolveRuntimeEnvId(params.runtimeEnvId)
@@ -3141,6 +3778,7 @@ class IosAppHost {
           this.emitAppEvent({ type: 'session.configChanged', sessionId: params.id })
           return { success: true }
         },
+        fork: (params) => this.forkSession(params),
         delete: async (id) => {
           await this.deleteSession(id)
           return { success: true }
@@ -3294,6 +3932,49 @@ class IosAppHost {
           }
           return { success: true }
         },
+        subAgentPrompt: (params) => {
+          void this.subAgentManager
+            .continueTask({
+              subSessionId: params.subSessionId,
+              text: params.text,
+              inlineTokens: params.inlineTokens
+            })
+            .catch((err: unknown) => {
+              iosAppLog.append(
+                'warn',
+                'agent',
+                `subAgentPrompt failed agent=${params.subSessionId}: ${err instanceof Error ? err.message : String(err)}`
+              )
+            })
+          return { success: true }
+        },
+        subSessionDestroy: async (subSessionId) => {
+          await this.subAgentManager.destroy(subSessionId).catch((err: unknown) => {
+            iosAppLog.append(
+              'warn',
+              'agent',
+              `subSessionDestroy failed agent=${subSessionId}: ${err instanceof Error ? err.message : String(err)}`
+            )
+          })
+          return { success: true }
+        },
+        subSessionInterrupt: async (subSessionId) => {
+          await this.subAgentManager.interrupt(subSessionId).catch((err: unknown) => {
+            iosAppLog.append(
+              'warn',
+              'agent',
+              `subSessionInterrupt failed agent=${subSessionId}: ${err instanceof Error ? err.message : String(err)}`
+            )
+          })
+          return { success: true }
+        },
+        goalStart: (params) =>
+          this.goalCore.start(
+            params?.sessionId,
+            params?.objective,
+            { kind: 'local' },
+            params?.secrets
+          ),
         steer: async (params) => {
           const ds = await this.sessionHost.open(params.sessionId)
           const secrets = cleanUserSecrets(params.secrets)
@@ -3535,38 +4216,31 @@ class IosAppHost {
           }
           return out
         },
-        monitorList: async () => {
-          type MonitorRow = Awaited<ReturnType<ShuviXAPI['agent']['monitorList']>>[number]
-          const rows: MonitorRow[] = []
-          for (const sid of this.sessionHost.openSessionIds()) {
-            const ds = this.sessionHost.get(sid)
-            if (!ds || ds.closed) continue
-            try {
-              const snap = await ds.monitorSnapshot()
-              const sess = this.sessionCatalog.getById(sid)
-              for (const r of snap) {
-                rows.push({
-                  ...r,
-                  rootSessionId: sid,
-                  rootSessionTitle: sess?.title || sid
-                } as unknown as MonitorRow)
-              }
-            } catch {
-              // ignore race on closing session
-            }
-          }
-          return rows
-        },
-        monitorDetail: async (agentId) => {
-          const ds = this.sessionHost.get(agentId)
-          if (!ds || ds.closed || !ds.lock) return null
-          try {
-            const info = await ds.agentInfo(ds.lock.conversationId)
-            return (info ?? null) as Awaited<ReturnType<ShuviXAPI['agent']['monitorDetail']>>
-          } catch {
-            return null
-          }
-        }
+        monitorList: () =>
+          listAgentRuntimesCore({
+            host: this.sessionHost,
+            getSessionTitle: (sid) => this.sessionCatalog.getById(sid)?.title,
+            getProviderName: (id) => this.policyProviderName(id),
+            getProfileDisplayName: (name) =>
+              this.userRegistries.agents.getProfile(name)?.displayName?.trim() || name,
+            getRuntimeEnvName: (sid) => {
+              const rawEnvId = this.sessionCatalog.getById(sid)?.settings.runtimeEnvId
+              if (rawEnvId === HOST_ENVIRONMENT_ID) return undefined
+              const envId = this.resolveRuntimeEnvId(rawEnvId)
+              if (envId === HOST_ENVIRONMENT_ID) return undefined
+              return this.runtimeEnvs().find((env) => env.id === envId)?.name
+            },
+            onSnapshotError: (sid, err) =>
+              iosAppLog.append(
+                'warn',
+                'agent-monitor',
+                `monitorSnapshot failed session=${sid}: ${err instanceof Error ? err.message : String(err)}`
+              )
+          }),
+        monitorDetail: (agentId) =>
+          getAgentRuntimeDetailCore(agentId, {
+            host: this.sessionHost
+          })
       },
 
       message: {
@@ -3773,6 +4447,172 @@ class IosAppHost {
               ext: 'md'
             }
           }
+          // 注册表笔记（用户可写 & 内置只读）与技能笔记
+          if (params.sessionId) {
+            const session = this.sessionCatalog.getById(params.sessionId)
+            const pid = session?.projectId
+            const regNote = this.resolveRegistryNoteForSession(params.sessionId)
+            if (regNote) {
+              if (params.path !== regNote.fileName && params.path !== regNote.relPath) {
+                return {
+                  kind: 'error',
+                  path: params.path,
+                  message: 'Path does not match registry note'
+                }
+              }
+              const content = this.readRegistryNoteText(regNote, lang)
+              if (content === null) {
+                return { kind: 'error', path: params.path, message: 'Registry note not found' }
+              }
+              return {
+                kind: 'text',
+                path: params.path,
+                content,
+                size: content.length,
+                lines: content.split('\n').length,
+                ext: 'md'
+              }
+            }
+            if (pid === SKILL_BUILTIN_PROJECT_ID) {
+              const safeRel = this.resolveSafeSkillNoteRelPath(
+                session?.settings?.notebookPath,
+                params.path
+              )
+              const dirEntry = safeRel?.split('/')[0] ?? ''
+              if (!safeRel || safeRel !== skillNotebookPath(dirEntry)) {
+                return { kind: 'error', path: params.path, message: 'Invalid builtin skill path' }
+              }
+              const content = readIosBuiltinSkillMd(dirEntry, lang)
+              if (content === null) {
+                return { kind: 'error', path: params.path, message: 'Builtin skill not found' }
+              }
+              return {
+                kind: 'text',
+                path: params.path,
+                content,
+                size: content.length,
+                lines: content.split('\n').length,
+                ext: 'md'
+              }
+            }
+            if (pid === TRACKING_PROJECT_ID) {
+              const expected = session?.settings?.notebookPath
+              if (!expected || !isTrackingFileName(expected) || params.path !== expected) {
+                return { kind: 'error', path: params.path, message: 'Invalid tracking note path' }
+              }
+              const content = this.userRegistries.fs.readText(`tracking/${expected}`)
+              if (content === null) {
+                return { kind: 'error', path: params.path, message: 'Tracking note not found' }
+              }
+              return {
+                kind: 'text',
+                path: params.path,
+                content,
+                size: content.length,
+                lines: content.split('\n').length,
+                ext: 'md'
+              }
+            }
+            if (pid === DAILY_PROJECT_ID) {
+              const expected = session?.settings?.notebookPath
+              if (
+                !expected ||
+                !/^\d{4}-\d{2}-\d{2}\.md$/i.test(expected) ||
+                params.path !== expected
+              ) {
+                return { kind: 'error', path: params.path, message: 'Invalid daily report path' }
+              }
+              const content = this.userRegistries.fs.readText(`daily/${expected}`)
+              if (content === null) {
+                return { kind: 'error', path: params.path, message: 'Daily report not found' }
+              }
+              return {
+                kind: 'text',
+                path: params.path,
+                content,
+                size: content.length,
+                lines: content.split('\n').length,
+                ext: 'md'
+              }
+            }
+            if (
+              pid === KNOWLEDGE_PROJECT_ID ||
+              pid === KNOWLEDGE_USER_PROJECT_ID ||
+              pid === KNOWLEDGE_BUILTIN_PROJECT_ID
+            ) {
+              const rt = await this.ensureKnowledgeRuntime()
+              const resolved = resolveKnowledgeNoteAbsPath(
+                rt.core.paths,
+                pid,
+                session?.settings?.notebookPath,
+                params.path
+              )
+              if (!resolved) {
+                return {
+                  kind: 'error',
+                  path: params.path,
+                  message: 'Invalid knowledge note path'
+                }
+              }
+              try {
+                const client = await iosHostExecdDriver.ensureClient()
+                const r = await client.readBytes(resolved.absPath, 0, 4 * 1024 * 1024)
+                const content = new TextDecoder('utf-8', { fatal: false }).decode(r.data)
+                const dot = resolved.absPath.lastIndexOf('.')
+                return {
+                  kind: 'text',
+                  path: resolved.absPath,
+                  content,
+                  size: r.data.byteLength,
+                  lines: content.split('\n').length,
+                  ext: dot === -1 ? 'md' : resolved.absPath.slice(dot + 1)
+                }
+              } catch (err) {
+                if (pid === KNOWLEDGE_BUILTIN_PROJECT_ID) {
+                  const fallback = readIosBuiltinNote(
+                    `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${resolved.rel}`,
+                    lang
+                  )
+                  if (fallback !== null) {
+                    return {
+                      kind: 'text',
+                      path: params.path,
+                      content: fallback,
+                      size: fallback.length,
+                      lines: fallback.split('\n').length,
+                      ext: 'md'
+                    }
+                  }
+                }
+                return {
+                  kind: 'error',
+                  path: params.path,
+                  message: err instanceof Error ? err.message : String(err)
+                }
+              }
+            }
+            if (pid === SKILL_DEFAULT_PROJECT_ID) {
+              const safeRel = this.resolveSafeSkillNoteRelPath(
+                session?.settings?.notebookPath,
+                params.path
+              )
+              if (!safeRel) {
+                return { kind: 'error', path: params.path, message: 'Invalid skill path' }
+              }
+              const content = this.userRegistries.fs.readText(`skills/${safeRel}`)
+              if (content === null) {
+                return { kind: 'error', path: params.path, message: 'Skill file not found' }
+              }
+              return {
+                kind: 'text',
+                path: params.path,
+                content,
+                size: content.length,
+                lines: content.split('\n').length,
+                ext: safeRel.split('.').pop() ?? 'md'
+              }
+            }
+          }
           if (
             params.path.startsWith('knowledge/') ||
             params.path.startsWith('projects/') ||
@@ -3782,11 +4622,14 @@ class IosAppHost {
           ) {
             try {
               const baseAbs = (
-                this.knowledgeRuntime?.hostBaseAbs || this.workspacePaths.shuvixPath
+                this.knowledgeRuntime?.hostBaseAbs ||
+                this.workspacePaths.shuvixPath ||
+                '/host-shuvix'
               ).replace(/\/+$/, '')
-              const abs = params.path.startsWith('/')
-                ? params.path
-                : `${baseAbs || '/host-shuvix'}/${params.path}`
+              const abs = resolvePosixPath(baseAbs, params.path)
+              if (!abs.startsWith(`${baseAbs}/`)) {
+                return { kind: 'error', path: params.path, message: 'Invalid knowledge path' }
+              }
               const client = await iosHostExecdDriver.ensureClient()
               const r = await client.readBytes(abs, 0, 4 * 1024 * 1024)
               const content = new TextDecoder('utf-8', { fatal: false }).decode(r.data)
@@ -3834,6 +4677,162 @@ class IosAppHost {
               message: err instanceof Error ? err.message : String(err)
             }
           }
+        },
+        write: async (params) => {
+          if (params.path.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
+            return { ok: false, error: 'Built-in notes are read-only' }
+          }
+          const session = params.sessionId
+            ? this.sessionCatalog.getById(params.sessionId)
+            : undefined
+          const pid = session?.projectId
+          if (
+            isReadOnlyRegistryNoteProjectId(pid) ||
+            isReadOnlySkillProjectId(pid) ||
+            pid === KNOWLEDGE_BUILTIN_PROJECT_ID
+          ) {
+            return { ok: false, error: 'Built-in notes are read-only' }
+          }
+          // 用户注册表笔记（agents / policies / hooks / bots）
+          if (params.sessionId) {
+            const regNote = this.resolveRegistryNoteForSession(params.sessionId)
+            if (regNote && !regNote.builtin) {
+              if (params.path !== regNote.fileName && params.path !== regNote.relPath) {
+                return { ok: false, error: 'Path does not match registry note' }
+              }
+              try {
+                if (regNote.kind === 'bot') {
+                  this.userRegistries.bots.noteWriting(regNote.relPath)
+                  this.userRegistries.fs.writeText(regNote.relPath, params.content, {
+                    atomic: true
+                  })
+                  await this.userRegistries.flush()
+                  this.userRegistries.bots.noteWritten()
+                  await this.flushBotRenames()
+                } else {
+                  this.userRegistries.fs.writeText(regNote.relPath, params.content)
+                  await this.userRegistries.flush()
+                  if (regNote.kind === 'policy') this.userRegistries.policies.invalidate()
+                  if (regNote.kind === 'hook') this.userRegistries.hooks.invalidateScan()
+                  this.notifyRegistryNoteWritten(regNote.kind)
+                }
+                return { ok: true }
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) }
+              }
+            }
+            if (pid === TRACKING_PROJECT_ID) {
+              const expected = session?.settings?.notebookPath
+              if (!expected || !isTrackingFileName(expected) || params.path !== expected) {
+                return { ok: false, error: 'Path does not match tracking note' }
+              }
+              try {
+                this.userRegistries.fs.writeText(`tracking/${expected}`, params.content, {
+                  atomic: true
+                })
+                await this.userRegistries.flush()
+                this.notifyRegistryNoteWritten('tracking')
+                return { ok: true }
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) }
+              }
+            }
+            if (pid === DAILY_PROJECT_ID) {
+              const expected = session?.settings?.notebookPath
+              if (
+                !expected ||
+                !/^\d{4}-\d{2}-\d{2}\.md$/i.test(expected) ||
+                params.path !== expected
+              ) {
+                return { ok: false, error: 'Path does not match daily report' }
+              }
+              try {
+                this.userRegistries.fs.writeText(`daily/${expected}`, params.content, {
+                  atomic: true
+                })
+                await this.userRegistries.flush()
+                this.notifyRegistryNoteWritten('daily')
+                return { ok: true }
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) }
+              }
+            }
+            if (pid === KNOWLEDGE_PROJECT_ID || pid === KNOWLEDGE_USER_PROJECT_ID) {
+              const rt = await this.ensureKnowledgeRuntime()
+              const resolved = resolveKnowledgeNoteAbsPath(
+                rt.core.paths,
+                pid,
+                session?.settings?.notebookPath,
+                params.path
+              )
+              if (!resolved) {
+                return { ok: false, error: 'Path does not match knowledge note' }
+              }
+              try {
+                const client = await iosHostExecdDriver.ensureClient()
+                await client.writeBytes(resolved.absPath, encodeUtf8(params.content), {
+                  createDirs: true
+                })
+                rt.core.notifyKnowledgeFileChanged(resolved.absPath, { kind: 'write' })
+                return { ok: true }
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) }
+              }
+            }
+            // 用户默认技能目录笔记（skills/<dir>/SKILL.md）
+            if (pid === SKILL_DEFAULT_PROJECT_ID) {
+              const safeRel = this.resolveSafeSkillNoteRelPath(
+                session?.settings?.notebookPath,
+                params.path
+              )
+              if (!safeRel) {
+                return { ok: false, error: 'Invalid skill file path' }
+              }
+              const full = `skills/${safeRel}`
+              try {
+                this.userRegistries.fs.writeText(full, params.content)
+                await this.userRegistries.flush()
+                this.userRegistries.skills.noteFileWritten(full)
+                return { ok: true }
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) }
+              }
+            }
+          }
+          // 知识库条目 / 工作区文件写入（经宿主 shuvix-execd）
+          try {
+            let target: string
+            if (
+              params.path.startsWith('knowledge/') ||
+              params.path.startsWith('projects/') ||
+              params.path.startsWith('bots/') ||
+              (this.knowledgeRuntime &&
+                params.path.startsWith(this.knowledgeRuntime.hostBaseAbs + '/'))
+            ) {
+              const baseAbs = (
+                this.knowledgeRuntime?.hostBaseAbs ||
+                this.workspacePaths.shuvixPath ||
+                '/host-shuvix'
+              ).replace(/\/+$/, '')
+              target = resolvePosixPath(baseAbs, params.path)
+              if (!target.startsWith(`${baseAbs}/`)) {
+                return { ok: false, error: 'Invalid knowledge path' }
+              }
+            } else {
+              const root = params?.sessionId
+                ? this.workspaceDirForSession(params.sessionId)
+                : this.workspacePaths.projectsPath
+              const mapped = params?.sessionId
+                ? this.mapGuestPathToHost(params.sessionId, params.path)
+                : params.path
+              target = resolvePosixPath(root, mapped)
+            }
+            const client = await iosHostExecdDriver.ensureClient()
+            await client.writeBytes(target, encodeUtf8(params.content))
+            return { ok: true }
+          } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : String(err) }
+          }
         }
       },
 
@@ -3842,14 +4841,69 @@ class IosAppHost {
         statuses: () => []
       },
       bot: {
-        list: () => this.userRegistries.listBots(this.settings.get('general.language') || 'zh'),
-        openNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}bot/${params.fileName.replace(/\.md$/, '')}`,
-            params.title || params.fileName.replace(/\.md$/, '')
-          ),
-        openFolder: () => this.openIosRegistryFolder('bot:openFolder', 'bots'),
-        listArchived: () => []
+        list: () => this.userRegistries.listBots(),
+        openNote: (params) => this.openUserRegistryNote('bot', params.fileName, params.title),
+        createNew: async () => {
+          const res = this.userRegistries.bots.createNew()
+          await this.userRegistries.flush()
+          return res
+        },
+        archive: async (params) => {
+          const file = this.userRegistries.bots.get(params.name)?.basePath
+          const res = this.userRegistries.bots.archive(params.name)
+          await this.userRegistries.flush()
+          if (res.success && file) {
+            const fileName = this.userRegistries.fs.basename(file)
+            const note = this.sessionCatalog
+              .list()
+              .find(
+                (s) =>
+                  s.projectId === REGISTRY_NOTE_PROJECT_IDS.bot &&
+                  s.settings.notebookPath === fileName
+              )
+            if (note) await this.deleteSession(note.id)
+          }
+          return res
+        },
+        listArchived: () =>
+          this.userRegistries.bots
+            .listArchived()
+            .map((b) => ({ ...b, sessionCount: this.botSessionIds(b.name).length })),
+        restore: async (params) => {
+          const res = this.userRegistries.bots.restore(params.fileName)
+          await this.userRegistries.flush()
+          return res
+        },
+        deleteArchived: async (params) => {
+          const res = this.userRegistries.bots.deleteArchivedFile(params.fileName)
+          await this.userRegistries.flush()
+          if (!res.success || !res.name) return { ...res, deletedSessions: 0 }
+          let deletedSessions = 0
+          if (!this.botNameHeld(res.name)) {
+            const ids = this.botSessionIds(res.name)
+            for (const id of ids) await this.deleteSession(id)
+            deletedSessions = ids.length
+          }
+          return { success: true, deletedSessions }
+        },
+        deleteSessions: async (params) => {
+          if (this.botNameHeld(params.name)) {
+            return {
+              success: false,
+              deletedSessions: 0,
+              error: `Bot "${params.name}" still exists`
+            }
+          }
+          const ids = this.botSessionIds(params.name)
+          for (const id of ids) await this.deleteSession(id)
+          return { success: true, deletedSessions: ids.length }
+        },
+        deleteByFile: async (params) => {
+          const res = this.userRegistries.bots.deleteByFile(params.fileName)
+          await this.userRegistries.flush()
+          return res
+        },
+        openFolder: () => this.openIosRegistryFolder('bot:openFolder', 'bots')
       },
       knowledge: {
         list: async () => {
@@ -3866,15 +4920,16 @@ class IosAppHost {
           const sessionId = await rt.manager.openOrCreateLibrarianSession(target)
           return { sessionId }
         },
-        openNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            params.path.startsWith('knowledge/') ||
-              params.path.startsWith('projects/') ||
-              params.path.startsWith('bots/')
-              ? params.path
-              : `${IOS_BUILTIN_NOTE_PREFIX}knowledge/${params.path}`,
-            params.title || params.path.split('/').pop()?.replace(/\.md$/, '') || 'Guide'
-          ),
+        openNote: async (params) => {
+          const rt = await this.ensureKnowledgeRuntime()
+          await rt.refreshDirSnapshot()
+          const target = resolveKnowledgeNoteTarget(rt.core.paths, params.path, params.title)
+          return await this.openOrReuseBuiltinNote(
+            target.notebookPath,
+            target.title,
+            target.carrierProjectId
+          )
+        },
         openFolder: () => this.openIosRegistryFolder('knowledge:openFolder', 'knowledge'),
         createBase: async (params) => {
           const rt = await this.ensureKnowledgeRuntime()
@@ -3974,52 +5029,26 @@ class IosAppHost {
         clearDone: ({ sessionId }) => ({ cleared: this.taskRegistry.clearFinished(sessionId) })
       },
       command: {
-        list: async () => {
-          const commands: Array<{
-            commandId: string
-            name: string
-            description: string
-            template: string
-            filePath: string
-            kind: 'project' | 'skill'
-          }> = []
-          const taken = new Set<string>()
-          const entries = await listHostDir('commands')
-          for (const entry of entries) {
-            if (entry.isDirectory || !entry.name.endsWith('.md')) continue
-            const name = entry.name.slice(0, -3).trim()
-            if (!name || taken.has(name)) continue
-            const filePath = `commands/${entry.name}`
-            const content = (await readHostText(filePath)) ?? ''
-            const firstLine =
-              content
-                .split('\n')
-                .map((l) => l.trim())
-                .find((l) => l.length > 0 && !l.startsWith('---')) ?? ''
-            commands.push({
-              commandId: name,
-              name,
-              description: firstLine.replace(/^#+\s*/, '').slice(0, 120),
-              template: content,
-              filePath,
-              kind: 'project'
-            })
-            taken.add(name)
+        list: async (params?: { sessionId?: string | null }) => {
+          let projectPath: string | null = null
+          if (params?.sessionId) {
+            const projectId = projectContextIdOf(this.sessionCatalog.getById(params.sessionId))
+            if (projectId) projectPath = this.projectService.getById(projectId)?.path ?? null
           }
-          const lang = this.settings.get('general.language') || 'zh'
-          for (const skill of listIosBuiltinSkills(lang)) {
-            if (taken.has(skill.name)) continue
-            commands.push({
-              commandId: skill.name,
-              name: skill.name,
-              description: skill.description,
-              template: `/${skill.name}`,
-              filePath: `skills/${skill.name}/SKILL.md`,
-              kind: 'skill'
-            })
-            taken.add(skill.name)
-          }
-          return commands
+          const projectCommands = projectPath
+            ? await discoverCommandsFromPort(
+                createExecFileSystemPort(() => iosHostExecdDriver.ensureClient()),
+                projectPath,
+                (msg, err) =>
+                  iosAppLog.append(
+                    'warn',
+                    'command',
+                    `${msg}: ${err instanceof Error ? err.message : String(err)}`
+                  )
+              ).catch(() => [])
+            : []
+          const skillCommands = this.userRegistries.skills.findEnabledAsCommands()
+          return gatherSlashCommandsCore(projectCommands, skillCommands)
         }
       },
       redaction: {
@@ -4088,6 +5117,14 @@ class IosAppHost {
             ...(redaction ? { isAsWritten: (value) => redaction.isAsWritten(value) } : {})
           })
         }
+      },
+      config: {
+        buildExportSnapshot: () => this.configShareCore().buildExportSnapshot(),
+        buildExportPayload: (options) => this.configShareCore().buildExportPayload(options),
+        parseImportPayload: (encoded) => this.configShareCore().parseImportPayload(encoded),
+        planImport: (payload) => this.configShareCore().planImport(payload),
+        applyImport: (params) =>
+          this.configShareCore().applyImportPayload(params.payload, params.selection)
       },
       mcp: {
         list: () => this.mcpRuntime.listInfo(),
@@ -4203,28 +5240,18 @@ class IosAppHost {
         disconnect: (id) => this.mcpRuntime.disconnect(id),
         getTools: (id) => this.mcpRuntime.getTools(id)
       },
+      shuvixMd: {
+        validate: (params) => validateShuvixMdText(params.type, params.text, params.name)
+      },
       mdMeta: {
         get: (params) => {
-          const session = this.sessionCatalog.getById(params.sessionId)
-          const notePath = session?.settings?.notebookPath
-          if (!notePath || !notePath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) return null
-          const rest = notePath.slice(IOS_BUILTIN_NOTE_PREFIX.length)
-          const slash = rest.indexOf('/')
-          if (slash < 0) return null
-          const rawKind = rest.slice(0, slash)
-          if (
-            rawKind !== 'agent' &&
-            rawKind !== 'policy' &&
-            rawKind !== 'hook' &&
-            rawKind !== 'bot'
-          ) {
-            return null
-          }
+          const note = this.resolveRegistryNoteForSession(params.sessionId)
+          if (!note) return null
           const lang = this.settings.get('general.language') || 'zh'
-          const rawText = readIosBuiltinNote(notePath, lang)
+          const rawText = this.readRegistryNoteText(note, lang)
           return buildMdMetaNoteView({
-            kind: rawKind,
-            builtin: true,
+            kind: note.kind,
+            builtin: note.builtin,
             rawText,
             fillFor: (id, kind) => this.mdMeta.fillFor(id, kind),
             isDisabled: (id) => this.mdMeta.isDisabled(id)
@@ -4238,26 +5265,14 @@ class IosAppHost {
           return { success: true }
         },
         setFill: async (params) => {
-          const session = this.sessionCatalog.getById(params.sessionId)
-          const notePath = session?.settings?.notebookPath
-          if (!notePath || !notePath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
-            return { success: false, reason: 'not-registry-note' }
-          }
-          const rawKind = notePath.slice(IOS_BUILTIN_NOTE_PREFIX.length).split('/')[0]
-          if (
-            rawKind !== 'agent' &&
-            rawKind !== 'policy' &&
-            rawKind !== 'hook' &&
-            rawKind !== 'bot'
-          ) {
-            return { success: false, reason: 'not-registry-note' }
-          }
-          const rawText = readIosBuiltinNote(
-            notePath,
+          const note = this.resolveRegistryNoteForSession(params.sessionId)
+          if (!note) return { success: false, reason: 'not-registry-note' }
+          const rawText = this.readRegistryNoteText(
+            note,
             this.settings.get('general.language') || 'zh'
           )
           const checked = validateMdMetaSetFill({
-            kind: rawKind,
+            kind: note.kind,
             rawText,
             objectId: params.objectId,
             key: params.key,
@@ -4265,129 +5280,158 @@ class IosAppHost {
           })
           if (!checked.ok) return checked.result
           await this.mdMeta.setFill(checked.objectId, checked.key, checked.value)
-          this.emitAppEvent({ type: `${rawKind}.changed` })
+          this.emitAppEvent({ type: `${note.kind}.changed` })
           return { success: true }
         },
         unsetFill: async (params) => {
-          const session = this.sessionCatalog.getById(params.sessionId)
-          const notePath = session?.settings?.notebookPath
-          if (!notePath || !notePath.startsWith(IOS_BUILTIN_NOTE_PREFIX)) {
-            return { success: false, reason: 'not-registry-note' }
-          }
-          const rawKind = notePath.slice(IOS_BUILTIN_NOTE_PREFIX.length).split('/')[0]
-          if (
-            rawKind !== 'agent' &&
-            rawKind !== 'policy' &&
-            rawKind !== 'hook' &&
-            rawKind !== 'bot'
-          ) {
-            return { success: false, reason: 'not-registry-note' }
-          }
-          const rawText = readIosBuiltinNote(
-            notePath,
+          const note = this.resolveRegistryNoteForSession(params.sessionId)
+          if (!note) return { success: false, reason: 'not-registry-note' }
+          const rawText = this.readRegistryNoteText(
+            note,
             this.settings.get('general.language') || 'zh'
           )
           const checked = validateMdMetaFillTarget({
-            kind: rawKind,
+            kind: note.kind,
             rawText,
             objectId: params.objectId,
             key: params.key
           })
           if (!checked.ok) return checked.result
           const removed = await this.mdMeta.unsetFill(checked.objectId, checked.key)
-          if (removed) this.emitAppEvent({ type: `${rawKind}.changed` })
+          if (removed) this.emitAppEvent({ type: `${note.kind}.changed` })
           return { success: true }
         }
       },
       subAgent: {
-        list: () =>
-          this.userRegistries.listAgents(
-            this.settings.get('general.language') || 'zh',
-            this.mdMeta
-          ),
-        openNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.fileName.replace(/\.md$/, '')}`,
-            params.title || params.fileName.replace(/\.md$/, '')
-          ),
-        openBuiltinNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}agent/${params.name}`,
-            params.title || params.name
-          ),
-        openFolder: () => this.openIosRegistryFolder('subAgent:openFolder', 'agents'),
-        listInvalid: () => this.userRegistries.listInvalidAgents(this.mdMeta),
-        deleteByFile: async (params) => {
-          const res = await this.userRegistries.deleteUserFile('agent', params.fileName)
-          if (res.success) this.emitAppEvent({ type: 'agent.changed' })
+        list: () => this.userRegistries.listAgents(),
+        save: async (params) => {
+          const res = this.userRegistries.agents.saveAgent(params.originalName, params.agent)
+          await this.userRegistries.flush()
           return res
-        }
+        },
+        create: async (params) => {
+          const res = this.userRegistries.agents.createAgent(params.agent)
+          await this.userRegistries.flush()
+          return res
+        },
+        delete: async (params) => {
+          const res = this.userRegistries.agents.deleteAgent(params.name)
+          await this.userRegistries.flush()
+          return res
+        },
+        listInvalid: () => this.userRegistries.agents.listInvalid(),
+        deleteByFile: async (params) => {
+          const res = this.userRegistries.agents.deleteByFile(params.fileName)
+          await this.userRegistries.flush()
+          return res
+        },
+        getSource: (params) => this.userRegistries.agents.getSource(params.name, params.source),
+        createSource: async (params) => {
+          const res = this.userRegistries.agents.createAgentSource(params.text)
+          await this.userRegistries.flush()
+          return res
+        },
+        openNote: (params) => this.openUserRegistryNote('agent', params.fileName, params.title),
+        openBuiltinNote: (params) => {
+          const fileName = this.userRegistries.agents.builtinSourceFile(params.name)
+          if (!fileName) throw new Error(`Builtin agent "${params.name}" not found`)
+          return this.openBuiltinRegistryNote('agentBuiltin', fileName, params.title)
+        },
+        openFolder: () => this.openIosRegistryFolder('subAgent:openFolder', 'agents')
       },
       policy: {
-        list: () =>
-          this.userRegistries.listPolicies(
-            this.settings.get('general.language') || 'zh',
-            this.mdMeta
-          ),
-        getSource: (params) =>
-          this.userRegistries.readUserFile('policy', params.name) !== null
-            ? { text: this.userRegistries.readUserFile('policy', params.name)! }
-            : getIosBuiltinPolicySource(params.name, this.settings.get('general.language') || 'zh'),
-        openNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.fileName.replace(/\.md$/, '')}`,
-            params.title || params.fileName.replace(/\.md$/, '')
-          ),
-        openBuiltinNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}policy/${params.name}`,
-            params.title || params.name
-          ),
-        openFolder: () => this.openIosRegistryFolder('policy:openFolder', 'policies'),
-        listInvalid: () => this.userRegistries.listInvalidPolicies(),
-        deleteByFile: async (params) => {
-          const res = await this.userRegistries.deleteUserFile('policy', params.fileName)
-          if (res.success) this.emitAppEvent({ type: 'policy.changed' })
+        list: () => this.userRegistries.listPolicies(),
+        getSource: (params) => this.userRegistries.policies.getSource(params.name, params.source),
+        create: async (params) => {
+          const res = this.userRegistries.policies.createPolicy(params.text)
+          await this.userRegistries.flush()
           return res
-        }
+        },
+        delete: async (params) => {
+          const res = this.userRegistries.policies.deletePolicy(params.name)
+          await this.userRegistries.flush()
+          return res
+        },
+        listInvalid: () => this.userRegistries.policies.listInvalid(),
+        deleteByFile: async (params) => {
+          const res = this.userRegistries.policies.deleteByFile(params.fileName)
+          await this.userRegistries.flush()
+          return res
+        },
+        openNote: (params) => this.openUserRegistryNote('policy', params.fileName, params.title),
+        openBuiltinNote: (params) => {
+          const fileName = this.userRegistries.policies.builtinSourceFile(params.name)
+          if (!fileName) throw new Error(`Builtin policy "${params.name}" not found`)
+          return this.openBuiltinRegistryNote('policyBuiltin', fileName, params.title)
+        },
+        openFolder: () => this.openIosRegistryFolder('policy:openFolder', 'policies')
       },
       hook: {
-        list: () =>
-          this.userRegistries.listHooks(this.settings.get('general.language') || 'zh', this.mdMeta),
-        getSource: (params) =>
-          this.userRegistries.readUserFile('hook', params.name) !== null
-            ? { text: this.userRegistries.readUserFile('hook', params.name)! }
-            : getIosBuiltinHookSource(params.name, this.settings.get('general.language') || 'zh'),
-        openNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.fileName.replace(/\.md$/, '')}`,
-            params.title || params.fileName.replace(/\.md$/, '')
-          ),
-        openBuiltinNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}hook/${params.name}`,
-            params.title || params.name
-          ),
-        openFolder: () => this.openIosRegistryFolder('hook:openFolder', 'hooks'),
-        listInvalid: () => this.userRegistries.listInvalidHooks(),
-        deleteByFile: async (params) => {
-          const res = await this.userRegistries.deleteUserFile('hook', params.fileName)
-          if (res.success) this.emitAppEvent({ type: 'hook.changed' })
+        list: () => this.userRegistries.listHooks(),
+        getSource: (params) => this.userRegistries.hooks.getSource(params.name, params.source),
+        create: async (params) => {
+          const res = this.userRegistries.hooks.create(params.text)
+          await this.userRegistries.flush()
           return res
-        }
+        },
+        delete: async (params) => {
+          const res = this.userRegistries.hooks.delete(params.name)
+          await this.userRegistries.flush()
+          return res
+        },
+        listInvalid: () => this.userRegistries.hooks.listInvalid(),
+        deleteByFile: async (params) => {
+          const res = this.userRegistries.hooks.deleteByFile(params.fileName)
+          await this.userRegistries.flush()
+          return res
+        },
+        openNote: (params) => this.openUserRegistryNote('hook', params.fileName, params.title),
+        openBuiltinNote: (params) => {
+          const fileName = this.userRegistries.hooks.builtinSourceFile(params.name)
+          if (!fileName) throw new Error(`Builtin hook "${params.name}" not found`)
+          return this.openBuiltinRegistryNote('hookBuiltin', fileName, params.title)
+        },
+        openFolder: () => this.openIosRegistryFolder('hook:openFolder', 'hooks')
       },
       tracking: {
-        list: () => []
+        list: () => this.userRegistries.tracking.listItems(),
+        openNote: (params) => {
+          this.userRegistries.tracking.assertOpenableFile(params.fileName)
+          return this.openOrReuseBuiltinNote(
+            params.fileName,
+            params.title?.trim() || params.fileName.replace(/\.md$/i, ''),
+            TRACKING_PROJECT_ID
+          )
+        },
+        openFolder: async () => {
+          await this.openIosRegistryFolder('tracking:openFolder', 'tracking')
+        },
+        deleteItem: (params) => this.userRegistries.tracking.deleteItem(params.fileName),
+        setStatus: (params) =>
+          this.userRegistries.tracking.setStatus(params.fileName, params.status)
       },
       skill: {
-        list: () => listIosBuiltinSkills(this.settings.get('general.language') || 'zh'),
-        listGrouped: () => listIosBuiltinSkillGroups(this.settings.get('general.language') || 'zh'),
-        openNote: (params) =>
-          this.openOrReuseBuiltinNote(
-            `${IOS_BUILTIN_NOTE_PREFIX}skill/${params.name}`,
-            params.title || params.name
-          ),
-        listExternalDirs: () => []
+        list: () => this.userRegistries.skills.findAll(),
+        listGrouped: () => this.userRegistries.skills.findAllGrouped(),
+        update: async (params) => {
+          this.userRegistries.skills.update(params)
+          await this.userRegistries.flush()
+          return { success: true }
+        },
+        deleteDefault: async (name) => {
+          this.userRegistries.skills.deleteDefaultSkill(name)
+          await this.userRegistries.flush()
+          return { success: true }
+        },
+        parseMarkdown: (text) => this.userRegistries.skills.parseSkillMarkdown(text),
+        getDefaultDir: () => this.userRegistries.skills.getDefaultSkillsDir(),
+        listExternalDirs: () => this.userRegistries.skills.listExternalDirs(),
+        setGroupEnabled: async (params) => {
+          this.userRegistries.skills.setGroupEnabled(params.dirName, params.isEnabled)
+          await this.userRegistries.flush()
+          return { success: true }
+        },
+        openNote: (params) => this.openSkillNote(params.name, params.title)
       },
       widget: {
         list: () => [],
@@ -4407,8 +5451,27 @@ class IosAppHost {
           )
       },
       artifact: {
-        list: ({ sessionId }) => listIosArtifacts(sessionId),
-        read: ({ sessionId, name }) => readIosArtifact(sessionId, name)
+        list: ({ sessionId }) => {
+          const children = this.sessionCatalog
+            .list()
+            .filter((s) => s.parentId === sessionId)
+            .map((c) => ({ sessionId: c.id, subSessionTitle: c.title }))
+          return listIosSessionArtifacts(this.userRegistries.artifacts, this.userRegistries.fs, [
+            { sessionId },
+            ...children
+          ])
+        },
+        read: ({ sessionId, name }) => {
+          const childIds = this.sessionCatalog
+            .list()
+            .filter((s) => s.parentId === sessionId)
+            .map((c) => c.id)
+          return readIosSessionArtifact(
+            this.userRegistries.artifacts,
+            [sessionId, ...childIds],
+            name
+          )
+        }
       },
       dbCredential: {
         list: async () =>
@@ -4587,15 +5650,67 @@ class IosAppHost {
       telegram: {
         listBots: async () => {
           const rows = await this.auxiliaryStores.telegramBots.findAll()
-          return rows.map(({ token: _token, ...rest }) => ({
-            ...rest,
-            allowedUsers: [] as number[]
-          }))
+          return rows.map((row) => {
+            let allowedUsers: number[] = []
+            try {
+              const parsed: unknown = JSON.parse(row.allowedUsers)
+              if (Array.isArray(parsed)) allowedUsers = parsed as number[]
+            } catch {
+              /* ignore invalid json */
+            }
+            return {
+              id: row.id,
+              name: row.name,
+              username: row.username,
+              allowedUsers,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt
+            }
+          })
+        },
+        addBot: async (params: { token: string }) => {
+          const me = await fetchTelegramBotIdentity(params.token)
+          const saved = await this.auxiliaryStores.telegramBots.insert({
+            id: String(me.id),
+            name: me.first_name,
+            token: params.token,
+            username: me.username ?? ''
+          })
+          return {
+            id: saved.id,
+            name: saved.name,
+            username: saved.username,
+            allowedUsers: [] as number[],
+            createdAt: saved.createdAt,
+            updatedAt: saved.updatedAt
+          }
+        },
+        updateBot: async (params: {
+          id: string
+          name?: string
+          token?: string
+          allowedUsers?: number[]
+        }) => {
+          const nextToken = typeof params.token === 'string' ? params.token.trim() : ''
+          let nextUsername: string | undefined
+          if (nextToken) {
+            const me = await fetchTelegramBotIdentity(nextToken)
+            nextUsername = me.username ?? ''
+          }
+          await this.auxiliaryStores.telegramBots.update(params.id, {
+            ...(params.name !== undefined ? { name: params.name } : {}),
+            ...(nextToken ? { token: nextToken, username: nextUsername } : {}),
+            ...(params.allowedUsers !== undefined
+              ? { allowedUsers: JSON.stringify(params.allowedUsers) }
+              : {})
+          })
+          return { success: true }
         },
         deleteBot: async (id: string) => {
           await this.auxiliaryStores.telegramBots.deleteById(id)
           return { success: true }
-        }
+        },
+        validateToken: (token: string) => validateTelegramBotToken(token)
       },
       browserView: {
         listTabs: () => [],
@@ -4644,24 +5759,24 @@ class IosAppHost {
           (await this.unreadAndCalendar.dayPrompts.sessionsOnDay(params.day)).map((s) =>
             this.toSessionInfo(s)
           ),
-        reportDaysInMonth: async (params: { year: number; month: number }) => {
-          const prefix = `${params.year}-${String(params.month).padStart(2, '0')}-`
-          const entries = await listHostDir('daily')
-          return entries
-            .filter((entry) => !entry.isDirectory)
-            .map((entry) => dayOfDailyFile(entry.name))
-            .filter((day): day is string => !!day && day.startsWith(prefix))
-            .sort()
-        },
+        reportDaysInMonth: (params: { year: number; month: number }) =>
+          this.userRegistries.daily.reportDaysInMonth(params.year, params.month),
         firstEntryOnDay: (params) =>
           this.unreadAndCalendar.dayPrompts.firstEntryOnDay(params.sessionId, params.day),
-        reportOnDay: async (params: { day: string }) => {
-          if (!isDayKey(params.day)) return null
-          const relPath = `daily/${dailyFileName(params.day)}`
-          const content = await readHostText(relPath)
-          if (content === null) return null
-          return { excerpt: dailyExcerpt(content), path: relPath }
-        }
+        reportOnDay: (params: { day: string }) => this.userRegistries.daily.reportOnDay(params.day),
+        openReport: async (params: { day: string }) => {
+          const { fileName, created } = await this.userRegistries.daily.ensureReportFile(params.day)
+          const lang = this.settings.get('general.language') || 'zh'
+          const session = await this.openOrReuseBuiltinNote(
+            fileName,
+            translateIosKey(lang, 'daily.title', { day: params.day }),
+            DAILY_PROJECT_ID
+          )
+          if (created) this.emitAppEvent({ type: 'daily.changed' })
+          return session
+        },
+        deleteReport: (params: { day: string }) =>
+          this.userRegistries.daily.deleteReport(params.day)
       },
       pinChat: {
         getState: () => ({ pinnedSessionIds: [] })
@@ -4684,16 +5799,11 @@ class IosAppHost {
         })
       },
       webSearch: {
-        config: () => ({
-          provider: 'browser',
-          browserEngine: 'google',
-          keys: {
-            tavily: { saved: false, last4: '' },
-            brave: { saved: false, last4: '' },
-            exa: { saved: false, last4: '' },
-            serper: { saved: false, last4: '' }
-          }
-        })
+        config: () => this.webSearchCore().config(),
+        setKey: (params: { provider: string; apiKey: string }) =>
+          this.webSearchCore().setKey(params?.provider, params?.apiKey),
+        deleteKey: (provider: string) => this.webSearchCore().deleteKey(provider),
+        test: (provider: string) => this.webSearchCore().testProvider(provider)
       },
       tts: {
         getQwen3Status: () => ({

@@ -797,21 +797,21 @@ describe('PS —— 序列化（与解析互逆）', () => {
           .some((l) => l.includes('serializeBotDefinitionFile(') && !l.includes('function '))
       )
       .map((s) => s.path.slice(repoRoot.length))
-    expect(callers).toEqual(['apps/desktop/src/main/services/botService.ts'])
+    expect(callers).toEqual(['packages/agent-runtime/src/registries/botRegistryCore.ts'])
 
-    const service = sources.find((s) => s.path.endsWith('services/botService.ts'))!.text
+    const service = sources.find((s) => s.path.endsWith('registries/botRegistryCore.ts'))!.text
     // 唯一调用点在「新建 bot」的模板生成里
     expect(service).toMatch(/newBotTemplate\([\s\S]*?serializeBotDefinitionFile\(/)
-    // 而本服务不改写已有文件，只有一处例外：写盘共四处 —— create 落在新派生路径上的那份原文（原文只多补一行
+    // 而本核心不改写已有文件，只有一处例外：写盘共四处 —— create 落在新派生路径上的那份原文（原文只多补一行
     // shuvix-id —— 单行文本插入，不经序列化器）、随应用提供的 bot 第一次落地（目标不存在才写）、记「写过哪些」的
     // 点文件（不是 bot 文件），以及例外的那一处：升级 ShuviX 自己种下的那份文件（种子的 `upgrade` 只换一字未改的
     // 旧节，交回 null 就不写；2026-10-25）
-    expect(service.match(/writeFileAtomic\(/g)).toHaveLength(4)
-    expect(service).toContain('seed.upgrade(readFileSync(path,')
+    expect(service.match(/\.writeText\(/g)).toHaveLength(4)
+    expect(service).toContain('seed.upgrade(raw)')
     expect(service).toContain('ensureObjectId(text,')
-    expect(service).toContain('writeFileAtomic(filePath, content)')
-    expect(service).toContain('writeFileAtomic(target, seed.render(language))')
-    expect(service).toContain('writeFileAtomic(markerPath,')
+    expect(service).toContain('writeText(filePath, content, { atomic: true })')
+    expect(service).toContain('writeText(target, seed.render(language), { atomic: true })')
+    expect(service).toContain('writeText(markerPath,')
   })
 })
 
