@@ -10,11 +10,7 @@ import type { AgentPreviewChange, ChatGateway } from './ChatGateway'
 import type { RuntimeStatus } from '@shuvix/chat-protocol/events'
 import { redactionDecision } from '../../services/redactionPolicySeam'
 import {
-  MAX_INSPECT_CHARS,
-  MAX_INSPECT_TEXTS,
-  MAX_RESOLVE_PLACEHOLDERS,
   cleanUserSecrets,
-  isPlaceholder,
   type RedactionHint,
   type RedactionMarkInfo,
   type UserSecret
@@ -33,7 +29,12 @@ import type { AgentCompactResult, WithdrawnInput } from '@shuvix/chat-protocol/c
 import { sessionService } from '../../services/sessionService'
 import type { AgentSession, DriveOptions } from '../../services/agentSession'
 import { withDriverAttendance } from '../../services/driverAttendance'
-import { inspectRedactionTexts, type InputSource } from '@shuvix/agent-runtime'
+import {
+  inspectRedactionsCore,
+  resolveRedactionsCore,
+  SuggestionAcceptCore,
+  type InputSource
+} from '@shuvix/agent-runtime'
 import type { JsonObject } from '@earendil-works/pi-durable'
 import type { DrivingSessionRef } from '@shuvix/chat-protocol/types/inputRequest'
 import {
@@ -41,11 +42,7 @@ import {
   getOperationContext,
   operationContext
 } from '../../utils/operationContext'
-import {
-  suggestionGroupKey,
-  suggestionToAccept,
-  type AcceptSuggestionResult
-} from '@shuvix/chat-protocol/suggestions'
+import type { AcceptSuggestionResult } from '@shuvix/chat-protocol/suggestions'
 import type { SuggestionRef } from '@shuvix/chat-protocol/types/inputOrigin'
 import '../../tools/allTools'
 import { getPlatformBuiltinToolEntries } from '../../services/toolRegistry'
@@ -111,9 +108,6 @@ function composerTokens(
 /** 回退之后原样重发、沿用来源的窗口（§19.7） */
 const RESEND_WINDOW_MS = 120_000
 
-/** 刚送出的提议在这段时间里不能再送一次（会话不在跑时；在跑时一直不能，见 sentSuggestions） */
-const SUGGESTION_SEND_GRACE_MS = 10_000
-
 export class DefaultChatGateway implements ChatGateway {
   /**
    * 回退掉一条父会话代发的用户消息之后，紧接着原样重发同一句 ——「重新生成」与「回退后原样发送」—— 沿用它的来源
@@ -125,13 +119,29 @@ export class DefaultChatGateway implements ChatGateway {
     { text: string; ownWords?: string; source: InputSource; at: number }
   >()
 
-  /**
-   * 刚送出去的提议（会话 id + 组键 → 送出的时刻）：送出到那条用户消息出现在会话里之间有一段空档（steer 先排队，到下一步
-   * 才落下；空闲时起的一轮也要等受理），这段时间里同一组再点一次不能再发一遍。记号只在**会话还在跑、或送出不到
-   * `SUGGESTION_SEND_GRACE_MS`** 时算数：之后那句话要么已经在会话里（会话记录自己就把这组判成关闭），要么随回退 /
-   * 撤回没了（卡片又开着，就该能再点）。没送出去时立刻撤掉
-   */
-  private readonly sentSuggestions = new Map<string, number>()
+  private readonly suggestions = new SuggestionAcceptCore({
+    listMessages: (sessionId) => messageService.listBySession(sessionId),
+    isStreaming: (sessionId) => sessionService.getAgentSession(sessionId)?.isStreaming === true,
+    steer: async (sessionId, message, ref) => {
+      const live = sessionService.getAgentSession(sessionId)
+      if (!live) return { error: 'Session is not streaming' }
+      const ctx = getOperationContext()
+      const run = (): Promise<void> => live.steer(message, currentInputOrigin())
+      await (ctx === undefined
+        ? run()
+        : operationContext.run({ ...ctx, suggestion: { ...ref } }, run))
+      return undefined
+    },
+    submitPrompt: async (sessionId, message, ref) => {
+      const ctx = getOperationContext()
+      const run = (): ReturnType<DefaultChatGateway['prompt']> => this.prompt(sessionId, message)
+      const res = await (ctx === undefined
+        ? run()
+        : operationContext.run({ ...ctx, suggestion: { ...ref } }, run))
+      return res.error !== undefined ? { error: res.error } : undefined
+    },
+    onWarn: (message) => log.warn(message)
+  })
 
   // ─── Agent 对话 ──────────────────────────────
 
@@ -285,57 +295,8 @@ export class DefaultChatGateway implements ChatGateway {
     )
   }
 
-  async acceptSuggestion(sessionId: string, ref: SuggestionRef): Promise<AcceptSuggestionResult> {
-    const key = `${sessionId}\n${suggestionGroupKey(ref.messageId, ref.toolCallId)}`
-    if (this.recentlySent(key, sessionId)) return { success: false, reason: 'closed' }
-    const found = suggestionToAccept(await messageService.listBySession(sessionId), ref)
-    if (!found.ok) return { success: false, reason: found.reason }
-    // 二次核对与送出之间没有 await 让出：同一组的第二次点击在这里就会撞上
-    if (this.recentlySent(key, sessionId)) return { success: false, reason: 'closed' }
-    this.sentSuggestions.set(key, Date.now())
-    const release = (error: string): AcceptSuggestionResult => {
-      this.sentSuggestions.delete(key)
-      return { success: false, reason: 'failed', error }
-    }
-    // 来源 = 这次操作的连接 + 提议引用：在派生的操作上下文里发，网关的 prompt / steer 照常按它盖章
-    const ctx = getOperationContext()
-    const stamped = <T>(work: () => T): T =>
-      ctx === undefined ? work() : operationContext.run({ ...ctx, suggestion: { ...ref } }, work)
-    const live = sessionService.getAgentSession(sessionId)
-    if (live?.isStreaming) {
-      try {
-        await stamped(() => live.steer(found.message, currentInputOrigin()))
-        return { success: true }
-      } catch (error) {
-        return release(error instanceof Error ? error.message : String(error))
-      }
-    }
-    // 空闲：起一轮。prompt 要等整轮结束才交回，所以不等它；出错由门面报给界面。出错就撤掉记号 —— 那句话若其实已经
-    // 落进会话（运行中途才失败），会话里的记录照样把这组提议判成关闭，撤掉记号不会让它被发第二遍
-    void stamped(() => this.prompt(sessionId, found.message))
-      .then((result) => {
-        if (result.error !== undefined) release(result.error)
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error)
-        release(message)
-        log.warn(`accept suggestion failed session=${sessionId}: ${message}`)
-      })
-    return { success: true }
-  }
-
-  /** 这组提议刚送出过、记号还算数（见 sentSuggestions）；不算数的顺手清掉 */
-  private recentlySent(key: string, sessionId: string): boolean {
-    const at = this.sentSuggestions.get(key)
-    if (at === undefined) return false
-    if (
-      Date.now() - at < SUGGESTION_SEND_GRACE_MS ||
-      sessionService.getAgentSession(sessionId)?.isStreaming
-    ) {
-      return true
-    }
-    this.sentSuggestions.delete(key)
-    return false
+  acceptSuggestion(sessionId: string, ref: SuggestionRef): Promise<AcceptSuggestionResult> {
+    return this.suggestions.accept(sessionId, ref)
   }
 
   async withdrawQueued(sessionId: string, submissionId: number): Promise<WithdrawQueuedResult> {
@@ -607,83 +568,56 @@ export class DefaultChatGateway implements ChatGateway {
 
   // ─── 自动脱敏 ──────────────────────────────────
 
-  async resolveRedactions(
+  resolveRedactions(
     sessionId: string,
     placeholders: string[]
   ): Promise<Record<string, RedactionMarkInfo>> {
-    const wanted = (Array.isArray(placeholders) ? placeholders : [])
-      .filter((p): p is string => typeof p === 'string' && isPlaceholder(p))
-      .slice(0, MAX_RESOLVE_PLACEHOLDERS)
-    const result: Record<string, RedactionMarkInfo> = {}
-    if (wanted.length === 0) return result
-    const agent =
-      sessionService.getAgentSession(sessionId) ??
-      (await sessionService.peekAgentSession(sessionId))
-    const redaction = agent?.durable.redaction
-    if (!agent || !redaction) return result
-    const table = await redaction.table()
-    for (const placeholder of wanted) {
-      const item = table.get(placeholder)
-      if (!item) continue
-      result[placeholder] =
-        item.value === undefined
-          ? { category: item.category }
-          : { category: item.category, value: item.value }
-    }
-    return result
+    return resolveRedactionsCore(sessionId, placeholders, {
+      getSessionRedaction: async (sid) => {
+        const agent =
+          sessionService.getAgentSession(sid) ?? (await sessionService.peekAgentSession(sid))
+        return agent?.durable.redaction
+      }
+    })
   }
 
-  async inspectRedactions(params: {
+  inspectRedactions(params: {
     sessionId?: string
     provider?: string
     model?: string
     texts: string[]
   }): Promise<RedactionHint[][]> {
-    const texts = (Array.isArray(params?.texts) ? params.texts : [])
-      .slice(0, MAX_INSPECT_TEXTS)
-      .map((text) => (typeof text === 'string' ? text.slice(0, MAX_INSPECT_CHARS) : ''))
-    const none = (): RedactionHint[][] => texts.map(() => [])
-    if (texts.every((text) => text.length < 3)) return none()
-    const sessionId =
-      typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : undefined
-    const agent = sessionId
-      ? (sessionService.getAgentSession(sessionId) ??
-        (await sessionService.peekAgentSession(sessionId)))
-      : undefined
-    const redaction = agent?.durable.redaction
-    // 按哪个模型判：会话锁住的、会话设定的（同 resolveRedactions），还没有会话就是输入框选着的
-    const model =
-      agent?.durable.lock?.model ??
-      (sessionId
-        ? await sessionService
-            .resolveRunConfig(sessionId)
-            .then((config) =>
-              config?.model
-                ? { provider: config.model.provider, modelId: config.model.model }
-                : undefined
-            )
-            .catch(() => undefined)
-        : undefined) ??
-      (typeof params.provider === 'string' && typeof params.model === 'string'
-        ? { provider: params.provider, modelId: params.model }
-        : undefined)
-    if (!model) return none()
-    let decision: ReturnType<typeof redactionDecision>
-    try {
-      decision = redactionDecision({
-        sessionId: sessionId ?? '',
-        provider: model.provider,
-        model: model.modelId
-      })
-    } catch {
-      return none()
+    let cachedAgent: AgentSession | undefined | null = null
+    const loadAgent = async (sid: string): Promise<AgentSession | undefined> => {
+      if (cachedAgent === null) {
+        cachedAgent =
+          sessionService.getAgentSession(sid) ?? (await sessionService.peekAgentSession(sid))
+      }
+      return cachedAgent
     }
-    const table = redaction ? await redaction.table() : undefined
-    return await inspectRedactionTexts({
-      texts,
-      decision,
-      table,
-      ...(redaction ? { isAsWritten: (value) => redaction.isAsWritten(value) } : {})
+    return inspectRedactionsCore(params, {
+      getSessionRedaction: async (sid) => (await loadAgent(sid))?.durable.redaction,
+      resolveModel: async (sessionId, fallback) => {
+        const agent = sessionId ? await loadAgent(sessionId) : undefined
+        return (
+          agent?.durable.lock?.model ??
+          (sessionId
+            ? await sessionService
+                .resolveRunConfig(sessionId)
+                .then((config) =>
+                  config?.model
+                    ? { provider: config.model.provider, modelId: config.model.model }
+                    : undefined
+                )
+                .catch(() => undefined)
+            : undefined) ??
+          (fallback.provider && fallback.model
+            ? { provider: fallback.provider, modelId: fallback.model }
+            : undefined)
+        )
+      },
+      evaluateEgress: (sessionId, provider, modelId) =>
+        redactionDecision({ sessionId: sessionId ?? '', provider, model: modelId })
     })
   }
 

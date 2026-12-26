@@ -1381,3 +1381,21 @@ export {
   type TelegramBotIdentity,
   type TelegramFetch
 } from './host/telegramBotRegistry'
+export {
+  McpCrudCore,
+  type McpCrudMetadataPatch,
+  type McpCrudPorts,
+  type McpCrudUpdateFields
+} from './host/mcpCrudCore'
+export {
+  SuggestionAcceptCore,
+  DEFAULT_SUGGESTION_SEND_GRACE_MS,
+  type SuggestionAcceptPorts
+} from './host/suggestionAcceptCore'
+export {
+  resolveRedactionsCore,
+  inspectRedactionsCore,
+  type RedactionResolvePorts,
+  type RedactionInspectParams,
+  type RedactionInspectPorts
+} from './host/redactionBridgeCore'
