@@ -37,7 +37,7 @@ describe('hostCapabilities（HC-01）', () => {
 
   it('WS-CP-06 IOS_HOST_CAPABILITIES 与 DEFAULT_HOST_CAPABILITIES 的 webSearchConfig / browserView 标志', () => {
     expect(IOS_HOST_CAPABILITIES.webSearchConfig).toBe(true)
-    expect(IOS_HOST_CAPABILITIES.browserView).toBe(false)
+    expect(IOS_HOST_CAPABILITIES.browserView).toBe(true)
 
     expect(DEFAULT_HOST_CAPABILITIES.webSearchConfig).toBe(true)
     expect(DEFAULT_HOST_CAPABILITIES.browserView).toBe(true)

@@ -7,6 +7,8 @@
 import type { ToolRegistration } from '@earendil-works/pi-durable'
 import type {
   AgentConfig,
+  BrowserHistoryService,
+  BrowserSearchSuggestService,
   ConfigShareCore,
   GoalCore,
   McpCrudCore,
@@ -44,6 +46,7 @@ import type {
 } from '../../../../desktop/src/shared/serverFs'
 import type { IosAuxiliaryStores } from '../iosAuxiliaryStores'
 import type { IosBackgroundController } from '../iosBackground'
+import type { IosBrowserHost } from '../iosBrowserHost'
 import type { NativeWorkspacePaths } from '../iosHostExecdDriver'
 import type { IosKnowledgeRuntime } from '../iosKnowledgeRuntime'
 import type { IosMcpRuntime } from '../iosMcpServers'
@@ -86,6 +89,9 @@ export interface MobileHostContext {
   readonly suggestionAccept: SuggestionAcceptCore
   readonly configShare: ConfigShareCore
   readonly webSearch: WebSearchApiCore
+  readonly browser: IosBrowserHost
+  readonly browserHistory: BrowserHistoryService
+  readonly browserSearchSuggest: BrowserSearchSuggestService
   readonly ptys: Map<string, MobilePtyEntry>
   readonly workspacePaths: NativeWorkspacePaths
   readonly backgroundController: IosBackgroundController | null

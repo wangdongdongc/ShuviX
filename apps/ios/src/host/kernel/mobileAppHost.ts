@@ -10,13 +10,22 @@
  */
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import {
+  BROWSER_MCP_SERVER_NAME,
+  BrowserHistoryService,
+  createBrowserMcpServerFactory,
+  createBrowserSearchRunner,
+  createBrowserSearchSuggestService,
+  createBrowserTabQueue,
+  createDomBrowserBackend,
   createModelRegistry,
   createSharedSshMcpServer,
   createSharedWebSearchMcpServer,
+  createTabShortIdMap,
   ProviderOAuthCoordinator,
   resolvePosixPath,
   urlObjectOf,
   WEB_SEARCH_MCP_SERVER_NAME,
+  type BrowserSearchSuggestService,
   type ConfigShareCore,
   type FrameLink,
   type GoalCore,
@@ -47,6 +56,14 @@ import {
 } from '@shuvix/app-storage'
 import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
 import {
+  SEARCH_ENGINE_SETTING,
+  SEARCH_ENGINES,
+  SEARCH_SUGGEST_SETTING,
+  searchEngineOf,
+  searchSuggestEnabled,
+  searchUrl
+} from '@shuvix/chat-protocol/browserSearchEngines'
+import {
   WEB_SEARCH_PROVIDER_SETTING,
   webSearchProviderOf
 } from '@shuvix/chat-protocol/webSearchProviders'
@@ -62,6 +79,7 @@ import { iosUnkernelExecDriver } from '../../runtime/iosUnkernelExecDriver'
 import { createIosSessionAclService } from '../iosAcl'
 import { createIosAuxiliaryStores, type IosAuxiliaryStores } from '../iosAuxiliaryStores'
 import type { IosBackgroundController } from '../iosBackground'
+import { IosBrowserHost } from '../iosBrowserHost'
 import { iosHostExecdDriver } from '../iosHostExecdDriver'
 import { createIosFileLibraryStore } from '../iosLibrary'
 import { getIosLiteLLMResolver } from '../iosLiteLLM'
@@ -144,6 +162,9 @@ export class MobileAppHost {
   private suggestionAccept!: SuggestionAcceptCore
   private configShare!: ConfigShareCore
   private webSearch!: WebSearchApiCore
+  private browserHistory!: BrowserHistoryService
+  private browserSearchSuggest!: BrowserSearchSuggestService
+  private browser!: IosBrowserHost
   private backgroundController: IosBackgroundController | null = null
 
   private viewedSessionId: string | null = null
@@ -275,12 +296,94 @@ export class MobileAppHost {
       )
     )
 
+    this.browserHistory = new BrowserHistoryService({
+      store: this.auxiliaryStores.browserHistory,
+      sessionTitleOf: (sessionId) => this.sessionCatalog?.getById(sessionId)?.title,
+      onWarn: (message, err) =>
+        iosAppLog.append(
+          'warn',
+          'browser-history',
+          err === undefined
+            ? message
+            : `${message}: ${err instanceof Error ? err.message : String(err)}`
+        )
+    })
+
+    this.browserSearchSuggest = createBrowserSearchSuggestService({
+      isEnabled: () => searchSuggestEnabled(this.settings.get(SEARCH_SUGGEST_SETTING)),
+      fetch: (url, init) => fetch(url, init),
+      onInfo: (message) => iosAppLog.append('info', 'browser-suggest', message)
+    })
+
+    this.browser = new IosBrowserHost({
+      history: this.browserHistory,
+      sessionTitleOf: (sessionId) => this.sessionCatalog?.getById(sessionId)?.title,
+      onTabsChanged: (count) => this.emitAppEvent({ type: 'browser.tabsChanged', count }),
+      onInfo: (message) => iosAppLog.append('info', 'browser', message)
+    })
+    await this.browser.initialize()
+
+    const browserTabQueue = createBrowserTabQueue()
+    const browserShortIds = createTabShortIdMap()
+    const browserMcpFactory = createBrowserMcpServerFactory((scope) => ({
+      backend: createDomBrowserBackend(
+        {
+          host: this.browser.webViewHost(),
+          sessionId: scope.sessionId
+        },
+        browserShortIds
+      ),
+      gates: {
+        navigate: async (url, ctx) => {
+          const parsed = new URL(url)
+          if (parsed.protocol === 'file:') {
+            throw new Error(`Opening local file URLs (${url}) is not supported in mobile browser.`)
+          }
+          await this.toolsAndSecurity
+            .securityFor(scope.sessionId, this.workspace.workspaceDirForSession(scope.sessionId))
+            .enforceUrl(urlObjectOf(url, 'app'), {
+              toolCallId: ctx.toolCallId,
+              ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+              ...(ctx.conversationId !== undefined ? { conversationId: ctx.conversationId } : {}),
+              toolName: ctx.toolName,
+              description: ctx.description,
+              abortError: 'Aborted',
+              missingChannel: 'deny'
+            })
+        }
+      },
+      hostNote:
+        "This is ShuviX's built-in mobile browser (in-app WKWebView tabs with a shared persistent cookie store). Tabs stay open and logins survive between conversations, so reuse an existing tab when possible.",
+      tabQueue: browserTabQueue
+    }))
+
+    this.mcpRuntime.registerBuiltin(BROWSER_MCP_SERVER_NAME, browserMcpFactory)
+
+    const browserSearchRunner = createBrowserSearchRunner(this.browser.searchHost())
+
     this.mcpRuntime.registerBuiltin(WEB_SEARCH_MCP_SERVER_NAME, (scope, transport) => {
       const isProbe = scope.sessionId === '__probe__'
+      const currentEngine = () => searchEngineOf(this.settings.get(SEARCH_ENGINE_SETTING))
       return createSharedWebSearchMcpServer(
         {
           getProvider: () => webSearchProviderOf(this.settings.get(WEB_SEARCH_PROVIDER_SETTING)),
           getApiKey: (provider) => this.auxiliaryStores.webSearchKeys.find(provider),
+          ...(this.browser.isSupported
+            ? {
+                browserSearch: ({ query, limit, signal }) =>
+                  browserSearchRunner.run({
+                    query,
+                    engine: currentEngine(),
+                    limit,
+                    sessionId: scope.sessionId,
+                    ...(signal ? { signal } : {})
+                  }),
+                browserSearchTarget: (query) => {
+                  const engine = currentEngine()
+                  return { url: searchUrl(query, engine), engineName: SEARCH_ENGINES[engine].name }
+                }
+              }
+            : {}),
           enforceUrl: isProbe
             ? undefined
             : async (url, ctx) => {
@@ -512,6 +615,7 @@ export class MobileAppHost {
       ephemeralSessions: this.ephemeralSessions,
       sessionStorage: this.sessionStorage,
       workspace: this.workspace,
+      browserSupported: this.browser.isSupported,
       toolsAndSecurity: this.toolsAndSecurity,
       lifecycle: this.lifecycle,
       modelResolver: this.modelResolver,
@@ -651,6 +755,9 @@ export class MobileAppHost {
       suggestionAccept: this.suggestionAccept,
       configShare: this.configShare,
       webSearch: this.webSearch,
+      browser: this.browser,
+      browserHistory: this.browserHistory,
+      browserSearchSuggest: this.browserSearchSuggest,
       ptys: this.ptys,
       workspacePaths: this.workspace.workspacePaths,
       get backgroundController() {
@@ -726,6 +833,7 @@ export class MobileAppHost {
     this.backgroundController?.dispose()
     this.backgroundController = null
     this.oauthCoordinator?.dispose()
+    void this.browser?.dispose()
     void closeIosCodemodeSandbox()
   }
 }

@@ -82,7 +82,7 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   localVoice: false,
   triggers: false,
   telegramBots: false,
-  browserView: false,
+  browserView: true,
   chromeExtension: false,
   dbCredentials: true,
   sshCredentials: true,

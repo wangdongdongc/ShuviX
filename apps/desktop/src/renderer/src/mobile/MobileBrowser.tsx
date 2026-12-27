@@ -560,6 +560,8 @@ function TabScreenshot({ tabId }: { tabId: string }): React.JSX.Element {
 export interface MobileBrowserTabPageProps {
   state: BrowserTabsState
   tabId: string
+  /** 当前宿主支持直接唤起实时交互式原生浏览器视图（如 iOS 原生壳） */
+  interactive?: boolean
   onBack: () => void
   /** 「查看对话」：打开用着这一页的那场对话 */
   onOpenSession: (sessionId: string) => void
@@ -568,6 +570,7 @@ export interface MobileBrowserTabPageProps {
 export function MobileBrowserTabPage({
   state,
   tabId,
+  interactive = false,
   onBack,
   onOpenSession
 }: MobileBrowserTabPageProps): React.JSX.Element | null {
@@ -726,6 +729,16 @@ export function MobileBrowserTabPage({
         {!internal && <TabScreenshot tabId={tab.id} />}
 
         <div className={pageCard}>
+          {!internal && interactive && (
+            <button
+              type="button"
+              data-mobile-browser-tab-open-live=""
+              onClick={() => void window.api.browserView.activateTab(tab.id)}
+              className={`${pageRow} font-medium text-accent active:bg-bg-hover`}
+            >
+              {t('browser.manager.open')}
+            </button>
+          )}
           {!internal &&
             (address === null ? (
               <button

@@ -227,6 +227,7 @@ export interface MobileRuntimeWiringDeps {
   openedListeners: Set<(session: SyncSession) => void>
   closedListeners: Set<(sessionId: string, reason: SyncSessionClosedReason) => void>
   eventListeners: Map<string, Set<(...payload: unknown[]) => void>>
+  browserSupported?: boolean
   isSessionInFront(sessionId: string): boolean
   getBackgroundController(): IosBackgroundController | null
   emit(channel: string, payload?: unknown): void
@@ -332,7 +333,7 @@ export function createMobileRuntimeStack(deps: MobileRuntimeWiringDeps): MobileR
     toolHost: deps.toolsAndSecurity.createToolHost(),
     codemode: createCodemodeHostConfig({
       sandbox: getIosCodemodeSandbox(),
-      defaultMcpServers: ['ssh', 'web_search']
+      defaultMcpServers: ['ssh', 'web_search', 'browser']
     }),
     redaction: deps.redaction,
     redactionPolicy: (request) =>
@@ -715,7 +716,7 @@ export function createMobileRuntimeStack(deps: MobileRuntimeWiringDeps): MobileR
     getSetting: (key) => deps.settings.get(key),
     browserEngineName: () =>
       SEARCH_ENGINES[searchEngineOf(deps.settings.get(SEARCH_ENGINE_SETTING))].name,
-    browserSupported: false,
+    browserSupported: deps.browserSupported ?? true,
     findKey: (provider) => deps.auxiliaryStores.webSearchKeys.find(provider),
     setKey: (provider, apiKey) => deps.auxiliaryStores.webSearchKeys.set(provider, apiKey),
     deleteKey: (provider) => deps.auxiliaryStores.webSearchKeys.delete(provider),

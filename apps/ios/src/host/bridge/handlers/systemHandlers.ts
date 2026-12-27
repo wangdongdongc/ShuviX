@@ -207,18 +207,34 @@ export function createSystemHandlers(ctx: MobileHostContext): SystemHandlers {
       listArchived: () => []
     },
     browserView: {
-      listTabs: () => [],
+      openWindow: () => ctx.browser.openBrowserWindow(),
       isWindowOpen: () => false,
-      hostInfo: () => ({ headless: false })
+      hostInfo: () => ({ headless: false, interactive: ctx.browser.isSupported }),
+      listTabs: () => ctx.browser.listTabRows(),
+      createTab: (url?: string) => ctx.browser.createUserTab(url),
+      closeTab: (tabId: string) => ctx.browser.closeUserTab(tabId),
+      activateTab: (tabId: string) => ctx.browser.presentTab(tabId),
+      navigate: (tabId: string, url: string) => ctx.browser.navigateUserTab(tabId, 'goto', url),
+      goBack: (tabId: string) => ctx.browser.navigateUserTab(tabId, 'back'),
+      goForward: (tabId: string) => ctx.browser.navigateUserTab(tabId, 'forward'),
+      reload: (tabId: string) => ctx.browser.navigateUserTab(tabId, 'reload'),
+      stop: (tabId: string) => ctx.browser.navigateUserTab(tabId, 'stop'),
+      getUrl: (tabId: string) => ctx.browser.getTabUrl(tabId),
+      capture: (tabId: string, width?: number) => ctx.browser.captureTabDataUrl(tabId, width),
+      openSettings: () => ctx.browser.openBrowserWindow()
     },
     browserData: {
-      listSites: () => [],
+      listSites: () => ctx.browser.listSites(),
+      clearAll: () => ctx.browser.clearAllSiteData(),
       certExceptions: () => []
     },
     browserHistory: {
-      list: () => ({ items: [], next: null }),
-      suggest: () => [],
-      searchSuggest: () => []
+      list: (query) => ctx.browserHistory.list(query ?? {}),
+      suggest: (text) => ctx.browserHistory.suggest(text),
+      searchSuggest: (text, engine) => ctx.browserSearchSuggest.suggest(text, engine),
+      remove: (keys) => ctx.browserHistory.removeItems(keys),
+      removeUrl: (url) => ctx.browserHistory.removeUrl(url),
+      clear: () => ctx.browserHistory.clear()
     },
     pinChat: {
       getState: () => ({ pinnedSessionIds: [] })

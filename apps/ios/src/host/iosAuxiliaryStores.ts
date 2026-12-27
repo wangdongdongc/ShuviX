@@ -5,6 +5,7 @@
  */
 import { Capacitor } from '@capacitor/core'
 import {
+  AsyncBrowserHistorySqliteDao,
   AsyncClassifierLogSqliteDao,
   AsyncDbCredentialSqliteDao,
   AsyncHttpLogSqliteDao,
@@ -12,6 +13,7 @@ import {
   AsyncSshCredentialSqliteDao,
   AsyncTelegramBotSqliteDao,
   AsyncWebSearchKeySqliteDao,
+  InMemoryBrowserHistoryDao,
   InMemoryClassifierLogDao,
   InMemoryDbCredentialDao,
   InMemoryHttpLogDao,
@@ -19,6 +21,7 @@ import {
   InMemorySshCredentialDao,
   InMemoryTelegramBotDao,
   InMemoryWebSearchKeyDao,
+  type AsyncBrowserHistoryStore,
   type AsyncClassifierLogStore,
   type AsyncDbCredentialStore,
   type AsyncHttpLogStore,
@@ -32,6 +35,7 @@ import { openIosAppDatabase } from './iosAppDatabase'
 import { createIosProviderSecretCodec } from './iosProviderSecrets'
 
 export interface IosAuxiliaryStores {
+  browserHistory: AsyncBrowserHistoryStore
   webSearchKeys: AsyncWebSearchKeyStore
   classifierLogs: AsyncClassifierLogStore
   httpLogs: AsyncHttpLogStore
@@ -61,6 +65,7 @@ export async function createIosAuxiliaryStores(): Promise<IosAuxiliaryStores> {
     const db = await openIosAppDatabase()
     const secretCodec = createIosSecretBoxCodec()
     return {
+      browserHistory: new AsyncBrowserHistorySqliteDao(db),
       webSearchKeys: new AsyncWebSearchKeySqliteDao(db, secretCodec),
       classifierLogs: new AsyncClassifierLogSqliteDao(db),
       httpLogs: new AsyncHttpLogSqliteDao(db),
@@ -71,6 +76,7 @@ export async function createIosAuxiliaryStores(): Promise<IosAuxiliaryStores> {
     }
   }
   return {
+    browserHistory: new InMemoryBrowserHistoryDao(),
     webSearchKeys: new InMemoryWebSearchKeyDao(),
     classifierLogs: new InMemoryClassifierLogDao(),
     httpLogs: new InMemoryHttpLogDao(),

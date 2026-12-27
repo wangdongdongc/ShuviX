@@ -163,14 +163,14 @@ describe('createIosWindowApi · Codemode 契约（CM-12..CM-14）', () => {
     expect(presEn[CODEMODE_TOOL_NAME]?.label).toBe(enLocale.tool.codemodeLabel)
   })
 
-  it('CM-13 SessionHost 固定装配 codemode（models: false、defaultMcpServers: ["ssh", "web_search"]）', async () => {
+  it('CM-13 SessionHost 固定装配 codemode（models: false、defaultMcpServers: ["ssh", "web_search", "browser"]）', async () => {
     await createApi()
 
     expect(mocks.capturedSessionHostOpts).toHaveLength(1)
     const codemodeCfg = mocks.capturedSessionHostOpts[0]!.codemode
     expect(codemodeCfg).toBeDefined()
     expect(codemodeCfg!.models).toBe(false)
-    expect(codemodeCfg!.defaultMcpServers).toEqual(['ssh', 'web_search'])
+    expect(codemodeCfg!.defaultMcpServers).toEqual(['ssh', 'web_search', 'browser'])
   })
 
   it('CM-13 IosMcpRuntime.resolveServersForOverlay 在 codemodeActive 时仅收拢内置 ssh，第三方保持直调且不修改原始注册对象', async () => {

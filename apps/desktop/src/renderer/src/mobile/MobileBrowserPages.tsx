@@ -30,12 +30,16 @@ export function MobileBrowserPages({
   const state = useBrowserTabs()
   /** 那台电脑在无头运行（问不到 → 当作不是） */
   const [headless, setHeadless] = useState(false)
+  /** 原生移动壳支持直接打开可交互内置浏览器页面 */
+  const [interactive, setInteractive] = useState(false)
   useEffect(() => {
     let alive = true
     void window.api.browserView
       .hostInfo()
       .then((info) => {
-        if (alive) setHeadless(info.headless === true)
+        if (!alive) return
+        setHeadless(info.headless === true)
+        setInteractive(info.interactive === true)
       })
       .catch(() => undefined)
     return () => {
@@ -82,6 +86,7 @@ export function MobileBrowserPages({
               <MobileBrowserTabPage
                 state={state}
                 tabId={tabId}
+                interactive={interactive}
                 onBack={onBack}
                 onOpenSession={onOpenSession}
               />

@@ -190,6 +190,29 @@ export {
   type WebSearchUrlGateContext
 } from './webSearch/mcpServer'
 export {
+  BROWSER_SEARCH_MAX_RESULTS,
+  createBrowserSearchRunner,
+  SearchNeedsHumanCheck,
+  type BrowserSearchHost,
+  type BrowserSearchOptions,
+  type BrowserSearchOutcome,
+  type BrowserSearchRunner
+} from './webSearch/browserSearch'
+export {
+  cleanResults,
+  formatPageTextFallback,
+  formatResults,
+  isOpaqueRedirect,
+  isVerificationPage,
+  PAGE_TEXT_FALLBACK_CHARS,
+  SEARCH_PAGE_SCRIPT,
+  SEARCH_PAGE_TEXT_SCRIPT,
+  unwrapResultUrl,
+  type SearchEngineId,
+  type SearchPageState,
+  type SearchResult
+} from './webSearch/searchResults'
+export {
   createExecSshBackend,
   testExecSshConnection,
   toExecSshHops,
@@ -221,6 +244,61 @@ export {
   type BrowserToolName,
   type BrowserToolAnnotations
 } from './browser/mcpTools'
+export {
+  createDomBrowserBackend,
+  createTabShortIdMap,
+  MOBILE_BROWSER_CAPS,
+  type DomBrowserBackendOptions,
+  type TabShortIdMap,
+  type WebViewHost,
+  type WebViewTabInfo
+} from './browser/domBackend'
+export {
+  DOM_SNAPSHOT_SCRIPT,
+  DOM_TELEMETRY_INIT_SCRIPT,
+  domClickScript,
+  domElementRectScript,
+  domFillScript,
+  domHoverScript,
+  domPressKeyScript,
+  domReadConsoleScript,
+  domReadNetworkScript,
+  domScrollScript,
+  domTypeScript,
+  domWaitForTextScript,
+  type DomActionOutcome,
+  type DomSnapshotPayload
+} from './browser/domOps'
+export {
+  BrowserHistoryService,
+  type BrowserHistoryGroupRowPort,
+  type BrowserHistoryServiceOptions,
+  type BrowserHistoryStorePort
+} from './browser/historyService'
+export {
+  SHUVIX_BROWSER_CONTRACT_VERSION,
+  SHUVIX_BROWSER_PLUGIN_NAME,
+  type NativeBrowserEventMap,
+  type NativeBrowserNavEvent,
+  type NativeBrowserPluginListenerHandle,
+  type NativeBrowserSiteDataRecord,
+  type NativeBrowserTabRecord,
+  type NativeBrowserTabsChangedEvent,
+  type NativeBrowserTitleEvent,
+  type NativeBrowserUserAgentMode,
+  type ShuviXBrowserPluginApi
+} from './browser/mobilePluginContract'
+export {
+  MobileBrowserHost,
+  type MobileBrowserHostOptions,
+  type MobileBrowserTabRow,
+  type MobileSiteSummary
+} from './browser/mobileBrowserHost'
+export {
+  createBrowserSearchSuggestService,
+  type BrowserSearchSuggestOptions,
+  type BrowserSearchSuggestService
+} from './webSearch/searchSuggest'
 export {
   CdpAttachManager,
   TabCdpSession,

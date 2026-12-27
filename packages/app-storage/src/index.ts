@@ -321,3 +321,11 @@ export {
   retainedStorageView
 } from './ephemeralSessions'
 export * from './httpCredentials'
+export {
+  AsyncBrowserHistorySqliteDao,
+  InMemoryBrowserHistoryDao,
+  type AsyncBrowserHistoryStore,
+  type BrowserHistoryGroupQuery,
+  type BrowserHistoryGroupRow,
+  type BrowserHistoryVisitInput
+} from './browserHistory'

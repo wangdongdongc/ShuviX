@@ -533,7 +533,7 @@ export class MobileToolAndSecurityHost {
           : undefined
         const baseOverlay = session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
         const overlay = codemodeActive
-          ? [...new Set([...baseOverlay, 'mcp:ssh', 'mcp:web_search'])]
+          ? [...new Set([...baseOverlay, 'mcp:ssh', 'mcp:web_search', 'mcp:browser'])]
           : baseOverlay
         const mcpRuntime = this.deps.getMcpRuntime()
         const mcp =
