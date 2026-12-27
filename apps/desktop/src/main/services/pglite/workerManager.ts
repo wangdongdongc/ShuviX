@@ -10,8 +10,8 @@
 import { Worker } from 'worker_threads'
 import { resolve, join } from 'path'
 import { mkdirSync } from 'fs'
-import { homedir } from 'os'
 import { createLogger } from '../../logger'
+import { getShuvixConfigRoot } from '../../utils/paths'
 import type { WorkerResponse } from './sqlWorker'
 
 const log = createLogger('pglite:workerManager')
@@ -143,9 +143,9 @@ export class PgliteWorkerManager {
     })
   }
 
-  /** 默认 widgets DB 数据目录（~/.shuvix/widgets-db/data） */
+  /** 默认 widgets DB 数据目录（~/.shuvix/widgets-db/data，容器下跟随 SHUVIX_CONFIG_DIR） */
   static defaultWidgetsDbDir(): string {
-    return join(homedir(), '.shuvix', 'widgets-db', 'data')
+    return join(getShuvixConfigRoot(), 'widgets-db', 'data')
   }
 
   /** 在指定 worker 上跑 execute（psql 文本输出；widget db-query CLI 用） */

@@ -144,6 +144,11 @@ export interface NetworkStatus {
    * 设置页的开关与端口因此锁住（关掉 / 换端口一律拒绝）。桌面应用 → 没有这一项
    */
   readonly headless?: true
+  /**
+   * 容器 / 网关模式（`shuvix --container` / `SHUVIX_CONTAINER=1`）：放弃内置网络准入策略，
+   * 交由外部网关或反向代理控制访问权限。仅容器模式存在这一项
+   */
+  readonly container?: true
 }
 
 /** 一条 TCP 连接的事实（来自 socket；可信）—— 网络策略的 `subject.address` / `port` / `localAddress` … */

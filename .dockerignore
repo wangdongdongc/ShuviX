@@ -1,0 +1,5 @@
+# Keep Docker build context minimal — only Docker assets and packaged Linux .deb artifacts are needed.
+*
+!docker/entrypoint.sh
+!apps/desktop/dist/*.deb
+!dist/*.deb

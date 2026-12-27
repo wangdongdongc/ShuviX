@@ -4,11 +4,14 @@
  * the same way a browser on the LAN uses it. Run from a checkout after `npm ci` (it imports @earendil-works/chord and
  * typebox from node_modules):
  *
- *   node scripts/headless-smoke.mjs [http://127.0.0.1:7766] [--expect-lan | --expect-local]
+ *   node scripts/headless-smoke.mjs [http://127.0.0.1:7766] [--expect-lan | --expect-local | --expect-container]
  *
  * --expect-local: only this computer may connect — the builtin network-admission policy is in effect and only
  * 127.0.0.1 is advertised (the default); --expect-lan: other devices may — a user network-admission policy replaced
- * (or the builtin one was disabled) and at least one other address is advertised (e.g. migrated from --lan).
+ * (or the builtin one was disabled) and at least one other address is advertised (e.g. migrated from --lan);
+ * --expect-container: container / gateway mode — admission policies are disabled (status.container === true),
+ * /host-capabilities.json advertises projectDirectoryMode: "fixed-root", and fs:listDirectories / fs:createDirectory
+ * stay locked to the fixed workspace root.
  *
  * Checks, one line each ("ok …" / "FAIL …"), exit code 0 only when all pass:
  *   1. GET / serves the web client (200, text/html, the React root);
@@ -44,6 +47,7 @@ const STEP_TIMEOUT_MS = 20_000
 const args = process.argv.slice(2)
 const expectLan = args.includes('--expect-lan')
 const expectLocal = args.includes('--expect-local')
+const expectContainer = args.includes('--expect-container')
 const base = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:7766')
 const origin = `${base.protocol}//${base.host}`
 
@@ -242,6 +246,18 @@ const SessionViewContract = remote('shuvix.session-view', {
   ok(step, `${body.length} bytes of HTML`)
 }
 
+if (expectContainer) {
+  const step = 'GET /host-capabilities.json'
+  const res = await withTimeout(fetch(new URL('/host-capabilities.json', base)), step)
+  const text = await res.text()
+  if (res.status !== 200) fail(step, `status ${res.status}: ${text.slice(0, 200)}`)
+  const caps = JSON.parse(text)
+  if (caps?.projectDirectoryMode !== 'fixed-root') {
+    fail(step, `expected fixed-root, got ${text}`)
+  }
+  ok(step, text)
+}
+
 // 2. the socket
 const wsUrl = `${base.protocol === 'https:' ? 'wss' : 'ws'}://${base.host}/ws`
 const socket = await withTimeout(
@@ -330,7 +346,42 @@ async function invokeOk(step, channel, ...args) {
       fail(step, `expected only ${loopback}, advertises: ${status.addresses.join(' ')}`)
     }
   }
+  if (expectContainer) {
+    if (status.container !== true) {
+      fail(step, `expected container: true: ${JSON.stringify(status)}`)
+    }
+  }
   ok(step, `port ${status.port}, admission ${status.admission}, ${status.addresses.join(' ')}`)
+}
+
+if (expectContainer) {
+  const listStep = 'fs:listDirectories (fixed-root)'
+  const listing = await invokeOk(listStep, 'fs:listDirectories', { path: '/etc' })
+  if (listing?.parent !== null) {
+    fail(listStep, `expected parent === null, got ${JSON.stringify(listing)}`)
+  }
+  if (typeof listing?.home !== 'string' || listing.path !== listing.home) {
+    fail(listStep, `expected path === home (fixed root), got ${JSON.stringify(listing)}`)
+  }
+  ok(listStep, `locked to ${listing.home}`)
+
+  const createStep = 'fs:createDirectory (fixed-root)'
+  const denied = await invokeOk(createStep, 'fs:createDirectory', {
+    parentPath: '/tmp',
+    name: 'should-fail'
+  })
+  if (denied?.ok !== false || denied?.error !== 'EACCES') {
+    fail(createStep, `expected EACCES outside fixed root, got ${JSON.stringify(denied)}`)
+  }
+  const dirName = 'smoke-workspace-project'
+  const created = await invokeOk(createStep, 'fs:createDirectory', {
+    parentPath: listing.home,
+    name: dirName
+  })
+  if (created?.ok !== true || created?.path !== `${listing.home}/${dirName}`) {
+    fail(createStep, `could not create project dir: ${JSON.stringify(created)}`)
+  }
+  ok(createStep, created.path)
 }
 
 // 4. sessions

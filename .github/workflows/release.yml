@@ -11,7 +11,7 @@ on:
     branches:
       - 'release-ci/**'
 
-# 构建产物需要写入 Release 的权限
+# 构建产物需要写入 Release 的权限；容器发布 job 单独申请 packages: write
 permissions:
   contents: write
 
@@ -487,13 +487,6 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # 命令行安装脚本随每个 release 附上：
-      # curl -fsSL https://github.com/wangdongdongc/ShuviX/releases/latest/download/install-linux.sh | bash
-      - name: Attach the Linux install script
-        run: |
-          bash -n scripts/install-linux.sh
-          cp scripts/install-linux.sh dist/install-linux.sh
-
       - name: List artifacts
         run: ls -lhR dist/
 
@@ -506,3 +499,140 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---- Linux 服务器容器镜像：各架构在原生 runner 上复用 build-linux 的 .deb 构建 ----
+  # v* tag：按 digest 推送到 ghcr.io，由 publish-docker 合并多架构 manifest；
+  # release-ci/** 分支：仅本地构建校验，不推送。
+  build-docker:
+    needs: [build-linux]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            deb_arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            deb_arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Linux .deb (${{ matrix.arch }})
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: dist
+
+      - name: Verify .deb exists
+        run: ls -lh dist/*-${{ matrix.deb_arch }}.deb
+
+      - name: Lowercase repository name for GHCR
+        run: echo "IMAGE_NAME=ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image by digest (tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: build_push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            DEB_DIR=dist
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Export digest
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build_push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-digest-${{ matrix.deb_arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Build image for CI verification (release-ci/**)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            DEB_DIR=dist
+          load: true
+          tags: shuvix:ci-${{ matrix.deb_arch }}
+
+  # ---- 合并 amd64 + arm64 多架构 manifest 到 GHCR ----
+  publish-docker:
+    needs: [build-docker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: docker-digest-*
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Create and push multi-arch manifest
+        run: |
+          IMAGE_NAME="ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          TAGS=(-t "${IMAGE_NAME}:${VERSION}" -t "${IMAGE_NAME}:${TAG}")
+          case "$TAG" in
+            *-*) ;;
+            *) TAGS+=(-t "${IMAGE_NAME}:latest") ;;
+          esac
+          SOURCES=()
+          for f in /tmp/digests/*; do
+            SOURCES+=("${IMAGE_NAME}@sha256:$(basename "$f")")
+          done
+          docker buildx imagetools create "${TAGS[@]}" "${SOURCES[@]}"
+          docker buildx imagetools inspect "${IMAGE_NAME}:${TAG}"

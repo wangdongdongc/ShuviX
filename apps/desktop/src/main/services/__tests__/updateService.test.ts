@@ -142,12 +142,7 @@ const emitBeforeQuitForUpdate = (): void => {
 }
 
 const HEADLESS_MESSAGE =
-  'ShuviX is running headless and does not install updates itself. Update it on the computer running it (on Linux: rerun install-linux.sh).'
-const CMD = (tag: string): string =>
-  'curl -fsSL https://github.com/wangdongdongc/ShuviX/releases/download/' +
-  tag +
-  '/install-linux.sh | bash -s -- --version ' +
-  tag
+  'ShuviX is running headless and does not install updates itself. Update it on the computer running it (or pull the new container image).'
 const AVAILABLE_INFO = {
   version: '0.2.13',
   releaseDate: '2026-10-14T00:00:00.000Z',
@@ -242,7 +237,7 @@ describe('US-E update-available / update-not-available 的广播', () => {
     expect('manual' in (broadcast.mock.calls[0][1] as object)).toBe(false)
   })
 
-  it('US-E2 无头 linux：带 manual {command}；getLastEvent() 就是它', async () => {
+  it('US-E2 无头 linux：带 manual {command: null}（不再下发 install-linux.sh）；getLastEvent() 就是它', async () => {
     setPlatform('linux')
     await boot('headless')
     updater.emit('update-available', AVAILABLE_INFO)
@@ -251,7 +246,7 @@ describe('US-E update-available / update-not-available 的广播', () => {
       version: '0.2.13',
       releaseDate: '2026-10-14T00:00:00.000Z',
       releaseNotes: 'notes',
-      manual: { command: CMD('v0.2.13') }
+      manual: { command: null }
     }
     expect(broadcast).toHaveBeenCalledTimes(1)
     expect(broadcast.mock.calls[0]).toStrictEqual(['update:event', expected])

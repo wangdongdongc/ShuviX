@@ -49,7 +49,10 @@
  *         不经 socket、不给「只在桌面应用里」的提示
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getHostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
+import {
+  DEFAULT_HOST_CAPABILITIES,
+  getHostCapabilities
+} from '@shuvix/chat-protocol/hostCapabilities'
 import { API_TABLE, DESKTOP_ONLY_CHANNELS } from '../../../../shared/apiTable'
 import type { ApiTransport } from '../../../../shared/buildApi'
 import { filePreviewPageUrl, widgetPageUrl } from '../../host/hostUrls'
@@ -826,5 +829,49 @@ describe('WEB-REG-01 远程 Web 默认任意目录模式回归', () => {
     } finally {
       conn.dispose()
     }
+  })
+})
+
+describe('CT-WA-01 createWebApi 能力注入与动态加载契约', () => {
+  function minimalConn(): WsConnection {
+    return {
+      transport: {
+        invoke: vi.fn(() => Promise.resolve(undefined)),
+        send: vi.fn(),
+        on: vi.fn(() => () => {})
+      },
+      sync: {
+        send: vi.fn(),
+        onFrame: vi.fn(() => () => {}),
+        onDown: vi.fn(() => () => {}),
+        onUp: vi.fn(() => () => {}),
+        isUp: () => true
+      },
+      state: () => 'open',
+      onState: () => () => {},
+      dispose: () => {}
+    }
+  }
+
+  it('CT-WA-01 注入 projectDirectoryMode: fixed-root 时保留默认能力且支持无参建出后动态赋值', () => {
+    const conn = minimalConn()
+
+    const fixedApi = createWebApi(conn, { projectDirectoryMode: 'fixed-root' })
+    expect(fixedApi.app.capabilities).toStrictEqual({ projectDirectoryMode: 'fixed-root' })
+    expect(getHostCapabilities(fixedApi.app.capabilities)).toStrictEqual({
+      ...DEFAULT_HOST_CAPABILITIES,
+      projectDirectoryMode: 'fixed-root'
+    })
+
+    const dynamicApi = createWebApi(conn)
+    expect(dynamicApi.app.capabilities).toBeUndefined()
+    expect(getHostCapabilities(dynamicApi.app.capabilities).projectDirectoryMode).toBe('arbitrary')
+
+    dynamicApi.app.capabilities = { projectDirectoryMode: 'fixed-root' }
+    expect(dynamicApi.app.capabilities).toStrictEqual({ projectDirectoryMode: 'fixed-root' })
+    expect(getHostCapabilities(dynamicApi.app.capabilities)).toStrictEqual({
+      ...DEFAULT_HOST_CAPABILITIES,
+      projectDirectoryMode: 'fixed-root'
+    })
   })
 })

@@ -27,12 +27,22 @@ import {
 } from '../../../shared/networkEnvelope'
 import type { ClientContext, NetworkClientRef } from '../../ipc/registry'
 import type { NetworkDispatcher } from './dispatch'
-import { displayPeerAddress, isAllowedHost, isAllowedOrigin, isPrivatePeerAddress } from './guards'
+import {
+  displayPeerAddress,
+  isAllowedGatewayOrigin,
+  isAllowedHost,
+  isAllowedOrigin,
+  isPrivatePeerAddress
+} from './guards'
 import type { NetworkLinkHub } from './networkLinks'
 import { mimeTypeOf, resolveStaticRequest, staticCacheControl } from './staticFiles'
 import { fileRouteOf, serveFileRoute, type FileRouteDeps } from './fileRoutes'
 import { proxyWidgetRequest, type WidgetProxyDeps } from './widgetProxy'
-import { NETWORK_WIDGET_PREFIX } from '../../../shared/networkRoutes'
+import {
+  NETWORK_HOST_CAPABILITIES_PATH,
+  NETWORK_WIDGET_PREFIX
+} from '../../../shared/networkRoutes'
+import type { HostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import type { NetworkConnection, NetworkTransport } from './transport'
 import {
   deviceCookieHeader,
@@ -79,12 +89,19 @@ export interface NetworkServerDeps {
   readonly fileRoutes?: () => FileRouteDeps | undefined
   /** widget 转发（`/w/*`，phase D；现取）；没有 → 这些路径落到静态文件（404） */
   readonly widgetProxy?: () => WidgetProxyDeps | undefined
+  /** 宿主能力声明（`/host-capabilities.json`）；不给 → `{}` */
+  readonly hostCapabilities?: () => Partial<HostCapabilities> | undefined
   /** 一个客户端连上了（已经进了传输的表） */
   readonly onConnection?: (connection: NetworkConnection) => void
   /** 一个客户端走了（已经从传输的表里摘掉、链路已结束） */
   readonly onDisconnection?: (connection: NetworkConnection) => void
   /** 安全策略的点位（socket / request / path；channel 在分发器里）。不给 → 不判（单测） */
   readonly gate?: NetworkPolicyGate
+  /**
+   * 容器 / 网关模式：跳过桌面端私有网段与 Host 端口限制，并跳过安全策略点位（交由外部网关控制）；
+   * WebSocket 升级保留同源 host 校验（支持 `http://` 与 `https://`、`Host` 与 `X-Forwarded-Host`）。
+   */
+  readonly gatewayMode?: () => boolean
   readonly logger?: NetworkServerLogger
   readonly heartbeatMs?: number
   readonly maxBufferedBytes?: number
@@ -193,6 +210,7 @@ export function createNetworkServer(deps: NetworkServerDeps): NetworkServer {
   const heartbeatMs = deps.heartbeatMs ?? NETWORK_HEARTBEAT_MS
   const maxBuffered = deps.maxBufferedBytes ?? MAX_NETWORK_BUFFERED_BYTES
   const maxClients = deps.maxClients ?? MAX_NETWORK_CLIENTS
+  const isGatewayMode = (): boolean => deps.gatewayMode?.() === true
 
   let http: Server | undefined
   let wss: WebSocketServer | undefined
@@ -261,6 +279,7 @@ export function createNetworkServer(deps: NetworkServerDeps): NetworkServer {
   ): { peer: PeerFacts; http: HttpFacts } | undefined {
     const peer = peerFactsOf(req.socket)
     const http = httpFactsOf(req)
+    if (isGatewayMode()) return { peer, http }
     const issued = http.device ? undefined : newDeviceId()
     if (issued) res.setHeader('Set-Cookie', deviceCookieHeader(issued))
     const gate = deps.gate
@@ -284,10 +303,12 @@ export function createNetworkServer(deps: NetworkServerDeps): NetworkServer {
 
   function onRequest(req: IncomingMessage, res: ServerResponse): void {
     const port = boundPort ?? -1
-    const rejection = requestRejection(req.socket.remoteAddress, req.headers.host, port)
-    if (rejection) {
-      plain(res, rejection.status, rejection.text, true)
-      return
+    if (!isGatewayMode()) {
+      const rejection = requestRejection(req.socket.remoteAddress, req.headers.host, port)
+      if (rejection) {
+        plain(res, rejection.status, rejection.text, true)
+        return
+      }
     }
     const admitted = admitRequest(req, res)
     if (!admitted) return
@@ -311,6 +332,22 @@ export function createNetworkServer(deps: NetworkServerDeps): NetworkServer {
   ): boolean {
     const raw = typeof req.url === 'string' && req.url.length > 0 ? req.url : '/'
     const pathname = raw.split('?')[0].split('#')[0]
+    if (pathname === NETWORK_HOST_CAPABILITIES_PATH) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.setHeader('Allow', 'GET, HEAD')
+        plain(res, 405, 'Method not allowed.')
+        return true
+      }
+      const body = JSON.stringify(deps.hostCapabilities?.() ?? {})
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.end(req.method === 'HEAD' ? undefined : body)
+      return true
+    }
     const widgetProxy = deps.widgetProxy?.()
     if (widgetProxy && pathname.startsWith(NETWORK_WIDGET_PREFIX)) {
       proxyWidgetRequest(req, res, widgetProxy)
@@ -326,7 +363,7 @@ export function createNetworkServer(deps: NetworkServerDeps): NetworkServer {
       plain(res, 400, 'Bad request.')
       return true
     }
-    const gate = deps.gate
+    const gate = isGatewayMode() ? undefined : deps.gate
     const routeDeps: FileRouteDeps = gate
       ? {
           ...fileRoutes,
@@ -348,22 +385,32 @@ export function createNetworkServer(deps: NetworkServerDeps): NetworkServer {
   function onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
     socket.on('error', () => socket.destroy())
     const port = boundPort ?? -1
-    const rejection = requestRejection(req.socket.remoteAddress, req.headers.host, port)
-    if (rejection) {
-      rejectUpgrade(socket, rejection.status, rejection.text)
-      return
+    const gateway = isGatewayMode()
+    if (!gateway) {
+      const rejection = requestRejection(req.socket.remoteAddress, req.headers.host, port)
+      if (rejection) {
+        rejectUpgrade(socket, rejection.status, rejection.text)
+        return
+      }
     }
     const path = (req.url ?? '').split('?')[0]
     if (path !== NETWORK_WS_PATH) {
       rejectUpgrade(socket, 404, 'Not found.')
       return
     }
-    if (!isAllowedOrigin(req.headers.origin, req.headers.host)) {
+    const originOk = gateway
+      ? isAllowedGatewayOrigin(
+          req.headers.origin,
+          req.headers.host,
+          req.headers['x-forwarded-host']
+        )
+      : isAllowedOrigin(req.headers.origin, req.headers.host)
+    if (!originOk) {
       rejectUpgrade(socket, 403, 'Cross-origin WebSocket connections are refused.')
       return
     }
     const facts: NetworkCallFacts = { peer: peerFactsOf(req.socket), http: httpFactsOf(req) }
-    if (deps.gate) {
+    if (!gateway && deps.gate) {
       const target = requestTarget(req.url)
       const verdict = deps.gate.judgeRequest(facts.peer, facts.http, {
         method: req.method ?? 'GET',
@@ -590,6 +637,7 @@ export function createNetworkServer(deps: NetworkServerDeps): NetworkServer {
       server.on('upgrade', onUpgrade)
       // socket 点位：TCP 连接刚建立、HTTP 还没解析 —— 拒绝就直接断开（什么也不回）
       server.on('connection', (socket: Socket) => {
+        if (isGatewayMode()) return
         const gate = deps.gate
         if (!gate) return
         if (!gate.judgeSocket(peerFactsOf(socket)).allowed) socket.destroy()

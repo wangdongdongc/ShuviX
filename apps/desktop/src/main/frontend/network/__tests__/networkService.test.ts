@@ -72,6 +72,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import type { GateVerdict, SecurityObject, SecuritySubject } from '@shuvix/agent-runtime'
+import { decodeServerMessage, encodeClientMessage } from '../../../../shared/networkEnvelope'
+import type { ClientContext } from '../../../ipc/registry'
+import { networkPathVerdict } from '../pathGate'
 import { createNetworkTransport } from '../transport'
 import type * as ServiceModule from '../index'
 
@@ -1205,5 +1208,160 @@ describe('NSP-SH 会话里摆给用户看的图', () => {
     expect(judged.map((o) => o.type)).toEqual(['request', 'path'])
     expect(judged[0]).toMatchObject({ route: 'preview', scope: 'files', access: 'read' })
     expect(judged[1]).toMatchObject({ path: file, scope: 'files', access: 'read' })
+  })
+})
+
+describe('CT-NSV 容器模式与宿主能力透传', () => {
+  it('CT-NSV-01 容器模式状态、私有地址列表、headless 锁与非容器不含 container 键', async () => {
+    const P = await freePort()
+    const other = await freePort()
+    const svc = makeService()
+    svc.setHeadless({ port: P, container: true })
+    await svc.reconcile()
+
+    expect(svc.status()).toStrictEqual({
+      enabled: true,
+      port: P,
+      listening: true,
+      headless: true,
+      container: true,
+      admission: 'disabled',
+      denials: [],
+      addresses: mod.listenAddresses(P, FAKE_IFACES),
+      clients: []
+    })
+    expect(svc.status().addresses).toStrictEqual([
+      `http://192.168.1.10:${P}`,
+      `http://10.0.0.2:${P}`,
+      `http://127.0.0.1:${P}`
+    ])
+
+    // setEnabled(false) 与 setPort(other) 仍以 code: 'headless' 拒绝
+    const disableErr = await svc.setEnabled(false).then(
+      () => null,
+      (e: unknown) => e as Error & { code?: string }
+    )
+    expect(disableErr?.code).toBe('headless')
+    const portErr = await svc.setPort(other).then(
+      () => null,
+      (e: unknown) => e as Error & { code?: string }
+    )
+    expect(portErr?.code).toBe('headless')
+
+    // 桌面模式与普通无头模式 status() 不含 container 键
+    const desktopSvc = makeService()
+    expect('container' in desktopSvc.status()).toBe(false)
+
+    const plainHeadless = makeService()
+    plainHeadless.setHeadless({ port: await freePort() })
+    expect('container' in plainHeadless.status()).toBe(false)
+  })
+
+  it('CT-NSV-02 容器模式跳过旧设置迁移、策略轮询与 security.admission() 查询', async () => {
+    const P = await freePort()
+    settings.set('network.lan', 'true')
+    settings.set('network.lanInterface', 'eth1')
+
+    const admission = vi.fn(() => 'builtin' as const)
+    const createPolicy = vi.fn(() => ({ success: true }))
+    const refreshPolicies = vi.fn()
+    const security = fakeSecurity(undefined, {
+      admission,
+      createPolicy,
+      refreshPolicies
+    })
+
+    const svc = makeService({
+      interfaces: () => SCOPED_IFACES,
+      policyRefreshMs: 10
+    })
+    svc.setHeadless({ port: P, container: true, lan: true, bind: 'eth1' })
+    await svc.init({ security })
+
+    expect(createPolicy).not.toHaveBeenCalled()
+    expect(removes).toStrictEqual([])
+    expect(settings.get('network.lan')).toBe('true')
+    expect(settings.get('network.lanInterface')).toBe('eth1')
+
+    // 等待多个刷新间隔，策略轮询仍为 0 次
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(refreshPolicies).toHaveBeenCalledTimes(0)
+
+    const status = svc.status()
+    expect(status.admission).toBe('disabled')
+    expect(admission).toHaveBeenCalledTimes(0)
+  })
+
+  it('CT-NSV-03 容器模式跳过 channel / path / policy.changed 重判门禁且 denials 保持空', async () => {
+    const P = await freePort()
+    const security = fakeSecurity(() => denied('Blocked by policy.'))
+    const svc = makeService()
+    svc.transport.serve({ kind: 'handle', channel: 'tools:list', fn: () => ['ok'] })
+    svc.setHeadless({ port: P, container: true })
+    await svc.init({ security })
+
+    // WS invoke RPC（channel 点位）放行
+    const client = await connect(P)
+    const replyPromise = new Promise<string>((resolve) => {
+      client.ws.once('message', (data) => resolve(data.toString()))
+    })
+    client.ws.send(encodeClientMessage({ t: 'invoke', id: 1, channel: 'tools:list', args: [] }))
+    const reply = decodeServerMessage(await replyPromise)
+    expect(reply).toStrictEqual({ t: 'result', id: 1, ok: true, value: ['ok'] })
+
+    // networkPathVerdict（path 点位）不被拒
+    const connection = svc.transport.connections()[0]
+    const ctx: ClientContext = {
+      client: connection.client,
+      transport: 'network',
+      network: connection.facts
+    }
+    const verdict = networkPathVerdict(ctx, 'read', () => '/tmp/demo', {
+      name: 'fs',
+      operation: 'listDirectories'
+    })
+    expect(verdict?.allowed).toBe(true)
+
+    // 发布 policy.changed 不以 1008 断开已连客户端
+    const { appEventBus } = await import('../../../utils/appEventBus')
+    appEventBus.publish({ type: 'policy.changed' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(client.ws.readyState).toBe(WebSocket.OPEN)
+
+    expect(svc.status().denials).toStrictEqual([])
+  })
+
+  it('CT-NSV-04 init({ hostCapabilities }) 透传至 /host-capabilities.json，且后续无参 init() 不清除', async () => {
+    const P = await freePort()
+    enable(P)
+    const svc = makeService()
+    await svc.init({
+      hostCapabilities: () => ({ projectDirectoryMode: 'fixed-root' })
+    })
+
+    const fetchCaps = (): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest(
+          { host: '127.0.0.1', port: P, path: '/host-capabilities.json', agent: false },
+          (res) => {
+            let body = ''
+            res.setEncoding('utf8')
+            res.on('data', (chunk: string) => (body += chunk))
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body }))
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    const first = await fetchCaps()
+    expect(first.status).toBe(200)
+    expect(JSON.parse(first.body)).toStrictEqual({ projectDirectoryMode: 'fixed-root' })
+
+    // 再次无参 init() 不清除已注入的回调
+    await svc.init()
+    const second = await fetchCaps()
+    expect(second.status).toBe(200)
+    expect(JSON.parse(second.body)).toStrictEqual({ projectDirectoryMode: 'fixed-root' })
   })
 })

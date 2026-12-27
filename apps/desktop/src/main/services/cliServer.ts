@@ -20,8 +20,9 @@ import { createServer, type Server, type Socket } from 'net'
 import { randomBytes } from 'crypto'
 import { writeFileSync, unlinkSync, existsSync, chmodSync, mkdirSync, type PathLike } from 'fs'
 import { join } from 'path'
-import { homedir, platform, userInfo } from 'os'
+import { platform, userInfo } from 'os'
 import { createLogger } from '../logger'
+import { getShuvixConfigRoot } from '../utils/paths'
 import { verifiedCliSession } from './cliSession'
 import { stopBgTaskByAgent, stopTaskByAgentId } from './bgTaskService'
 import { runPolicyCheck, type PolicyCheckDeps } from './policyCheck'
@@ -63,7 +64,7 @@ class CliServer {
   async start(): Promise<void> {
     this.token = randomBytes(32).toString('hex')
     const tp = this.tokenPath()
-    this.ensureDir(homedir() + '/.shuvix')
+    this.ensureDir(getShuvixConfigRoot())
     writeFileSync(tp, this.token, 'utf-8')
     if (!this.isWindows()) {
       try {
@@ -159,13 +160,13 @@ class CliServer {
       const user = userInfo().username || 'shuvix'
       this.socketPathCache = `\\\\.\\pipe\\shuvix-cli-${user}`
     } else {
-      this.socketPathCache = join(homedir(), '.shuvix', 'cli.sock')
+      this.socketPathCache = join(getShuvixConfigRoot(), 'cli.sock')
     }
     return this.socketPathCache
   }
 
   private tokenPath(): string {
-    return join(homedir(), '.shuvix', 'cli-token')
+    return join(getShuvixConfigRoot(), 'cli-token')
   }
 
   private ensureDir(dir: string): void {

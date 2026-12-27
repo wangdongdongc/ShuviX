@@ -478,3 +478,110 @@ describe('NAS-13 文案', () => {
     }
   })
 })
+
+describe('CT-NAS 容器模式 DOM 与三语契约', () => {
+  it('CT-NAS-01 容器模式 DOM 渲染：锁定开关与端口、展示容器网关提示、隐藏风险/准入/拒绝区块、保留地址与设备列表', async () => {
+    await mount(
+      headlessOf({
+        container: true,
+        admission: 'disabled',
+        listening: true,
+        addresses: [`http://172.17.0.2:${P}`, `http://127.0.0.1:${P}`],
+        clients: [
+          {
+            id: 'ws:1',
+            remoteAddress: '172.17.0.1',
+            userAgent: 'Chrome/130',
+            device: DEVICE,
+            connectedAt: 1000
+          }
+        ],
+        denials: [
+          {
+            at: 1,
+            lastAt: 2,
+            count: 2,
+            stage: 'request',
+            summary: 'GET /',
+            scope: 'app',
+            address: '172.17.0.99',
+            device: DEVICE,
+            rule: 'network-admission#0',
+            policies: ['Remote Access From This Computer Only'],
+            downgraded: false
+          }
+        ]
+      })
+    )
+
+    // 开关开启且禁用；点击不调 setEnabled
+    expect($('[data-network-toggle]')!.getAttribute('data-network-toggle')).toBe('on')
+    expect(enableButton().disabled).toBe(true)
+    await click(enableButton())
+    expect(network.setEnabled).not.toHaveBeenCalled()
+
+    // 容器模式说明与端口说明
+    expect(textOf('[data-network-headless]')).toBe(tr('settings.networkContainerNote'))
+    expect(portInput().disabled).toBe(true)
+    expect(portInput().value).toBe(String(P))
+    expect(textOf('[data-network-headless-port]')).toBe(tr('settings.networkContainerPortNote'))
+    expect(textOf('[data-network-container-gateway]')).toBe(
+      tr('settings.networkContainerGatewayNote')
+    )
+
+    // 隐藏风险说明、准入引导、代理按钮与最近拒绝区块（即使 denials 非空）
+    expect($('[data-network-risk]')).toBeNull()
+    expect($('[data-network-admission]')).toBeNull()
+    expect($('[data-network-policy-chat]')).toBeNull()
+    expect($('[data-network-policy-copy]')).toBeNull()
+    expect($('[data-network-denial]')).toBeNull()
+    expect(container.textContent).not.toContain(tr('settings.networkDenials'))
+
+    // 地址与已连浏览器列表照常渲染
+    expect($(`[data-network-address="http://172.17.0.2:${P}"]`)).not.toBeNull()
+    expect($(`[data-network-address="http://127.0.0.1:${P}"]`)).not.toBeNull()
+    expect($('[data-network-client="ws:1"]')).not.toBeNull()
+  })
+
+  it('CT-NAS-02 容器模式监听失败：同时展示错误行、容器说明与网关说明，不展示准入引导', async () => {
+    await mount(
+      headlessOf({
+        container: true,
+        admission: 'disabled',
+        listening: false,
+        addresses: [],
+        error: 'EADDRINUSE'
+      })
+    )
+
+    expect(textOf('[data-network-error]')).toBe(tr('settings.networkErrorInUse', { port: P }))
+    expect(textOf('[data-network-headless]')).toBe(tr('settings.networkContainerNote'))
+    expect(textOf('[data-network-container-gateway]')).toBe(
+      tr('settings.networkContainerGatewayNote')
+    )
+    expect($('[data-network-admission]')).toBeNull()
+  })
+
+  it('CT-NAS-03 容器模式三语完备性（含 SHUVIX_PORT）与普通无头模式回归', async () => {
+    for (const lang of ['en', 'zh', 'ja'] as const) {
+      for (const key of [
+        'networkContainerNote',
+        'networkContainerPortNote',
+        'networkContainerGatewayNote'
+      ]) {
+        const value = raw(lang, key)
+        expect(typeof value, `${lang}.${key}`).toBe('string')
+        expect((value as string).trim(), `${lang}.${key}`).not.toBe('')
+      }
+      expect(raw(lang, 'networkContainerPortNote') as string, lang).toContain('SHUVIX_PORT')
+    }
+
+    // 普通无头模式（无 container）回归：保留原有无头文案、风险与准入引导，无容器网关提示
+    await mount(headlessOf())
+    expect(textOf('[data-network-headless]')).toBe(tr('settings.networkHeadlessNote'))
+    expect(textOf('[data-network-headless-port]')).toBe(tr('settings.networkHeadlessPortNote'))
+    expect(textOf('[data-network-risk]')).toBe(tr('settings.networkRisk'))
+    expect($('[data-network-admission="builtin"]')).not.toBeNull()
+    expect($('[data-network-container-gateway]')).toBeNull()
+  })
+})

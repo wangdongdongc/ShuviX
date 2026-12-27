@@ -47,6 +47,9 @@ export const NETWORK_LIB_PREFIX = '/lib/'
 /** widget 服务的转发前缀（widget 页面自己的地址都在 `/w/<id>/` 下：`<base href>`、bundle、sse、db） */
 export const NETWORK_WIDGET_PREFIX = '/w/'
 
+/** 宿主能力声明（`Partial<HostCapabilities>` JSON，如容器模式下发 `projectDirectoryMode: 'fixed-root'`） */
+export const NETWORK_HOST_CAPABILITIES_PATH = '/host-capabilities.json'
+
 /** 本机文件 → 媒体地址（TTS 音频这类「路径可信」的文件） */
 export function networkMediaUrl(absolutePath: string): string {
   return `${NETWORK_MEDIA_PATH}?path=${encodeURIComponent(absolutePath)}`

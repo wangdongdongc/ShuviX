@@ -20,6 +20,7 @@
  * 剩下的（`pinChat:pin` / `pinChat:focus` / `widget:pickExportTarget`）浏览器里没有
  * 对应的东西：入口在 web 上是藏起来的，万一被调到就当场拒绝并给一条看得见的提示（不悄悄假装成功）。
  */
+import type { HostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import { API_TABLE, DESKTOP_ONLY_CHANNELS } from '../../../shared/apiTable'
 import { buildApi, createCommonOverrides, type WebApi } from '../../../shared/buildApi'
 import type { ServerFolderKind } from '../../../shared/serverFs'
@@ -206,10 +207,16 @@ export function webDesktopOnlyChannels(local: Readonly<Record<string, unknown>>)
 }
 
 /** 由连接建出浏览器里的 `window.api` */
-export function createWebApi(connection: WsConnection): WebApi {
+export function createWebApi(
+  connection: WsConnection,
+  capabilities?: Partial<HostCapabilities>
+): WebApi {
   return buildApi(API_TABLE, connection.transport, {
     ...createCommonOverrides(connection.transport),
-    app: { platform: 'web' as const },
+    app: {
+      platform: 'web' as const,
+      ...(capabilities ? { capabilities } : {})
+    },
     sync: connection.sync
   })
 }

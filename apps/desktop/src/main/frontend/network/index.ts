@@ -25,6 +25,7 @@
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import type { GateVerdict } from '@shuvix/agent-runtime'
+import type { HostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import {
   isNetworkEnabledValue,
   isValidLanInterfaceSpec,
@@ -160,6 +161,7 @@ export interface NetworkRouteDeps {
   readonly fileRoutes?: FileRouteDeps
   readonly widgetProxy?: WidgetProxyDeps
   readonly security?: NetworkSecurityDeps
+  readonly hostCapabilities?: () => Partial<HostCapabilities>
 }
 
 export class NetworkService {
@@ -175,8 +177,14 @@ export class NetworkService {
   private unsubscribe: (() => void) | undefined
   private stopped = false
   private routes: NetworkRouteDeps = {}
-  /** 无头运行（`setHeadless`）：网络访问强制开着、端口固定；设置不读不写。`sharing`：弃用的 --lan / --bind */
-  private headless: { readonly port: number; readonly sharing?: LegacySharing } | undefined
+  /** 无头运行（`setHeadless`）：网络访问强制开着、端口固定；设置不读不写。`sharing`：弃用的 --lan / --bind；`container`：容器网关模式 */
+  private headless:
+    | {
+        readonly port: number
+        readonly sharing?: LegacySharing
+        readonly container?: boolean
+      }
+    | undefined
   private policyTimer: ReturnType<typeof setInterval> | undefined
   private denialTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -188,7 +196,8 @@ export class NetworkService {
       onChange: () => this.denialChanged()
     })
     this.gate = new NetworkPolicyGate({
-      contextFor: () => this.routes.security?.contextFor,
+      contextFor: () =>
+        this.headless?.container === true ? undefined : this.routes.security?.contextFor,
       interfaces: () => (this.deps.interfaces ?? networkInterfaces)(),
       denials: this.denials,
       logger: { warn: (message) => log.warn(message) }
@@ -216,7 +225,9 @@ export class NetworkService {
       rendererDir: deps.rendererDir ?? (() => join(__dirname, '../renderer')),
       fileRoutes: () => this.routes.fileRoutes,
       widgetProxy: () => this.routes.widgetProxy,
+      hostCapabilities: () => this.routes.hostCapabilities?.(),
       gate: this.gate,
+      gatewayMode: () => this.headless?.container === true,
       logger: { info: (message) => log.info(message), warn: (message) => log.warn(message) },
       onConnection: (connection) => {
         chatFrontendRegistry.registerDefault(new NetworkFrontend(connection.client))
@@ -267,6 +278,7 @@ export class NetworkService {
     readonly port: number
     readonly lan?: boolean
     readonly bind?: string
+    readonly container?: boolean
   }): void {
     if (!isValidNetworkPort(config.port)) {
       throw new Error(
@@ -278,11 +290,14 @@ export class NetworkService {
     }
     this.headless = {
       port: config.port,
-      ...(config.bind !== undefined
-        ? { sharing: { kind: 'interface', spec: config.bind } as const }
-        : config.lan === true
-          ? { sharing: { kind: 'lan' } as const }
-          : {})
+      ...(config.container === true ? { container: true } : {}),
+      ...(config.container === true
+        ? {}
+        : config.bind !== undefined
+          ? { sharing: { kind: 'interface', spec: config.bind } as const }
+          : config.lan === true
+            ? { sharing: { kind: 'lan' } as const }
+            : {})
     }
   }
 
@@ -314,6 +329,7 @@ export class NetworkService {
 
   /** 旧的局域网共享设置（桌面）或弃用的 --lan / --bind（无头）→ network-admission 用户策略 */
   private async migrateLegacySharing(): Promise<void> {
+    if (this.headless?.container === true) return
     const security = this.routes.security
     // 没接上策略那一侧（单测）→ 什么也不动：旧键留着，等真的能写策略时再迁
     if (!security) return
@@ -342,7 +358,7 @@ export class NetworkService {
    * WebSocket 关闭原因的长度上限内）
    */
   recheckConnections(): void {
-    if (!this.routes.security) return
+    if (this.headless?.container === true || !this.routes.security) return
     for (const connection of this.transport.connections()) {
       const facts = connection.facts
       if (!facts) continue
@@ -397,17 +413,18 @@ export class NetworkService {
     try {
       await this.server.start(port, this.deps.host ?? NETWORK_BIND_ADDRESS)
       this.error = undefined
-      // 开着的时候定时核策略目录：agent 的 write、外部编辑器、拷进来的文件都不经过应用，连着但不发请求的
-      // 客户端又一直在收推送 —— 没有这一下，新加的 deny 要等它下一次请求才生效
-      const refreshMs = this.deps.policyRefreshMs ?? POLICY_REFRESH_MS
-      this.policyTimer = setInterval(() => {
-        try {
-          this.routes.security?.refreshPolicies()
-        } catch (error) {
-          log.warn(`network: policy refresh failed: ${String(error)}`)
-        }
-      }, refreshMs)
-      this.policyTimer.unref?.()
+      // 仅在启用安全策略时定时核策略目录：容器模式放弃网络准入策略，无需轮询
+      if (this.routes.security && this.headless?.container !== true) {
+        const refreshMs = this.deps.policyRefreshMs ?? POLICY_REFRESH_MS
+        this.policyTimer = setInterval(() => {
+          try {
+            this.routes.security?.refreshPolicies()
+          } catch (error) {
+            log.warn(`network: policy refresh failed: ${String(error)}`)
+          }
+        }, refreshMs)
+        this.policyTimer.unref?.()
+      }
     } catch (error) {
       this.error = listenErrorOf(error)
       log.warn(`network: could not listen on port ${port}: ${this.error}`)
@@ -435,28 +452,32 @@ export class NetworkService {
       device: c.client.device ?? '',
       connectedAt: c.connectedAt
     }))
-    let admission: NetworkAdmission = 'builtin'
-    try {
-      admission = this.routes.security?.admission() ?? 'builtin'
-    } catch (error) {
-      log.warn(`network: could not read the admission policy state: ${String(error)}`)
+    const container = this.headless?.container === true
+    let admission: NetworkAdmission = container ? 'disabled' : 'builtin'
+    if (!container) {
+      try {
+        admission = this.routes.security?.admission() ?? 'builtin'
+      } catch (error) {
+        log.warn(`network: could not read the admission policy state: ${String(error)}`)
+      }
     }
     return {
       enabled,
       port,
       listening: listeningPort !== undefined,
-      // 内置准入只放这台电脑：只列 127.0.0.1（局域网地址列出来也打不开）；替换 / 停用之后列每个私有接口
+      // 内置准入只放这台电脑：只列 127.0.0.1（局域网地址列出来也打不开）；替换 / 停用 / 容器模式列每个私有接口
       addresses:
         listeningPort === undefined
           ? []
-          : admission === 'builtin'
+          : !container && admission === 'builtin'
             ? [`http://${LOOPBACK_ADDRESS}:${listeningPort}`]
             : listenAddresses(listeningPort, (this.deps.interfaces ?? networkInterfaces)()),
       clients,
       admission,
-      denials: this.denials.recent(STATUS_DENIALS),
+      denials: container ? [] : this.denials.recent(STATUS_DENIALS),
       ...(this.error === undefined ? {} : { error: this.error }),
-      ...(this.headless === undefined ? {} : { headless: true as const })
+      ...(this.headless === undefined ? {} : { headless: true as const }),
+      ...(container ? { container: true as const } : {})
     }
   }
 

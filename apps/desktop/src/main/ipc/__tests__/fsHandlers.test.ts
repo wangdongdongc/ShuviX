@@ -15,7 +15,7 @@
  *   FS-4 listDirectories：参数原样交给目录列表；不给参数 → 主目录的列表
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ClientContext } from '../registry'
@@ -131,6 +131,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setNetworkPathGate(undefined)
+  delete process.env.SHUVIX_WORKSPACE_DIR
   rmSync(state.root, { recursive: true, force: true })
   rmSync(state.home, { recursive: true, force: true })
 })
@@ -322,5 +323,257 @@ describe('DESK-06 fs:createDirectory', () => {
       join(state.root, 'blocked-dir'),
       { name: 'fs', operation: 'createDirectory' }
     )
+  })
+})
+
+describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () => {
+  const ORIGINAL_WORKSPACE_DIR = process.env.SHUVIX_WORKSPACE_DIR
+  const guardedNetCtx: ClientContext = {
+    ...netCtx,
+    network: {
+      peer: {
+        address: '192.168.1.20',
+        port: 51234,
+        localAddress: '192.168.1.10',
+        localPort: 7766,
+        family: 'ipv4'
+      },
+      http: {
+        headers: {},
+        device: 'dev-1',
+        userAgent: 'UA/1'
+      }
+    }
+  }
+
+  afterEach(() => {
+    if (ORIGINAL_WORKSPACE_DIR === undefined) {
+      delete process.env.SHUVIX_WORKSPACE_DIR
+    } else {
+      process.env.SHUVIX_WORKSPACE_DIR = ORIGINAL_WORKSPACE_DIR
+    }
+  })
+
+  it('CT-FS-01 fs:listDirectories 锁定 SHUVIX_WORKSPACE_DIR：懒建根目录、过滤普通文件与默认隐藏目录、任意请求路径均不越界', async () => {
+    const fixedRoot = join(state.root, 'workspace-root')
+    process.env.SHUVIX_WORKSPACE_DIR = fixedRoot
+
+    // fixedRoot 尚不存在时自动懒创建并返回空 entries
+    expect(existsSync(fixedRoot)).toBe(false)
+    const initial = (await call(netCtx, 'fs:listDirectories')) as {
+      path: string
+      parent: string | null
+      home: string
+      entries: Array<{ name: string }>
+    }
+    expect(existsSync(fixedRoot)).toBe(true)
+    expect(initial).toMatchObject({
+      path: fixedRoot,
+      parent: null,
+      home: fixedRoot,
+      entries: []
+    })
+
+    // 放入子目录、深层目录、隐藏目录与普通文件
+    mkdirSync(join(fixedRoot, 'alpha', 'nested'), { recursive: true })
+    mkdirSync(join(fixedRoot, 'beta'))
+    mkdirSync(join(fixedRoot, '.secret'))
+    writeFileSync(join(fixedRoot, 'readme.txt'), 'hello')
+
+    // 无论传入什么 path，始终仅列 fixedRoot 直接子目录且 parent === null、home === fixedRoot
+    for (const reqPath of [
+      undefined,
+      fixedRoot,
+      join(fixedRoot, 'alpha'),
+      '/etc',
+      '/',
+      '..',
+      `${fixedRoot}/alpha/../../etc`
+    ]) {
+      const listing = (await call(
+        netCtx,
+        'fs:listDirectories',
+        reqPath === undefined ? undefined : { path: reqPath }
+      )) as {
+        path: string
+        parent: string | null
+        home: string
+        entries: Array<{ name: string }>
+      }
+      expect(listing.path, String(reqPath)).toBe(fixedRoot)
+      expect(listing.home, String(reqPath)).toBe(fixedRoot)
+      expect(listing.parent, String(reqPath)).toBeNull()
+      expect(
+        listing.entries.map((e) => e.name),
+        String(reqPath)
+      ).toStrictEqual(['alpha', 'beta'])
+    }
+
+    // showHidden: true 时可见隐藏目录，但仍过滤普通文件
+    const withHidden = (await call(netCtx, 'fs:listDirectories', {
+      path: '/etc',
+      showHidden: true
+    })) as {
+      path: string
+      parent: string | null
+      home: string
+      entries: Array<{ name: string }>
+    }
+    expect(withHidden.path).toBe(fixedRoot)
+    expect(withHidden.parent).toBeNull()
+    expect(withHidden.entries.map((e) => e.name).sort()).toStrictEqual(['.secret', 'alpha', 'beta'])
+  })
+
+  it('CT-FS-02 fs:createDirectory 在 SHUVIX_WORKSPACE_DIR 下创建直接子目录（支持省略/空/带尾斜杠 parentPath、自动 trim 与懒建根、重名 EEXIST）', () => {
+    const fixedRoot = join(state.root, 'lazy-ws')
+    process.env.SHUVIX_WORKSPACE_DIR = fixedRoot
+
+    // fixedRoot 尚不存在，省略 parentPath 自动创建根并建子目录
+    expect(existsSync(fixedRoot)).toBe(false)
+    expect(call(netCtx, 'fs:createDirectory', { name: '  proj-a  ' })).toStrictEqual({
+      ok: true,
+      path: join(fixedRoot, 'proj-a')
+    })
+    expect(existsSync(join(fixedRoot, 'proj-a'))).toBe(true)
+
+    // 空串 parentPath
+    expect(call(netCtx, 'fs:createDirectory', { parentPath: '', name: 'proj-b' })).toStrictEqual({
+      ok: true,
+      path: join(fixedRoot, 'proj-b')
+    })
+    expect(existsSync(join(fixedRoot, 'proj-b'))).toBe(true)
+
+    // fixedRoot 本体
+    expect(
+      call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: 'proj-c' })
+    ).toStrictEqual({
+      ok: true,
+      path: join(fixedRoot, 'proj-c')
+    })
+    expect(existsSync(join(fixedRoot, 'proj-c'))).toBe(true)
+
+    // 带尾斜杠的 fixedRoot
+    expect(
+      call(netCtx, 'fs:createDirectory', { parentPath: `${fixedRoot}/`, name: 'proj-d' })
+    ).toStrictEqual({
+      ok: true,
+      path: join(fixedRoot, 'proj-d')
+    })
+    expect(existsSync(join(fixedRoot, 'proj-d'))).toBe(true)
+
+    // 重名返回 EEXIST
+    expect(
+      call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: 'proj-a' })
+    ).toStrictEqual({ ok: false, error: 'EEXIST' })
+  })
+
+  it('CT-FS-03 fs:createDirectory 在 SHUVIX_WORKSPACE_DIR 下拒绝越界 parentPath（EACCES）与隐藏/非法名（EINVAL）', () => {
+    const fixedRoot = join(state.root, 'ws-guard')
+    mkdirSync(join(fixedRoot, 'sub'), { recursive: true })
+    process.env.SHUVIX_WORKSPACE_DIR = fixedRoot
+
+    // 越界 parentPath → EACCES 且不建目录
+    for (const badParent of [
+      '/etc',
+      '/tmp',
+      join(fixedRoot, 'sub'),
+      join(fixedRoot, '..'),
+      'relative/dir'
+    ]) {
+      expect(
+        call(netCtx, 'fs:createDirectory', { parentPath: badParent, name: 'escape-dir' }),
+        `parent=${badParent}`
+      ).toStrictEqual({ ok: false, error: 'EACCES' })
+    }
+    expect(existsSync(join(fixedRoot, 'sub', 'escape-dir'))).toBe(false)
+    expect(existsSync(join(state.root, 'escape-dir'))).toBe(false)
+
+    // 隐藏目录名 → EINVAL
+    for (const hidden of ['.git', '.hidden', ' .dot ']) {
+      expect(
+        call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: hidden }),
+        `hidden=${JSON.stringify(hidden)}`
+      ).toStrictEqual({ ok: false, error: 'EINVAL' })
+    }
+
+    // 非法名 → EINVAL
+    for (const badName of ['', '   ', '.', '..', 'a..b', 'a/b', 'a\\b', 'bad\0name']) {
+      expect(
+        call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: badName }),
+        `badName=${JSON.stringify(badName)}`
+      ).toStrictEqual({ ok: false, error: 'EINVAL' })
+    }
+
+    // 根目录里除初始 sub 外没有新增任何条目
+    expect(readdirSync(fixedRoot)).toStrictEqual(['sub'])
+  })
+
+  it('CT-FS-04 SHUVIX_WORKSPACE_DIR 边界与错误降级：普通文件 ENOTDIR/EEXIST、相对路径回退任意目录、非容器策略拒绝 EACCES', async () => {
+    // ① SHUVIX_WORKSPACE_DIR 指向已有普通文件
+    const fileAsRoot = join(state.root, 'not-a-dir')
+    writeFileSync(fileAsRoot, 'file-content')
+    process.env.SHUVIX_WORKSPACE_DIR = fileAsRoot
+
+    const listOnFile = (await call(netCtx, 'fs:listDirectories')) as {
+      path: string
+      parent: string | null
+      home: string
+      entries: unknown[]
+      error?: string
+    }
+    expect(listOnFile.error).toBe('ENOTDIR')
+    expect(listOnFile.parent).toBeNull()
+    expect(listOnFile.home).toBe(fileAsRoot)
+    expect(listOnFile.entries).toStrictEqual([])
+
+    const createOnFile = call(netCtx, 'fs:createDirectory', {
+      parentPath: fileAsRoot,
+      name: 'child'
+    }) as { ok: boolean; error?: string }
+    expect(createOnFile.ok).toBe(false)
+    expect(['EEXIST', 'ENOTDIR']).toContain(createOnFile.error)
+
+    // ② SHUVIX_WORKSPACE_DIR 为相对路径 → 退回普通任意目录模式
+    process.env.SHUVIX_WORKSPACE_DIR = './ws'
+    const arbitraryDir = join(state.root, 'arbitrary')
+    mkdirSync(join(arbitraryDir, 'existing-sub'), { recursive: true })
+    const arbitraryList = (await call(winCtx, 'fs:listDirectories', { path: arbitraryDir })) as {
+      path: string
+      home: string
+      entries: Array<{ name: string }>
+    }
+    expect(arbitraryList.path).toBe(arbitraryDir)
+    expect(arbitraryList.home).toBe(state.home)
+    expect(arbitraryList.entries.map((e) => e.name)).toStrictEqual(['existing-sub'])
+    expect(
+      call(winCtx, 'fs:createDirectory', { parentPath: arbitraryDir, name: 'new-sub' })
+    ).toStrictEqual({ ok: true, path: join(arbitraryDir, 'new-sub') })
+
+    // ③ 非容器 + networkPathVerdict 拒绝时，网络上下文调 listDirectories 与 createDirectory 均返回 EACCES
+    delete process.env.SHUVIX_WORKSPACE_DIR
+    const denyGate = vi.fn(() => ({
+      allowed: false as const,
+      decision: {
+        effect: 'deny' as const,
+        matched: ['deny-rule'],
+        winning: 'deny-rule',
+        reason: 'denied by policy'
+      },
+      downgraded: false
+    }))
+    setNetworkPathGate(denyGate)
+
+    const deniedList = (await call(guardedNetCtx, 'fs:listDirectories', {
+      path: arbitraryDir
+    })) as { error?: string; entries: unknown[] }
+    expect(deniedList.error).toBe('EACCES')
+    expect(deniedList.entries).toStrictEqual([])
+
+    const deniedCreate = call(guardedNetCtx, 'fs:createDirectory', {
+      parentPath: arbitraryDir,
+      name: 'blocked'
+    })
+    expect(deniedCreate).toStrictEqual({ ok: false, error: 'EACCES' })
+    expect(existsSync(join(arbitraryDir, 'blocked'))).toBe(false)
   })
 })

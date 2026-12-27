@@ -17,6 +17,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   displayPeerAddress,
+  isAllowedGatewayOrigin,
   isAllowedHost,
   isAllowedOrigin,
   isPrivatePeerAddress,
@@ -228,5 +229,118 @@ describe('NG-8 requestRejection', () => {
     for (const host of ['127.0.0.1:7766', 'localhost:-1', '127.0.0.1:1', undefined]) {
       expect(requestRejection('127.0.0.1', host, -1), String(host)).toStrictEqual(MISDIRECTED)
     }
+  })
+})
+
+describe('CT-NG isAllowedGatewayOrigin', () => {
+  it('CT-NG-01 放行矩阵：http/https 匹配 Host 或 X-Forwarded-Host（域名、默认端口归一、反代端口、大小写、IPv6、逗号/数组首项）', () => {
+    const allowedCases: Array<[string, string | undefined | null, string | string[] | undefined]> =
+      [
+        // 任意域名
+        ['https://shuvix.example.com', 'shuvix.example.com', undefined],
+        ['http://shuvix.example.com', 'shuvix.example.com', undefined],
+        // 默认端口归一（双向）
+        ['https://a.com', 'a.com:443', undefined],
+        ['https://a.com:443', 'a.com', undefined],
+        ['http://a.com', 'a.com:80', undefined],
+        ['http://a.com:80', 'a.com', undefined],
+        // 非默认反代端口
+        ['https://shuvix.example.com:8443', 'shuvix.example.com:8443', undefined],
+        ['http://127.0.0.1:17766', '127.0.0.1:17766', undefined],
+        // 大小写不敏感主机名
+        ['https://SHUVIX.Example.COM', 'shuvix.example.com', undefined],
+        ['https://shuvix.example.com', 'SHUVIX.EXAMPLE.COM', undefined],
+        ['http://LOCALHOST:17766', 'localhost:17766', undefined],
+        // IPv6 带/不带端口
+        ['http://[::1]', '[::1]', undefined],
+        ['https://[::1]', '[::1]:443', undefined],
+        ['https://[2001:db8::1]:8443', '[2001:db8::1]:8443', undefined],
+        ['http://[2001:DB8::1]:8443', '[2001:db8::1]:8443', undefined],
+        // 逗号分隔 X-Forwarded-Host 首项匹配
+        ['https://a.com', '127.0.0.1:7766', 'a.com, proxy.internal'],
+        ['https://a.com:8443', '127.0.0.1:7766', ' a.com:8443 , proxy.internal:8080'],
+        // 数组形式 X-Forwarded-Host 首项匹配
+        ['https://a.com', '127.0.0.1:7766', ['a.com', 'other.com']],
+        ['https://a.com', '127.0.0.1:7766', ['a.com:443, proxy.internal', 'other.com']],
+        // Host 为容器内地址而 X-Forwarded-Host 匹配外部域名
+        ['https://shuvix.example.com', 'shuvix:7766', 'shuvix.example.com'],
+        ['https://shuvix.example.com:8443', '172.17.0.2:7766', 'shuvix.example.com:8443']
+      ]
+    for (const [origin, host, forwardedHost] of allowedCases) {
+      expect(
+        isAllowedGatewayOrigin(origin, host, forwardedHost),
+        `origin=${origin} host=${String(host)} xfh=${JSON.stringify(forwardedHost)}`
+      ).toBe(true)
+    }
+  })
+
+  it('CT-NG-02 拒绝矩阵（CSWSH fail-closed）：缺失/畸形 Origin、非 HTTP(S)、跨站/错端口、XFH 次项、坏 Host、无方括号 IPv6、非法端口、带路径/查询/片段/凭据', () => {
+    const rejectedCases: Array<
+      [string | undefined | null, string | undefined | null, string | string[] | null | undefined]
+    > = [
+      // 缺失 / null / 空串 Origin
+      [undefined, 'shuvix.example.com', undefined],
+      [null, 'shuvix.example.com', undefined],
+      ['', 'shuvix.example.com', undefined],
+      ['null', 'shuvix.example.com', undefined],
+      // 畸形 URL
+      ['not-a-url', 'shuvix.example.com', undefined],
+      ['http://', 'shuvix.example.com', undefined],
+      ['://shuvix.example.com', 'shuvix.example.com', undefined],
+      // 非 HTTP(S) 协议
+      ['ws://a.com', 'a.com', undefined],
+      ['wss://a.com', 'a.com', undefined],
+      ['file:///etc/passwd', 'a.com', undefined],
+      ['javascript:alert(1)', 'a.com', undefined],
+      ['ftp://a.com', 'a.com', undefined],
+      // 跨站主机名不匹配
+      ['https://evil.com', 'shuvix.example.com', undefined],
+      ['https://a.com.evil.com', 'a.com', undefined],
+      // 端口不匹配（含协议默认端口陷阱）
+      ['https://a.com:8443', 'a.com:8444', undefined],
+      ['https://a.com:8443', 'a.com', undefined],
+      ['http://a.com:443', 'a.com', undefined],
+      ['https://a.com:80', 'a.com', undefined],
+      // 逗号分隔 / 数组 X-Forwarded-Host 仅第二项匹配（必须拒）
+      ['https://a.com', '127.0.0.1:7766', 'first.com, a.com'],
+      ['https://a.com', '127.0.0.1:7766', ['first.com', 'a.com']],
+      // 缺失 / 空 / 畸形 Host 与 X-Forwarded-Host
+      ['https://a.com', undefined, undefined],
+      ['https://a.com', null, null],
+      ['https://a.com', '', ''],
+      ['https://a.com', '   ', '   '],
+      ['https://a.com', ':443', undefined],
+      ['https://a.com', 'a.com:abc', undefined],
+      ['https://[::1]', '[::1', undefined],
+      // 无方括号 IPv6（不带端口）
+      ['http://::1', '::1', undefined],
+      ['http://[::1]', '::1', undefined],
+      ['https://[2001:db8::1]', '2001:db8::1', undefined],
+      // 非法端口 0 / 70000
+      ['http://a.com:0', 'a.com:0', undefined],
+      ['http://a.com:70000', 'a.com:70000', undefined],
+      ['http://a.com', 'a.com:0', undefined],
+      ['http://a.com', 'a.com:70000', undefined],
+      // 带路径 / 查询串 / 片段 / 尾斜杠 / 凭据的畸形 Origin
+      ['https://a.com/', 'a.com', undefined],
+      ['https://a.com/ws', 'a.com', undefined],
+      ['https://a.com?x=1', 'a.com', undefined],
+      ['https://a.com#frag', 'a.com', undefined],
+      ['https://user:pass@a.com', 'a.com', undefined],
+      ['https://user@a.com', 'a.com', undefined],
+      ['https://:pass@a.com', 'a.com', undefined]
+    ]
+    for (const [origin, host, forwardedHost] of rejectedCases) {
+      expect(
+        isAllowedGatewayOrigin(origin, host, forwardedHost),
+        `origin=${String(origin)} host=${String(host)} xfh=${JSON.stringify(forwardedHost)}`
+      ).toBe(false)
+    }
+  })
+
+  it('CT-NG-02 无方括号 IPv6 带端口的 Host / X-Forwarded-Host 应被拒绝', () => {
+    expect(isAllowedGatewayOrigin('https://[::1]:8443', '::1:8443')).toBe(false)
+    expect(isAllowedGatewayOrigin('http://[::1]', '::1:80')).toBe(false)
+    expect(isAllowedGatewayOrigin('https://[::1]:8443', '127.0.0.1:7766', '::1:8443')).toBe(false)
   })
 })

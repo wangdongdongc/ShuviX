@@ -1,0 +1,18 @@
+services:
+  shuvix:
+    image: ghcr.io/wangdongdongc/shuvix:latest
+    container_name: shuvix
+    restart: unless-stopped
+    ports:
+      # Bind to 127.0.0.1 and expose through your own reverse proxy / gateway with authentication
+      - '127.0.0.1:7766:7766'
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      - SHUVIX_PORT=7766
+    volumes:
+      - ./config:/config
+      - ./data:/data
+      - ./workspace:/workspace
+    shm_size: '256m'

@@ -18,9 +18,9 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'fs'
 import { dirname, join, resolve, sep } from 'path'
-import { homedir } from 'os'
 import { zipSync, strToU8, strFromU8 } from 'fflate'
 import { writeFileAtomic } from '../../utils/atomicWrite'
+import { getShuvixConfigRoot } from '../../utils/paths'
 import { widgetService } from './widgetService'
 import { bundlerResourcePath } from '../bundler'
 import { WIDGET_LIBRARIES, widgetLibraryOf, type WidgetLibrary } from '../bundler/widgetLibs'
@@ -226,7 +226,7 @@ export async function exportWidget(params: {
 
 /** 禁止把归档写进 ShuviX 数据目录（widget 源目录本身也在其中） */
 function validateZipPath(zipPath: string): void {
-  const shuvix = resolve(join(homedir(), '.shuvix'))
+  const shuvix = resolve(getShuvixConfigRoot())
   if (zipPath === shuvix || zipPath.startsWith(shuvix + sep)) {
     throw new WidgetExportError(
       'INVALID_PATH',

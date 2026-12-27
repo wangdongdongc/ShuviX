@@ -23,7 +23,7 @@
 import { connect } from 'net'
 import { readFileSync, existsSync } from 'fs'
 import { homedir, platform, userInfo } from 'os'
-import { join, resolve } from 'path'
+import { isAbsolute, join, resolve } from 'path'
 import { resolveBridgeAddress, runNativeHost } from './nativeHost'
 
 interface ParsedCommand {
@@ -39,8 +39,14 @@ interface CliResponse {
 
 // ────────────────────── path helpers ──────────────────────
 
+function configRoot(): string {
+  const override = process.env.SHUVIX_CONFIG_DIR?.trim()
+  if (override && isAbsolute(override)) return resolve(override)
+  return join(homedir(), '.shuvix')
+}
+
 function tokenFilePath(): string {
-  return join(homedir(), '.shuvix', 'cli-token')
+  return join(configRoot(), 'cli-token')
 }
 
 function ipcPath(): string {
@@ -48,13 +54,13 @@ function ipcPath(): string {
     const user = userInfo().username || 'shuvix'
     return `\\\\.\\pipe\\shuvix-cli-${user}`
   }
-  return join(homedir(), '.shuvix', 'cli.sock')
+  return join(configRoot(), 'cli.sock')
 }
 
 function readToken(): string {
   const p = tokenFilePath()
   if (!existsSync(p)) {
-    process.stderr.write('Cannot find ~/.shuvix/cli-token. Is ShuviX running?\n')
+    process.stderr.write(`Cannot find ${p}. Is ShuviX running?\n`)
     process.exit(2)
   }
   return readFileSync(p, 'utf-8').trim()

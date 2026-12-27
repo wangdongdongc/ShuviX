@@ -147,3 +147,84 @@ export function isAllowedOrigin(
   if (typeof origin !== 'string' || typeof host !== 'string' || host.length === 0) return false
   return origin === `http://${host}`
 }
+
+/** 去掉 IPv6 字面量两端的方括号并转小写 */
+function bareHostName(hostname: string): string {
+  const stripped =
+    hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
+  return stripped.toLowerCase()
+}
+
+/** 把 `Host` / `X-Forwarded-Host` 头值规范为 `(hostname, effectivePort)`；不合法 → undefined */
+function normalizeComparableHost(
+  rawHost: string | undefined | null,
+  protocol: 'http:' | 'https:'
+): { hostname: string; port: number } | undefined {
+  if (typeof rawHost !== 'string') return undefined
+  const first = rawHost.split(',')[0]?.trim()
+  if (!first) return undefined
+  const parsed = parseHostHeader(first)
+  if (!parsed || parsed.hostname.length === 0) return undefined
+  // 方括号里只能是合法 IPv6（不带 zone）；非方括号的 hostname 不得包含冒号（拦无方括号 IPv6 如 `::1:8443`）
+  if (first.startsWith('[')) {
+    if (parsed.hostname.includes('%') || !isIPv6(parsed.hostname)) return undefined
+  } else if (parsed.hostname.includes(':')) {
+    return undefined
+  }
+  const port = parsed.port ?? (protocol === 'https:' ? 443 : 80)
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return undefined
+  return { hostname: bareHostName(parsed.hostname), port }
+}
+
+/**
+ * 容器 / 网关模式下的 WebSocket `Origin` 校验：允许 `http://` 与 `https://`，
+ * 要求 `Origin` 的 `(hostname, port)` 与 `Host` 或 `X-Forwarded-Host`（首项）一致。
+ * 既支持域名、HTTPS 反代与任意端口映射，又挡住恶意网页跨站劫持 WebSocket（CSWSH）。
+ */
+export function isAllowedGatewayOrigin(
+  origin: string | undefined | null,
+  host: string | undefined | null,
+  forwardedHost?: string | string[] | null
+): boolean {
+  if (typeof origin !== 'string' || origin.length === 0) return false
+  let parsedOrigin: URL
+  try {
+    parsedOrigin = new URL(origin)
+  } catch {
+    return false
+  }
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false
+  if (
+    parsedOrigin.username !== '' ||
+    parsedOrigin.password !== '' ||
+    parsedOrigin.pathname !== '/' ||
+    parsedOrigin.search !== '' ||
+    parsedOrigin.hash !== '' ||
+    origin.endsWith('/')
+  ) {
+    return false
+  }
+  const protocol = parsedOrigin.protocol
+  const originPort = parsedOrigin.port
+    ? Number(parsedOrigin.port)
+    : protocol === 'https:'
+      ? 443
+      : 80
+  if (!Number.isInteger(originPort) || originPort <= 0 || originPort > 65535) return false
+  const originHostname = bareHostName(parsedOrigin.hostname)
+
+  const candidates: Array<string | undefined | null> = [host]
+  if (typeof forwardedHost === 'string') {
+    candidates.push(forwardedHost)
+  } else if (Array.isArray(forwardedHost) && forwardedHost.length > 0) {
+    candidates.push(forwardedHost[0])
+  }
+
+  for (const candidate of candidates) {
+    const normalized = normalizeComparableHost(candidate, protocol)
+    if (normalized && normalized.hostname === originHostname && normalized.port === originPort) {
+      return true
+    }
+  }
+  return false
+}

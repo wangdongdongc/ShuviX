@@ -275,10 +275,15 @@ export function NetworkAccessSettings(): React.JSX.Element {
   const enabled = status?.enabled ?? false
   /** 无头运行：开关与端口都锁住（主进程拒绝关掉与换端口） */
   const headless = status?.headless === true
+  /** 容器 / 网关模式：放弃内置网络准入策略，交由外部网关管理访问控制 */
+  const container = status?.container === true
 
   return (
     <div className="px-5 py-5" data-network-settings>
-      <SettingsSection title={t('settings.networkTitle')} description={t('settings.networkDesc')}>
+      <SettingsSection
+        title={t('settings.networkTitle')}
+        description={container ? undefined : t('settings.networkDesc')}
+      >
         <SettingsRow
           icon={<Globe size={11} className="text-text-tertiary shrink-0" />}
           title={t('settings.networkEnable')}
@@ -296,25 +301,39 @@ export function NetworkAccessSettings(): React.JSX.Element {
         {headless && (
           <SettingsBlock>
             <div data-network-headless className="text-[11px] text-text-tertiary">
-              {t('settings.networkHeadlessNote')}
+              {t(container ? 'settings.networkContainerNote' : 'settings.networkHeadlessNote')}
             </div>
           </SettingsBlock>
         )}
-        <SettingsBlock>
-          <div
-            data-network-risk
-            className="flex items-start gap-2 text-[11px] leading-relaxed text-warning"
-          >
-            <TriangleAlert size={12} className="mt-[2px] shrink-0" />
-            <span>{t('settings.networkRisk')}</span>
-          </div>
-        </SettingsBlock>
-        {enabled && status && (
-          <AdmissionGuide
-            status={status}
-            starting={starting}
-            onStart={() => void startPolicyChat()}
-          />
+        {container ? (
+          <SettingsBlock>
+            <div
+              data-network-container-gateway
+              className="flex items-start gap-2 text-[11px] leading-relaxed text-text-secondary"
+            >
+              <ShieldCheck size={12} className="mt-[2px] shrink-0" />
+              <span>{t('settings.networkContainerGatewayNote')}</span>
+            </div>
+          </SettingsBlock>
+        ) : (
+          <>
+            <SettingsBlock>
+              <div
+                data-network-risk
+                className="flex items-start gap-2 text-[11px] leading-relaxed text-warning"
+              >
+                <TriangleAlert size={12} className="mt-[2px] shrink-0" />
+                <span>{t('settings.networkRisk')}</span>
+              </div>
+            </SettingsBlock>
+            {enabled && status && (
+              <AdmissionGuide
+                status={status}
+                starting={starting}
+                onStart={() => void startPolicyChat()}
+              />
+            )}
+          </>
         )}
         <SettingsRow
           title={t('settings.networkPort')}
@@ -322,7 +341,13 @@ export function NetworkAccessSettings(): React.JSX.Element {
             portInvalid ? (
               <span className="text-error">{t('settings.networkPortInvalid')}</span>
             ) : headless ? (
-              <span data-network-headless-port>{t('settings.networkHeadlessPortNote')}</span>
+              <span data-network-headless-port>
+                {t(
+                  container
+                    ? 'settings.networkContainerPortNote'
+                    : 'settings.networkHeadlessPortNote'
+                )}
+              </span>
             ) : undefined
           }
           control={
@@ -385,7 +410,7 @@ export function NetworkAccessSettings(): React.JSX.Element {
             )}
           </SettingsSection>
 
-          {status.denials.length > 0 && (
+          {!container && status.denials.length > 0 && (
             <SettingsSection
               title={t('settings.networkDenials')}
               description={t('settings.networkDenialsDesc')}

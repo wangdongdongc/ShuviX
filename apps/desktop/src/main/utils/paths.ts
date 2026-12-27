@@ -2,7 +2,7 @@
  * 路径相关工具函数 — 所有数据目录的统一入口
  */
 
-import { join, resolve, dirname, delimiter } from 'path'
+import { join, resolve, dirname, delimiter, isAbsolute } from 'path'
 import { homedir } from 'os'
 import { mkdirSync, existsSync } from 'fs'
 import { app } from 'electron'
@@ -11,6 +11,20 @@ import {
   isSafeWorkspaceId,
   tempWorkspaceOwnerOf as sharedTempWorkspaceOwnerOf
 } from '@shuvix/chat-protocol/sessionWorkspace'
+
+/** 用户配置根目录覆盖环境变量（容器场景挂独立卷如 `/config` 替代 `~/.shuvix`） */
+export const CONFIG_DIR_ENV = 'SHUVIX_CONFIG_DIR'
+
+/**
+ * ShuviX 用户配置根目录（不自动创建）：
+ *   - 若环境变量 `SHUVIX_CONFIG_DIR` 是绝对路径则直接使用（如容器内 `/config`）；
+ *   - 否则回退到 `~/.shuvix`。
+ */
+export function getShuvixConfigRoot(): string {
+  const override = process.env[CONFIG_DIR_ENV]?.trim()
+  if (override && isAbsolute(override)) return resolve(override)
+  return join(homedir(), '.shuvix')
+}
 
 /** 确保目录存在并返回路径 */
 function ensureDir(dir: string): string {
@@ -36,9 +50,9 @@ export function getSessionsDir(): string {
   return ensureDir(join(getDataDir(), 'sessions'))
 }
 
-/** 用户配置目录：~/.shuvix/ */
+/** 用户配置目录：~/.shuvix/（容器下可由 SHUVIX_CONFIG_DIR 覆盖） */
 export function getUserConfigDir(): string {
-  return ensureDir(join(homedir(), '.shuvix'))
+  return ensureDir(getShuvixConfigRoot())
 }
 
 /** TTS 临时音频文件缓存目录 */
@@ -48,7 +62,7 @@ export function getTtsCacheDir(): string {
 
 /** Qwen3 TTS 基础目录：~/.shuvix/tts/qwen3/ */
 export function getQwen3TtsDir(): string {
-  return ensureDir(join(homedir(), '.shuvix', 'tts', 'qwen3'))
+  return ensureDir(join(getShuvixConfigRoot(), 'tts', 'qwen3'))
 }
 
 /**
@@ -63,7 +77,7 @@ export function getQwen3TtsDir(): string {
  * 不自动创建：首次写入时才建，看一眼就结束的图在磁盘上什么都不留。
  */
 export function getSessionArtifactsDir(rootSessionId: string): string {
-  return join(homedir(), '.shuvix', 'artifacts', rootSessionId)
+  return join(getShuvixConfigRoot(), 'artifacts', rootSessionId)
 }
 
 /**
@@ -82,7 +96,7 @@ export function isSafeSessionId(id: string): boolean {
 
 /** 全局 Skills 目录：~/.shuvix/skills/（不自动创建，由 skillService 管理） */
 export function getDefaultSkillsDir(): string {
-  return join(homedir(), '.shuvix', 'skills')
+  return join(getShuvixConfigRoot(), 'skills')
 }
 
 /**
@@ -203,39 +217,39 @@ export function getBuiltinHooksDir(): string {
 
 /** 全局 Agents 目录：~/.shuvix/agents/（用户自己的档案；不自动创建，由 agentService 管理） */
 export function getDefaultAgentsDir(): string {
-  return join(homedir(), '.shuvix', 'agents')
+  return join(getShuvixConfigRoot(), 'agents')
 }
 
 /** 全局安全策略目录：~/.shuvix/policies/（不自动创建，由 policyService 管理；内置策略硬编码进 @shuvix/agent-runtime） */
 export function getDefaultPoliciesDir(): string {
-  return join(homedir(), '.shuvix', 'policies')
+  return join(getShuvixConfigRoot(), 'policies')
 }
 
 /** 全局 hook 目录：~/.shuvix/hooks/（不自动创建，由 hookService 管理；内置 hook 随包发布至 Resources/builtin-hooks/） */
 export function getDefaultHooksDir(): string {
-  return join(homedir(), '.shuvix', 'hooks')
+  return join(getShuvixConfigRoot(), 'hooks')
 }
 
 /** 全局 Bots 目录：~/.shuvix/bots/（不自动创建，由 botService 管理；不内置任何 bot） */
 export function getDefaultBotsDir(): string {
-  return join(homedir(), '.shuvix', 'bots')
+  return join(getShuvixConfigRoot(), 'bots')
 }
 
 /** 实验性运行环境目录：~/.shuvix/environments/（每个自定义环境一个子目录，含 env.json 与 data.img） */
 export function getDefaultEnvironmentsDir(): string {
-  return join(homedir(), '.shuvix', 'environments')
+  return join(getShuvixConfigRoot(), 'environments')
 }
 
 /** 日报目录：~/.shuvix/daily/（一天一份 `YYYY-MM-DD.md`；第一次写某天的日报时才创建，见 dailyNotes） */
 export function getDefaultDailyDir(): string {
-  return join(homedir(), '.shuvix', 'daily')
+  return join(getShuvixConfigRoot(), 'daily')
 }
 
 /**
  * 跟踪项目录：~/.shuvix/tracking/（实验；一项一个 `<名字>.md`，由 bot 维护；第一次写入时才创建，见 trackingNotes）
  */
 export function getDefaultTrackingDir(): string {
-  return join(homedir(), '.shuvix', 'tracking')
+  return join(getShuvixConfigRoot(), 'tracking')
 }
 
 /**
@@ -245,7 +259,7 @@ export function getDefaultTrackingDir(): string {
  * ShuviX 维护的那个根（容器）：一个绑定实体一个 bundle，全套簿记归宿主。
  */
 export function getShuvixKnowledgeRootDir(): string {
-  return join(homedir(), '.shuvix', 'knowledge-shuvix')
+  return join(getShuvixConfigRoot(), 'knowledge-shuvix')
 }
 
 /**
@@ -253,12 +267,12 @@ export function getShuvixKnowledgeRootDir(): string {
  * 簿记（index/log 投影、git 提交）与 ShuviX 维护的库一视同仁
  */
 export function getUserKnowledgeRootDir(): string {
-  return join(homedir(), '.shuvix', 'knowledge')
+  return join(getShuvixConfigRoot(), 'knowledge')
 }
 
 /** Widgets 根目录：~/.shuvix/widgets/（懒创建） */
 export function getWidgetsDir(): string {
-  return ensureDir(join(homedir(), '.shuvix', 'widgets'))
+  return ensureDir(join(getShuvixConfigRoot(), 'widgets'))
 }
 
 /**
@@ -266,7 +280,7 @@ export function getWidgetsDir(): string {
  * 读权限表也不该在家目录里留下目录
  */
 export function widgetDirPath(id: string): string {
-  return join(homedir(), '.shuvix', 'widgets', id)
+  return join(getShuvixConfigRoot(), 'widgets', id)
 }
 
 /**
@@ -276,7 +290,7 @@ export function widgetDirPath(id: string): string {
  */
 export function getWidgetsDataDir(): string {
   // 不顺手创建：「数据目录在不在」本身就是组件存储归属的判据，只看路径不该改磁盘
-  return join(homedir(), '.shuvix', 'widgets-data')
+  return join(getShuvixConfigRoot(), 'widgets-data')
 }
 
 /** 临时工作区的根（不自动创建） */
@@ -318,7 +332,7 @@ export function getShownImagesDir(sessionId: string): string {
  * 读权限行里绕过询问。不自动创建：首次进库时才建。
  */
 export function getLibraryFilesDir(): string {
-  return join(homedir(), '.shuvix', 'library', 'files')
+  return join(getShuvixConfigRoot(), 'library', 'files')
 }
 
 /** 工具大结果持久化根目录（不自动创建） */

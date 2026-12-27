@@ -177,6 +177,7 @@ import { simulateStartupStall } from './utils/stallWatchdog/simulate'
 import { liveSingletonLockHolder } from './utils/stallWatchdog/singletonLock'
 import {
   enableHeadlessMode,
+  getFixedWorkspaceRoot,
   HEADLESS_SHUTTING_DOWN_LINE,
   HEADLESS_STOPPED_LINE,
   headlessArgsErrorLine,
@@ -187,6 +188,7 @@ import {
   headlessPortOverride,
   headlessReadyLine,
   headlessUsage,
+  isContainerMode,
   isHeadless,
   parseHeadlessArgs,
   printHeadlessLine
@@ -229,8 +231,13 @@ if (headlessArgs.help) {
   printHeadlessLine(headlessArgsErrorLine(headlessArgs.error))
   app.exit(2)
 } else if (headlessArgs.headless) {
-  enableHeadlessMode({ port: headlessArgs.port, lan: headlessArgs.lan, bind: headlessArgs.bind })
-  const deprecation = headlessDeprecationLine(headlessArgs)
+  enableHeadlessMode({
+    port: headlessArgs.port,
+    lan: headlessArgs.lan,
+    bind: headlessArgs.bind,
+    container: headlessArgs.container
+  })
+  const deprecation = headlessArgs.container ? undefined : headlessDeprecationLine(headlessArgs)
   if (deprecation) printHeadlessLine(deprecation)
   // macOS：不要 Dock 图标（ready 之后再藏一次，见下）
   if (isMac) app.dock?.hide()
@@ -1286,7 +1293,9 @@ app.whenReady().then(async () => {
       })
       .catch((err) => log.error(`chromeBridge.start failed: ${err}`))
   )
-  step('installChromeNativeHost', () => void installChromeNativeHost())
+  if (!isContainerMode()) {
+    step('installChromeNativeHost', () => void installChromeNativeHost())
+  }
 
   // 网络访问（局域网里的浏览器，server mode phase B）：缺省关，设置里开着才监听。与 CLI / Chrome 桥一样排在
   // 旧格式切换之后（浏览器里的界面同样可能碰到那些会话）；监听失败只记进状态（设置页显示原因），不拦启动。
@@ -1299,7 +1308,8 @@ app.whenReady().then(async () => {
     networkService.setHeadless({
       port: headlessPortOverride() ?? parseNetworkPort(settingsDao.findByKey(NETWORK_PORT_KEY)),
       lan: headlessLan(),
-      bind: headlessBind()
+      bind: headlessBind(),
+      container: isContainerMode()
     })
   }
   const networkReady = step('networkService.init', () =>
@@ -1321,16 +1331,22 @@ app.whenReady().then(async () => {
         },
         logger: { warn: (message) => log.warn(message) }
       },
-      security: {
-        contextFor: getDesktopNetworkSecurityContext,
-        admission: () => networkAdmissionOf(policyService.listForSettings()),
-        refreshPolicies: () => void policyService.refresh(),
-        hasUserAdmission: () =>
-          policyService
-            .listForSettings()
-            .some((row) => row.source === 'user' && row.name === NETWORK_ADMISSION_POLICY),
-        createPolicy: (text) => policyService.createPolicy(text)
-      }
+      hostCapabilities: () =>
+        getFixedWorkspaceRoot() ? { projectDirectoryMode: 'fixed-root' } : {},
+      ...(isContainerMode()
+        ? {}
+        : {
+            security: {
+              contextFor: getDesktopNetworkSecurityContext,
+              admission: () => networkAdmissionOf(policyService.listForSettings()),
+              refreshPolicies: () => void policyService.refresh(),
+              hasUserAdmission: () =>
+                policyService
+                  .listForSettings()
+                  .some((row) => row.source === 'user' && row.name === NETWORK_ADMISSION_POLICY),
+              createPolicy: (text) => policyService.createPolicy(text)
+            }
+          })
     })
   )
   if (isHeadless()) void networkReady.then(announceHeadlessNetwork)

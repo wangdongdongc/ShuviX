@@ -15,6 +15,7 @@
  * 地址文件与「第二个实例」的裁决在 `headlessInstance.ts`（要读写 userData）。
  */
 import { writeSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
 import {
   isValidLanInterfaceSpec,
   isValidNetworkPort,
@@ -24,6 +25,12 @@ import {
 
 /** 打开无头模式的环境变量（值为 `1` / `true` / `yes`，大小写不敏感） */
 export const HEADLESS_ENV = 'SHUVIX_HEADLESS'
+
+/** 容器模式环境变量（值为 `1` / `true` / `yes`，大小写不敏感；隐含无头模式） */
+export const CONTAINER_ENV = 'SHUVIX_CONTAINER'
+
+/** 固定项目工作区根目录环境变量（绝对路径；设置后启用与 iOS 一致的 `fixed-root` 目录选择模式） */
+export const WORKSPACE_DIR_ENV = 'SHUVIX_WORKSPACE_DIR'
 
 /** 弃用：给局域网共享的环境变量（同上）—— 启动时迁移成 network-admission 策略 */
 export const HEADLESS_LAN_ENV = 'SHUVIX_LAN'
@@ -36,8 +43,10 @@ export const HEADLESS_LINE_PREFIX = 'ShuviX headless:'
 
 /** 命令行解析的结果 */
 export interface HeadlessArgs {
-  /** 要不要无头运行（`--headless` 或环境变量） */
+  /** 要不要无头运行（`--headless` / `--container` 或对应环境变量） */
   readonly headless: boolean
+  /** 容器模式（`--container` 或 `SHUVIX_CONTAINER=1`）：放弃网络准入策略交给外部网关控制 */
+  readonly container: boolean
   /** `--port` / `--network-port` 给的端口（没给 → 没有这一项） */
   readonly port?: number
   /**
@@ -95,6 +104,7 @@ export function parseHeadlessArgs(
   env: Readonly<Record<string, string | undefined>> = {}
 ): HeadlessArgs {
   let headless = envSaysYes(env[HEADLESS_ENV])
+  let container = envSaysYes(env[CONTAINER_ENV])
   let lan = envSaysYes(env[HEADLESS_LAN_ENV])
   let help = false
   let port: number | undefined
@@ -105,6 +115,10 @@ export function parseHeadlessArgs(
     const arg = argv[i]
     if (arg === '--headless') {
       headless = true
+      continue
+    }
+    if (arg === '--container') {
+      container = true
       continue
     }
     if (arg === '--help' || arg === '-h') {
@@ -151,7 +165,8 @@ export function parseHeadlessArgs(
       error ??= `invalid ${HEADLESS_BIND_ENV} value "${envBind}": use a network interface name or an address of this computer`
   }
   return {
-    headless,
+    headless: headless || container,
+    container,
     lan: lan || bind !== undefined,
     help,
     ...(port === undefined ? {} : { port }),
@@ -163,18 +178,21 @@ export function parseHeadlessArgs(
 /** `--help` 打印的用法（只讲无头模式相关的开关） */
 export function headlessUsage(): string {
   return [
-    'Usage: shuvix --headless [--port <n>]',
+    'Usage: shuvix --headless [--port <n>] [--container]',
     '',
     'Run ShuviX without any window and use it from a browser.',
     '',
     'Options:',
     '  --headless          run without windows (same as SHUVIX_HEADLESS=1)',
+    '  --container         container / gateway mode (same as SHUVIX_CONTAINER=1):',
+    '                      disables network-admission policies and trusts your',
+    '                      external gateway',
     '  --port <n>          port for network access (alias: --network-port);',
     '                      default: the port saved in Settings, else 7766',
     '  --help, -h          print this help and exit',
     '',
-    'Who can connect is decided by the security policy network-admission. By',
-    'default only this computer can (127.0.0.1), e.g. through',
+    'In local headless mode, who can connect is decided by the security policy',
+    'network-admission. By default only this computer can (127.0.0.1), e.g. through',
     '  ssh -L 7766:127.0.0.1:7766 <user>@<this server>',
     'To let other devices in, open ShuviX through the tunnel and follow Settings →',
     'Network access, or write ~/.shuvix/policies/network-admission.md.',
@@ -184,10 +202,9 @@ export function headlessUsage(): string {
     '',
     'On a Linux server without a display, also pass the Chromium switches',
     '  --ozone-platform=headless --disable-gpu',
-    '(the shuvix-server helper and the systemd service from install-linux.sh do).',
     '',
-    'Network access has no password: once the policy lets a device in, whoever',
-    'uses it can fully control this computer through ShuviX.'
+    'Network access has no password: once access is allowed, whoever uses it can',
+    'fully control the ShuviX environment.'
   ].join('\n')
 }
 
@@ -251,18 +268,24 @@ export function headlessArgsErrorLine(error: string): string {
 
 // ─── 进程级的模式开关 ────────────────────────────────────
 
-let mode: { readonly port?: number; readonly lan: boolean; readonly bind?: string } | null = null
+let mode: {
+  readonly port?: number
+  readonly lan: boolean
+  readonly bind?: string
+  readonly container: boolean
+} | null = null
 
 /**
- * 主入口在一切之前调一次：这个进程无头运行（`port`：`--port` 给的端口；`lan` / `bind`：弃用的 `--lan` / `--bind`，
- * 只用来迁移成 network-admission 策略；`bind` 隐含 `lan`）
+ * 主入口在一切之前调一次：这个进程无头运行（`port`：`--port` 给的端口；`container`：容器 / 网关模式；
+ * `lan` / `bind`：弃用的 `--lan` / `--bind`，只用来迁移成 network-admission 策略；`bind` 隐含 `lan`）
  */
 export function enableHeadlessMode(
-  options: { port?: number; lan?: boolean; bind?: string } = {}
+  options: { port?: number; lan?: boolean; bind?: string; container?: boolean } = {}
 ): void {
   const lan = options.lan === true || options.bind !== undefined
   mode = {
     lan,
+    container: options.container === true,
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.bind === undefined ? {} : { bind: options.bind })
   }
@@ -271,6 +294,23 @@ export function enableHeadlessMode(
 /** 这个进程是不是无头运行 */
 export function isHeadless(): boolean {
   return mode !== null
+}
+
+/** 这个进程是不是以容器模式运行（`--container` 或 `SHUVIX_CONTAINER=1`） */
+export function isContainerMode(): boolean {
+  return mode?.container === true
+}
+
+/**
+ * 固定项目工作区根目录（`SHUVIX_WORKSPACE_DIR`，必须是绝对路径；未设置或非法 → undefined）。
+ * 设置后宿主启用与 iOS 一致的 `fixed-root` 目录选择模式，仅允许在该根目录下选择/创建项目子目录。
+ */
+export function getFixedWorkspaceRoot(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): string | undefined {
+  const raw = env[WORKSPACE_DIR_ENV]?.trim()
+  if (!raw || !isAbsolute(raw)) return undefined
+  return resolve(raw)
 }
 
 /**
@@ -321,28 +361,20 @@ export function headlessWindowError(what: string): Error & { code: string } {
 export const RELEASE_REPO = 'wangdongdongc/ShuviX'
 
 /**
- * 无头运行时怎么升级到 `version`：Linux 上是重跑安装脚本的那条命令（不带 --service，所以服务原有的端口 /
- * --lan 保持不变，只换版本；服务在跑就先停再起）；别的平台没有安装脚本 → null。版本号来自更新源，命令是给人
- * 复制去 shell 里跑的，所以只认得 `x.y.z[-pre]` 的形状，别的一律 null（不把任意字符串拼进命令）。
+ * 无头运行时不再下发宿主机更新脚本命令（Linux 服务器统一以容器镜像发布，由用户自行拉取新镜像升级）。
  */
 export function headlessUpdateCommand(
-  version: string,
-  platform: NodeJS.Platform = process.platform
+  _version: string,
+  _platform: NodeJS.Platform = process.platform
 ): string | null {
-  if (platform !== 'linux') return null
-  if (!/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/.test(version)) return null
-  const tag = version.startsWith('v') ? version : `v${version}`
-  return (
-    `curl -fsSL https://github.com/${RELEASE_REPO}/releases/download/${tag}/install-linux.sh` +
-    ` | bash -s -- --version ${tag}`
-  )
+  return null
 }
 
 /** 无头模式下要下载 / 安装更新时的错误；带 `code: 'headless'` */
 export function headlessUpdateError(): Error & { code: string } {
   const error = new Error(
     'ShuviX is running headless and does not install updates itself. ' +
-      'Update it on the computer running it (on Linux: rerun install-linux.sh).'
+      'Update it on the computer running it (or pull the new container image).'
   ) as Error & { code: string }
   error.code = 'headless'
   return error

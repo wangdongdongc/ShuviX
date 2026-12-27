@@ -1,6 +1,6 @@
 import { mkdirSync } from 'fs'
 import { homedir } from 'os'
-import { dirname, join } from 'path'
+import { dirname, join, resolve } from 'path'
 import { isSafeWorkspaceId } from '@shuvix/chat-protocol/sessionWorkspace'
 import { defineHandler } from './registry'
 import { listDirectories, resolveListingPath } from '../services/directoryListing'
@@ -11,6 +11,7 @@ import type {
   ListDirectoriesParams
 } from '../../shared/serverFs'
 import { entryFilePath, getUserKnowledgeRoot, locateBundle } from '../services/knowledge'
+import { getFixedWorkspaceRoot } from '../utils/headless'
 import {
   getDefaultAgentsDir,
   getDefaultBotsDir,
@@ -44,8 +45,35 @@ const FOLDER_OF: Readonly<Record<string, () => string>> = {
  * path 点位（`fs` + `listDirectories`）。
  */
 export function registerFsHandlers(): void {
-  // 网络客户端列的目录另过安全策略的 path 点位（读；宿主本身不限路径；桌面窗口不判）
-  defineHandler('fs:listDirectories', (ctx, params?: ListDirectoriesParams) => {
+  // 网络客户端列的目录另过安全策略的 path 点位（读；宿主本身不限路径；桌面窗口不判）。
+  // 若配置了固定工作区根目录（SHUVIX_WORKSPACE_DIR），严格限定仅列该根下的直接子目录（与 iOS fixed-root 一致）。
+  defineHandler('fs:listDirectories', async (ctx, params?: ListDirectoriesParams) => {
+    const fixedRoot = getFixedWorkspaceRoot()
+    if (fixedRoot) {
+      const verdict = networkPathVerdict(ctx, 'read', () => fixedRoot, {
+        name: 'fs',
+        operation: 'listDirectories'
+      })
+      if (verdict && !verdict.allowed) {
+        return {
+          path: fixedRoot,
+          parent: null,
+          home: fixedRoot,
+          entries: [],
+          error: 'EACCES'
+        }
+      }
+      try {
+        mkdirSync(fixedRoot, { recursive: true })
+      } catch {
+        /* 无法创建时由 listDirectories 返回具体错误码 */
+      }
+      const listing = await listDirectories(
+        { path: fixedRoot, showHidden: params?.showHidden === true },
+        fixedRoot
+      )
+      return { ...listing, parent: null, home: fixedRoot }
+    }
     const verdict = networkPathVerdict(
       ctx,
       'read',
@@ -73,10 +101,30 @@ export function registerFsHandlers(): void {
     'fs:createDirectory',
     (ctx, params: CreateDirectoryParams): CreateDirectoryResult => {
       const name = typeof params?.name === 'string' ? params.name.trim() : ''
-      if (!isSafeWorkspaceId(name)) {
+      if (!isSafeWorkspaceId(name) || name.includes('\0')) {
         return { ok: false, error: 'EINVAL' }
       }
-      const parent = resolveListingPath(params?.parentPath, homedir())
+      const fixedRoot = getFixedWorkspaceRoot()
+      let parent: string
+      if (fixedRoot) {
+        if (name.startsWith('.')) {
+          return { ok: false, error: 'EINVAL' }
+        }
+        const requestedParent =
+          typeof params?.parentPath === 'string' ? params.parentPath.trim() : ''
+        if (requestedParent && resolve(requestedParent) !== fixedRoot) {
+          return { ok: false, error: 'EACCES' }
+        }
+        try {
+          mkdirSync(fixedRoot, { recursive: true })
+        } catch (err) {
+          const code = (err as { code?: unknown } | null)?.code
+          return { ok: false, error: typeof code === 'string' ? code : 'EIO' }
+        }
+        parent = fixedRoot
+      } else {
+        parent = resolveListingPath(params?.parentPath, homedir())
+      }
       const target = join(parent, name)
       const verdict = networkPathVerdict(ctx, 'write', () => target, {
         name: 'fs',

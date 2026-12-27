@@ -49,7 +49,8 @@ import { createServer as createNetServer, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Link } from '@earendil-works/chord'
-import type { ViewPrincipal } from '@shuvix/agent-runtime'
+import type { GateVerdict, ViewPrincipal } from '@shuvix/agent-runtime'
+import type { HostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import {
@@ -61,6 +62,7 @@ import {
 import type { ClientContext } from '../../../ipc/registry'
 import { createNetworkDispatcher } from '../dispatch'
 import { createNetworkLinkHub, type NetworkLinkHub } from '../networkLinks'
+import { NetworkPolicyGate } from '../policyGate'
 import { createNetworkServer, type NetworkServer, type NetworkServerDeps } from '../server'
 import { createNetworkTransport, type NetworkConnection, type NetworkTransport } from '../transport'
 // eslint-disable-next-line boundaries/dependencies -- 全栈用例：浏览器那一半（渲染端的 web 客户端）接到真的服务端上
@@ -930,5 +932,160 @@ describe('NS-29 全栈：渲染端的 web 客户端', () => {
     } finally {
       conn.dispose()
     }
+  })
+})
+
+describe('CT-NS 容器网关模式与 /host-capabilities.json', () => {
+  it('CT-NS-01 网关模式：任意域名/异端口 Host 返回 200 且不下发 device Cookie；WS 按 Origin+Host/X-Forwarded-Host 放行或 403，非 /ws 返回 404', async () => {
+    await boot({ gatewayMode: () => true })
+    const mappedPort = port === 17766 ? 17767 : 17766
+
+    // 任意域名 / 反代端口 / 异端口映射 / 无端口 localhost 均 200 且不下发 shuvix_device Cookie
+    for (const host of [
+      'shuvix.example.com',
+      'shuvix.example.com:8443',
+      `127.0.0.1:${mappedPort}`,
+      'localhost'
+    ]) {
+      const res = await http('/', { headers: { Host: host } })
+      expect(res.status, host).toBe(200)
+      expect(res.body, host).toBe(WEB_HTML)
+      expect(res.headers['set-cookie'], host).toBeUndefined()
+    }
+
+    // WS 升级：https Origin 匹配 Host、默认端口归一、逗号分隔 X-Forwarded-Host
+    await connect({
+      origin: 'https://shuvix.example.com',
+      headers: { Host: 'shuvix.example.com' }
+    })
+    await connect({
+      origin: 'https://shuvix.example.com',
+      headers: { Host: 'shuvix.example.com:443' }
+    })
+    await connect({
+      origin: 'https://shuvix.example.com:8443',
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        'X-Forwarded-Host': 'shuvix.example.com:8443, internal-proxy'
+      }
+    })
+    expect(onConnection).toHaveBeenCalledTimes(3)
+
+    // 缺失 / 跨站 / 错端口 Origin → 403
+    for (const opts of [
+      { origin: null, headers: { Host: 'shuvix.example.com' } },
+      { origin: 'https://evil.example', headers: { Host: 'shuvix.example.com' } },
+      { origin: 'https://shuvix.example.com:9443', headers: { Host: 'shuvix.example.com:8443' } }
+    ]) {
+      const res = await refused(opts)
+      expect(res.status, JSON.stringify(opts)).toBe(403)
+    }
+
+    // 非 /ws 路径仍 404
+    for (const path of ['/other', '/ws/']) {
+      const res = await refused({
+        path,
+        origin: 'https://shuvix.example.com',
+        headers: { Host: 'shuvix.example.com' }
+      })
+      expect(res.status, path).toBe(404)
+    }
+  })
+
+  it('CT-NS-02 网关模式跳过 socket / request / path / ws 策略门禁且 judgeGate 0 次；非网关模式全拒策略仍拦截', async () => {
+    const mediaFile = join(tmp, 'sample.txt')
+    writeFileSync(mediaFile, 'hello-media')
+
+    const denyVerdict: GateVerdict = {
+      allowed: false,
+      downgraded: false,
+      message: 'All denied',
+      decision: {
+        effect: 'deny',
+        tier: 'deny',
+        matched: ['deny-all#0'],
+        winning: 'deny-all#0'
+      }
+    }
+    const judgeGate = vi.fn(() => denyVerdict)
+    const gate = new NetworkPolicyGate({
+      contextFor: () => () => ({ judgeGate })
+    })
+    const fileRoutes = {
+      resolvePreviewPath: (_s: string, p: string) => p,
+      readSandboxLib: async () => undefined
+    }
+
+    // 网关模式：socket / request / path / ws 均放行，judgeGate 调 0 次
+    await boot({
+      gatewayMode: () => true,
+      gate,
+      fileRoutes: () => fileRoutes
+    })
+    expect((await http('/')).status).toBe(200)
+    const mediaRes = await http(`/files/media?path=${encodeURIComponent(mediaFile)}`)
+    expect(mediaRes.status).toBe(200)
+    expect(mediaRes.body).toBe('hello-media')
+    await connect({
+      origin: `http://127.0.0.1:${port}`,
+      headers: { Host: `127.0.0.1:${port}` }
+    })
+    expect(judgeGate).toHaveBeenCalledTimes(0)
+
+    // 对照非网关模式：全拒策略仍拦截（socket 阶段即断开）
+    await server!.stop()
+    await boot({
+      gatewayMode: () => false,
+      gate,
+      fileRoutes: () => fileRoutes
+    })
+    await expect(http('/')).rejects.toThrow()
+    expect(judgeGate).toHaveBeenCalled()
+  })
+
+  it('CT-NS-03 /host-capabilities.json 路由契约：GET/HEAD/405/每次现取与非网关 421 优先', async () => {
+    let caps: Partial<HostCapabilities> | undefined = { projectDirectoryMode: 'fixed-root' }
+    const hostCapabilities = vi.fn(() => caps)
+    await boot({ hostCapabilities })
+
+    for (const path of ['/host-capabilities.json', '/host-capabilities.json?v=1']) {
+      const res = await http(path)
+      expect(res.status, path).toBe(200)
+      expect(res.headers['content-type'], path).toBe('application/json; charset=utf-8')
+      expect(res.headers['cache-control'], path).toBe('no-store')
+      expect(res.headers['x-content-type-options'], path).toBe('nosniff')
+      expect(JSON.parse(res.body), path).toStrictEqual({ projectDirectoryMode: 'fixed-root' })
+    }
+
+    // 每次现取，缺省返回 {}
+    caps = undefined
+    const fallback = await http('/host-capabilities.json')
+    expect(fallback.status).toBe(200)
+    expect(JSON.parse(fallback.body)).toStrictEqual({})
+
+    // HEAD 返回 200、正确 Content-Length、空正文
+    caps = { projectDirectoryMode: 'fixed-root' }
+    const head = await http('/host-capabilities.json', { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.headers['content-length']).toBe(
+      String(Buffer.byteLength(JSON.stringify({ projectDirectoryMode: 'fixed-root' })))
+    )
+    expect(head.body).toBe('')
+
+    // POST / PUT / DELETE / OPTIONS → 405 + Allow: GET, HEAD 且不调回调
+    hostCapabilities.mockClear()
+    for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const res = await http('/host-capabilities.json', { method })
+      expect(res.status, method).toBe(405)
+      expect(res.headers.allow, method).toBe('GET, HEAD')
+    }
+    expect(hostCapabilities).not.toHaveBeenCalled()
+
+    // 非网关模式下坏 Host 仍先返回 421 且不调回调
+    const badHost = await http('/host-capabilities.json', {
+      headers: { Host: `evil.example:${port}` }
+    })
+    expect(badHost.status).toBe(421)
+    expect(hostCapabilities).not.toHaveBeenCalled()
   })
 })

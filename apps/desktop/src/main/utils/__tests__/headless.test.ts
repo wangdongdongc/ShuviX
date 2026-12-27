@@ -72,6 +72,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse as parseYaml } from 'yaml'
 import {
   enableHeadlessMode,
+  getFixedWorkspaceRoot,
   HEADLESS_DESKTOP_RUNNING_LINE,
   HEADLESS_LINE_PREFIX,
   HEADLESS_SHUTTING_DOWN_LINE,
@@ -88,6 +89,7 @@ import {
   headlessUpdateError,
   headlessUsage,
   headlessWindowError,
+  isContainerMode,
   isHeadless,
   parseHeadlessArgs,
   printHeadlessLine,
@@ -113,13 +115,28 @@ afterEach(() => {
 })
 
 describe('HL-P parseHeadlessArgs', () => {
-  it('HL-P1 空 argv、空 env → 恰是三个 false', () => {
-    expect(parseHeadlessArgs([], {})).toStrictEqual({ headless: false, lan: false, help: false })
-    expect(parseHeadlessArgs([])).toStrictEqual({ headless: false, lan: false, help: false })
+  it('HL-P1 空 argv、空 env → 恰是四个 false', () => {
+    expect(parseHeadlessArgs([], {})).toStrictEqual({
+      headless: false,
+      container: false,
+      lan: false,
+      help: false
+    })
+    expect(parseHeadlessArgs([])).toStrictEqual({
+      headless: false,
+      container: false,
+      lan: false,
+      help: false
+    })
   })
 
   it('HL-P2 --headless → headless', () => {
-    expect(parse(['--headless'])).toStrictEqual({ headless: true, lan: false, help: false })
+    expect(parse(['--headless'])).toStrictEqual({
+      headless: true,
+      container: false,
+      lan: false,
+      help: false
+    })
   })
 
   it('HL-P3 SHUVIX_HEADLESS 的取值', () => {
@@ -171,6 +188,7 @@ describe('HL-P parseHeadlessArgs', () => {
     const needs = `--port needs a value (${PORT_RANGE})`
     expect(parse(['--headless', '--port'])).toStrictEqual({
       headless: true,
+      container: false,
       lan: false,
       help: false,
       error: needs
@@ -218,9 +236,10 @@ describe('HL-P parseHeadlessArgs', () => {
         ],
         {}
       )
-    ).toStrictEqual({ headless: true, lan: false, help: false })
+    ).toStrictEqual({ headless: true, container: false, lan: false, help: false })
     expect(parse(['--portable', '--ports=1', '--network-ports=2', '--HEADLESS'])).toStrictEqual({
       headless: false,
+      container: false,
       lan: false,
       help: false
     })
@@ -242,7 +261,12 @@ describe('HL-P parseHeadlessArgs', () => {
     }
     expect(parse(['--lan'], { SHUVIX_LAN: '0' }).lan).toBe(true)
     for (const ignored of ['--lan=1', '--LAN', '--lan-only']) {
-      expect(parse([ignored]), ignored).toStrictEqual({ headless: false, lan: false, help: false })
+      expect(parse([ignored]), ignored).toStrictEqual({
+        headless: false,
+        container: false,
+        lan: false,
+        help: false
+      })
     }
     const both = parse(['--port', '--lan'])
     expect(both.error).toBe(`--port needs a value (${PORT_RANGE})`)
@@ -250,7 +274,12 @@ describe('HL-P parseHeadlessArgs', () => {
   })
 
   it('HL-P13 只有 --lan', () => {
-    expect(parse(['--lan'])).toStrictEqual({ headless: false, lan: true, help: false })
+    expect(parse(['--lan'])).toStrictEqual({
+      headless: false,
+      container: false,
+      lan: true,
+      help: false
+    })
   })
 
   const BIND_NEEDS =
@@ -261,18 +290,21 @@ describe('HL-P parseHeadlessArgs', () => {
   it('HL-P14 --bind 的两种写法；隐含 lan', () => {
     expect(parse(['--headless', '--bind', 'eth1'])).toStrictEqual({
       headless: true,
+      container: false,
       lan: true,
       help: false,
       bind: 'eth1'
     })
     expect(parse(['--headless', '--bind=eth1'])).toStrictEqual({
       headless: true,
+      container: false,
       lan: true,
       help: false,
       bind: 'eth1'
     })
     expect(parse(['--bind', 'eth1'])).toStrictEqual({
       headless: false,
+      container: false,
       lan: true,
       help: false,
       bind: 'eth1'
@@ -305,12 +337,14 @@ describe('HL-P parseHeadlessArgs', () => {
   it('HL-P16 缺值：末尾、--bind=、后面跟着开关（不吃掉它）、-x', () => {
     expect(parse(['--headless', '--bind'])).toStrictEqual({
       headless: true,
+      container: false,
       lan: false,
       help: false,
       error: BIND_NEEDS
     })
     expect(parse(['--headless', '--bind='])).toStrictEqual({
       headless: true,
+      container: false,
       lan: false,
       help: false,
       error: BIND_NEEDS
@@ -327,6 +361,7 @@ describe('HL-P parseHeadlessArgs', () => {
   it('HL-P17 SHUVIX_BIND', () => {
     expect(parse([], { SHUVIX_BIND: 'eth1' })).toStrictEqual({
       headless: false,
+      container: false,
       lan: true,
       help: false,
       bind: 'eth1'
@@ -335,6 +370,7 @@ describe('HL-P parseHeadlessArgs', () => {
     for (const empty of ['', '   ']) {
       expect(parse([], { SHUVIX_BIND: empty }), JSON.stringify(empty)).toStrictEqual({
         headless: false,
+        container: false,
         lan: false,
         help: false
       })
@@ -349,7 +385,13 @@ describe('HL-P parseHeadlessArgs', () => {
     expect(parse(['--bind', 'eth2'], { SHUVIX_BIND: 'eth1' }).bind).toBe('eth2')
     // 命令行给了 --bind：环境变量里的错不算数
     const argvWins = parse(['--bind', 'eth2'], { SHUVIX_BIND: 'a b' })
-    expect(argvWins).toStrictEqual({ headless: false, lan: true, help: false, bind: 'eth2' })
+    expect(argvWins).toStrictEqual({
+      headless: false,
+      container: false,
+      lan: true,
+      help: false,
+      bind: 'eth2'
+    })
   })
 
   it('HL-P18 --bind 给了多次：最后一个合法值；错误只记第一个', () => {
@@ -369,12 +411,14 @@ describe('HL-P parseHeadlessArgs', () => {
     for (const args of [['--BIND', 'eth1'], ['--bind-to', 'eth1'], ['--binds=x']]) {
       expect(parse(args), args.join(' ')).toStrictEqual({
         headless: false,
+        container: false,
         lan: false,
         help: false
       })
     }
     expect(parse(['--lan', '--bind', 'eth1'])).toStrictEqual({
       headless: false,
+      container: false,
       lan: true,
       help: false,
       bind: 'eth1'
@@ -389,14 +433,16 @@ describe('HL-U headlessUsage', () => {
   it('HL-U1 用法的内容与宽度', () => {
     const usage = headlessUsage()
     const lines = usage.split('\n')
-    expect(lines[0]).toBe('Usage: shuvix --headless [--port <n>]')
+    expect(lines[0]).toBe('Usage: shuvix --headless [--port <n>] [--container]')
     for (const needle of [
       '--headless',
+      '--container',
       '--port <n>',
       '--network-port',
       '--help, -h',
       'SHUVIX_HEADLESS=1',
-      'security policy network-admission',
+      'SHUVIX_CONTAINER=1',
+      'security policy\nnetwork-admission',
       'only this computer can (127.0.0.1)',
       'ssh -L 7766:127.0.0.1:7766',
       'follow Settings →\nNetwork access, or write',
@@ -415,13 +461,14 @@ describe('HL-U headlessUsage', () => {
     }
     expect(
       lines.some((line) =>
-        line.startsWith('Network access has no password: once the policy lets a device in,')
+        line.startsWith('Network access has no password: once access is allowed,')
       )
     ).toBe(true)
     const flags = new Set(usage.match(/--[A-Za-z][\w=-]*/g) ?? [])
     expect([...flags].sort()).toStrictEqual(
       [
         '--bind',
+        '--container',
         '--disable-gpu',
         '--headless',
         '--help',
@@ -718,72 +765,29 @@ describe('HL-W printHeadlessLine', () => {
 describe('HL-X 跨文件的措辞守卫', () => {
   const READY_PREFIX = headlessReadyLine([])
 
-  it('HL-X1a install-linux.sh：READY_PREFIX 与按措辞认失败的 case 模式', () => {
-    expect(READY_PREFIX).toBe('ShuviX headless: ready — open one of: ')
-    const script = read(join(REPO_ROOT, 'scripts/install-linux.sh'))
-    const prefix = /^READY_PREFIX="([^"]*)"$/m.exec(script)
-    expect(prefix, 'READY_PREFIX="…" in install-linux.sh').not.toBeNull()
-    expect(prefix![1]).toBe(READY_PREFIX)
-
-    const patterns = [...script.matchAll(/\*"(ShuviX [^"]*)"\*/g)].map((m) => m[1])
-    expect(patterns).toContain('ShuviX headless: cannot listen')
-    expect(patterns).toContain('ShuviX desktop app is already running')
-    expect(headlessListenErrorLine(1, 'X').startsWith('ShuviX headless: cannot listen')).toBe(true)
-    expect(HEADLESS_DESKTOP_RUNNING_LINE).toContain('ShuviX desktop app is already running')
-  })
-
-  it('HL-X1b linux-headless.yml：grep / test 的字面量都是某一行的前缀（127.0.0.1 是缺省）', () => {
+  it('HL-X1b linux-headless.yml：容器冒烟的 grep 字面量都是某一行的前缀', () => {
     const workflow = read(join(REPO_ROOT, '.github/workflows/linux-headless.yml'))
     const N = 7766
-    const sub = (literal: string, quote: string): string =>
-      quote === '"' ? literal.replaceAll('$PORT', String(N)) : literal
     const greps = [...workflow.matchAll(/grep -q?F (?:'([^']*)'|"([^"]*)")/g)].flatMap((m) => {
       const literal = m[1] ?? m[2]
-      return literal.includes('ShuviX headless')
-        ? [sub(literal, m[1] === undefined ? '"' : "'")]
-        : []
+      return literal.includes('ShuviX headless') ? [literal] : []
     })
     const loopback = [`http://127.0.0.1:${N}`]
-    const lanDeprecation = headlessDeprecationLine({ lan: true })!
     const candidates = [
       headlessReadyLine(loopback),
-      headlessAlreadyRunningLine(loopback),
       HEADLESS_SHUTTING_DOWN_LINE,
-      HEADLESS_STOPPED_LINE,
-      lanDeprecation
+      HEADLESS_STOPPED_LINE
     ]
-    // 至少有就绪 / 已经在跑 / 开始退出 / 退出完 / 弃用这几种（防止正则什么也没抽到就空过）
-    expect(new Set(greps).size).toBeGreaterThanOrEqual(6)
+    expect(new Set(greps).size).toBeGreaterThanOrEqual(3)
     for (const literal of greps) {
       expect(
         candidates.some((c) => c.startsWith(literal)),
         `workflow grep literal ${JSON.stringify(literal)}`
       ).toBe(true)
     }
-    const already = greps.filter((l) => l.startsWith('ShuviX headless: already running'))
-    expect(already).toStrictEqual([headlessAlreadyRunningLine([`http://127.0.0.1:${N}`])])
+    expect(greps).toContain(READY_PREFIX)
     expect(greps).toContain(HEADLESS_SHUTTING_DOWN_LINE)
     expect(greps).toContain(HEADLESS_STOPPED_LINE)
-    expect(greps).toContain(READY_PREFIX)
-    // 重跑加 --lan 的那一步按弃用那一行认（措辞一变就悄悄失灵）
-    expect(
-      greps.some((l) => l.includes('--lan is deprecated') && lanDeprecation.startsWith(l))
-    ).toBe(true)
-
-    const tests = [...workflow.matchAll(/test "\$line" = "([^"]*)"/g)].map((m) =>
-      m[1].replaceAll('$PORT', String(N))
-    )
-    expect(tests).toStrictEqual([headlessReadyLine([`http://127.0.0.1:${N}`])])
-
-    // 只给这台电脑时，局域网地址收到内置 network-admission 的 403：正文按 prompt 里的一句认
-    const policy = read(
-      join(REPO_ROOT, 'packages/agent-runtime/src/security/builtinPolicies/md/network-admission.md')
-    )
-    const prompt = /^\s*prompt: (.*)$/m.exec(policy)
-    expect(prompt, 'prompt: in the builtin network-admission.md').not.toBeNull()
-    const denied = [...workflow.matchAll(/grep -qF '([^']*)' denied\.txt/g)].map((m) => m[1])
-    expect(denied.length).toBeGreaterThanOrEqual(1)
-    for (const literal of denied) expect(prompt![1], literal).toContain(literal)
   })
 
   it('HL-X1c e2e harness 的 HEADLESS_READY_PREFIX', () => {
@@ -804,7 +808,7 @@ describe('HL-X 跨文件的措辞守卫', () => {
     expect(pkg.name).toBe('shuvix')
   })
 
-  it('HL-X3 RELEASE_REPO 与 electron-builder.yml 的 publish、install-linux.sh 的缺省 REPO 一致', () => {
+  it('HL-X3 RELEASE_REPO 与 electron-builder.yml 的 publish 一致', () => {
     const builder = parseYaml(read(join(DESKTOP_ROOT, 'electron-builder.yml'))) as {
       publish?: { provider?: string; owner?: string; repo?: string }
     }
@@ -812,36 +816,15 @@ describe('HL-X 跨文件的措辞守卫', () => {
     expect(typeof builder.publish?.owner).toBe('string')
     expect(typeof builder.publish?.repo).toBe('string')
     expect(RELEASE_REPO).toBe(`${builder.publish!.owner}/${builder.publish!.repo}`)
-
-    const script = read(join(REPO_ROOT, 'scripts/install-linux.sh'))
-    const m = /^REPO="\$\{SHUVIX_INSTALL_REPO:-([^}"]*)\}"$/m.exec(script)
-    expect(m, 'REPO="${SHUVIX_INSTALL_REPO:-…}" in install-linux.sh').not.toBeNull()
-    expect(m![1]).toBe(RELEASE_REPO)
   })
 
-  it('HL-X4 release.yml：publish job 把 install-linux.sh 拷进 dist/，之后的 Release 那一步上传 dist/*', () => {
+  it('HL-X4 release.yml：不再附带 install-linux.sh，而是包含 build-docker / publish-docker 作业', () => {
     const text = read(join(REPO_ROOT, '.github/workflows/release.yml'))
-    expect(text).toContain('cp scripts/install-linux.sh dist/install-linux.sh')
+    expect(text).not.toContain('install-linux.sh')
 
-    type Step = { name?: string; run?: string; uses?: string; with?: Record<string, unknown> }
-    const workflow = parseYaml(text) as { jobs?: Record<string, { steps?: Step[] }> }
-    const jobs = Object.values(workflow.jobs ?? {})
-    const job = jobs.find((j) =>
-      (j.steps ?? []).some((s) => (s.uses ?? '').startsWith('softprops/action-gh-release'))
-    )
-    expect(job, 'the job that creates the GitHub Release').toBeDefined()
-    const steps = job!.steps ?? []
-    const copyAt = steps.findIndex((s) =>
-      (s.run ?? '')
-        .split('\n')
-        .some((line) => line.trim() === 'cp scripts/install-linux.sh dist/install-linux.sh')
-    )
-    const releaseAt = steps.findIndex((s) =>
-      (s.uses ?? '').startsWith('softprops/action-gh-release')
-    )
-    expect(copyAt, 'the cp step is in the release job').toBeGreaterThanOrEqual(0)
-    expect(copyAt).toBeLessThan(releaseAt)
-    expect(steps[releaseAt].with?.files).toBe('dist/*')
+    const workflow = parseYaml(text) as { jobs?: Record<string, unknown> }
+    expect(workflow.jobs).toHaveProperty('build-docker')
+    expect(workflow.jobs).toHaveProperty('publish-docker')
   })
 
   it('HL-X5 deb.depends：整份替换缺省清单 —— 缺省九项一项不少，只多一项 ALSA', () => {
@@ -889,113 +872,13 @@ describe('HL-X 跨文件的措辞守卫', () => {
   })
 })
 
-describe('HL-UP 无头运行时的更新命令', () => {
-  const CMD = (tag: string): string =>
-    'curl -fsSL https://github.com/wangdongdongc/ShuviX/releases/download/' +
-    tag +
-    '/install-linux.sh | bash -s -- --version ' +
-    tag
-  const SHAPE =
-    /^curl -fsSL https:\/\/github\.com\/wangdongdongc\/ShuviX\/releases\/download\/(v[0-9A-Za-z.-]+)\/install-linux\.sh \| bash -s -- --version \1$/
-  const ACCEPTED: Array<[string, string]> = [
-    ['0.2.13', 'v0.2.13'],
-    ['v0.2.13', 'v0.2.13'],
-    ['0.2.12-beta.1', 'v0.2.12-beta.1'],
-    ['v1.0.0-rc1', 'v1.0.0-rc1'],
-    ['10.20.30', 'v10.20.30']
-  ]
-
-  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
-  const setPlatform = (value: NodeJS.Platform): void => {
-    Object.defineProperty(process, 'platform', { ...platformDescriptor, value })
-  }
-  afterEach(() => {
-    Object.defineProperty(process, 'platform', platformDescriptor)
-  })
-
-  it('HL-UP1 linux 上收的形状 → 固定的那条命令（tag 恰带一个 v）', () => {
-    for (const [version, tag] of ACCEPTED) {
-      expect(headlessUpdateCommand(version, 'linux'), version).toBe(CMD(tag))
-    }
-    expect(headlessUpdateCommand('v0.2.13', 'linux')).not.toContain('vv')
-  })
-
-  it('HL-UP2 每条收下的命令都合固定的形状：同一个 tag 下载、同一个 tag 安装，不带别的开关', () => {
-    for (const [version] of ACCEPTED) {
-      const command = headlessUpdateCommand(version, 'linux')
-      expect(command, version).not.toBeNull()
-      expect(command!, version).toMatch(SHAPE)
-      for (const flag of ['--service', '--port', '--lan', '--uninstall', '--dry-run']) {
-        expect(command!, `${version} ${flag}`).not.toContain(flag)
-      }
-    }
-  })
-
-  it('HL-UP3 不是 x.y.z[-pre] 的一律 null', () => {
-    const rejected = [
-      '',
-      'latest',
-      '1.2',
-      '1.2.3.4',
-      '1.2.3-',
-      '1.2.3+build.5',
-      'V1.2.3',
-      'vv1.2.3',
-      ' 1.2.3',
-      '1.2.3 ',
-      '1.2.3\n',
-      '1.2.3\nrm -rf ~',
-      '\uFF11.2.3',
-      '1.2.3-\u03B2',
-      '1.2.3-$(id)',
-      '1.2.3-`id`',
-      '1.2.3&&id',
-      '1.2.3-beta|sh'
-    ]
-    const SHELL_CHARS = [
-      ';',
-      '|',
-      '&',
-      '$',
-      '`',
-      "'",
-      '"',
-      '\\',
-      '<',
-      '>',
-      '(',
-      ')',
-      '{',
-      '}',
-      '*',
-      '?',
-      '!',
-      '~',
-      '#',
-      ' ',
-      '\t',
-      '\r',
-      '\n'
-    ]
-    for (const c of SHELL_CHARS) rejected.push(`1.2.3-a${c}b`, `${c}1.2.3`, `1.2.3${c}`)
-    expect(rejected).toContain('1.2.3-a;b')
-    for (const version of rejected) {
-      expect(headlessUpdateCommand(version, 'linux'), JSON.stringify(version)).toBeNull()
-    }
-  })
-
-  it('HL-UP4 不是 linux：合法版本号也 → null', () => {
-    for (const platform of ['darwin', 'win32', 'freebsd'] as const) {
-      for (const [version] of ACCEPTED) {
+describe('HL-UP 无头运行时的更新命令（已移除 install-linux.sh，一律 null）', () => {
+  it('HL-UP1 任意平台与版本号一律返回 null', () => {
+    for (const platform of ['linux', 'darwin', 'win32', 'freebsd'] as const) {
+      for (const version of ['0.2.13', 'v0.2.13', '0.2.12-beta.1', '']) {
         expect(headlessUpdateCommand(version, platform), `${platform} ${version}`).toBeNull()
       }
     }
-  })
-
-  it('HL-UP5 缺省平台 = process.platform', () => {
-    setPlatform('linux')
-    expect(headlessUpdateCommand('0.2.13')).toBe(CMD('v0.2.13'))
-    setPlatform('darwin')
     expect(headlessUpdateCommand('0.2.13')).toBeNull()
   })
 
@@ -1004,11 +887,117 @@ describe('HL-UP 无头运行时的更新命令', () => {
     expect(error).toBeInstanceOf(Error)
     expect(error.code).toBe('headless')
     expect(error.message).toBe(
-      'ShuviX is running headless and does not install updates itself. Update it on the computer running it (on Linux: rerun install-linux.sh).'
+      'ShuviX is running headless and does not install updates itself. Update it on the computer running it (or pull the new container image).'
     )
     const again = headlessUpdateError()
     expect(again).not.toBe(error)
     expect(again.message).toBe(error.message)
-    expect(again.code).toBe('headless')
+    expect(again.code).toBe(error.code)
+  })
+})
+
+describe('CT-HL 容器模式开关与固定工作区根目录', () => {
+  const ORIGINAL_WORKSPACE_DIR = process.env.SHUVIX_WORKSPACE_DIR
+
+  afterEach(() => {
+    if (ORIGINAL_WORKSPACE_DIR === undefined) {
+      delete process.env.SHUVIX_WORKSPACE_DIR
+    } else {
+      process.env.SHUVIX_WORKSPACE_DIR = ORIGINAL_WORKSPACE_DIR
+    }
+  })
+
+  it('CT-HL-01 parseHeadlessArgs 容器模式解析：--container / SHUVIX_CONTAINER 隐含 headless，非法写法忽略，不吞端口后的开关', () => {
+    // --container 隐含 headless（即使 SHUVIX_HEADLESS=0）
+    expect(parse(['--container'], { SHUVIX_HEADLESS: '0' })).toStrictEqual({
+      headless: true,
+      container: true,
+      lan: false,
+      help: false
+    })
+
+    // SHUVIX_CONTAINER 真值列表（即使 SHUVIX_HEADLESS=0）
+    for (const yes of ['1', 'true', 'TRUE', 'Yes', 'yes', ' yes ']) {
+      const parsed = parse([], { SHUVIX_CONTAINER: yes, SHUVIX_HEADLESS: '0' })
+      expect(parsed.container, JSON.stringify(yes)).toBe(true)
+      expect(parsed.headless, JSON.stringify(yes)).toBe(true)
+    }
+
+    // SHUVIX_CONTAINER 假值列表
+    for (const no of ['0', 'false', 'no', 'on', '', undefined]) {
+      const parsed = parse([], { SHUVIX_CONTAINER: no })
+      expect(parsed.container, JSON.stringify(no)).toBe(false)
+      expect(parsed.headless, JSON.stringify(no)).toBe(false)
+    }
+
+    // 非法命令行写法不认
+    for (const ignored of ['--CONTAINER', '--container=1', '--containers']) {
+      expect(parse([ignored]), ignored).toStrictEqual({
+        headless: false,
+        container: false,
+        lan: false,
+        help: false
+      })
+    }
+
+    // ['--port', '--container'] 报端口缺值且不吞掉 --container
+    const swallowed = parse(['--port', '--container'])
+    expect(swallowed.error).toBe(`--port needs a value (${PORT_RANGE})`)
+    expect(swallowed.container).toBe(true)
+    expect(swallowed.headless).toBe(true)
+    expect('port' in swallowed).toBe(false)
+  })
+
+  it('CT-HL-02 进程级容器开关生命周期与离屏渲染判断', () => {
+    expect(isContainerMode()).toBe(false)
+    expect(isHeadless()).toBe(false)
+
+    enableHeadlessMode({ container: true })
+    expect(isHeadless()).toBe(true)
+    expect(isContainerMode()).toBe(true)
+    expect(rendersOffscreen('linux')).toBe(true)
+    expect(rendersOffscreen('darwin')).toBe(false)
+    expect(rendersOffscreen('win32')).toBe(false)
+
+    enableHeadlessMode()
+    expect(isHeadless()).toBe(true)
+    expect(isContainerMode()).toBe(false)
+
+    // 非布尔 container 视为 false
+    for (const nonBool of ['true', '1', 1, {}, null]) {
+      enableHeadlessMode({ container: nonBool as unknown as boolean })
+      expect(isContainerMode(), JSON.stringify(nonBool)).toBe(false)
+    }
+
+    enableHeadlessMode({ container: true })
+    expect(isContainerMode()).toBe(true)
+    resetHeadlessModeForTests()
+    expect(isContainerMode()).toBe(false)
+    expect(isHeadless()).toBe(false)
+  })
+
+  it('CT-HL-03 getFixedWorkspaceRoot(env) 规范化绝对路径、拒绝相对/空值、缺省实时读 process.env', () => {
+    expect(getFixedWorkspaceRoot({ SHUVIX_WORKSPACE_DIR: '  /workspace  ' })).toBe(
+      resolve('/workspace')
+    )
+    expect(getFixedWorkspaceRoot({ SHUVIX_WORKSPACE_DIR: '/workspace/' })).toBe(
+      resolve('/workspace')
+    )
+    expect(getFixedWorkspaceRoot({ SHUVIX_WORKSPACE_DIR: '/a/b/../c' })).toBe(resolve('/a/c'))
+
+    for (const bad of ['./workspace', 'workspace', '../ws', '~/ws', '', '   ', undefined]) {
+      expect(
+        getFixedWorkspaceRoot({ SHUVIX_WORKSPACE_DIR: bad }),
+        JSON.stringify(bad)
+      ).toBeUndefined()
+    }
+
+    // 缺省参数实时读取 process.env.SHUVIX_WORKSPACE_DIR
+    delete process.env.SHUVIX_WORKSPACE_DIR
+    expect(getFixedWorkspaceRoot()).toBeUndefined()
+    process.env.SHUVIX_WORKSPACE_DIR = ' /srv/projects/../ws/ '
+    expect(getFixedWorkspaceRoot()).toBe(resolve('/srv/ws'))
+    process.env.SHUVIX_WORKSPACE_DIR = './relative'
+    expect(getFixedWorkspaceRoot()).toBeUndefined()
   })
 })

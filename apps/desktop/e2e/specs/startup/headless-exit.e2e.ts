@@ -25,7 +25,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { freePort, runToExit, type RunToExitResult } from '../../harness/launch'
 
 const READY_PREFIX = 'ShuviX headless: ready — open one of: '
-const USAGE_FIRST = 'Usage: shuvix --headless [--port <n>]'
+const USAGE_FIRST = 'Usage: shuvix --headless [--port <n>] [--container]'
 const USAGE_HEADLESS = '  --headless          run without windows (same as SHUVIX_HEADLESS=1)'
 const USAGE_HELP = '  --help, -h          print this help and exit'
 const SHUTTING_DOWN = 'ShuviX headless: shutting down'

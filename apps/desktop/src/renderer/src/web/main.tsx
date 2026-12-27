@@ -5,8 +5,9 @@
  * 通道表，见 `webApi.ts` / `wsConnection.ts`），**再**动态引入 i18n、样式与 `App` —— 有些模块在求值时就读
  * `window.api`，静态 import 会在本文件的代码跑之前把它们求值掉。
  */
+import type { HostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import { NETWORK_WS_PATH } from '../../../shared/networkEnvelope'
-import { networkMediaUrl } from '../../../shared/networkRoutes'
+import { NETWORK_HOST_CAPABILITIES_PATH, networkMediaUrl } from '../../../shared/networkRoutes'
 import { createWsConnection, type WsConnection } from './wsConnection'
 import { createWebApi, webDesktopOnlyChannels, webLocalHandlers } from './webApi'
 import { notifyDesktopOnly } from './webNotices'
@@ -34,6 +35,17 @@ connectionRef.current = connection
 window.api = createWebApi(connection)
 
 async function start(): Promise<void> {
+  try {
+    const res = await fetch(NETWORK_HOST_CAPABILITIES_PATH, { cache: 'no-store' })
+    if (res.ok) {
+      const caps = (await res.json()) as Partial<HostCapabilities>
+      if (caps && typeof caps === 'object' && !Array.isArray(caps)) {
+        window.api.app.capabilities = caps
+      }
+    }
+  } catch {
+    /* 忽略：保留默认能力声明 */
+  }
   await import('../i18n')
   await import('../assets/main.css')
   settleFirstPaintBackground()

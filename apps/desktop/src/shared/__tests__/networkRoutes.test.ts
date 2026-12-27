@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { isSandboxLibBase } from '@shuvix/chat-protocol/utils/interactiveFence'
 import {
   NETWORK_DOWNLOAD_PATH,
+  NETWORK_HOST_CAPABILITIES_PATH,
   NETWORK_LIB_PREFIX,
   NETWORK_MEDIA_PATH,
   NETWORK_PREVIEW_PATH,
@@ -128,5 +129,11 @@ describe('NR-4 networkShownImageUrl', () => {
         expect([...parsed.searchParams.keys()].sort()).toStrictEqual(['file', 'session'])
       }
     }
+  })
+})
+
+describe('CT-NR-01 NETWORK_HOST_CAPABILITIES_PATH', () => {
+  it('CT-NR-01 宿主能力声明路由常量为 /host-capabilities.json', () => {
+    expect(NETWORK_HOST_CAPABILITIES_PATH).toBe('/host-capabilities.json')
   })
 })
