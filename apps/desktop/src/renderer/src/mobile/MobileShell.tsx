@@ -1030,7 +1030,7 @@ function MobileShellBody(): React.JSX.Element {
                       data-sidebar-density="touch"
                       style={view === 'calendar' && !scope ? undefined : { display: 'none' }}
                     >
-                      <CalendarPanel mobile onOpenSession={openChat} />
+                      <CalendarPanel mobile onOpenSession={openChat} onEditProject={editProject} />
                     </div>
                   )}
                 </div>
@@ -1195,7 +1195,10 @@ function MobileShellBody(): React.JSX.Element {
               key={projectSettings.id}
               projectId={projectSettings.id}
               page={projectSettings.page}
-              backLabel={scope?.label ?? t('mobile.tabSessions')}
+              backLabel={
+                scope?.label ??
+                (view === 'calendar' ? t('panel.calendar') : t('mobile.tabSessions'))
+              }
               onOpenPage={(page) => pushProjectSettings(projectSettings.id, page)}
               onBack={backFromProjectSettings}
               onClosed={closeProjectSettings}

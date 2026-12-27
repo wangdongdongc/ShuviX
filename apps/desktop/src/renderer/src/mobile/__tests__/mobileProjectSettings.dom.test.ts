@@ -3,19 +3,23 @@
  * 手机布局的项目设置（mobile/MobileProjectSettings.tsx，jsdom）。
  *
  * 契约：首页是分组卡片 —— 名称（就地改：失焦或回车存，去掉首尾空白；空的 / 没变的不存并退回；输入法组字中的回车
- * 不算；那一格还聚焦着就走了也存）与文件夹（只显示路径）；项目提示词（推入一页，行尾写着填没填）；「新会话的
- * 默认值」下面是扩展能力（数 = 勾着的、还在的 MCP）与知识库（数 = 选着的、还在的库；没存过跟着宿主的缺省），各推入
- * 一页，没有可选的就没有那一行；归档项目（先确认；存上了才收起）。没有「保存」：改了就存 —— 提示词停笔 600ms 或
- * 离开那一页 / 失焦 / 卸载时存一次；扩展能力与知识库每动一下存一次整份清单；知识库没动过就不写。环境变量不在这里。
+ * 不算；那一格还聚焦着就走了也存）与文件夹（宿主提供 `app.openDirectoryDialog` 时可点击更换目录，去掉首尾空白
+ * 后经 `project.update({ id, path })` 即时保存；取消 / 空 / 未变不存；失败保留原路径并显示错误提示；进行中禁用
+ * 防重入；卸载后不回写；宿主未提供时只读展示路径）；项目提示词（推入一页，行尾写着填没填）；「新会话的默认值」
+ * 下面是扩展能力（数 = 勾着的、还在的 MCP）与知识库（数 = 选着的、还在的库；没存过跟着宿主的缺省），各推入一页，
+ * 没有可选的就没有那一行；归档项目（先确认；存上了才收起）。没有「保存」：改了就存 —— 提示词停笔 600ms 或离开
+ * 那一页 / 失焦 / 卸载时存一次；扩展能力与知识库每动一下存一次整份清单；知识库没动过就不写。环境变量不在这里。
  * 哪一页由外面管（`page` / `onOpenPage` / `onBack` / `onClosed`）。项目不在了 → `onClosed()`；工具清单或知识库
  * 清单取不到只是少那两行。
  *
  *   MP-1..13  首页：框架、加载、改名、各行与行尾的数、归档、环境变量
  *   MP-14..18 提示词那一页的存法
  *   MP-19..23 扩展能力 / 知识库两页
+ *   MP-24     宿主能力裁剪
+ *   MP-25..36 文件夹路径选择与保存
  *
- * `window.api` 的四个调用是替身；`@shuvix/chat-ui` 只留真的 `isImeComposing`；`@shuvix/app-shell` 的
- * ExtensionsSection 是记 props 的替身，ConfirmDialog 是两颗按钮；MobilePage 是真的。真 en 文案。
+ * `window.api` 的调用（含可选 `app.openDirectoryDialog`）是替身；`@shuvix/chat-ui` 只留真的 `isImeComposing`；
+ * `@shuvix/app-shell` 的 ExtensionsSection 是记 props 的替身，ConfirmDialog 是两颗按钮；MobilePage 是真的。真 en 文案。
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -580,9 +584,26 @@ describe('MobileProjectSettings: the index', () => {
     expect(update).toHaveBeenCalledTimes(1)
   })
 
-  it('MP-24 iOS capabilities hide the whole defaults section and never request candidate lists; unsupported sub pages fall back to index', async () => {
+  it('MP-24 iOS capabilities show extensions but hide knowledge; unsupported sub pages fall back to index', async () => {
     ;(window as unknown as { api: { app: unknown } }).api.app = {
       capabilities: IOS_HOST_CAPABILITIES
+    }
+    await open()
+    expect(navRow('extensions')).not.toBeNull()
+    expect(navRow('knowledge')).toBeNull()
+    expect(toolsList).toHaveBeenCalledTimes(1)
+    expect(baseOptions).not.toHaveBeenCalled()
+
+    render({ page: 'extensions' })
+    expect(kind()).toBe('project-extensions')
+    render({ page: 'knowledge' })
+    expect(kind()).toBe('project-index')
+    expect(q('[data-mobile-project-section]')).toBeNull()
+  })
+
+  it('MP-24b when both defaults capabilities are disabled, hides the whole defaults section and skips candidate lists', async () => {
+    ;(window as unknown as { api: { app: unknown } }).api.app = {
+      capabilities: { ...IOS_HOST_CAPABILITIES, projectExtensions: false }
     }
     await open()
     expect(navRow('extensions')).toBeNull()
@@ -590,11 +611,7 @@ describe('MobileProjectSettings: the index', () => {
     expect(container.textContent).not.toContain(M.projectDefaults)
     expect(toolsList).not.toHaveBeenCalled()
     expect(baseOptions).not.toHaveBeenCalled()
-
     render({ page: 'extensions' })
-    expect(kind()).toBe('project-index')
-    expect(q('[data-mobile-project-section]')).toBeNull()
-    render({ page: 'knowledge' })
     expect(kind()).toBe('project-index')
     expect(q('[data-mobile-project-section]')).toBeNull()
   })
@@ -927,12 +944,340 @@ describe('MobileProjectSettings: default agent in Chinese (DA-02)', () => {
   })
 })
 
+describe('MobileProjectSettings: the folder path', () => {
+  const openDirectoryDialog = vi.fn<() => Promise<string | null>>()
+  const folderBtn = (): HTMLButtonElement | null =>
+    container.querySelector<HTMLButtonElement>('[data-mobile-project-folder]')
+  const pathText = (): string | null => text('[data-mobile-project-path]')
+  const setApp = (app: unknown): void => {
+    ;(window as unknown as { api: { app: unknown } }).api.app = app
+  }
+
+  beforeEach(() => {
+    openDirectoryDialog.mockReset().mockResolvedValue(null)
+    setApp({ capabilities: DEFAULT_HOST_CAPABILITIES, openDirectoryDialog })
+  })
+
+  it('MP-25 with openDirectoryDialog, tapping the folder row picks and saves the new path', async () => {
+    openDirectoryDialog.mockResolvedValueOnce('/w/beta')
+    await open()
+
+    const btn = folderBtn()
+    expect(btn).not.toBeNull()
+    expect(btn!.tagName).toBe('BUTTON')
+    expect(btn!.disabled).toBe(false)
+    expect(btn!.querySelector('[data-mobile-project-path]')?.textContent).toBe('/w/alpha')
+    expect(btn!.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+
+    click(btn!)
+    await flush()
+
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/w/beta' })
+    expect(pathText()).toBe('/w/beta')
+    expect(q('[role="alert"]')).toBeNull()
+    expect(folderBtn()!.disabled).toBe(false)
+  })
+
+  it('MP-26 under iOS fixed-root capabilities, the folder row still opens the dialog and saves', async () => {
+    setApp({ capabilities: IOS_HOST_CAPABILITIES, openDirectoryDialog })
+    openDirectoryDialog.mockResolvedValueOnce('/ios-root/beta')
+    await open()
+
+    const btn = folderBtn()
+    expect(btn).not.toBeNull()
+    expect(btn!.tagName).toBe('BUTTON')
+    expect(btn!.disabled).toBe(false)
+    expect(btn!.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+
+    click(btn!)
+    await flush()
+
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/ios-root/beta' })
+    expect(pathText()).toBe('/ios-root/beta')
+    expect(q('[role="alert"]')).toBeNull()
+    expect(folderBtn()!.disabled).toBe(false)
+  })
+
+  it.each<[string, string, string]>([
+    ['leading/trailing spaces and newline', '  /w/beta \n ', '/w/beta'],
+    ['Windows backslashes and spaces', '  C:\\Users\\dev\\my repo  ', 'C:\\Users\\dev\\my repo'],
+    ['CJK characters and spaces', '/Users/工作区/项目 1', '/Users/工作区/项目 1']
+  ])('MP-27 trims and preserves cross-platform paths (%s)', async (_label, picked, expected) => {
+    openDirectoryDialog.mockResolvedValueOnce(picked)
+    await open()
+
+    click(folderBtn()!)
+    await flush()
+
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith({ id: 'p1', path: expected })
+    expect(pathText()).toBe(expected)
+  })
+
+  it.each<[string, string | null]>([
+    ['null (cancelled)', null],
+    ['empty string', ''],
+    ['whitespace only', '   \t\n  '],
+    ['unchanged path', '/w/alpha'],
+    ['unchanged path with whitespace', '  /w/alpha  ']
+  ])('MP-28 returning %s skips saving and leaves the path intact', async (_label, picked) => {
+    openDirectoryDialog.mockResolvedValueOnce(picked)
+    await open()
+
+    click(folderBtn()!)
+    await flush()
+
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(1)
+    expect(update).not.toHaveBeenCalled()
+    expect(pathText()).toBe('/w/alpha')
+    expect(q('[role="alert"]')).toBeNull()
+    expect(folderBtn()!.disabled).toBe(false)
+  })
+
+  it('MP-28 picking the newly saved path again skips saving', async () => {
+    openDirectoryDialog.mockResolvedValueOnce('/w/beta').mockResolvedValueOnce('/w/beta')
+    await open()
+
+    click(folderBtn()!)
+    await flush()
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/w/beta' })
+    expect(pathText()).toBe('/w/beta')
+
+    click(folderBtn()!)
+    await flush()
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(2)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(pathText()).toBe('/w/beta')
+    expect(q('[role="alert"]')).toBeNull()
+    expect(folderBtn()!.disabled).toBe(false)
+  })
+
+  it('MP-29 a rejected openDirectoryDialog does not throw or save, and a retry succeeds', async () => {
+    openDirectoryDialog
+      .mockRejectedValueOnce(new Error('dialog unavailable'))
+      .mockResolvedValueOnce('/w/beta')
+    await open()
+
+    expect(() => click(folderBtn()!)).not.toThrow()
+    await flush()
+    expect(update).not.toHaveBeenCalled()
+    expect(pathText()).toBe('/w/alpha')
+    expect(q('[role="alert"]')).toBeNull()
+    expect(folderBtn()!.disabled).toBe(false)
+
+    click(folderBtn()!)
+    await flush()
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(2)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/w/beta' })
+    expect(pathText()).toBe('/w/beta')
+    expect(folderBtn()!.disabled).toBe(false)
+  })
+
+  it.each<[string, () => void]>([
+    ['{ success: false }', () => update.mockResolvedValueOnce({ success: false })],
+    ['rejected', () => update.mockRejectedValueOnce(new Error('offline'))]
+  ])(
+    'MP-30 when project.update fails (%s), keeps the old path, shows an alert and re-enables the button',
+    async (_label, failNextUpdate) => {
+      openDirectoryDialog.mockResolvedValueOnce('/w/beta')
+      failNextUpdate()
+      await open()
+
+      click(folderBtn()!)
+      await flush()
+
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/w/beta' })
+      expect(pathText()).toBe('/w/alpha')
+      expect(text('[role="alert"]')).toBe(en.notebook.saveFailed)
+      expect(folderBtn()!.disabled).toBe(false)
+    }
+  )
+
+  it('MP-31 a successful retry after a save failure clears the alert and updates the path', async () => {
+    openDirectoryDialog.mockResolvedValueOnce('/w/beta').mockResolvedValueOnce('/w/gamma')
+    update.mockResolvedValueOnce({ success: false }).mockResolvedValueOnce({ success: true })
+    await open()
+
+    click(folderBtn()!)
+    await flush()
+    expect(text('[role="alert"]')).toBe(en.notebook.saveFailed)
+    expect(pathText()).toBe('/w/alpha')
+
+    click(folderBtn()!)
+    await flush()
+    expect(q('[role="alert"]')).toBeNull()
+    expect(pathText()).toBe('/w/gamma')
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update).toHaveBeenLastCalledWith({ id: 'p1', path: '/w/gamma' })
+  })
+
+  it('MP-32 disables the folder button and guards against re-entry while picking or saving', async () => {
+    let resolveDialog!: (value: string | null) => void
+    let resolveUpdate!: (value: { success: boolean }) => void
+    openDirectoryDialog.mockImplementation(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveDialog = resolve
+        })
+    )
+    update.mockImplementation(
+      () =>
+        new Promise<{ success: boolean }>((resolve) => {
+          resolveUpdate = resolve
+        })
+    )
+    await open()
+
+    // 同一 tick 连续点击两次
+    act(() => {
+      const btn = folderBtn()!
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(1)
+
+    // openDirectoryDialog 挂起期间按钮禁用且再点不重入
+    expect(folderBtn()!.disabled).toBe(true)
+    click(folderBtn()!)
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(1)
+    expect(update).not.toHaveBeenCalled()
+
+    // project.update 挂起期间按钮仍禁用且再点不触发新对话框或新保存
+    resolveDialog('/w/beta')
+    await flush()
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/w/beta' })
+    expect(folderBtn()!.disabled).toBe(true)
+    click(folderBtn()!)
+    await flush()
+    expect(openDirectoryDialog).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledTimes(1)
+
+    // 结算后恢复可点击
+    resolveUpdate({ success: true })
+    await flush()
+    expect(folderBtn()!.disabled).toBe(false)
+    expect(pathText()).toBe('/w/beta')
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'MP-33 unmounting while openDirectoryDialog is pending (%s) never saves or logs console errors',
+    async (outcome) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      let resolveDialog!: (value: string | null) => void
+      let rejectDialog!: (error: Error) => void
+      openDirectoryDialog.mockReturnValueOnce(
+        new Promise<string | null>((resolve, reject) => {
+          resolveDialog = resolve
+          rejectDialog = reject
+        })
+      )
+      await open()
+
+      click(folderBtn()!)
+      expect(openDirectoryDialog).toHaveBeenCalledTimes(1)
+      unmount()
+
+      if (outcome === 'resolve') resolveDialog('/w/beta')
+      else rejectDialog(new Error('dialog aborted'))
+      await flush()
+
+      expect(update).not.toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['success', 'failure', 'reject'] as const)(
+    'MP-34 unmounting while project.update is pending (%s) settles cleanly without console errors',
+    async (outcome) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      let resolveUpdate!: (value: { success: boolean }) => void
+      let rejectUpdate!: (error: Error) => void
+      openDirectoryDialog.mockResolvedValueOnce('/w/beta')
+      update.mockReturnValueOnce(
+        new Promise<{ success: boolean }>((resolve, reject) => {
+          resolveUpdate = resolve
+          rejectUpdate = reject
+        })
+      )
+      await open()
+
+      click(folderBtn()!)
+      await flush()
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/w/beta' })
+      unmount()
+
+      if (outcome === 'success') resolveUpdate({ success: true })
+      else if (outcome === 'failure') resolveUpdate({ success: false })
+      else rejectUpdate(new Error('offline'))
+      await flush()
+
+      expect(consoleError).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each<[string, unknown]>([
+    ['app has no openDirectoryDialog', { capabilities: DEFAULT_HOST_CAPABILITIES }],
+    ['app is undefined', undefined]
+  ])('MP-35 falls back to a read-only folder row when %s', async (_label, app) => {
+    setApp(app)
+    await open()
+
+    expect(folderBtn()).toBeNull()
+    const pathEl = q('[data-mobile-project-path]')!
+    expect(pathEl).not.toBeNull()
+    expect(pathEl.textContent).toBe('/w/alpha')
+    expect(pathEl.closest('button')).toBeNull()
+    expect(pathEl.parentElement!.querySelector('svg')).toBeNull()
+  })
+
+  it('MP-36 renaming the project while a path save is in flight preserves both updates', async () => {
+    let resolvePathUpdate!: (value: { success: boolean }) => void
+    openDirectoryDialog.mockResolvedValueOnce('/w/beta')
+    update.mockImplementation((patch) => {
+      if ('path' in patch) {
+        return new Promise<{ success: boolean }>((resolve) => {
+          resolvePathUpdate = resolve
+        })
+      }
+      return Promise.resolve({ success: true })
+    })
+    await open()
+
+    click(folderBtn()!)
+    await flush()
+    expect(update).toHaveBeenCalledWith({ id: 'p1', path: '/w/beta' })
+
+    type(nameInput(), 'Gamma')
+    blur(nameInput())
+    await flush()
+    expect(update).toHaveBeenCalledWith({ id: 'p1', name: 'Gamma' })
+    expect(nameInput().value).toBe('Gamma')
+
+    resolvePathUpdate({ success: true })
+    await flush()
+    expect(nameInput().value).toBe('Gamma')
+    expect(pathText()).toBe('/w/beta')
+    expect(folderBtn()!.disabled).toBe(false)
+  })
+})
+
 describe('MobileProjectSettings: what is never saved', () => {
   it('MP-13 no save in this file carried environment variables or tool settings', () => {
     expect(allUpdates.length).toBeGreaterThan(10)
+    expect(allUpdates.some((patch) => 'path' in patch)).toBe(true)
     const allowed = new Set([
       'id',
       'name',
+      'path',
       'systemPrompt',
       'enabledTools',
       'knowledgeBases',

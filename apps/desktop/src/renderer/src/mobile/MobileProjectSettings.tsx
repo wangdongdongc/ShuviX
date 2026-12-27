@@ -2,9 +2,10 @@
  * 手机布局的项目设置 —— 从项目那一组的菜单整屏推入（2026-11-16，取代桌面那个居中的「项目配置」对话框：在手机上
  * 它又窄又长）。
  *
- * 首页是分组卡片：名称（就地改，失焦或回车存）与文件夹（只显示路径 —— 手机浏览器选不了那台电脑上的目录）；项目
- * 提示词（推入一页，行尾写着填没填）；「新会话的默认值」下面是扩展能力与知识库（各推入一页，行尾是勾了几项）；
- * 归档项目。没有「保存 / 取消」：改了就存（提示词停笔 600ms 或离开那一页时存）。环境变量不在这里，仍在桌面改。
+ * 首页是分组卡片：名称（就地改，失焦或回车存）与文件夹（宿主支持 `app.openDirectoryDialog` 时可点击更换并即时
+ * 保存：iOS 走固定项目根选择/新建，远程 Web 走目录浏览器，桌面走系统选框；不支持则只读展示）；项目提示词（推入
+ * 一页，行尾写着填没填）；「新会话的默认值」下面是扩展能力与知识库（各推入一页，行尾是勾了几项）；归档项目。没有
+ * 「保存 / 取消」：改了就存（提示词停笔 600ms 或离开那一页时存）。环境变量不在这里，仍在桌面改。
  *
  * 哪一页由 MobileShell 管（它连着浏览器历史）；这里只画、只存。知识库没动过就不写（让项目继续跟着缺省走，
  * 与桌面对话框同一条）。
@@ -63,9 +64,21 @@ export function MobileProjectSettings({
   const [kbOptions, setKbOptions] = useState<{ name: string; label: string }[]>([])
   const [nameDraft, setNameDraft] = useState('')
   const [agentOptions, setAgentOptions] = useState<ProjectAgentOption[] | null>(null)
+  const [savingPath, setSavingPath] = useState(false)
+  const [pathSaveError, setPathSaveError] = useState(false)
+  const savingPathRef = useRef(false)
+  const activeProjectIdRef = useRef<string | null>(projectId)
   const [savingAgent, setSavingAgent] = useState(false)
   const [agentSaveError, setAgentSaveError] = useState(false)
   const [archiving, setArchiving] = useState(false)
+
+  useEffect(() => {
+    activeProjectIdRef.current = projectId
+    setPathSaveError(false)
+    return () => {
+      activeProjectIdRef.current = null
+    }
+  }, [projectId])
 
   useEffect(() => {
     let alive = true
@@ -140,6 +153,35 @@ export function MobileProjectSettings({
       alive = false
     }
   }, [loaded, toolProfile, hostCaps.projectExtensions])
+
+  const openDirectoryDialog = window.api.app?.openDirectoryDialog
+  const canSelectFolder = typeof openDirectoryDialog === 'function'
+
+  const selectFolder = async (): Promise<void> => {
+    if (!data || !openDirectoryDialog || savingPathRef.current) return
+    const targetProjectId = projectId
+    savingPathRef.current = true
+    setSavingPath(true)
+    setPathSaveError(false)
+    try {
+      let picked: string | null = null
+      try {
+        picked = await openDirectoryDialog()
+      } catch {
+        return
+      }
+      if (activeProjectIdRef.current !== targetProjectId) return
+      const trimmed = typeof picked === 'string' ? picked.trim() : ''
+      if (!trimmed || trimmed === data.path) return
+      const ok = await save({ id: targetProjectId, path: trimmed })
+      if (activeProjectIdRef.current !== targetProjectId) return
+      if (ok) setData((current) => current && { ...current, path: trimmed })
+      else setPathSaveError(true)
+    } finally {
+      savingPathRef.current = false
+      if (activeProjectIdRef.current !== null) setSavingPath(false)
+    }
+  }
 
   const changeDefaultAgent = async (value: string | null): Promise<void> => {
     if (!data || savingAgent || value === data.defaultAgent) return
@@ -346,15 +388,38 @@ export function MobileProjectSettings({
                 className="min-w-0 flex-1 bg-transparent text-right text-text-primary outline-none"
               />
             </label>
-            <div className={`${pageRow} py-2`}>
-              <span className="shrink-0 text-text-secondary">{t('mobile.projectFolder')}</span>
-              <span
-                data-mobile-project-path=""
-                className="min-w-0 flex-1 break-all text-right text-[14px] text-text-tertiary"
+            {canSelectFolder ? (
+              <button
+                type="button"
+                data-mobile-project-folder=""
+                disabled={savingPath}
+                onClick={() => void selectFolder()}
+                className={`${pageRow} py-2 ${savingPath ? 'opacity-60' : 'active:bg-bg-hover'}`}
               >
-                {data.path}
-              </span>
-            </div>
+                <span className="shrink-0 text-text-secondary">{t('mobile.projectFolder')}</span>
+                <span
+                  data-mobile-project-path=""
+                  className="min-w-0 flex-1 break-all text-right text-[14px] text-text-tertiary"
+                >
+                  {data.path}
+                </span>
+                <ChevronRight
+                  size={16}
+                  className="shrink-0 text-text-tertiary"
+                  aria-hidden="true"
+                />
+              </button>
+            ) : (
+              <div className={`${pageRow} py-2`}>
+                <span className="shrink-0 text-text-secondary">{t('mobile.projectFolder')}</span>
+                <span
+                  data-mobile-project-path=""
+                  className="min-w-0 flex-1 break-all text-right text-[14px] text-text-tertiary"
+                >
+                  {data.path}
+                </span>
+              </div>
+            )}
             {agentOptions !== null && (
               <label
                 className={`${pageRow} relative ${savingAgent ? 'opacity-60' : 'active:bg-bg-hover'}`}
@@ -397,14 +462,24 @@ export function MobileProjectSettings({
               </label>
             )}
           </div>
-          {agentOptions !== null && (defaultAgentMissing || agentSaveError) && (
+          {(pathSaveError ||
+            (agentOptions !== null && (defaultAgentMissing || agentSaveError))) && (
             <div className="-mt-3 space-y-1 px-4">
-              {defaultAgentMissing && (
+              {pathSaveError && (
+                <p
+                  role="alert"
+                  data-mobile-project-path-error=""
+                  className="text-[13px] text-error"
+                >
+                  {t('notebook.saveFailed')}
+                </p>
+              )}
+              {agentOptions !== null && defaultAgentMissing && (
                 <p role="status" className="text-[13px] text-warning">
                   {t('projectForm.defaultAgentMissing', { name: data.defaultAgent })}
                 </p>
               )}
-              {agentSaveError && (
+              {agentOptions !== null && agentSaveError && (
                 <p role="alert" className="text-[13px] text-error">
                   {t('projectForm.defaultAgentSaveError')}
                 </p>
