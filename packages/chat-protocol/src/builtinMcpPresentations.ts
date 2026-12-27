@@ -18,7 +18,8 @@
 import type { ToolPresentation } from './types/toolPresentation'
 import { asStr, fileNameOf } from './toolSummaryHelpers'
 import { parseWidgetToolName } from './widgetServers'
-import { TASK_LIST_PRESENTATION } from './builtinToolPresentations'
+import { BUILTIN_TOOL_PRESENTATIONS, TASK_LIST_PRESENTATION } from './builtinToolPresentations'
+import { NEXT_TOOL_NAME } from './nextResult'
 
 interface BuiltinMcpServerPresentationDef {
   /** i18n label key（各端用自身 t 解析） */
@@ -252,6 +253,10 @@ export function fallbackToolPresentation(
   if (parsed) {
     const def = BUILTIN_MCP_PRESENTATIONS[parsed.server]
     return { label: t(def.labelKey), ...def.presentation, ...def.tools?.[parsed.tool] }
+  }
+  if (toolName === NEXT_TOOL_NAME) {
+    const def = BUILTIN_TOOL_PRESENTATIONS[NEXT_TOOL_NAME]
+    return def ? { label: t(def.labelKey), ...def.presentation } : undefined
   }
   // 自有属性才算：`toString` / `constructor` 这类名字不能从原型上捡到一个「呈现」
   if (!Object.prototype.hasOwnProperty.call(LEGACY_TOOL_PRESENTATIONS, toolName)) return undefined

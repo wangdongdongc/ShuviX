@@ -25,7 +25,11 @@ import {
   parseBuiltinMcpToolName
 } from './builtinMcpPresentations'
 import { buildToolSummary } from './toolSummaries'
-import { BUILTIN_TOOL_PRESENTATIONS, taskListSummary } from './builtinToolPresentations'
+import {
+  BUILTIN_TOOL_PRESENTATIONS,
+  resolveBuiltinToolPresentations,
+  taskListSummary
+} from './builtinToolPresentations'
 
 /** 内置 browser server 的 22 个工具（CLAUDE.md「browser」一节的清单，按那里的顺序） */
 const BROWSER_TOOLS = [
@@ -639,4 +643,116 @@ describe('web_search 内置 MCP —— 认领、兜底呈现与折叠摘要（WS
     ).toBeUndefined()
     expect(buildToolSummary('mcp__web_search__evil__tool', { query: 'sneaky' })).toBeUndefined()
   })
+})
+
+describe('next 工具呈现、折叠摘要与三语文案（TP-01..TP-03）', () => {
+  it('TP-01：BUILTIN_TOOL_PRESENTATIONS.next、resolveBuiltinToolPresentations 与 fallbackToolPresentation("next", t) 对齐', () => {
+    const def = BUILTIN_TOOL_PRESENTATIONS.next
+    expect(def).toBeDefined()
+    expect(def.labelKey).toBe('tool.nextLabel')
+    expect(def.presentation).toEqual({ icon: 'CheckCircle2', iconColor: '#10b981' })
+
+    const resolved = resolveBuiltinToolPresentations(T)
+    expect(resolved.next).toStrictEqual({
+      label: 'T(tool.nextLabel)',
+      icon: 'CheckCircle2',
+      iconColor: '#10b981'
+    })
+
+    expect(fallbackToolPresentation('next', T)).toStrictEqual(resolved.next)
+  })
+
+  it('TP-02：buildToolSummary("next", args) 优先级（report > summary > decision）、首行提取与 48 字符截断', () => {
+    // 优先级：report > summary > decision
+    expect(
+      buildToolSummary('next', {
+        report: '\n  \n  第一行报告\n第二行详情',
+        summary: '摘要文本',
+        decision: 'allow'
+      })
+    ).toBe('第一行报告')
+
+    expect(
+      buildToolSummary('next', {
+        report: '   \n   ',
+        summary: '\n  允许读取只读文件\n额外说明',
+        decision: 'allow'
+      })
+    ).toBe('允许读取只读文件')
+
+    expect(
+      buildToolSummary('next', {
+        report: '',
+        summary: '   ',
+        decision: 'deny'
+      })
+    ).toBe('deny')
+
+    // 空对象 / 仅空白 / 非字符串数字（对象、null、布尔、数组）→ undefined
+    expect(buildToolSummary('next', {})).toBeUndefined()
+    expect(buildToolSummary('next', { report: '   ', summary: '', decision: '  ' })).toBeUndefined()
+    expect(buildToolSummary('next', { report: {}, summary: null, decision: true })).toBeUndefined()
+    expect(buildToolSummary('next', { report: ['a'] })).toBeUndefined()
+
+    // 48 字符边界：恰好 48 字符不截断，49 字符截为前 47 字符 + "…"（总长 48）
+    const exact48 = 'a'.repeat(48)
+    expect(buildToolSummary('next', { report: exact48 })).toBe(exact48)
+
+    const over49 = 'b'.repeat(49)
+    const clipped = buildToolSummary('next', { report: over49 })
+    expect(clipped).toBe(`${'b'.repeat(47)}…`)
+    expect(clipped).toHaveLength(48)
+
+    const overSummary = 'c'.repeat(60)
+    expect(buildToolSummary('next', { summary: overSummary })).toBe(`${'c'.repeat(47)}…`)
+  })
+
+  const NEXT_RESULT_KEYS = [
+    'title',
+    'accepted',
+    'declined',
+    'organized',
+    'noEntryChanges',
+    'entriesHeading',
+    'takenHeading',
+    'foldersHeading',
+    'changeCreated',
+    'changeUpdated',
+    'changeDeleted',
+    'decisionAllow',
+    'decisionAsk',
+    'decisionDeny',
+    'riskLow',
+    'riskMedium',
+    'riskHigh',
+    'riskCritical',
+    'rawToggle',
+    'empty'
+  ] as const
+
+  it.each([
+    ['zh', zh],
+    ['en', en],
+    ['ja', ja]
+  ] as const)(
+    'TP-03：%s 语言包中 tool.nextLabel 与 nextResult.* 全部 20 个键均存在且非空',
+    (_lang, bundle) => {
+      const nextLabel = leaf(bundle, 'tool.nextLabel')
+      expect(nextLabel, 'tool.nextLabel').toBeTruthy()
+      expect(nextLabel!.trim(), 'tool.nextLabel').not.toBe('')
+
+      expect(NEXT_RESULT_KEYS).toHaveLength(20)
+      const nextResultObj = (bundle as Record<string, unknown>).nextResult as
+        | Record<string, unknown>
+        | undefined
+      expect(nextResultObj).toBeDefined()
+      expect(Object.keys(nextResultObj!).sort()).toEqual([...NEXT_RESULT_KEYS].sort())
+
+      for (const key of NEXT_RESULT_KEYS) {
+        const val = leaf(bundle, `nextResult.${key}`)
+        expect(typeof val, `nextResult.${key}`).toBe('string')
+        expect(val!.trim(), `nextResult.${key}`).not.toBe('')
+      }
+    }
+  )
 })

@@ -1582,7 +1582,30 @@
     "showImageLabel": "显示图片",
     "showImageHint": "把这台电脑上的图片直接摆进对话给你看：它画的图表、存下的截图",
     "shuvixLabel": "ShuviX 设置",
-    "shuvixHint": "替你查看和修改 ShuviX 自己的设置，比如添加 MCP 服务器；每次修改都先问你"
+    "shuvixHint": "替你查看和修改 ShuviX 自己的设置，比如添加 MCP 服务器；每次修改都先问你",
+    "nextLabel": "提交结果"
+  },
+  "nextResult": {
+    "title": "已提交结果",
+    "accepted": "已收录",
+    "declined": "未收录",
+    "organized": "整理完成",
+    "noEntryChanges": "无条目变动",
+    "entriesHeading": "条目变动",
+    "takenHeading": "已迁入",
+    "foldersHeading": "目录说明",
+    "changeCreated": "新增",
+    "changeUpdated": "更新",
+    "changeDeleted": "删除",
+    "decisionAllow": "允许",
+    "decisionAsk": "需确认",
+    "decisionDeny": "拒绝",
+    "riskLow": "低风险",
+    "riskMedium": "中风险",
+    "riskHigh": "高风险",
+    "riskCritical": "严重风险",
+    "rawToggle": "JSON",
+    "empty": "空结果"
   },
   "widgets": {
     "panelEmptyHint": "还没有小组件。在对话里告诉 AI，比如\"做一个 JSON 格式化小组件\"",

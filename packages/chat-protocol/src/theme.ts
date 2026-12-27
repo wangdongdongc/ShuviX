@@ -12,6 +12,7 @@ export type LucideIconName =
   | 'Archive'
   | 'Bot'
   | 'BookOpen'
+  | 'CheckCircle2'
   | 'Code'
   | 'Container'
   | 'Database'

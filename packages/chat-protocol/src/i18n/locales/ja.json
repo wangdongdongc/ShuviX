@@ -1582,7 +1582,30 @@
     "showImageLabel": "画像を表示",
     "showImageHint": "このコンピュータ上の画像を会話の中に直接表示します。描いたグラフや保存したスクリーンショットなど",
     "shuvixLabel": "ShuviX の設定",
-    "shuvixHint": "MCP サーバーの追加など、ShuviX 自体の設定を代わりに確認・変更します。変更のたびに先に確認します"
+    "shuvixHint": "MCP サーバーの追加など、ShuviX 自体の設定を代わりに確認・変更します。変更のたびに先に確認します",
+    "nextLabel": "結果を提出"
+  },
+  "nextResult": {
+    "title": "結果を提出しました",
+    "accepted": "収録済み",
+    "declined": "未収録",
+    "organized": "整理完了",
+    "noEntryChanges": "エントリの変更なし",
+    "entriesHeading": "エントリ変更",
+    "takenHeading": "移行済み",
+    "foldersHeading": "フォルダ説明",
+    "changeCreated": "追加",
+    "changeUpdated": "更新",
+    "changeDeleted": "削除",
+    "decisionAllow": "許可",
+    "decisionAsk": "確認が必要",
+    "decisionDeny": "拒否",
+    "riskLow": "低リスク",
+    "riskMedium": "中リスク",
+    "riskHigh": "高リスク",
+    "riskCritical": "重大リスク",
+    "rawToggle": "JSON",
+    "empty": "空の結果"
   },
   "widgets": {
     "panelEmptyHint": "ウィジェットはまだありません。チャットで AI に作ってもらってください（例：「JSON フォーマッターのウィジェットを作って」）",

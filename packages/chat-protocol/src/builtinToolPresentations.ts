@@ -327,6 +327,14 @@ export const BUILTIN_TOOL_PRESENTATIONS: Record<string, BuiltinToolPresentationD
       [asStr(args.name) ?? asStr(args.agent) ?? asStr(args.subagent_type), asStr(args.description)]
         .filter(Boolean)
         .join(' · ') || undefined
+  },
+  // 结果契约收口工具（知识库管理员 / 审查员等）：落定后在界面画成独立结果卡（NextResultCard），
+  // 走到普通工具行的只有生成中 / 执行中 / 校验出错的那几次
+  next: {
+    labelKey: 'tool.nextLabel',
+    presentation: { icon: 'CheckCircle2', iconColor: '#10b981' },
+    buildSummary: (args) =>
+      firstLine(args.report) ?? firstLine(args.summary) ?? asStr(args.decision)
   }
 }
 

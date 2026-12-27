@@ -1582,7 +1582,30 @@
     "showImageLabel": "Show image",
     "showImageHint": "Shows you images from this computer right in the conversation: a chart it plotted, a screenshot it saved",
     "shuvixLabel": "ShuviX settings",
-    "shuvixHint": "Reads and changes ShuviX's own settings for you, such as adding an MCP server; every change asks you first"
+    "shuvixHint": "Reads and changes ShuviX's own settings for you, such as adding an MCP server; every change asks you first",
+    "nextLabel": "Submit Result"
+  },
+  "nextResult": {
+    "title": "Result Submitted",
+    "accepted": "Recorded",
+    "declined": "Declined",
+    "organized": "Organized",
+    "noEntryChanges": "No entry changes",
+    "entriesHeading": "Entries",
+    "takenHeading": "Migrated",
+    "foldersHeading": "Folders",
+    "changeCreated": "Added",
+    "changeUpdated": "Updated",
+    "changeDeleted": "Deleted",
+    "decisionAllow": "Allow",
+    "decisionAsk": "Ask",
+    "decisionDeny": "Deny",
+    "riskLow": "Low risk",
+    "riskMedium": "Medium risk",
+    "riskHigh": "High risk",
+    "riskCritical": "Critical risk",
+    "rawToggle": "JSON",
+    "empty": "Empty result"
   },
   "widgets": {
     "panelEmptyHint": "No widgets yet. Ask the AI in chat to build one — e.g. \"make a JSON formatter widget\"",

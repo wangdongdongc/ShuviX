@@ -5,8 +5,10 @@ import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallBlock } from './ToolCallBlock'
 import { StepGroup } from './StepGroup'
 import { ShownImagesBlock } from './ShownImagesBlock'
+import { NextResultCard } from './NextResultCard'
 import { useResolveMediaUrl } from '../../host/mediaUrl'
 import { isLiveThinkingGenerating, liveToolMetaOf, type BlockGroup } from './stepGrouping'
+import { isSettledNextBlock, parsedNextResultOfBlock } from '@shuvix/chat-protocol/nextResult'
 import { isSettledShowImageBlock, shownImagesOfBlock } from '@shuvix/chat-protocol/shownImages'
 
 /** 两个分组是否画出同样的东西：种类、key 相同，块逐个是同一个对象（块落盘后身份不变） */
@@ -60,6 +62,11 @@ function StepGroupViewImpl({
   if (canShowImages && isSettledShowImageBlock(block)) {
     const items = shownImagesOfBlock(block)
     if (items.length > 0) return <ShownImagesBlock items={items} />
+  }
+  // 结果契约收口调用（`next`）：画成独立的结构化结果卡片
+  if (isSettledNextBlock(block)) {
+    const parsed = parsedNextResultOfBlock(block)
+    if (parsed) return <NextResultCard parsed={parsed} />
   }
   const liveMeta = liveToolMetaOf(block)
   if (liveMeta) {

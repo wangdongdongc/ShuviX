@@ -6,7 +6,7 @@
  *   - 新家里的规则与 `clipLine` 的语义（大纲直接从这里引）。
  */
 import { describe, expect, it } from 'vitest'
-import type { AssistantBlock, AssistantToolBlock } from '../types/chatMessage'
+import type { AssistantBlock, AssistantToolBlock, ToolResultDetails } from '../types/chatMessage'
 import { LEGACY_TASK_LIST_TOOL_NAME, TASK_LIST_TOOL_NAME } from '../taskList'
 import { SUGGEST_TOOL_NAME } from '../suggestions'
 import * as protocolSteps from './stepGrouping'
@@ -247,5 +247,140 @@ describe('SG —— 纯流程性工具隐藏规则（PT-U-01 / PT-U-03…PT-U-06
       errPlan,
       runningSkill
     ])
+  })
+})
+
+describe('SG —— 结果契约收口工具 next 独立拆行规则（SG-01..SG-04）', () => {
+  const { groupConsecutiveSteps } = protocolSteps
+
+  const settledNext = (
+    id: string,
+    extra: Partial<AssistantToolBlock> = {}
+  ): AssistantToolBlock => ({
+    type: 'tool',
+    toolCallId: id,
+    toolName: 'next',
+    args: { report: 'done', entries: [] },
+    result: 'Recorded.',
+    details: { result: { report: 'done', entries: [] } } as unknown as ToolResultDetails,
+    ...extra
+  })
+
+  const spans = (blocks: AssistantBlock[], options?: protocolSteps.GroupStepsOptions): string[] => {
+    let i = 0
+    return groupConsecutiveSteps(blocks, options).map((g) => {
+      const n = g.kind === 'single' ? 1 : g.blocks.length
+      const span = n === 1 ? `${g.kind}:${i}` : `${g.kind}:${i}-${i + n - 1}`
+      i += n
+      return span
+    })
+  }
+
+  it('SG-01：落定的 next 独立成 single；夹在步骤中间时将前后切分为独立步骤组', () => {
+    const blocks: AssistantBlock[] = [
+      { type: 'thinking', text: 'plan' },
+      ok('r1', 'read'),
+      ok('e1', 'edit'),
+      settledNext('n1'),
+      ok('r2', 'read'),
+      ok('g2', 'grep')
+    ]
+    const groups = groupConsecutiveSteps(blocks)
+    expect(spans(blocks)).toEqual(['stepGroup:0-2', 'single:3', 'stepGroup:4-5'])
+    expect(groups[1]).toEqual({ kind: 'single', key: 'n1', block: blocks[3] })
+  })
+
+  it('SG-02：连续两个落定的 next（含空串 result: ""）各自独立成 single，不互相合并', () => {
+    const blocks: AssistantBlock[] = [
+      settledNext('n1'),
+      settledNext('n2', { result: '', details: undefined })
+    ]
+    const groups = groupConsecutiveSteps(blocks)
+    expect(spans(blocks)).toEqual(['single:0', 'single:1'])
+    expect(groups.map((g) => g.key)).toEqual(['n1', 'n2'])
+  })
+
+  it('SG-03：任意 GroupStepsOptions 组合下，落定的 next 始终独立成 single', () => {
+    const blocks: AssistantBlock[] = [ok('r1'), settledNext('n1'), ok('r2')]
+    const optionMatrix: protocolSteps.GroupStepsOptions[] = [
+      {},
+      { keepRunningSeparate: true },
+      { keepErrorsSeparate: true },
+      { keepAskSeparate: true },
+      { keepAnswersSeparate: true },
+      {
+        keepRunningSeparate: true,
+        keepErrorsSeparate: true,
+        keepAskSeparate: true,
+        keepAnswersSeparate: true
+      }
+    ]
+    for (const opts of optionMatrix) {
+      expect(spans(blocks, opts)).toEqual(['single:0', 'single:1', 'single:2'])
+    }
+  })
+
+  it('SG-04：未落定 / 出错 / 跳过 / 同批重复的 next 照常归入步骤组，并遵守 keepRunningSeparate / keepErrorsSeparate', () => {
+    const runningNext: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 'n-run',
+      toolName: 'next',
+      args: { report: 'in progress', entries: [] }
+    }
+    const errorNext: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 'n-err',
+      toolName: 'next',
+      args: { report: 'bad' },
+      result: 'schema error',
+      isError: true
+    }
+    const skippedNext: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 'n-skip',
+      toolName: 'next',
+      args: { report: 'skip', entries: [] },
+      skipped: true
+    }
+    const dupNext: AssistantToolBlock = {
+      type: 'tool',
+      toolCallId: 'n-dup',
+      toolName: 'next',
+      args: { report: 'dup', entries: [] },
+      result: 'Result already recorded in this turn.'
+    }
+
+    const blocks: AssistantBlock[] = [
+      ok('r1'),
+      runningNext,
+      errorNext,
+      skippedNext,
+      dupNext,
+      ok('r2')
+    ]
+    // 默认全部折叠成一个步骤组
+    expect(spans(blocks)).toEqual(['stepGroup:0-5'])
+
+    // keepRunningSeparate=true：仅 runningNext（result === undefined && !skipped）独立拆出
+    expect(spans(blocks, { keepRunningSeparate: true })).toEqual([
+      'single:0',
+      'single:1',
+      'stepGroup:2-5'
+    ])
+
+    // keepErrorsSeparate=true：仅 errorNext（isError === true）独立拆出
+    expect(spans(blocks, { keepErrorsSeparate: true })).toEqual([
+      'stepGroup:0-1',
+      'single:2',
+      'stepGroup:3-5'
+    ])
+
+    // skippedNext 与 dupNext 在两个选项同时开启时仍并入步骤组
+    expect(
+      spans([ok('r1'), skippedNext, dupNext], {
+        keepRunningSeparate: true,
+        keepErrorsSeparate: true
+      })
+    ).toEqual(['stepGroup:0-2'])
   })
 })

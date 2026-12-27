@@ -3,6 +3,7 @@
  * 纯函数，只依赖消息块的类型：父会话在大纲里看到的折叠，与用户点进子会话看到的一致。
  */
 import type { AssistantBlock, AssistantToolBlock } from '../types/chatMessage'
+import { isSettledNextBlock } from '../nextResult'
 import { isSettledShowImageBlock } from '../shownImages'
 import { SUGGEST_TOOL_NAME } from '../suggestions'
 import { LEGACY_TASK_LIST_TOOL_NAME, TASK_LIST_TOOL_NAME } from '../taskList'
@@ -47,6 +48,8 @@ function groupableStep(block: AssistantBlock, options?: GroupStepsOptions): Step
   if (options?.keepAskSeparate && block.toolName === 'ask') return null
   // 摆给用户的图不是过程步骤：并进计数徽章就等于没给用户看（和中间文本一样切开一段）
   if (isSettledShowImageBlock(block)) return null
+  // 结果契约收口调用（`next`）本身就是本轮的最终结论：独立成卡片，不折进过程步骤组
+  if (isSettledNextBlock(block)) return null
   return block
 }
 
