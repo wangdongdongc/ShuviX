@@ -685,8 +685,13 @@ function initSharedWindowServices(): void {
       )
   })
   setRunErrorTextSource(sessionRunErrorText)
-  // 目标（docs/goal-mode-design.md §16）：管理员派了活在等、干活的会话那一轮是管理员派的 → 正常收尾不弹「完成」
-  setQuietRunEndReader((sessionId) => goalService.quietRunEnd(sessionId))
+  // 目标（docs/goal-mode-design.md §16）：管理员派了活在等、干活的会话那一轮是管理员派的 → 正常收尾不弹「完成」；
+  // 知识库管理员会话（除内存会话过滤外再兜底一层）完成任务也不弹系统通知
+  setQuietRunEndReader(
+    (sessionId) =>
+      goalService.quietRunEnd(sessionId) ||
+      Boolean(sessionRecords.pickSettings(sessionId, ['knowledgeLibrarian'])?.knowledgeLibrarian)
+  )
 
   // 初始化 widget 独立窗口服务（owns widget app 窗口）
   step('windowServices › widget', () => initWidgetWindowService({ getThemeBgColor }))

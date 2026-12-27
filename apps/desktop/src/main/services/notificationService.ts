@@ -196,14 +196,28 @@ function isChromeTabSession(sessionId: string): boolean {
   return known
 }
 
+/** 会话是不是知识库管理员会话（创建时定死；作为 ephemeral 之外的纵深防御，避免任何管理员会话弹通知） */
+const librarianSessions = new Map<string, boolean>()
+
+function isKnowledgeLibrarianSession(sessionId: string): boolean {
+  let known = librarianSessions.get(sessionId)
+  if (known === undefined) {
+    known = Boolean(sessionRecords.findById(sessionId)?.settings.knowledgeLibrarian)
+    if (librarianSessions.size >= CHROME_TAB_CACHE_LIMIT) librarianSessions.clear()
+    librarianSessions.set(sessionId, known)
+  }
+  return known
+}
+
 /**
  * 这条会话的事 / 询问该不该进桌面通知：Chrome 标签页会话的对话在 Chrome 侧边栏里 —— 用户在那边看着、
  * 在那边答询问；桌面通知的点击只会把人拽进一个根本不列这条会话的窗口。内存会话（从系统打开的 md
- * 窗口）同理：对话在它自己的窗口里，主窗口的列表里没有它；删掉之后迟到的事件也一样。
+ * 窗口、知识库管理员临时会话）同理：对话不在主窗口会话列表里；删掉之后迟到的事件也一样。
  */
 function notifiable(sessionId: string): boolean {
-  if (isChromeTabSession(sessionId)) return false
   if (sessionRecords.isEphemeral(sessionId) || sessionRecords.wasEphemeral(sessionId)) return false
+  if (isChromeTabSession(sessionId)) return false
+  if (isKnowledgeLibrarianSession(sessionId)) return false
   return true
 }
 

@@ -48,6 +48,13 @@ export interface IosBackgroundControllerDeps {
   sessionAvailable: (sessionId: string) => boolean
   isKeepAliveEnabled: () => boolean
   notificationEnabled: (kind: AgentNotificationKind) => boolean
+  /**
+   * 该会话是否允许弹出系统通知（false = 内存会话、知识库管理员临时会话等后台不打扰会话）。
+   * 缺省视为 true（兼容旧测试桩）。
+   */
+  isNotifiable?: (sessionId: string) => boolean
+  /** 这一轮正常收尾是否保持安静（如目标模式中间轮、知识库管理员任务）；失败仍照常弹 */
+  quietRunEnd?: (sessionId: string) => boolean
   t: (key: string, vars?: Record<string, string | number>) => string
   /** 向 UI 派发跳转；有监听者消费时返回 true，否则返回 false（交由冷启动 consume 兜底） */
   openSessionInUi: (sessionId: string) => boolean
@@ -131,6 +138,7 @@ export class IosBackgroundController {
       },
       t: (key, vars) => deps.t(key, vars),
       runErrorText: (sessionId) => lastErrorText(this.held.get(sessionId)?.projector),
+      quietRunEnd: (sessionId) => this.safeQuietRunEnd(sessionId),
       logger: {
         warn: (message) => deps.logger.warn(`[notification] ${message}`)
       }
@@ -213,6 +221,24 @@ export class IosBackgroundController {
     }
   }
 
+  private isSessionNotifiable(sessionId: string): boolean {
+    if (!this.deps.isNotifiable) return true
+    try {
+      return this.deps.isNotifiable(sessionId)
+    } catch {
+      return true
+    }
+  }
+
+  private safeQuietRunEnd(sessionId: string): boolean {
+    if (!this.deps.quietRunEnd) return false
+    try {
+      return this.deps.quietRunEnd(sessionId) === true
+    } catch {
+      return false
+    }
+  }
+
   private showNativeNotification(notification: AgentNotification): void {
     void this.callNative('showNotification', () =>
       this.native.showNotification({
@@ -290,6 +316,7 @@ export class IosBackgroundController {
 
   noteChatEvent(event: ChatEvent): void {
     if (this.disposed || !event || typeof event.type !== 'string') return
+    if (typeof event.sessionId === 'string' && !this.isSessionNotifiable(event.sessionId)) return
     try {
       this.center.handleEvent(event)
     } catch (error) {
@@ -354,10 +381,14 @@ export class IosBackgroundController {
     try {
       entry.stopInputs = session.subscribeInputs({
         onRequest: (request) => {
-          if (!entry.closed) this.center.askRaised(sessionId, request)
+          if (!entry.closed && this.isSessionNotifiable(sessionId)) {
+            this.center.askRaised(sessionId, request)
+          }
         },
         onResolved: (requestId) => {
-          if (!entry.closed) this.center.askResolved(sessionId, requestId)
+          if (!entry.closed && this.isSessionNotifiable(sessionId)) {
+            this.center.askResolved(sessionId, requestId)
+          }
         }
       })
     } catch (error) {
@@ -376,6 +407,7 @@ export class IosBackgroundController {
           if (entry.closed || this.disposed) return
           // 派生 agent（agentId 存在）的轮次不弹完成/失败；其询问已由会话输入订阅接管
           if (signal.agentId !== undefined) return
+          if (!this.isSessionNotifiable(sessionId)) return
           if (signal.kind === 'started') {
             this.center.handleEvent({ type: 'agent_start', sessionId } as ChatEvent)
           } else {

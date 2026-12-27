@@ -611,10 +611,20 @@ export function createMobileRuntimeStack(deps: MobileRuntimeWiringDeps): MobileR
       return title && title.trim() ? title : undefined
     },
     sessionAvailable: (sessionId) =>
-      deps.sessionCatalog.has(sessionId) && !deps.sessionCatalog.isSealed(sessionId),
+      !deps.ephemeralSessions.has(sessionId) &&
+      deps.sessionCatalog.has(sessionId) &&
+      !deps.sessionCatalog.isSealed(sessionId) &&
+      !deps.sessionCatalog.getById(sessionId)?.settings.knowledgeLibrarian,
     isKeepAliveEnabled: () => deps.settings.get('ios.backgroundKeepAlive') !== 'false',
     notificationEnabled: (kind: AgentNotificationKind) =>
       deps.settings.get(notificationSettingKey(kind)) !== 'false',
+    isNotifiable: (sessionId) => {
+      if (deps.ephemeralSessions.has(sessionId) || deps.ephemeralSessions.retired.has(sessionId)) {
+        return false
+      }
+      return !deps.sessionCatalog.getById(sessionId)?.settings.knowledgeLibrarian
+    },
+    quietRunEnd: (sessionId) => goalCore.quietRunEnd(sessionId),
     t: (key, vars) => {
       const lang = deps.settings.get('general.language') || 'zh'
       const template = translateIosKey(lang, key)

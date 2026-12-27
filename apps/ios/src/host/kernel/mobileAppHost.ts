@@ -511,6 +511,8 @@ export class MobileAppHost {
       unreadDeps: {
         isSessionRow: (sessionId) =>
           !this.sessionCatalog.isSealed(sessionId) && this.sessionCatalog.has(sessionId),
+        isEphemeral: (sessionId) =>
+          this.ephemeralSessions.has(sessionId) || this.ephemeralSessions.retired.has(sessionId),
         pickChromeTabSettings: (sessionId) => {
           const s = this.sessionCatalog.getById(sessionId)
           return s ? { chromeTab: s.settings.chromeTab } : undefined
@@ -523,6 +525,8 @@ export class MobileAppHost {
         }
       },
       dayPromptDeps: {
+        isEphemeral: (sessionId) =>
+          this.ephemeralSessions.has(sessionId) || this.ephemeralSessions.retired.has(sessionId),
         pickChromeTabSettings: (sessionId) => {
           const s = this.sessionCatalog.getById(sessionId)
           return s ? { chromeTab: s.settings.chromeTab } : undefined

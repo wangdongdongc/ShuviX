@@ -7,6 +7,7 @@ import type { InputOrigin } from '@shuvix/chat-protocol/types/inputOrigin'
 import {
   AsyncSessionDayPromptService,
   AsyncSessionUnreadController,
+  EphemeralSessionStore,
   InMemorySessionDayPromptDao,
   InMemorySessionUnreadStore,
   SESSION_UNREAD_SQL,
@@ -15,6 +16,7 @@ import {
   SessionUnreadSqliteDao,
   SyncSessionUnreadController,
   decodeSessionUnreadRow,
+  isSessionOnCalendar,
   localDayKey,
   migrateAppDatabase,
   type AsyncSessionUnreadRepository,
@@ -1293,4 +1295,229 @@ describe.each(['sqlite', 'memory'] as const)('AsyncSessionDayPromptService (%s)'
     await service.forgetSession('s1')
     expect((await service.sessionsOnDay(day)).map((s) => s.id)).toEqual(['s2'])
   })
+})
+
+describe('ST-U01 & ST-C01 知识库管理员临时会话的未读与日历隔离', () => {
+  const LIBRARIAN_SETTINGS = {
+    knowledgeLibrarian: {
+      bundle: 'kb-notes',
+      baseAlias: 'notes',
+      label: 'Notes',
+      folderDescriptions: true
+    }
+  }
+
+  it('ST-U01 SyncSessionUnreadController：注入 isEphemeral 时，活跃与已退役管理员临时会话均不写未读、不 publish；普通持久会话正常', () => {
+    const raw = new DatabaseSync(':memory:')
+    try {
+      const store = createSqliteSyncStore(raw)
+      const ephemeral = new EphemeralSessionStore<Session>()
+      const persisted = new Map<string, Session>([['normal-1', makeSession('normal-1')]])
+      const libActive = makeSession('lib-active', { settings: LIBRARIAN_SETTINGS })
+      const libRetired = makeSession('lib-retired', { settings: LIBRARIAN_SETTINGS })
+      ephemeral.rows.set(libActive.id, libActive)
+      ephemeral.rows.set(libRetired.id, libRetired)
+      ephemeral.rows.delete(libRetired.id)
+      ephemeral.retired.add(libRetired.id)
+
+      const published: Array<{ id: string; unread: SessionUnread | null }> = []
+      let clock = 10_000
+      const controller = new SyncSessionUnreadController(store, {
+        // 即使会话查询能看到临时会话，isEphemeral 仍必须拦截未读写入
+        isSessionRow: (id) => persisted.has(id) || ephemeral.has(id) || ephemeral.retired.has(id),
+        isEphemeral: (id) => ephemeral.has(id) || ephemeral.retired.has(id),
+        isSessionInFront: () => false,
+        publish: (id, unread) => published.push({ id, unread }),
+        now: () => clock
+      })
+
+      for (const id of [libActive.id, libRetired.id]) {
+        clock += 100
+        controller.observe({ type: 'agent_start', sessionId: id })
+        clock += 200
+        controller.observe({ type: 'agent_end', sessionId: id, reason: 'ok' })
+        clock += 100
+        controller.observe({ type: 'agent_start', sessionId: id })
+        clock += 200
+        controller.observe({ type: 'agent_end', sessionId: id, reason: 'error' })
+        controller.markUnread(id)
+      }
+
+      expect(controller.list()).toStrictEqual({})
+      expect(store.findAll()).toStrictEqual({})
+      expect(published).toHaveLength(0)
+
+      // 对照：普通持久会话正常记未读与 publish
+      clock = 20_000
+      controller.observe({ type: 'agent_start', sessionId: 'normal-1' })
+      clock = 21_000
+      controller.observe({ type: 'agent_end', sessionId: 'normal-1', reason: 'ok' })
+      expect(controller.list()['normal-1']).toStrictEqual({
+        since: 21_000,
+        anchorAt: 20_000,
+        failed: false,
+        manual: false
+      })
+      expect(published).toHaveLength(1)
+      expect(published[0].id).toBe('normal-1')
+    } finally {
+      raw.close()
+    }
+  })
+
+  it.each(['sqlite', 'memory'] as const)(
+    'ST-U01 AsyncSessionUnreadController (%s)：注入 isEphemeral 时，活跃与已退役管理员临时会话均不写未读、不 publish；普通持久会话正常',
+    async (mode) => {
+      let raw: DatabaseSync | undefined
+      let repo: AsyncSessionUnreadRepository
+      if (mode === 'sqlite') {
+        raw = new DatabaseSync(':memory:')
+        const db = new NodeSqliteDb(raw)
+        await migrateAppDatabase(db)
+        repo = new SessionUnreadSqliteDao(db)
+      } else {
+        repo = new InMemorySessionUnreadStore()
+      }
+
+      try {
+        const ephemeral = new EphemeralSessionStore<Session>()
+        const persisted = new Map<string, Session>([['normal-1', makeSession('normal-1')]])
+        const libActive = makeSession('lib-active', { settings: LIBRARIAN_SETTINGS })
+        const libRetired = makeSession('lib-retired', { settings: LIBRARIAN_SETTINGS })
+        ephemeral.rows.set(libActive.id, libActive)
+        ephemeral.rows.set(libRetired.id, libRetired)
+        ephemeral.rows.delete(libRetired.id)
+        ephemeral.retired.add(libRetired.id)
+
+        const published: Array<{ id: string; unread: SessionUnread | null }> = []
+        let clock = 10_000
+        const controller = new AsyncSessionUnreadController(repo, {
+          isSessionRow: (id) => persisted.has(id) || ephemeral.has(id) || ephemeral.retired.has(id),
+          isEphemeral: (id) => ephemeral.has(id) || ephemeral.retired.has(id),
+          isSessionInFront: () => false,
+          publish: (id, unread) => published.push({ id, unread }),
+          now: () => clock
+        })
+        await controller.initialize()
+
+        for (const id of [libActive.id, libRetired.id]) {
+          clock += 100
+          await controller.observe({ type: 'agent_start', sessionId: id })
+          clock += 200
+          await controller.observe({ type: 'agent_end', sessionId: id, reason: 'ok' })
+          clock += 100
+          await controller.observe({ type: 'agent_start', sessionId: id })
+          clock += 200
+          await controller.observe({ type: 'agent_end', sessionId: id, reason: 'error' })
+          await controller.markUnread(id)
+        }
+        await controller.flush()
+
+        expect(controller.list()).toStrictEqual({})
+        expect(await repo.findAll()).toStrictEqual({})
+        expect(published).toHaveLength(0)
+
+        // 对照：普通持久会话正常记未读与 publish
+        clock = 30_000
+        await controller.observe({ type: 'agent_start', sessionId: 'normal-1' })
+        clock = 31_000
+        await controller.observe({ type: 'agent_end', sessionId: 'normal-1', reason: 'ok' })
+        await controller.flush()
+        expect(controller.list()['normal-1']).toStrictEqual({
+          since: 31_000,
+          anchorAt: 30_000,
+          failed: false,
+          manual: false
+        })
+        expect(published).toHaveLength(1)
+        expect(published[0].id).toBe('normal-1')
+      } finally {
+        if (raw?.isOpen) raw.close()
+      }
+    }
+  )
+
+  it.each(['sqlite', 'memory'] as const)(
+    'ST-C01 isSessionOnCalendar & AsyncSessionDayPromptService (%s)：拒绝临时管理员会话入账且不调 touchActive；普通持久会话正常',
+    async (mode) => {
+      const ephemeral = new EphemeralSessionStore<Session>()
+      const libActive = makeSession('lib-active', { settings: LIBRARIAN_SETTINGS })
+      const libRetired = makeSession('lib-retired', { settings: LIBRARIAN_SETTINGS })
+      const normal = makeSession('normal-1', { lastActiveAt: 4000 })
+      ephemeral.rows.set(libActive.id, libActive)
+      ephemeral.rows.set(libRetired.id, libRetired)
+      ephemeral.rows.delete(libRetired.id)
+      ephemeral.retired.add(libRetired.id)
+      const persisted = new Map<string, Session>([[normal.id, normal]])
+
+      let raw: DatabaseSync | undefined
+      let repo: SessionDayPromptSqliteDao | InMemorySessionDayPromptDao
+      if (mode === 'sqlite') {
+        raw = new DatabaseSync(':memory:')
+        const sqliteDb = new NodeSqliteDb(raw)
+        await migrateAppDatabase(sqliteDb)
+        raw
+          .prepare(
+            'INSERT INTO sessions (id, title, projectId, parentId, settings, storageKind, createdAt, updatedAt, lastActiveAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+          .run(
+            normal.id,
+            normal.title,
+            normal.projectId ?? null,
+            normal.parentId ?? null,
+            JSON.stringify(normal.settings),
+            normal.storageKind ?? null,
+            normal.createdAt,
+            normal.updatedAt,
+            normal.lastActiveAt
+          )
+        repo = new SessionDayPromptSqliteDao(sqliteDb)
+      } else {
+        repo = new InMemorySessionDayPromptDao((id) => persisted.get(id))
+      }
+
+      try {
+        const touched: string[] = []
+        const deps = {
+          isEphemeral: (id: string) => ephemeral.has(id) || ephemeral.retired.has(id),
+          pickChromeTabSettings: (id: string) => {
+            const s = persisted.get(id) ?? ephemeral.rows.get(id)
+            return s ? { chromeTab: s.settings.chromeTab } : undefined
+          },
+          touchActive: (id: string) => {
+            touched.push(id)
+          }
+        }
+        const service = new AsyncSessionDayPromptService(repo, deps)
+
+        expect(isSessionOnCalendar(deps, libActive.id)).toBe(false)
+        expect(isSessionOnCalendar(deps, libRetired.id)).toBe(false)
+        expect(isSessionOnCalendar(deps, normal.id)).toBe(true)
+
+        const ts = new Date(2026, 9, 20, 10, 0, 0).getTime()
+        const day = localDayKey(ts)
+
+        expect(await service.recordSessionCreated(libActive.id, ts)).toBe(false)
+        expect(await service.recordUserEntry(libActive.id, 1, ts + 1000, 'local')).toBe(false)
+        expect(await service.recordSessionCreated(libRetired.id, ts)).toBe(false)
+        expect(await service.recordUserEntry(libRetired.id, 2, ts + 2000, 'local')).toBe(false)
+        expect(touched).toEqual([])
+        expect(await service.daysInMonth(2026, 10)).toEqual([])
+        expect(await service.sessionsOnDay(day)).toEqual([])
+        expect(await service.activeSessionsOnDay(day)).toBe(0)
+        expect(await service.firstEntryOnDay(libActive.id, day)).toBeNull()
+
+        // 对照：普通持久会话正常入账并触发 touchActive
+        expect(await service.recordSessionCreated(normal.id, ts)).toBe(true)
+        expect(await service.recordUserEntry(normal.id, 10, ts + 3000, 'local')).toBe(true)
+        expect(touched).toEqual([normal.id])
+        expect(await service.daysInMonth(2026, 10)).toEqual([day])
+        expect((await service.sessionsOnDay(day)).map((s) => s.id)).toEqual([normal.id])
+        expect(await service.activeSessionsOnDay(day)).toBe(1)
+        expect(await service.firstEntryOnDay(normal.id, day)).toBe('10')
+      } finally {
+        if (raw?.isOpen) raw.close()
+      }
+    }
+  )
 })

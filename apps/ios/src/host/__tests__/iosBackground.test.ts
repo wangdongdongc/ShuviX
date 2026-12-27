@@ -1751,3 +1751,205 @@ describe('I. signalsReady 就绪契约（SR-01..SR-05）', () => {
     expect(m2.proj.onRunLifecycle).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('J. 管理员静默、安静收尾与自动恢复过滤（IOS-B01..IOS-B06）', () => {
+  it('IOS-B01：isNotifiable(sid) === false 时，noteChatEvent 投递 agent_start/agent_end(ok/error)/error 均不弹通知', () => {
+    const { controller, native } = createHarness({
+      isNotifiable: (sid) => sid !== 'lib-1'
+    })
+
+    controller.noteChatEvent({ type: 'agent_start', sessionId: 'lib-1' })
+    controller.noteChatEvent({ type: 'agent_end', sessionId: 'lib-1', reason: 'ok' })
+    controller.noteChatEvent({ type: 'agent_start', sessionId: 'lib-1' })
+    controller.noteChatEvent({ type: 'error', sessionId: 'lib-1', error: 'in-run err' })
+    controller.noteChatEvent({ type: 'agent_end', sessionId: 'lib-1', reason: 'error' })
+    controller.noteChatEvent({ type: 'error', sessionId: 'lib-1', error: 'standalone err' })
+
+    expect(native.showNotification).not.toHaveBeenCalled()
+  })
+
+  it('IOS-B02：isNotifiable(sid) === false 时，sessionOpened 挂接的 subscribeInputs 与 projector.onRunLifecycle 均不弹/不撤通知', async () => {
+    const { controller, native } = createHarness({
+      isNotifiable: (sid) => sid !== 'lib-1'
+    })
+    const lib = createSessionMock('lib-1')
+    controller.sessionOpened(lib.session)
+    await flushMicrotasks()
+
+    const hooks = lib.inputHooks[0]
+    hooks.onRequest?.(makeAskRequest('r-ask', 'edit doc.md'))
+    hooks.onRequest?.({
+      id: 'r-choice',
+      kind: 'choice',
+      toolName: 'ask',
+      createdAt: 2,
+      question: 'Choose folder',
+      options: [{ label: 'A', description: 'Folder A' }]
+    })
+    hooks.onRequest?.({
+      id: 'r-form',
+      kind: 'form',
+      toolName: 'ask',
+      createdAt: 3,
+      question: 'Enter details',
+      fields: [{ key: 'k', label: 'K', type: 'text' }]
+    })
+    hooks.onResolved?.('r-ask', { kind: 'cancel', reason: 'closed' })
+
+    lib.emitLifecycle(startedSignal('lib-1'))
+    lib.emitLifecycle(endedSignal('ok', 'lib-1'))
+    lib.emitLifecycle(startedSignal('lib-1'))
+    lib.proj.value.messages = [{ type: 'error_event', content: 'boom' }]
+    lib.emitLifecycle(endedSignal('error', 'lib-1'))
+
+    expect(native.showNotification).not.toHaveBeenCalled()
+    expect(native.dismissNotification).not.toHaveBeenCalled()
+  })
+
+  it('IOS-B03：同一控制器上 lib-1 返回 false、s1 返回 true：lib-1 全量静默，s1 的 ask/done/failed 正常弹出与撤回', async () => {
+    const { controller, native } = createHarness({
+      isNotifiable: (sid) => sid !== 'lib-1'
+    })
+    const lib = createSessionMock('lib-1')
+    const normal = createSessionMock('s1')
+    controller.sessionOpened(lib.session)
+    controller.sessionOpened(normal.session)
+    await flushMicrotasks()
+
+    // lib-1 静默
+    lib.inputHooks[0].onRequest?.(makeAskRequest('r-lib'))
+    lib.emitLifecycle(endedSignal('ok', 'lib-1'))
+    lib.emitLifecycle(endedSignal('error', 'lib-1'))
+    controller.noteChatEvent({ type: 'error', sessionId: 'lib-1', error: 'err' })
+    expect(native.showNotification).not.toHaveBeenCalled()
+    expect(native.dismissNotification).not.toHaveBeenCalled()
+
+    // s1 正常弹出与撤回
+    normal.inputHooks[0].onRequest?.(makeAskRequest('r-s1', 'ls'))
+    expect(native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'ask:r-s1', kind: 'ask', sessionId: 's1' })
+    )
+    normal.inputHooks[0].onResolved?.('r-s1', { kind: 'cancel', reason: 'closed' })
+    expect(native.dismissNotification).toHaveBeenCalledWith({ id: 'ask:r-s1' })
+
+    normal.emitLifecycle(endedSignal('ok', 's1'))
+    expect(native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'run:s1', kind: 'done', sessionId: 's1' })
+    )
+
+    normal.proj.value.messages = [{ type: 'error_event', content: 'disk full' }]
+    normal.emitLifecycle(endedSignal('error', 's1'))
+    expect(native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'run:s1',
+        kind: 'failed',
+        sessionId: 's1',
+        body: '运行出错：disk full'
+      })
+    )
+    expect(native.showNotification).toHaveBeenCalledTimes(3)
+  })
+
+  it('IOS-B04：quietRunEnd(sid) === true 时 ended(ok) 静默，但 ended(error)、运行中 error+ended(ok) 与 ask 照常弹出；抛错降级为 false', async () => {
+    let shouldThrow = false
+    const quietSet = new Set<string>(['q1'])
+    const { controller, native } = createHarness({
+      quietRunEnd: (sid) => {
+        if (shouldThrow) throw new Error('quiet-check-failed')
+        return quietSet.has(sid)
+      }
+    })
+    const q1 = createSessionMock('q1')
+    controller.sessionOpened(q1.session)
+    await flushMicrotasks()
+
+    // ended(ok) 经 sessionOpened 与 noteChatEvent 均不弹 done
+    q1.emitLifecycle(endedSignal('ok', 'q1'))
+    controller.noteChatEvent({ type: 'agent_end', sessionId: 'q1', reason: 'ok' })
+    expect(native.showNotification).not.toHaveBeenCalled()
+
+    // ended(error) 照常弹 failed
+    q1.proj.value.messages = [{ type: 'error_event', content: 'tool crash' }]
+    q1.emitLifecycle(endedSignal('error', 'q1'))
+    expect(native.showNotification).toHaveBeenCalledTimes(1)
+    expect(native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'run:q1', kind: 'failed', body: '运行出错：tool crash' })
+    )
+
+    // 运行中 error + ended(ok) 照常弹 failed
+    q1.emitLifecycle(startedSignal('q1'))
+    controller.noteChatEvent({ type: 'error', sessionId: 'q1', error: 'stream aborted' })
+    q1.emitLifecycle(endedSignal('ok', 'q1'))
+    expect(native.showNotification).toHaveBeenCalledTimes(2)
+    expect(native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'run:q1', kind: 'failed', body: '运行出错：stream aborted' })
+    )
+
+    // ask 照常弹出
+    q1.inputHooks[0].onRequest?.(makeAskRequest('r-q1', 'rm -rf tmp'))
+    expect(native.showNotification).toHaveBeenCalledTimes(3)
+    expect(native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'ask:r-q1', kind: 'ask', sessionId: 'q1' })
+    )
+
+    // quietRunEnd 抛错安全降级为 false → 正常弹 done
+    shouldThrow = true
+    expect(() => q1.emitLifecycle(endedSignal('ok', 'q1'))).not.toThrow()
+    expect(native.showNotification).toHaveBeenCalledTimes(4)
+    expect(native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'run:q1', kind: 'done', sessionId: 'q1' })
+    )
+  })
+
+  it('IOS-B05：isNotifiable 缺省兼容旧行为；isNotifiable 抛错时不崩溃并 fail-open 照常弹通知', async () => {
+    // 缺省 isNotifiable
+    const legacy = createHarness()
+    legacy.controller.noteChatEvent({ type: 'agent_end', sessionId: 's1', reason: 'ok' })
+    expect(legacy.native.showNotification).toHaveBeenCalledTimes(1)
+    expect(legacy.native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'run:s1', kind: 'done', sessionId: 's1' })
+    )
+
+    // isNotifiable 抛错 → fail-open（不崩溃且照常弹通知）
+    const throwing = createHarness({
+      isNotifiable: () => {
+        throw new Error('notifiable-boom')
+      }
+    })
+    const s = createSessionMock('s2')
+    throwing.controller.sessionOpened(s.session)
+    await flushMicrotasks()
+
+    expect(() =>
+      throwing.controller.noteChatEvent({ type: 'agent_end', sessionId: 's2', reason: 'ok' })
+    ).not.toThrow()
+    expect(throwing.native.showNotification).toHaveBeenCalledTimes(1)
+
+    expect(() => s.inputHooks[0].onRequest?.(makeAskRequest('r-throw', 'echo ok'))).not.toThrow()
+    expect(throwing.native.showNotification).toHaveBeenCalledTimes(2)
+    expect(throwing.native.showNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'ask:r-throw', kind: 'ask', sessionId: 's2' })
+    )
+
+    expect(() => s.emitLifecycle(endedSignal('ok', 's2'))).not.toThrow()
+    expect(throwing.native.showNotification).toHaveBeenCalledTimes(3)
+  })
+
+  it('IOS-B06：recoverInterruptedAfterReload 跳过 sessionAvailable === false 的目标，同批普通可用会话正常恢复', async () => {
+    const { controller, deps, native } = createHarness({
+      sessionAvailable: (sid) => sid === 'ok-1' || sid === 'ok-2'
+    })
+    native.consumeRecoveryTargets.mockResolvedValueOnce({
+      sessionIds: ['lib-1', 'ok-1', 'eph-1', 'ok-2', 'ok-1']
+    })
+
+    const resumed = await controller.recoverInterruptedAfterReload()
+
+    expect(resumed).toBe(2)
+    expect(native.shouldAutoResume.mock.calls.map(([arg]) => arg.sessionId)).toEqual([
+      'ok-1',
+      'ok-2'
+    ])
+    expect(deps.resumeIfInterrupted.mock.calls.map(([sid]) => sid)).toEqual(['ok-1', 'ok-2'])
+  })
+})
