@@ -14456,7 +14456,7 @@ export interface WebMobilePane {
   sessionRowHeight(title: string, scope: 'list' | 'document'): Promise<number | null>
   /**
    * 手机会话页进了一个项目之后那一页里三样东西的高度：底部工具栏里的「新对话」（`data-scope-new-chat`，`header`）、
-   * 它的「项目知识库」文件夹行（`data-project-knowledge=<projectId>`）、按标题的一条会话行（两层的行，有摘要时更高）。
+   * 它的「项目知识库」文件夹行（`data-project-knowledge=<projectId>`）、按标题的一条会话行。
    * 哪一个不在 / 看不见 → 那一项 null
    */
   listGroupRhythm(

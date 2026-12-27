@@ -159,10 +159,11 @@ export interface ProjectSessionGroupsProps {
    *   - `scope: null` —— 顶层：分节照旧，每个项目 / bot / 「聊天」是一行导航行（会话数 + 箭头），点它 `onOpen(组 key, 名字)`，
    *     组的正文不画；一节里的导航行收进一张分组卡片（base.css 的 .sb-card）。`query` 非空时顶层换成按标题搜到的会话；
    *     `flat` 时不画组，全部会话平铺成两层的行（日历按天的那一列）；
-   *   - `scope: <组 key>` —— 只画那一组：两层的会话行（标题 + 时间 + 摘要，见 SessionItem 的 `detail`），末尾是它的
-   *     知识库文件夹。组不在了（项目被删）就是一句空态。底部工具栏（只看未读 · 「N 条会话 · M 条未读」 · 新对话）
-   *     画进 `toolbarSlot`，组的菜单「⋯」画进 `menuSlot` —— 这两个是宿主页面里的元素（列表之外的顶栏与底栏）；
-   *     `toolbarSlot` 不给时工具栏画在列表末尾，`menuSlot` 不给就没有「⋯」（长按组行的菜单还在顶层）。
+   *   - `scope: <组 key>` —— 只画那一组：与桌面分组内保持同一布局，顶部是它的知识库文件夹（bot 组先放 bot 文件
+   *     再放 Bot 知识库），下面直接列出标准单行会话行（无收件箱式摘要，不拉取消息摘要）。组不在了（项目被删）
+   *     就是一句空态。底部工具栏（只看未读 · 「N 条会话 · M 条未读」 · 新对话）画进 `toolbarSlot`，组的菜单「⋯」
+   *     画进 `menuSlot` —— 这两个是宿主页面里的元素（列表之外的顶栏与底栏）；`toolbarSlot` 不给时工具栏画在
+   *     列表末尾，`menuSlot` 不给就没有「⋯」（长按组行的菜单还在顶层）。
    * 组 key 与折叠集合同一套：项目 id / `TEMP_GROUP_KEY` / `botGroupKey(name)`。行与组头的菜单照旧（长按 = 右键）
    */
   drill?: DrillNav
@@ -183,7 +184,7 @@ export interface DrillNav {
   /**
    * 顶层把「聊天」（临时组）像桌面侧栏那样直接画成一个平铺分节（分节头「聊天」带 `+` 新建、单层会话行、底部超出
    * `GROUP_VISIBLE_LIMIT` 时带「查看更多」），不再收成导航行卡片、也不进第二层；缺省 false 保持导航行卡片进第二层。
-   * 项目 / bot 组的两层钻取、顶层搜索与第二层会话行样式均不受影响。
+   * 项目 / bot 组的两层钻取与顶层搜索均不受影响。
    */
   tempInPlace?: boolean
 }
@@ -415,8 +416,11 @@ export function ProjectSessionGroups({
     () => (flat ? [...listableSessions].sort((a, b) => b.lastActiveAt - a.lastActiveAt) : []),
     [flat, listableSessions]
   )
-  /** 此刻画成两层行的那些会话（某一组的、平铺的，或搜到的）：给它们取摘要 */
-  const detailSessions = scope !== null ? scopeSessions : flat ? flatSessions : searchResults
+  /** 此刻画成两层行的那些会话（平铺的，或搜到的）：给它们取摘要；进组后是单行会话列表，不取摘要 */
+  const detailSessions = useMemo(
+    () => (scope !== null ? [] : flat ? flatSessions : searchResults),
+    [scope, flat, flatSessions, searchResults]
+  )
   // 摘要按「内容此刻的版本」重取：最后动手的时间、在不在跑（跑完那一刻回复才写完）、未读从哪一刻起、有几个询问
   const previewStamps = useMemo(() => {
     const out: Record<string, string> = {}
@@ -715,10 +719,9 @@ export function ProjectSessionGroups({
     groupKey: string,
     groupSessions: Session[],
     location?: (s: Session) => string,
-    detailed = false
+    initialLimit = GROUP_VISIBLE_LIMIT
   ): React.JSX.Element => {
-    const limit =
-      (detailed ? SCOPE_VISIBLE_LIMIT : GROUP_VISIBLE_LIMIT) + (extraVisible[groupKey] ?? 0)
+    const limit = initialLimit + (extraVisible[groupKey] ?? 0)
     const shownSessions =
       groupSessions.length <= limit ? groupSessions : groupSessions.slice(0, limit)
     return (
@@ -749,7 +752,6 @@ export function ProjectSessionGroups({
               onSelect={handleSelect}
               onMenu={hasSessionMenu(!!item.settings.notebookPath) ? openSessionMenu : undefined}
               location={!isSub && location ? location(item) : undefined}
-              detail={detailed ? detailOf(item) : undefined}
             />
           )
           if (children.length === 0) return row(s, false)
@@ -1110,7 +1112,9 @@ export function ProjectSessionGroups({
   if (scope) {
     const isTemp = scope === TEMP_GROUP_KEY
     const botName = scope.startsWith(BOT_GROUP_PREFIX) ? scope.slice(BOT_GROUP_PREFIX.length) : null
-    const bot = botName ? (botRegistry?.bots.find((b) => b.name === botName) ?? null) : null
+    const botArchived = !!botName && !!botRegistry?.archived?.includes(botName)
+    const bot =
+      botName && !botArchived ? (botRegistry?.bots.find((b) => b.name === botName) ?? null) : null
     const isProject = !isTemp && !botName && Object.hasOwn(projectNames, scope)
     // 新对话：项目 / 聊天直接建；bot 先选工作位置（清单还没扫回来或文件不在了就没有这一颗）
     const newChat: ((e: React.MouseEvent) => void) | null = isTemp
@@ -1122,9 +1126,7 @@ export function ProjectSessionGroups({
           : null
     // bot 组还在：文件在；或者文件不在了但还留着会话（顶层那个灰色的组）；清单没扫回来之前先当它在
     const botKnown =
-      !!botName &&
-      !botRegistry?.archived?.includes(botName) &&
-      (!!bot || botRegistry === null || scopeSessions.length > 0)
+      !!botName && !botArchived && (!!bot || botRegistry === null || scopeSessions.length > 0)
     const known = isTemp || isProject || botKnown
     // 这一组的菜单（顶层长按组行的那同一份）：项目 / 聊天、bot、文件不在了的 bot；别的没有
     const groupMenu: ((e: React.MouseEvent) => void) | null =
@@ -1194,20 +1196,9 @@ export function ProjectSessionGroups({
     )
     return (
       <div data-scope-list={scope}>
-        {scopeListed.length === 0 ? (
-          <div data-scope-empty="" className="sb-hint">
-            {!known
-              ? t('mobile.scopeGone')
-              : unreadOnly
-                ? t('mobile.filterEmpty')
-                : t('mobile.scopeEmpty')}
-          </div>
-        ) : (
-          renderRows(scope, scopeListed, botName ? locationOf : undefined, true)
-        )}
-        {/* 这一组的 bot 文件与知识库：排在会话后面，另起一节（它们不是会话，行首有图标） */}
+        {/* 这一组的 bot 文件与知识库：与桌面分组内一致，排在会话前面 */}
         {(bot || (projectKnowledge && isProject)) && (
-          <div data-scope-knowledge="" style={{ marginTop: 'var(--sb-section-space)' }}>
+          <div data-scope-knowledge="">
             {isProject && projectKnowledge && (
               <ProjectKnowledgeFolder
                 projectId={scope}
@@ -1221,9 +1212,15 @@ export function ProjectSessionGroups({
                 data-bot-file={bot.name}
                 onClick={() => void bots?.adapter.open(bot.fileName, bot.displayName)}
                 title={bot.fileName}
-                className="group relative sb-row cursor-pointer text-text-primary hover:bg-bg-hover/60"
+                className={`group relative sb-row cursor-pointer transition-opacity duration-200 ${
+                  activeBotFile === bot.fileName
+                    ? 'bg-bg-active/80 text-text-primary'
+                    : 'text-text-primary hover:bg-bg-hover/60'
+                }`}
               >
-                <FileText className="sb-icon text-text-tertiary" />
+                <FileText
+                  className={`sb-icon ${activeBotFile === bot.fileName ? 'text-accent' : 'text-text-tertiary'}`}
+                />
                 <span className="flex-1 min-w-0 truncate">
                   {t('context.source.bot_profile', {
                     defaultValue: t('systemPrompt.source.bot_profile')
@@ -1241,6 +1238,17 @@ export function ProjectSessionGroups({
               />
             )}
           </div>
+        )}
+        {scopeListed.length === 0 ? (
+          <div data-scope-empty="" className="sb-hint">
+            {!known
+              ? t('mobile.scopeGone')
+              : unreadOnly
+                ? t('mobile.filterEmpty')
+                : t('mobile.scopeEmpty')}
+          </div>
+        ) : (
+          renderRows(scope, scopeListed, botName ? locationOf : undefined, SCOPE_VISIBLE_LIMIT)
         )}
         {drill?.toolbarSlot === undefined
           ? toolbar

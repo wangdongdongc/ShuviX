@@ -1665,7 +1665,7 @@ describe('phone layout: the shell', () => {
     expect(await mobile().composerFontSize()).toBe('16px')
     await backToList()
 
-    // 进了项目之后那一页：会话行是两层的（有摘要），不比「项目知识库」文件夹行矮；底部工具栏里的「新对话」是手指的尺寸
+    // 进了项目之后那一页：与桌面同布局（项目知识库在上、标准单行会话行在下），高度一致且不矮于 40px；底部工具栏「新对话」也是手指尺寸
     await enterGroup(projects.main.id)
     // 三行都上屏且连着两次量到同样的数
     let prev = ''

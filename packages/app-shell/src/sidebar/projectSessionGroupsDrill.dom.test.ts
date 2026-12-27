@@ -12,11 +12,13 @@
  *   DR-7  顶层不取摘要、不扫知识库
  *   DR-8  右键导航行照旧开组菜单
  *
- * 进了某一组（`scope` = 组 key）：只画那一组 —— 会话行，然后是它的知识库文件夹，最后是工具栏
- *   DR-10..14 只画那一组；工具栏里的「新对话」（项目 / 聊天直接建，bot 先选位置）；知识库文件夹排在会话后面
- *   DR-15..20 两层的行：时间、摘要（在等你回答 > 正在回复 > 最后一条回复 > 还没有消息）
- *   DR-21..23 摘要每条取一次、戳变了才重取、只取前 30 条；先放 30 行再「查看更多」
- *   DR-24..27 未读点、子会话、bot 行的位置、点行与右键
+ * 进了某一组（`scope` = 组 key）：与桌面分组内一致 —— 顶部是知识库文件夹（bot 组先放 bot 文件再放 Bot 知识库），
+ * 下面直接列出标准单行会话行（无收件箱式摘要、不拉取 `api.list`），最后是工具栏；两层摘要详情行保留在顶层搜索与平铺列表
+ *   DR-10..14 只画那一组；工具栏里的「新对话」（项目 / 聊天直接建，bot 先选位置）；知识库文件夹 / Bot 文件排在会话与空态上方
+ *             （归档 / 缺失 / pending registry 不展示）
+ *   DR-15..16-row 标准单行会话行（无 detail/time/preview/row-dot、有图标与常规状态标记，不调用 `api.list`）
+ *   DR-21..23 组内变更重渲染与 30/+20 分页全程零拉取 `api.list`
+ *   DR-24..27 标准单行未读点（含 agent/pending/resident 优先级）、子会话折叠/展开、bot 行位置语义、点行与右键
  *   DR-28..31 空组与不在了的组（项目被删、bot 不在了、bot 归档了）
  *   DR-32 从组里回到顶层
  *
@@ -27,12 +29,11 @@
  *   DR-41 工具栏：不给 `toolbarSlot` 画在列表末尾；给了元素画进那个元素；给 null 不画
  *   DR-42 组的菜单「⋯」：只在给了 `menuSlot` 元素、这一组有菜单时画（项目 / 聊天、bot、文件不在了的 bot）
  *   DR-43 工具栏中间那一句：「N 条会话 · M 条未读」；开了「只看未读」换成那一句
- *   DR-44 只看未读：只列未读或有询问的；不多取摘要；一条都没有是另一句空态；换一组再回来回到全部
- *   DR-45 在等你回答的那一句：问题本身（store 里开着的卡片 → 取回来的消息里没答的 ask），不知道才是条数
- *   DR-46 询问条数变了也重取那一条的摘要
+ *   DR-44 / DR-44-page 只看未读：只列未读或有询问的；全程不拉取 `api.list`；与分页交互；一条都没有是另一句空态；换一组再回来回到全部
  *   DR-47 顶层：一节里的导航行收进卡片（`.sb-card`）
- *   DR-48..53 顶层搜索（`drill.query`）：只画结果、按最近动过排、最多 50 条、行尾标它在哪一组、空态、取摘要、
- *             空白不算搜索、组里不认、点一条就是选中
+ *   DR-48..55 顶层搜索（`drill.query`）：只画结果、按最近动过排、最多 50 条、行尾标它在哪一组、空态、
+ *             两层摘要详情行与摘要引擎（DR-51a 时间分档、DR-51b 摘要优先级与降级、DR-51c 增量刷新、DR-51d 待回答问题提取）、
+ *             空白不算搜索、组里不认、点一条就是选中、隐藏会话不可搜、搜索 ↔ 分组时序切换（DR-55）
  *
  * 2026-11-15 平铺（`drill.flat`，手机布局的日历按天列会话）：
  *   FL-1..7   一张卡片里的两层行、最近动过的在前、行上标它所在的组（子会话随父会话）、子会话各自成行
@@ -45,7 +46,7 @@
  *   FL-34     归档 bot 的会话开出的子会话、父会话不在当天那几条里：跟着父会话走，不列
  *
  * `drill.tempInPlace`（DR-TP1..5）：临时组「聊天」不进第二层，在顶层按桌面平铺分节直接列出单层会话行并带「查看更多」；
- * 项目 / bot 顶层仍是导航行、进组仍是两层详情行。
+ * 项目 / bot 顶层仍是导航行、进组为标准单行会话与置顶知识库。
  *
  * `@shuvix/chat-ui` 换成替身（同 projectSessionGroupsRunning / Bots 那两份），`getChatApi().message.list` 是可数的 spy。
  * 替身的 store 不是响应式的：改了之后手动重渲染。文件是 `.ts`，一律 createElement。
@@ -538,7 +539,7 @@ describe('drill top level', () => {
 // ─── 进了某一组 ─────────────────────────────────────
 
 describe('drill inside a group: the page', () => {
-  it('DR-10 only that group is drawn: its rows first, the toolbar last', async () => {
+  it('DR-10 only that group is drawn: its rows first, the toolbar last, without fetching previews', async () => {
     store.sessions = baseSessions()
     await mount({ drill: drillAt('p1'), bots: botsCaps(SCOUT) })
 
@@ -554,6 +555,7 @@ describe('drill inside a group: the page', () => {
     expect(toolbar()!.contains(newChatRow())).toBe(true)
     expect(newChatRow()!.getAttribute('aria-label')).toBe(S.newChat)
     expect(container.querySelectorAll('[data-scope-new-chat]')).toHaveLength(1)
+    expect(api.list).not.toHaveBeenCalled()
   })
 
   it('DR-11 the new-chat button of a project starts a chat in that project', async () => {
@@ -612,20 +614,21 @@ describe('drill inside a group: the page', () => {
     expect(emptyHint()).toBeNull()
   })
 
-  it('DR-14 a project scope shows its knowledge folder after the sessions, before the toolbar', async () => {
+  it('DR-14a a project scope shows its knowledge folder above the sessions and toolbar', async () => {
     store.sessions = baseSessions()
     const projectKnowledge = knowledgeAdapter()
     await mount({ drill: drillAt('p1'), projectKnowledge })
     const folder = container.querySelector('[data-project-knowledge="p1"]')
     expect(folder).not.toBeNull()
+    expect(scopeList()!.firstElementChild).toBe(knowledgeBox())
     expect(scopeList()!.contains(folder)).toBe(true)
     expect(knowledgeBox()!.contains(folder)).toBe(true)
-    expect(before(rowEl('a2'), folder!)).toBe(true)
+    expect(before(folder!, rowEl('a1'))).toBe(true)
     expect(before(folder!, toolbar()!)).toBe(true)
     expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
   })
 
-  it('DR-14 a bot scope shows the bot file above the bot knowledge folder when the bot has a base', async () => {
+  it('DR-14b a bot scope shows the bot file and bot knowledge folder above the sessions and toolbar', async () => {
     store.sessions = baseSessions()
     const projectKnowledge = knowledgeAdapter()
     const caps = botsCaps(
@@ -641,28 +644,32 @@ describe('drill inside a group: the page', () => {
     const folder = container.querySelector('[data-bot-knowledge="scout"]')
     expect(fileRow).not.toBeNull()
     expect(folder).not.toBeNull()
+    expect(scopeList()!.firstElementChild).toBe(knowledgeBox())
     expect(knowledgeBox()!.contains(fileRow)).toBe(true)
     expect(knowledgeBox()!.contains(folder)).toBe(true)
-    expect(before(rowEl('b1'), fileRow!)).toBe(true)
     expect(before(fileRow!, folder!)).toBe(true)
-    expect(before(folder!, toolbar()!)).toBe(true)
+    expect(before(folder!, rowEl('b1'))).toBe(true)
+    expect(before(rowEl('b1'), toolbar()!)).toBe(true)
     expect(container.querySelector('[data-project-knowledge]')).toBeNull()
     await click(fileRow!)
     expect((adapter.open as Mock).mock.calls).toEqual([['scout.md', 'Scout']])
   })
 
-  it('DR-14 a bot without a base still shows its bot file (no knowledge folder); chats and hosts without knowledge show neither', async () => {
+  it('DR-14c a bot without a base still shows its bot file above sessions; chats and hosts without knowledge show neither', async () => {
     store.sessions = baseSessions()
     const projectKnowledge = knowledgeAdapter()
     await mount({ drill: drillAt('bot:scout'), bots: botsCaps(SCOUT), projectKnowledge })
-    expect(container.querySelector('[data-bot-file="scout"]')).not.toBeNull()
+    const fileRow = container.querySelector<HTMLElement>('[data-bot-file="scout"]')
+    expect(fileRow).not.toBeNull()
+    expect(knowledgeBox()!.contains(fileRow)).toBe(true)
+    expect(before(fileRow!, rowEl('b1'))).toBe(true)
     expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
-    expect(knowledgeBox()).not.toBeNull()
 
     await rerender({ drill: drillAt(TEMP_GROUP_KEY) })
     expect(scopeList()!.getAttribute('data-scope-list')).toBe(TEMP_GROUP_KEY)
     expect(container.querySelector('[data-project-knowledge]')).toBeNull()
     expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
+    expect(container.querySelector('[data-bot-file]')).toBeNull()
     expect(knowledgeBox()).toBeNull()
 
     await rerender({ drill: drillAt('p1'), projectKnowledge: undefined })
@@ -670,230 +677,330 @@ describe('drill inside a group: the page', () => {
     expect(container.querySelector('[data-project-knowledge]')).toBeNull()
     expect(knowledgeBox()).toBeNull()
   })
+
+  it('DR-14d an empty project or bot scope still shows knowledge and bot file above the empty hint', async () => {
+    store.sessions = []
+    const projectKnowledge = knowledgeAdapter()
+    await mount({ drill: drillAt('p1'), projectKnowledge })
+    expect(emptyHint()!.textContent).toBe(en.mobile.scopeEmpty)
+    const projectFolder = container.querySelector('[data-project-knowledge="p1"]')
+    expect(projectFolder).not.toBeNull()
+    expect(scopeList()!.firstElementChild).toBe(knowledgeBox())
+    expect(before(projectFolder!, emptyHint()!)).toBe(true)
+
+    await rerender({
+      drill: drillAt('bot:scout'),
+      bots: botsCaps(
+        registryOf({ bots: [{ ...bot('scout', 'Scout'), knowledgeBundle: 'bots/k1' }] })
+      )
+    })
+    expect(emptyHint()!.textContent).toBe(en.mobile.scopeEmpty)
+    const fileWithBase = container.querySelector('[data-bot-file="scout"]')
+    const botFolder = container.querySelector('[data-bot-knowledge="scout"]')
+    expect(fileWithBase).not.toBeNull()
+    expect(botFolder).not.toBeNull()
+    expect(before(fileWithBase!, botFolder!)).toBe(true)
+    expect(before(botFolder!, emptyHint()!)).toBe(true)
+
+    await rerender({ drill: drillAt('bot:scout'), bots: botsCaps(SCOUT) })
+    expect(emptyHint()!.textContent).toBe(en.mobile.scopeEmpty)
+    const fileWithoutBase = container.querySelector('[data-bot-file="scout"]')
+    expect(fileWithoutBase).not.toBeNull()
+    expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
+    expect(before(fileWithoutBase!, emptyHint()!)).toBe(true)
+  })
+
+  it('DR-14e a filter-empty project or bot scope keeps knowledge and bot file above the empty hint', async () => {
+    store.sessions = [row('a1'), botRow('b1', 'scout')]
+    const projectKnowledge = knowledgeAdapter()
+    await mount({
+      drill: drillAt('p1'),
+      bots: botsCaps(
+        registryOf({ bots: [{ ...bot('scout', 'Scout'), knowledgeBundle: 'bots/k1' }] })
+      ),
+      projectKnowledge
+    })
+    await click(filterButton())
+    expect(emptyHint()!.textContent).toBe(en.mobile.filterEmpty)
+    const projectFolder = container.querySelector('[data-project-knowledge="p1"]')
+    expect(projectFolder).not.toBeNull()
+    expect(before(projectFolder!, emptyHint()!)).toBe(true)
+
+    await rerender({ drill: drillAt('bot:scout') })
+    await click(filterButton())
+    expect(emptyHint()!.textContent).toBe(en.mobile.filterEmpty)
+    const fileRow = container.querySelector('[data-bot-file="scout"]')
+    const botFolder = container.querySelector('[data-bot-knowledge="scout"]')
+    expect(fileRow).not.toBeNull()
+    expect(botFolder).not.toBeNull()
+    expect(before(fileRow!, botFolder!)).toBe(true)
+    expect(before(botFolder!, emptyHint()!)).toBe(true)
+  })
+
+  it('DR-14f an archived bot scope shows scopeGone with no knowledge or bot file', async () => {
+    store.sessions = [botRow('o1', 'old')]
+    const projectKnowledge = knowledgeAdapter()
+    const archivedRegistry = registryOf({
+      bots: [{ ...bot('scout', 'Scout'), knowledgeBundle: 'bots/k1' }],
+      archived: ['old']
+    })
+
+    await mount({
+      drill: drillAt('bot:old'),
+      bots: botsCaps(archivedRegistry),
+      projectKnowledge
+    })
+    expect(emptyHint()!.textContent).toBe(en.mobile.scopeGone)
+    expect(knowledgeBox()).toBeNull()
+    expect(container.querySelector('[data-bot-file]')).toBeNull()
+    expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
+    expect(projectKnowledge.list).not.toHaveBeenCalled()
+  })
+
+  it('DR-14f a missing bot scope lists its sessions with no knowledge or bot file', async () => {
+    store.sessions = [botRow('g1', 'ghost')]
+    const projectKnowledge = knowledgeAdapter()
+
+    await mount({
+      drill: drillAt('bot:ghost'),
+      bots: botsCaps(
+        registryOf({ bots: [{ ...bot('scout', 'Scout'), knowledgeBundle: 'bots/k1' }] })
+      ),
+      projectKnowledge
+    })
+    expect(rowIds()).toEqual(['g1'])
+    expect(knowledgeBox()).toBeNull()
+    expect(container.querySelector('[data-bot-file]')).toBeNull()
+    expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
+    expect(projectKnowledge.list).not.toHaveBeenCalled()
+  })
+
+  it('DR-14f a bot scope while the registry is pending lists its sessions with no knowledge or bot file', async () => {
+    store.sessions = [botRow('b1', 'scout')]
+    const projectKnowledge = knowledgeAdapter()
+
+    await mount({
+      drill: drillAt('bot:scout'),
+      bots: botsCaps(pendingRegistry),
+      projectKnowledge
+    })
+    expect(rowIds()).toEqual(['b1'])
+    expect(knowledgeBox()).toBeNull()
+    expect(container.querySelector('[data-bot-file]')).toBeNull()
+    expect(container.querySelector('[data-bot-knowledge]')).toBeNull()
+    expect(projectKnowledge.list).not.toHaveBeenCalled()
+  })
 })
 
 describe('drill inside a group: rows', () => {
-  it('DR-15 every row is in the detail form', async () => {
-    store.sessions = baseSessions()
-    await mount({ drill: drillAt('p1') })
-    expect(sessionRows()).toHaveLength(2)
-    for (const el of sessionRows()) {
-      expect(el.querySelector('[data-session-detail]')).not.toBeNull()
-      expect(el.querySelector('[data-session-time]')).not.toBeNull()
-    }
-  })
-
-  it('DR-16 the time: hours and minutes today, "Yesterday", a weekday within the week, a date before that', async () => {
-    const now = new Date()
-    const daysAgo = (days: number): number =>
-      new Date(now.getFullYear(), now.getMonth(), now.getDate() - days, 12).getTime()
-    store.sessions = [
-      row('a1', { lastActiveAt: now.getTime() }),
-      row('a2', { lastActiveAt: daysAgo(1) }),
-      row('a3', { lastActiveAt: daysAgo(3) }),
-      row('a4', { lastActiveAt: new Date(2020, 2, 5, 12).getTime() })
-    ]
-    await mount({ drill: drillAt('p1') })
-    expect(timeOf('a1')).toMatch(/^\d{2}:\d{2}$/)
-    expect(timeOf('a2')).toBe(en.mobile.yesterday)
-    expect(timeOf('a3')).toBe(
-      new Intl.DateTimeFormat('en', { weekday: 'short' }).format(new Date(daysAgo(3)))
-    )
-    expect(timeOf('a4')).toBe('2020-03-05')
-  })
-
-  it('DR-17 waiting questions win over replying and the last reply', async () => {
-    store.sessions = [row('s1'), row('s2')]
-    store.pending = { s1: 2, s2: 1 }
-    store.streaming = { s1: true }
-    api.list.mockImplementation(async () => reply('a finished reply'))
-    await mount({ drill: drillAt('p1') })
-
-    // 不知道问的是什么（卡片没在 store 里，消息里也没有没答的 ask）：写条数
-    expect(previewOf('s1')!.textContent).toBe('2 questions waiting')
-    expect(toneOf('s1')).toBe('waiting')
-    expect(previewOf('s2')!.textContent).toBe('1 question waiting')
-    expect(toneOf('s2')).toBe('waiting')
-  })
-
-  it('DR-18 a session whose turn is running says so, even when a preview was fetched', async () => {
-    store.sessions = [row('s1')]
-    store.streaming = { s1: true }
-    api.list.mockImplementation(async () => reply('a finished reply'))
-    await mount({ drill: drillAt('p1') })
-    expect(api.list).toHaveBeenCalledTimes(1)
-    expect(previewOf('s1')!.textContent).toBe(en.inbox.replying)
-    expect(toneOf('s1')).toBe('normal')
-  })
-
-  it('DR-19 an idle session shows its last reply as plain text once it is fetched', async () => {
-    store.sessions = [row('s1')]
-    const pending = deferred<PreviewMessage[]>()
-    api.list.mockImplementation(() => pending.promise)
-    await mount({ drill: drillAt('p1') })
-    expect(previewOf('s1')).toBeNull()
-
-    await act(async () => pending.resolve(reply('**Done** with `x`')))
-    await flush()
-    expect(previewOf('s1')!.textContent).toBe('Done with x')
-    expect(toneOf('s1')).toBe('normal')
-  })
-
-  it.each<[string, () => Promise<PreviewMessage[]>]>([
-    ['resolves with no messages', async () => []],
-    [
-      'rejects',
-      async () => {
-        throw new Error('disconnected')
+  it.each<[string, string, string[]]>([
+    ['project', 'p1', ['a1', 'a2']],
+    ['bot', 'bot:scout', ['b1']],
+    ['chats', TEMP_GROUP_KEY, ['t1']]
+  ])(
+    'DR-15 every row in a %s scope is a standard single-line row without fetching previews',
+    async (_label, scope, expectedIds) => {
+      store.sessions = baseSessions()
+      await mount({ drill: drillAt(scope), bots: botsCaps(SCOUT) })
+      expect(rowIds()).toEqual(expectedIds)
+      for (const el of sessionRows()) {
+        expect(el.querySelector('[data-session-detail]')).toBeNull()
+        expect(el.querySelector('[data-session-time]')).toBeNull()
+        expect(el.querySelector('[data-session-preview]')).toBeNull()
+        expect(el.querySelector('[data-row-dot]')).toBeNull()
+        expect(el.querySelector('svg')).not.toBeNull()
       }
+      expect(api.list).not.toHaveBeenCalled()
+    }
+  )
+
+  it('DR-16-row standard single-line rows in a scope keep their regular status marks without fetching previews', async () => {
+    store.sessions = [
+      row('s-agent'),
+      row('s-resident'),
+      row('s-asks'),
+      row('s-interrupted'),
+      row('s-goal', { settings: { goalManagerOf: 'worker-1' } }),
+      row('s-trigger', { settings: { triggerRun: true } })
     ]
-  ])('DR-20 idle and the fetch %s: "No messages yet", muted', async (_label, impl) => {
-    store.sessions = [row('s1')]
-    api.list.mockImplementation(impl)
+    store.streaming = { 's-agent': true }
+    store.bgKinds = { 's-resident': 'resident' }
+    store.pending = { 's-asks': 2 }
+    store.interrupted = { 's-interrupted': true }
     await mount({ drill: drillAt('p1') })
-    expect(api.list).toHaveBeenCalledTimes(1)
-    expect(previewOf('s1')!.textContent).toBe(en.mobile.noMessages)
-    expect(toneOf('s1')).toBe('muted')
-    expect(timeOf('s1')).not.toBeNull()
+
+    expect(rowEl('s-agent').getAttribute('data-run')).toBe('agent')
+    expect(rowEl('s-agent').hasAttribute('data-running')).toBe(true)
+
+    expect(rowEl('s-resident').getAttribute('data-run')).toBe('resident')
+    expect(rowEl('s-resident').hasAttribute('data-running')).toBe(true)
+
+    const asksMark = rowEl('s-asks').querySelector('[data-pending-asks="2"]')
+    expect(asksMark).not.toBeNull()
+    expect(asksMark!.closest('[data-row-dot]')).toBeNull()
+    expect(rowEl('s-asks').querySelector('[data-session-preview]')).toBeNull()
+
+    expect(rowEl('s-interrupted').querySelector('[data-interrupted]')).not.toBeNull()
+    expect(rowEl('s-goal').querySelector('[data-goal-mark="manager"]')).not.toBeNull()
+    expect(rowEl('s-trigger').hasAttribute('data-trigger-run')).toBe(true)
+
+    expect(api.list).not.toHaveBeenCalled()
   })
 
-  it('DR-20 a session whose messages have no text reads "No messages yet" too', async () => {
-    store.sessions = [row('s1')]
-    api.list.mockImplementation(async () => reply('```\nonly code\n```'))
-    await mount({ drill: drillAt('p1') })
-    expect(previewOf('s1')!.textContent).toBe(en.mobile.noMessages)
-    expect(toneOf('s1')).toBe('muted')
-  })
-
-  it('DR-21 one fetch per top-level session of the group; nothing more on an unchanged re-render', async () => {
+  it('DR-21 zero preview fetches inside a group on mount and across state changes', async () => {
     store.sessions = [...baseSessions(), row('c1', { parentId: 'a1', createdAt: 2 })]
     await mount({ drill: drillAt('p1'), bots: botsCaps(SCOUT) })
-    expect(calledIds()).toEqual(['a1', 'a2'])
+    expect(api.list).not.toHaveBeenCalled()
 
     store.sessions = [...store.sessions]
     await rerender()
-    expect(api.list).toHaveBeenCalledTimes(2)
-  })
+    expect(api.list).not.toHaveBeenCalled()
 
-  it.each<[string, () => void]>([
-    [
-      'its last activity',
+    const mutations: Array<() => void> = [
       () => {
         store.sessions = store.sessions.map((s) => (s.id === 'a2' ? { ...s, lastActiveAt: 99 } : s))
-      }
-    ],
-    [
-      'its turn running',
+      },
       () => {
         store.streaming = { a2: true }
-      }
-    ],
-    [
-      'when its unread reply arrived',
+      },
       () => {
         store.unread = { a2: { since: 5 } as SessionUnread }
-      }
-    ],
-    [
-      'DR-46 its number of pending asks',
+      },
       () => {
         store.pending = { a2: 1 }
+      },
+      () => {
+        store.sessionPendingInputs = {
+          a2: [{ id: 'q1', toolName: 'ask', createdAt: 1, kind: 'choice', question: 'Continue?' }]
+        }
       }
     ]
-  ])('DR-21 a change to %s refetches that session once', async (_label, change) => {
-    store.sessions = baseSessions()
-    await mount({ drill: drillAt('p1') })
-    expect(calledIds()).toEqual(['a1', 'a2'])
-
-    change()
-    await rerender()
-    expect(calledIds()).toEqual(['a1', 'a2', 'a2'])
-    await rerender()
-    expect(api.list).toHaveBeenCalledTimes(3)
+    for (const mutate of mutations) {
+      mutate()
+      await rerender()
+      expect(api.list).not.toHaveBeenCalled()
+    }
   })
 
-  it('DR-22 30 sessions: 30 rows and no view-more', async () => {
+  it('DR-22 / DR-23 30 sessions: 30 rows, no view-more, and zero preview fetches', async () => {
     store.sessions = many(30)
     await mount({ drill: drillAt('p1') })
     expect(sessionRows()).toHaveLength(30)
     expect(viewMore()).toBeNull()
+    expect(api.list).not.toHaveBeenCalled()
   })
 
-  it('DR-22 31 sessions: 30 rows, then view-more shows the last one', async () => {
+  it('DR-22 / DR-23 31 sessions: 30 rows then view-more shows the last one, with zero preview fetches', async () => {
     store.sessions = many(31)
     await mount({ drill: drillAt('p1') })
     expect(sessionRows()).toHaveLength(30)
     expect(viewMore()!.textContent).toBe(`${S.viewMore}1`)
+    expect(api.list).not.toHaveBeenCalled()
 
     await click(viewMore()!)
     expect(sessionRows()).toHaveLength(31)
     expect(viewMore()).toBeNull()
+    expect(api.list).not.toHaveBeenCalled()
   })
 
-  it('DR-22 55 sessions: view-more adds 20 and leaves 5', async () => {
+  it('DR-22 / DR-23 55 sessions: view-more adds 20 and leaves 5, with zero preview fetches', async () => {
     store.sessions = many(55)
     await mount({ drill: drillAt('p1') })
     expect(sessionRows()).toHaveLength(30)
     expect(viewMore()!.textContent).toBe(`${S.viewMore}25`)
+    expect(api.list).not.toHaveBeenCalled()
 
     await click(viewMore()!)
     expect(sessionRows()).toHaveLength(50)
     expect(viewMore()!.textContent).toBe(`${S.viewMore}5`)
+    expect(api.list).not.toHaveBeenCalled()
   })
 
-  it('DR-23 previews are fetched for the first 30 sessions only, also after view-more', async () => {
-    store.sessions = many(35)
-    const first30 = store.sessions.slice(0, 30).map((s) => s.id)
-    await mount({ drill: drillAt('p1') })
-    expect(calledIds()).toEqual(first30)
-
-    await click(viewMore()!)
-    expect(sessionRows()).toHaveLength(35)
-    expect(calledIds()).toEqual(first30)
-  })
-
-  it('DR-24 an unread session carries its dot in the dot column of the row', async () => {
+  it('DR-24 unread markers in a scope follow standard single-line priority without a dot column', async () => {
     store.sessions = [row('s1'), row('s2')]
     store.unread = { s1: { since: 1 } as SessionUnread }
     await mount({ drill: drillAt('p1') })
+    expect(rowEl('s1').querySelector('[data-row-dot]')).toBeNull()
     const dot = rowEl('s1').querySelector('[data-unread]')
     expect(dot).not.toBeNull()
-    expect(dot!.parentElement).toBe(rowEl('s1').querySelector('[data-row-dot]'))
     expect(dot!.getAttribute('data-unread')).toBe('')
     expect(rowEl('s2').querySelector('[data-unread]')).toBeNull()
 
     store.unread = { s1: { since: 1, failed: true } as SessionUnread }
     await rerender()
     expect(rowEl('s1').querySelector('[data-unread]')!.getAttribute('data-unread')).toBe('failed')
+
+    // streaming (run='agent') suppresses unread dot
+    store.streaming = { s1: true }
+    await rerender()
+    expect(rowEl('s1').getAttribute('data-run')).toBe('agent')
+    expect(rowEl('s1').querySelector('[data-unread]')).toBeNull()
+
+    // pending > 0 suppresses unread dot
+    store.streaming = {}
+    store.pending = { s1: 1 }
+    await rerender()
+    expect(rowEl('s1').querySelector('[data-unread]')).toBeNull()
+
+    // resident bg task keeps unread dot
+    store.pending = {}
+    store.bgKinds = { s1: 'resident' }
+    await rerender()
+    expect(rowEl('s1').getAttribute('data-run')).toBe('resident')
+    expect(rowEl('s1').querySelector('[data-unread]')!.getAttribute('data-unread')).toBe('failed')
   })
 
-  it('DR-25 sub-sessions fold under their parent, in the detail form too', async () => {
+  it('DR-25 sub-sessions fold and expand under their parent as standard single-line rows without fetching previews', async () => {
     store.sessions = [row('a1'), row('c1', { parentId: 'a1', createdAt: 2 })]
-    await mount({ drill: drillAt('p1') })
+    const onSelect = vi.fn()
+    await mount({ drill: drillAt('p1'), onSelect })
 
     const parent = rowEl('a1')
     const toggle = parent.querySelector<HTMLElement>('[data-subs-toggle]')
     expect(toggle).not.toBeNull()
+    expect(parent.firstElementChild).toBe(toggle)
     expect(parent.getAttribute('data-subs')).toBe('collapsed')
+    expect(parent.getAttribute('data-sub-count')).toBe('1')
+    expect(api.list).not.toHaveBeenCalled()
 
     await click(toggle!)
+    expect(onSelect).not.toHaveBeenCalled()
     expect(rowEl('a1').getAttribute('data-subs')).toBe('expanded')
     const child = rowEl('c1')
     expect(child.hasAttribute('data-sub')).toBe(true)
-    expect(child.querySelector('[data-session-detail]')).not.toBeNull()
+    expect(child.querySelector('[data-session-detail]')).toBeNull()
+    expect(child.querySelector('[data-session-time]')).toBeNull()
+    expect(child.querySelector('[data-session-preview]')).toBeNull()
+    expect(child.querySelector('[data-row-dot]')).toBeNull()
+    expect(child.querySelector('svg')).not.toBeNull()
+    expect(api.list).not.toHaveBeenCalled()
+
+    await click(child)
+    expect(onSelect.mock.calls).toEqual([['c1']])
   })
 
-  it('DR-26 bot rows say where they work; project rows do not', async () => {
+  it('DR-26 bot rows keep their location semantics (temp, project, archived, gone); bot sub-sessions and project rows have none', async () => {
     store.sessions = [
       botRow('b1', 'scout'),
       botRow('b2', 'scout', { workProject: 'p1' }),
+      botRow('b3', 'scout', { workProject: 'p-arch' }),
+      botRow('b4', 'scout', { workProject: 'p-gone' }),
+      temp('bc1', { parentId: 'b1', createdAt: 2 }),
       row('a1')
     ]
-    await mount({ drill: drillAt('bot:scout'), bots: botsCaps(SCOUT) })
+    await mount({
+      drill: drillAt('bot:scout'),
+      bots: { ...botsCaps(SCOUT), archivedProjects: [{ id: 'p-arch', name: 'Archived Proj' }] }
+    })
     const location = (id: string): string | null =>
       rowEl(id).querySelector('[data-session-location]')?.textContent ?? null
     expect(location('b1')).toBe(S.botTempLocation)
     expect(location('b2')).toBe('Proj')
+    expect(location('b3')).toBe('Archived Proj')
+    expect(location('b4')).toBe(S.botProjectGone)
+
+    await click(rowEl('b1').querySelector('[data-subs-toggle]')!)
+    expect(rowEl('bc1').querySelector('[data-session-location]')).toBeNull()
 
     await rerender({ drill: drillAt('p1') })
     expect(rowIds()).toEqual(['a1'])
@@ -1293,20 +1400,19 @@ describe('drill inside a group: unread only', () => {
     await mount({ drill: drillAt('p1') })
     expect(filterButton().getAttribute('aria-pressed')).toBe('false')
     expect(rowIds()).toEqual(['s1', 's2', 's3', 's4'])
-    expect(api.list).toHaveBeenCalledTimes(4)
+    expect(api.list).not.toHaveBeenCalled()
 
     await click(filterButton())
     expect(filterButton().getAttribute('aria-pressed')).toBe('true')
     expect(rowIds()).toEqual(['s2', 's4'])
     expect(countText()).toBe(en.mobile.filterOn)
-    // 只是少画几行：摘要不多取、也不重取
-    expect(api.list).toHaveBeenCalledTimes(4)
+    expect(api.list).not.toHaveBeenCalled()
 
     await click(filterButton())
     expect(filterButton().getAttribute('aria-pressed')).toBe('false')
     expect(rowIds()).toEqual(['s1', 's2', 's3', 's4'])
     expect(countText()).toBe('4 chats · 2 unread')
-    expect(api.list).toHaveBeenCalledTimes(4)
+    expect(api.list).not.toHaveBeenCalled()
   })
 
   it('DR-44 nothing unread: its own hint, the new-chat button stays', async () => {
@@ -1368,121 +1474,36 @@ describe('drill inside a group: unread only', () => {
     expect(filterButton().getAttribute('aria-pressed')).toBe('true')
     expect(emptyHint()!.textContent).toBe(en.mobile.scopeGone)
   })
-})
 
-describe('drill inside a group: the question a chat is waiting on', () => {
-  const waiting = (question: string): string => `${en.mobile.waitingPrefix}${question}`
-  const askBlock = (question: unknown, result?: string): Record<string, unknown> => ({
-    type: 'tool',
-    toolCallId: 'c1',
-    toolName: 'ask',
-    args: { question },
-    ...(result === undefined ? {} : { result })
-  })
-
-  it.each<[string, Record<string, unknown>, string]>([
-    [
-      'a choice request: its question',
-      { kind: 'choice', question: 'Which branch?' },
-      'Which branch?'
-    ],
-    [
-      'an approval request: its description',
-      { kind: 'ask', description: 'Delete the build folder', command: 'rm -rf build' },
-      'Delete the build folder'
-    ],
-    [
-      'an approval request without a description: its command',
-      { kind: 'ask', command: 'rm -rf build' },
-      'rm -rf build'
-    ],
-    [
-      'an approval request with a blank description: its command',
-      { kind: 'ask', description: '   ', command: 'rm -rf build' },
-      'rm -rf build'
-    ],
-    [
-      'line breaks are flattened',
-      { kind: 'choice', question: 'Which\n   branch?' },
-      'Which branch?'
-    ]
-  ])('DR-45 from the open card, %s', async (_label, request, expected) => {
-    store.sessions = [row('s1')]
-    store.pending = { s1: 1 }
-    store.sessionPendingInputs = { s1: [{ id: 'q1', toolName: 'ask', createdAt: 1, ...request }] }
-    api.list.mockImplementation(async () => reply('a finished reply'))
-    await mount({ drill: drillAt('p1') })
-    expect(previewOf('s1')!.textContent).toBe(waiting(expected))
-    expect(toneOf('s1')).toBe('waiting')
-  })
-
-  it('DR-45 with several cards open the first one is shown', async () => {
-    store.sessions = [row('s1')]
-    store.pending = { s1: 2 }
-    store.sessionPendingInputs = {
-      s1: [
-        { id: 'q1', kind: 'choice', question: 'First?' },
-        { id: 'q2', kind: 'choice', question: 'Second?' }
-      ]
+  it('DR-44-page unread filter hides view-more when filtered count fits and still pages at 30 when all 35 are unread', async () => {
+    store.sessions = many(35)
+    store.unread = {
+      n0: { since: 1 } as SessionUnread,
+      n34: { since: 2 } as SessionUnread
     }
     await mount({ drill: drillAt('p1') })
-    expect(previewOf('s1')!.textContent).toBe(waiting('First?'))
-  })
+    expect(sessionRows()).toHaveLength(30)
+    expect(viewMore()!.textContent).toBe(`${S.viewMore}5`)
+    expect(api.list).not.toHaveBeenCalled()
 
-  it('DR-45 without a card in the store the question comes from the fetched messages', async () => {
-    store.sessions = [row('s1')]
-    store.pending = { s1: 1 }
-    const pending = deferred<PreviewMessage[]>()
-    api.list.mockImplementation(() => pending.promise)
-    await mount({ drill: drillAt('p1') })
-    // 还没取回来：先写条数
-    expect(previewOf('s1')!.textContent).toBe('1 question waiting')
-    expect(toneOf('s1')).toBe('waiting')
+    await click(filterButton())
+    expect(rowIds()).toEqual(['n0', 'n34'])
+    expect(viewMore()).toBeNull()
+    expect(api.list).not.toHaveBeenCalled()
 
-    await act(async () =>
-      pending.resolve([
-        {
-          id: 'm1',
-          role: 'assistant',
-          content: 'Let me check.',
-          blocks: [askBlock('Which **branch**?')]
-        }
-      ])
+    // 全部 35 条均未读时，开启只看未读仍按 30 条分页，点击查看更多展示剩余 5 条
+    store.unread = Object.fromEntries(
+      store.sessions.map((s) => [s.id, { since: 1 } as SessionUnread])
     )
-    await flush()
-    expect(previewOf('s1')!.textContent).toBe(waiting('Which branch?'))
-    expect(toneOf('s1')).toBe('waiting')
-  })
+    await rerender()
+    expect(sessionRows()).toHaveLength(30)
+    expect(viewMore()!.textContent).toBe(`${S.viewMore}5`)
+    expect(api.list).not.toHaveBeenCalled()
 
-  it('DR-45 the open card wins over the fetched messages', async () => {
-    store.sessions = [row('s1')]
-    store.pending = { s1: 1 }
-    store.sessionPendingInputs = { s1: [{ id: 'q1', kind: 'choice', question: 'From the card?' }] }
-    api.list.mockImplementation(async () => [
-      { id: 'm1', role: 'assistant', content: '', blocks: [askBlock('From the messages?')] }
-    ])
-    await mount({ drill: drillAt('p1') })
-    expect(previewOf('s1')!.textContent).toBe(waiting('From the card?'))
-  })
-
-  it('DR-45 an answered ask in the messages is not a pending question: the count is shown', async () => {
-    store.sessions = [row('s1')]
-    store.pending = { s1: 1 }
-    api.list.mockImplementation(async () => [
-      { id: 'm1', role: 'assistant', content: 'ok', blocks: [askBlock('Old one?', 'yes')] }
-    ])
-    await mount({ drill: drillAt('p1') })
-    expect(previewOf('s1')!.textContent).toBe('1 question waiting')
-    expect(toneOf('s1')).toBe('waiting')
-  })
-
-  it('DR-45 a card in the store without a pending count is not shown as waiting', async () => {
-    store.sessions = [row('s1')]
-    store.sessionPendingInputs = { s1: [{ id: 'q1', kind: 'choice', question: 'Stale?' }] }
-    api.list.mockImplementation(async () => reply('a finished reply'))
-    await mount({ drill: drillAt('p1') })
-    expect(previewOf('s1')!.textContent).toBe('a finished reply')
-    expect(toneOf('s1')).toBe('normal')
+    await click(viewMore()!)
+    expect(sessionRows()).toHaveLength(35)
+    expect(viewMore()).toBeNull()
+    expect(api.list).not.toHaveBeenCalled()
   })
 })
 
@@ -1607,7 +1628,7 @@ describe('drill top level: search', () => {
     expect(calledIds()).toEqual(Array.from({ length: 30 }, (_, i) => `n${59 - i}`))
   })
 
-  it('DR-51 a result shows its fetched preview and its state like a row in a group', async () => {
+  it('DR-51 a result shows its fetched preview and its state like a detail row', async () => {
     store.sessions = titled()
     store.unread = { a1: { since: 1 } as SessionUnread }
     store.streaming = { t1: true }
@@ -1619,6 +1640,250 @@ describe('drill top level: search', () => {
     expect(preview('Alpha plan')).toBe('reply of a1')
     expect(preview('alphabet soup')).toBe(en.inbox.replying)
     expect(rowByTitle('Alpha plan').querySelector('[data-row-dot] [data-unread]')).not.toBeNull()
+  })
+
+  it('DR-51a search result time labels: HH:MM today, Yesterday, short weekday within a week, YYYY-MM-DD earlier', async () => {
+    const now = new Date()
+    const daysAgo = (days: number): number =>
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - days, 12).getTime()
+    store.sessions = [
+      row('a1', { lastActiveAt: now.getTime() }),
+      row('a2', { lastActiveAt: daysAgo(1) }),
+      row('a3', { lastActiveAt: daysAgo(3) }),
+      row('a4', { lastActiveAt: new Date(2020, 2, 5, 12).getTime() })
+    ]
+    await mount({ drill: searching('Title') })
+    expect(timeOf('a1')).toMatch(/^\d{2}:\d{2}$/)
+    expect(timeOf('a2')).toBe(en.mobile.yesterday)
+    expect(timeOf('a3')).toBe(
+      new Intl.DateTimeFormat('en', { weekday: 'short' }).format(new Date(daysAgo(3)))
+    )
+    expect(timeOf('a4')).toBe('2020-03-05')
+  })
+
+  it('DR-51b waiting questions win over replying and the last reply', async () => {
+    store.sessions = [row('s1'), row('s2')]
+    store.pending = { s1: 2, s2: 1 }
+    store.streaming = { s1: true }
+    api.list.mockImplementation(async () => reply('a finished reply'))
+    await mount({ drill: searching('Title') })
+
+    expect(previewOf('s1')!.textContent).toBe('2 questions waiting')
+    expect(toneOf('s1')).toBe('waiting')
+    expect(previewOf('s2')!.textContent).toBe('1 question waiting')
+    expect(toneOf('s2')).toBe('waiting')
+  })
+
+  it('DR-51b a running session says replying even when a preview was fetched', async () => {
+    store.sessions = [row('s1')]
+    store.streaming = { s1: true }
+    api.list.mockImplementation(async () => reply('a finished reply'))
+    await mount({ drill: searching('Title') })
+    expect(api.list).toHaveBeenCalledTimes(1)
+    expect(previewOf('s1')!.textContent).toBe(en.inbox.replying)
+    expect(toneOf('s1')).toBe('normal')
+  })
+
+  it('DR-51b an idle session has no preview before fetch resolves and shows stripped Markdown after', async () => {
+    store.sessions = [row('s1')]
+    const pending = deferred<PreviewMessage[]>()
+    api.list.mockImplementation(() => pending.promise)
+    await mount({ drill: searching('Title') })
+    expect(previewOf('s1')).toBeNull()
+
+    await act(async () => pending.resolve(reply('**Done** with `x`')))
+    await flush()
+    expect(previewOf('s1')!.textContent).toBe('Done with x')
+    expect(toneOf('s1')).toBe('normal')
+  })
+
+  it.each<[string, () => Promise<PreviewMessage[]>]>([
+    ['resolves with no messages', async () => []],
+    [
+      'rejects',
+      async () => {
+        throw new Error('disconnected')
+      }
+    ],
+    ['has only a code block', async () => reply('```\nonly code\n```')]
+  ])('DR-51b idle and fetch %s: "No messages yet", muted', async (_label, impl) => {
+    store.sessions = [row('s1')]
+    api.list.mockImplementation(impl)
+    await mount({ drill: searching('Title') })
+    expect(api.list).toHaveBeenCalledTimes(1)
+    expect(previewOf('s1')!.textContent).toBe(en.mobile.noMessages)
+    expect(toneOf('s1')).toBe('muted')
+    expect(timeOf('s1')).not.toBeNull()
+  })
+
+  it('DR-51c each matching result is fetched once and unchanged re-renders do not refetch', async () => {
+    store.sessions = [
+      row('a1', { lastActiveAt: 2 }),
+      row('a2', { lastActiveAt: 1 }),
+      row('other', { title: 'Unrelated' })
+    ]
+    await mount({ drill: searching('Title') })
+    expect(calledIds()).toEqual(['a1', 'a2'])
+
+    store.sessions = [...store.sessions]
+    await rerender()
+    expect(api.list).toHaveBeenCalledTimes(2)
+  })
+
+  it.each<[string, () => void]>([
+    [
+      'lastActiveAt',
+      () => {
+        store.sessions = store.sessions.map((s) => (s.id === 'a2' ? { ...s, lastActiveAt: 99 } : s))
+      }
+    ],
+    [
+      'streaming',
+      () => {
+        store.streaming = { a2: true }
+      }
+    ],
+    [
+      'unread.since',
+      () => {
+        store.unread = { a2: { since: 5 } as SessionUnread }
+      }
+    ],
+    [
+      'pending',
+      () => {
+        store.pending = { a2: 1 }
+      }
+    ]
+  ])('DR-51c changing %s refetches only that matching session once', async (_label, change) => {
+    store.sessions = [row('a1', { lastActiveAt: 2 }), row('a2', { lastActiveAt: 1 })]
+    await mount({ drill: searching('Title') })
+    expect(calledIds()).toEqual(['a1', 'a2'])
+
+    change()
+    await rerender()
+    expect(calledIds()).toEqual(['a1', 'a2', 'a2'])
+    await rerender()
+    expect(api.list).toHaveBeenCalledTimes(3)
+  })
+
+  describe('DR-51d waiting question extraction in search results', () => {
+    const waiting = (question: string): string => `${en.mobile.waitingPrefix}${question}`
+    const askBlock = (question: unknown, result?: string): Record<string, unknown> => ({
+      type: 'tool',
+      toolCallId: 'c1',
+      toolName: 'ask',
+      args: { question },
+      ...(result === undefined ? {} : { result })
+    })
+
+    it.each<[string, Record<string, unknown>, string]>([
+      [
+        'a choice request: its question',
+        { kind: 'choice', question: 'Which branch?' },
+        'Which branch?'
+      ],
+      [
+        'an approval request: its description',
+        { kind: 'ask', description: 'Delete the build folder', command: 'rm -rf build' },
+        'Delete the build folder'
+      ],
+      [
+        'an approval request without a description: its command',
+        { kind: 'ask', command: 'rm -rf build' },
+        'rm -rf build'
+      ],
+      [
+        'an approval request with a blank description: its command',
+        { kind: 'ask', description: '   ', command: 'rm -rf build' },
+        'rm -rf build'
+      ],
+      [
+        'line breaks are flattened',
+        { kind: 'choice', question: 'Which\n   branch?' },
+        'Which branch?'
+      ]
+    ])('DR-51d from the open card, %s', async (_label, request, expected) => {
+      store.sessions = [row('s1')]
+      store.pending = { s1: 1 }
+      store.sessionPendingInputs = {
+        s1: [{ id: 'q1', toolName: 'ask', createdAt: 1, ...request }]
+      }
+      api.list.mockImplementation(async () => reply('a finished reply'))
+      await mount({ drill: searching('Title') })
+      expect(previewOf('s1')!.textContent).toBe(waiting(expected))
+      expect(toneOf('s1')).toBe('waiting')
+    })
+
+    it('DR-51d with several cards open the first one is shown', async () => {
+      store.sessions = [row('s1')]
+      store.pending = { s1: 2 }
+      store.sessionPendingInputs = {
+        s1: [
+          { id: 'q1', kind: 'choice', question: 'First?' },
+          { id: 'q2', kind: 'choice', question: 'Second?' }
+        ]
+      }
+      await mount({ drill: searching('Title') })
+      expect(previewOf('s1')!.textContent).toBe(waiting('First?'))
+    })
+
+    it('DR-51d without a card in the store shows count before fetch then extracts unanswered ask block', async () => {
+      store.sessions = [row('s1')]
+      store.pending = { s1: 1 }
+      const pending = deferred<PreviewMessage[]>()
+      api.list.mockImplementation(() => pending.promise)
+      await mount({ drill: searching('Title') })
+      expect(previewOf('s1')!.textContent).toBe('1 question waiting')
+      expect(toneOf('s1')).toBe('waiting')
+
+      await act(async () =>
+        pending.resolve([
+          {
+            id: 'm1',
+            role: 'assistant',
+            content: 'Let me check.',
+            blocks: [askBlock('Which **branch**?')]
+          }
+        ])
+      )
+      await flush()
+      expect(previewOf('s1')!.textContent).toBe(waiting('Which branch?'))
+      expect(toneOf('s1')).toBe('waiting')
+    })
+
+    it('DR-51d the open card wins over fetched messages', async () => {
+      store.sessions = [row('s1')]
+      store.pending = { s1: 1 }
+      store.sessionPendingInputs = {
+        s1: [{ id: 'q1', kind: 'choice', question: 'From the card?' }]
+      }
+      api.list.mockImplementation(async () => [
+        { id: 'm1', role: 'assistant', content: '', blocks: [askBlock('From the messages?')] }
+      ])
+      await mount({ drill: searching('Title') })
+      expect(previewOf('s1')!.textContent).toBe(waiting('From the card?'))
+    })
+
+    it('DR-51d an answered ask in messages falls back to the waiting count', async () => {
+      store.sessions = [row('s1')]
+      store.pending = { s1: 1 }
+      api.list.mockImplementation(async () => [
+        { id: 'm1', role: 'assistant', content: 'ok', blocks: [askBlock('Old one?', 'yes')] }
+      ])
+      await mount({ drill: searching('Title') })
+      expect(previewOf('s1')!.textContent).toBe('1 question waiting')
+      expect(toneOf('s1')).toBe('waiting')
+    })
+
+    it('DR-51d a stale card in store without pendingCount is not shown as waiting', async () => {
+      store.sessions = [row('s1')]
+      store.sessionPendingInputs = { s1: [{ id: 'q1', kind: 'choice', question: 'Stale?' }] }
+      api.list.mockImplementation(async () => reply('a finished reply'))
+      await mount({ drill: searching('Title') })
+      expect(previewOf('s1')!.textContent).toBe('a finished reply')
+      expect(toneOf('s1')).toBe('normal')
+    })
   })
 
   it.each<[string, string | undefined]>([
@@ -1634,14 +1899,17 @@ describe('drill top level: search', () => {
     expect(api.list).not.toHaveBeenCalled()
   })
 
-  it('DR-52 a query is ignored while a group is open', async () => {
+  it('DR-52 a query is ignored while a group is open and renders standard rows without fetching previews', async () => {
     store.sessions = titled()
     await mount({ drill: searching('alp', 'p1') })
     expect(searchResults()).toBeNull()
     expect(scopeList()!.getAttribute('data-scope-list')).toBe('p1')
     // 这一组的全部顶层会话，不只是标题对得上的
     expect(rowTitles()).toEqual(['Alpha plan', 'Beta', 'alpha child'])
-    expect(calledIds()).toEqual(['a1', 'a2'])
+    for (const el of sessionRows()) {
+      expect(el.querySelector('[data-session-detail]')).toBeNull()
+    }
+    expect(api.list).not.toHaveBeenCalled()
   })
 
   it('DR-52 clearing the query brings the top level back', async () => {
@@ -1699,6 +1967,54 @@ describe('drill top level: search', () => {
     await rerender({ drill: searching('alpha') })
     expect(rowTitles()).toEqual([])
     expect(container.querySelector('[data-search-empty]')).not.toBeNull()
+  })
+
+  it('DR-55 switching search → scope → search toggles detail/standard rows and reuses or incrementally refreshes previews', async () => {
+    store.sessions = titled()
+    let revision = 1
+    api.list.mockImplementation(async (id) => reply(`reply ${id} v${revision}`))
+
+    // 1. 顶层搜索：触发 api.list 并渲染两层详情行
+    await mount({ drill: searching('alp'), bots: botsCaps(SCOUT) })
+    expect(searchResults()).not.toBeNull()
+    expect(calledIds().sort()).toEqual(['a1', 'b1', 'c1', 't1'])
+    expect(rowByTitle('Alpha plan').querySelector('[data-session-detail]')).not.toBeNull()
+    expect(rowByTitle('Alpha plan').querySelector('[data-session-preview]')!.textContent).toBe(
+      'reply a1 v1'
+    )
+    const callsAfterSearch = api.list.mock.calls.length
+
+    // 2. 切入分组（即使仍带 query）：标准单行，不新增 api.list 调用
+    await rerender({ drill: searching('alp', 'p1') })
+    expect(scopeList()!.getAttribute('data-scope-list')).toBe('p1')
+    expect(searchResults()).toBeNull()
+    for (const el of sessionRows()) {
+      expect(el.querySelector('[data-session-detail]')).toBeNull()
+      expect(el.querySelector('[data-session-preview]')).toBeNull()
+    }
+    expect(api.list).toHaveBeenCalledTimes(callsAfterSearch)
+
+    // 3. 回到顶层搜索：恢复详情行并复用已缓存摘要（未变动不重拉）
+    await rerender({ drill: searching('alp') })
+    expect(searchResults()).not.toBeNull()
+    expect(rowByTitle('Alpha plan').querySelector('[data-session-detail]')).not.toBeNull()
+    expect(rowByTitle('Alpha plan').querySelector('[data-session-preview]')!.textContent).toBe(
+      'reply a1 v1'
+    )
+    expect(api.list).toHaveBeenCalledTimes(callsAfterSearch)
+
+    // 4. 变更其中一条的 lastActiveAt 后按戳增量刷新仅该条一次
+    revision = 2
+    store.sessions = store.sessions.map((s) => (s.id === 'a1' ? { ...s, lastActiveAt: 999 } : s))
+    await rerender({ drill: searching('alp') })
+    expect(api.list).toHaveBeenCalledTimes(callsAfterSearch + 1)
+    expect(calledIds().at(-1)).toBe('a1')
+    expect(rowByTitle('Alpha plan').querySelector('[data-session-preview]')!.textContent).toBe(
+      'reply a1 v2'
+    )
+    expect(rowByTitle('alphabet soup').querySelector('[data-session-preview]')!.textContent).toBe(
+      'reply t1 v1'
+    )
   })
 })
 
@@ -2239,8 +2555,9 @@ describe('drill: tempInPlace', () => {
     expect(onOpen).not.toHaveBeenCalled()
   })
 
-  it('DR-TP4 entering a project scope with tempInPlace still renders detail rows, previews and slot portals', async () => {
+  it('DR-TP4 entering a project scope with tempInPlace renders standard rows without previews, pins knowledge at top, and mounts slot portals', async () => {
     store.sessions = baseSessions()
+    const projectKnowledge = knowledgeAdapter()
     const bar = slot()
     const menu = slot()
     await mount({
@@ -2249,16 +2566,26 @@ describe('drill: tempInPlace', () => {
         tempInPlace: true,
         toolbarSlot: bar,
         menuSlot: menu
-      }
+      },
+      projectKnowledge
     })
 
     expect(scopeList()!.getAttribute('data-scope-list')).toBe('p1')
-    expect(sessionRows().length).toBeGreaterThan(0)
+    expect(rowIds()).toEqual(['a1', 'a2'])
     for (const el of sessionRows()) {
-      expect(el.querySelector('[data-session-detail]')).not.toBeNull()
-      expect(el.querySelector('[data-session-time]')).not.toBeNull()
+      expect(el.querySelector('[data-session-detail]')).toBeNull()
+      expect(el.querySelector('[data-session-time]')).toBeNull()
+      expect(el.querySelector('[data-session-preview]')).toBeNull()
+      expect(el.querySelector('[data-row-dot]')).toBeNull()
+      expect(el.querySelector('svg')).not.toBeNull()
     }
-    expect(calledIds()).toEqual(expect.arrayContaining(['a1', 'a2']))
+    expect(api.list).not.toHaveBeenCalled()
+
+    const folder = container.querySelector('[data-project-knowledge="p1"]')
+    expect(folder).not.toBeNull()
+    expect(scopeList()!.firstElementChild).toBe(knowledgeBox())
+    expect(before(folder!, rowEl('a1'))).toBe(true)
+
     expect(toolbar(bar)).not.toBeNull()
     expect(menu.querySelector('[data-scope-menu]')).not.toBeNull()
     expect(container.querySelector('[data-group="temp"].sb-section')).toBeNull()
