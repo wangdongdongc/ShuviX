@@ -49,6 +49,7 @@
  *         不经 socket、不给「只在桌面应用里」的提示
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getHostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import { API_TABLE, DESKTOP_ONLY_CHANNELS } from '../../../../shared/apiTable'
 import type { ApiTransport } from '../../../../shared/buildApi'
 import { filePreviewPageUrl, widgetPageUrl } from '../../host/hostUrls'
@@ -784,5 +785,46 @@ describe('WA-9b 经装好的 web api 开浏览器管理页', () => {
     expect(onDesktopOnly).not.toHaveBeenCalled()
     for (const socket of sockets) expect(socket.send).not.toHaveBeenCalled()
     conn.dispose()
+  })
+})
+
+describe('WEB-REG-01 远程 Web 默认任意目录模式回归', () => {
+  it('WEB-REG-01 createWebApi 能力默认为 arbitrary；dialog:openDirectory 挂起请求不强制 mode', async () => {
+    vi.resetModules()
+    const web = await import('../webApi')
+    const picks = await import('../webDirectoryPick')
+    const { createWsConnection: makeWsConn } = await import('../wsConnection')
+
+    const localInvoke = web.webLocalHandlers(fakeWin)
+    const conn = makeWsConn({
+      url: 'ws://h/ws',
+      createSocket: () => ({
+        readyState: 0,
+        send: vi.fn(),
+        close: vi.fn(),
+        onopen: null,
+        onclose: null,
+        onerror: null,
+        onmessage: null
+      }),
+      localInvoke,
+      desktopOnly: web.webDesktopOnlyChannels(localInvoke),
+      onDesktopOnly: vi.fn(),
+      timers: { setTimeout: () => 0, clearTimeout: () => {} }
+    })
+
+    try {
+      const api = web.createWebApi(conn)
+      expect(getHostCapabilities(api.app.capabilities).projectDirectoryMode).toBe('arbitrary')
+
+      const pickPromise = localInvoke['dialog:openDirectory']() as Promise<string | null>
+      const pending = picks.currentDirectoryPick()
+      expect(pending).not.toBeNull()
+      expect(pending?.mode).toBeUndefined()
+      picks.settleDirectoryPick(pending!.id, null)
+      await expect(pickPromise).resolves.toBeNull()
+    } finally {
+      conn.dispose()
+    }
   })
 })

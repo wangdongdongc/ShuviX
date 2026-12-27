@@ -5,11 +5,22 @@
  * 同一时刻只有一次：再来一次时上一次按取消结束。
  */
 
+import type { ProjectDirectoryMode } from '@shuvix/chat-protocol/hostCapabilities'
+
+export interface DirectoryPickOptions {
+  /** 从哪个目录开始（仅 `'arbitrary'` 模式生效；不给 → 服务端的主目录） */
+  readonly startPath?: string
+  /** 目录选择模式（缺省由宿主能力 `projectDirectoryMode` 决定） */
+  readonly mode?: ProjectDirectoryMode
+}
+
 export interface DirectoryPickRequest {
   /** 递增的序号 */
   readonly id: number
   /** 从哪个目录开始（不给 → 服务端的主目录） */
   readonly startPath?: string
+  /** 目录选择模式（缺省由宿主能力 `projectDirectoryMode` 决定） */
+  readonly mode?: ProjectDirectoryMode
 }
 
 interface Pending extends DirectoryPickRequest {
@@ -34,11 +45,23 @@ function emit(): void {
 }
 
 /** 挂起一次选择：回选中的绝对路径，取消 → null */
-export function requestDirectoryPick(startPath?: string): Promise<string | null> {
+export function requestDirectoryPick(
+  startPathOrOptions?: string | DirectoryPickOptions
+): Promise<string | null> {
   const previous = pending
+  const opts: DirectoryPickOptions =
+    typeof startPathOrOptions === 'string'
+      ? { startPath: startPathOrOptions }
+      : (startPathOrOptions ?? {})
   return new Promise((resolve) => {
     const id = ++seq
-    snapshot = typeof startPath === 'string' && startPath ? { id, startPath } : { id }
+    snapshot = {
+      id,
+      ...(typeof opts.startPath === 'string' && opts.startPath
+        ? { startPath: opts.startPath }
+        : {}),
+      ...(opts.mode ? { mode: opts.mode } : {})
+    }
     pending = { ...snapshot, resolve }
     previous?.resolve(null)
     emit()

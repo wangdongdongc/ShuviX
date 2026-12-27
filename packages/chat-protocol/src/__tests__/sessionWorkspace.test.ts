@@ -312,7 +312,7 @@ describe('sessionWorkspace（WS-01..WS-10）', () => {
   })
 })
 
-describe('i18n 三语契约（I18N-01）', () => {
+describe('i18n 三语契约（I18N-01 / I18N-FP-01）', () => {
   const locales = [
     ['zh', zh],
     ['en', en],
@@ -351,6 +351,36 @@ describe('i18n 三语契约（I18N-01）', () => {
         expect(typeof web[key], `${lang}.web.${key}`).toBe('string')
         expect((web[key] as string).trim().length, `${lang}.web.${key}`).toBeGreaterThan(0)
       }
+    }
+  })
+
+  it('I18N-FP-01 zh/en/ja 均包含固定位置目录选择器与新建文件夹错误文案及一致插值占位符', () => {
+    const requiredKeys = [
+      'fixedPickTitle',
+      'fixedPickLocation',
+      'fixedPickEmpty',
+      'fixedPickRetry',
+      'pickFolderNew',
+      'pickFolderNewPlaceholder',
+      'pickFolderNewCreate',
+      'pickFolderNewExists',
+      'pickFolderNewInvalid',
+      'pickFolderNewDenied',
+      'pickFolderNewError'
+    ] as const
+
+    for (const [lang, bundle] of locales) {
+      const web = bundle.web as Record<string, unknown>
+      for (const key of requiredKeys) {
+        expect(typeof web[key], `${lang}.web.${key}`).toBe('string')
+        expect((web[key] as string).trim().length, `${lang}.web.${key}`).toBeGreaterThan(0)
+      }
+      expect(web.fixedPickLocation as string, `${lang}.web.fixedPickLocation`).toContain(
+        '{{folder}}'
+      )
+      expect(web.pickFolderNewError as string, `${lang}.web.pickFolderNewError`).toContain(
+        '{{code}}'
+      )
     }
   })
 })

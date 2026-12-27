@@ -228,24 +228,39 @@ export class MobileWorkspaceService {
   }
 
   /**
-   * 浏览宿主机原生文件系统（起点为原生项目区 `<Documents>/Projects`，最高可上溯至 `<Documents>`），
-   * 不再列出 Unkernel 虚拟机内部目录。
+   * 将输入路径相对固定项目根 `cleanHome` 解析为规范化 POSIX 路径（支持空串 / `~` / `~/…` / 相对路径 / 绝对路径）。
+   */
+  private resolveProjectRootPath(raw: unknown, cleanHome: string): string {
+    const text = typeof raw === 'string' ? raw.trim() : ''
+    if (!text || text === '~') return cleanHome
+    if (text.startsWith('~/')) return resolvePosixPath(cleanHome, text.slice(2))
+    return resolvePosixPath(cleanHome, text)
+  }
+
+  /**
+   * 浏览宿主机原生固定项目区（边界严格锁定在 `projectsPath`，即 iOS 的 `<Documents>/Projects`；
+   * 不可上溯至 `<Documents>` 或访问项目区之外的路径），不再列出 Unkernel 虚拟机内部目录。
    */
   async listHostDirectories(params?: ListDirectoriesParams): Promise<DirectoryListing> {
     const MAX_DIR_ENTRIES = 500
     const home = this.workspacePaths.projectsPath
-    const boundary = this.workspacePaths.documentsPath
-    const raw = typeof params?.path === 'string' ? params.path.trim() : ''
-    let target: string
-    if (!raw || raw === '~') {
-      target = home
-    } else if (raw.startsWith('~/')) {
-      target = resolvePosixPath(home, raw.slice(2))
-    } else {
-      target = resolvePosixPath(home, raw)
+    const cleanHome = home === '/' ? '/' : home.replace(/\/+$/, '')
+    const target = this.resolveProjectRootPath(params?.path, cleanHome)
+    const insideHome =
+      cleanHome === '/'
+        ? target.startsWith('/')
+        : target === cleanHome || target.startsWith(`${cleanHome}/`)
+    if (!insideHome) {
+      return {
+        path: target,
+        parent: null,
+        home: cleanHome,
+        entries: [],
+        error: 'EACCES'
+      }
     }
     const parent =
-      target === '/' || target === boundary
+      target === '/' || target === cleanHome
         ? null
         : (() => {
             const slash = target.lastIndexOf('/')
@@ -253,8 +268,8 @@ export class MobileWorkspaceService {
           })()
     try {
       const client = await iosHostExecdDriver.ensureClient()
-      if (target === home && typeof client.mkdir === 'function') {
-        await client.mkdir(home, { recursive: true }).catch(() => undefined)
+      if (target === cleanHome && typeof client.mkdir === 'function') {
+        await client.mkdir(cleanHome, { recursive: true }).catch(() => undefined)
       }
       const rawEntries = await client.readdir(target)
       const dirs = rawEntries
@@ -268,7 +283,7 @@ export class MobileWorkspaceService {
       return {
         path: target,
         parent,
-        home,
+        home: cleanHome,
         entries,
         ...(truncated ? { truncated: true } : {})
       }
@@ -278,7 +293,7 @@ export class MobileWorkspaceService {
       return {
         path: target,
         parent,
-        home,
+        home: cleanHome,
         entries: [],
         error: codeMatch ? codeMatch[1] : msg
       }
@@ -287,19 +302,17 @@ export class MobileWorkspaceService {
 
   async createHostDirectory(params: CreateDirectoryParams): Promise<CreateDirectoryResult> {
     const name = typeof params?.name === 'string' ? params.name.trim() : ''
-    if (!isSafeWorkspaceId(name)) {
+    if (!isSafeWorkspaceId(name) || name.startsWith('.')) {
       return { ok: false, error: 'EINVAL' }
     }
     const home = this.workspacePaths.projectsPath
-    const boundary = this.workspacePaths.documentsPath
-    const rawParent = typeof params?.parentPath === 'string' ? params.parentPath.trim() : ''
-    const parent = rawParent ? resolvePosixPath(home, rawParent) : home
-    const insideBoundary =
-      parent === boundary ||
-      parent.startsWith(boundary === '/' ? '/' : `${boundary}/`) ||
-      parent === home ||
-      parent.startsWith(home === '/' ? '/' : `${home}/`)
-    if (!insideBoundary) {
+    const cleanHome = home === '/' ? '/' : home.replace(/\/+$/, '')
+    const parent = this.resolveProjectRootPath(params?.parentPath, cleanHome)
+    const insideHome =
+      cleanHome === '/'
+        ? parent.startsWith('/')
+        : parent === cleanHome || parent.startsWith(`${cleanHome}/`)
+    if (!insideHome) {
       return { ok: false, error: 'EACCES' }
     }
     const target = parent === '/' ? `/${name}` : `${parent}/${name}`
@@ -307,6 +320,9 @@ export class MobileWorkspaceService {
       const client = await iosHostExecdDriver.ensureClient()
       if (typeof client.mkdir !== 'function') {
         return { ok: false, error: 'ENOSYS' }
+      }
+      if (parent === cleanHome) {
+        await client.mkdir(cleanHome, { recursive: true }).catch(() => undefined)
       }
       await client.mkdir(target, { recursive: false })
       return { ok: true, path: target }

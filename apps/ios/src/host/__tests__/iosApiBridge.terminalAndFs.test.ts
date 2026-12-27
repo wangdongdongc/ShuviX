@@ -119,7 +119,17 @@ const mocks = vi.hoisted(() => {
     realpath: vi.fn<(path: string) => Promise<string>>(async (p) => p)
   }
 
-  const hostClient = {
+  const hostClient: {
+    stat: ReturnType<typeof vi.fn<(path: string) => Promise<{ is_dir: boolean }>>>
+    readdir: ReturnType<typeof vi.fn<(path: string) => Promise<FakeDirEntry[]>>>
+    mkdir?: ReturnType<
+      typeof vi.fn<(path: string, opts?: Record<string, unknown>) => Promise<void>>
+    >
+    realpath: ReturnType<typeof vi.fn<(path: string) => Promise<string>>>
+    remove: ReturnType<
+      typeof vi.fn<(path: string, opts?: Record<string, unknown>) => Promise<void>>
+    >
+  } = {
     stat: vi.fn<(path: string) => Promise<{ is_dir: boolean }>>(async () => ({ is_dir: true })),
     readdir: vi.fn<(path: string) => Promise<FakeDirEntry[]>>(async () => []),
     mkdir: vi.fn<(path: string, opts?: Record<string, unknown>) => Promise<void>>(
@@ -174,7 +184,9 @@ const mocks = vi.hoisted(() => {
       client.realpath.mockReset().mockImplementation(async (p) => p)
       hostClient.stat.mockReset().mockResolvedValue({ is_dir: true })
       hostClient.readdir.mockReset().mockResolvedValue([])
-      hostClient.mkdir.mockReset().mockResolvedValue(undefined)
+      hostClient.mkdir = vi.fn<(path: string, opts?: Record<string, unknown>) => Promise<void>>(
+        async () => undefined
+      )
       hostClient.realpath.mockReset().mockImplementation(async (p) => p)
       hostClient.remove.mockReset().mockResolvedValue(undefined)
       hostDriver.ensureClient.mockReset().mockResolvedValue(hostClient)
@@ -501,31 +513,39 @@ describe('createIosWindowApi · terminal PTY contract', () => {
   })
 })
 
-describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
-  it('IOS-DIR-01 openDirectoryDialog 挂起请求，选中返回路径、取消返回 null', async () => {
+describe('createIosWindowApi · directory dialog, capabilities & fs boundary', () => {
+  it('IOS-CAP-01 capabilities.projectDirectoryMode 为 fixed-root', async () => {
+    const api = await createApi()
+    expect(api.app.capabilities?.projectDirectoryMode).toBe('fixed-root')
+  })
+
+  it('IOS-DIR-01 openDirectoryDialog 挂起 fixed-root 请求，选中返回路径、取消返回 null', async () => {
     const api = await createApi()
 
     const pickPromise = api.app.openDirectoryDialog()
     const pending = currentDirectoryPick()
     expect(pending).not.toBeNull()
-    settleDirectoryPick(pending!.id, '/data/workspace/demo')
-    await expect(pickPromise).resolves.toBe('/data/workspace/demo')
+    expect(pending?.mode).toBe('fixed-root')
+    settleDirectoryPick(pending!.id, '/documents/Projects/demo')
+    await expect(pickPromise).resolves.toBe('/documents/Projects/demo')
     expect(currentDirectoryPick()).toBeNull()
 
     const cancelPromise = api.app.openDirectoryDialog()
     const pending2 = currentDirectoryPick()
     expect(pending2).not.toBeNull()
+    expect(pending2?.mode).toBe('fixed-root')
     settleDirectoryPick(pending2!.id, null)
     await expect(cancelPromise).resolves.toBeNull()
     expect(currentDirectoryPick()).toBeNull()
   })
 
-  it('IOS-DIR-02 openDirectoryDialog 并发重入时前一次立即取消为 null，后一次接管并正常返回', async () => {
+  it('IOS-DIR-02 openDirectoryDialog 并发重入时前一次立即取消为 null，后一次以 fixed-root 接管并正常返回', async () => {
     const api = await createApi()
 
     const firstPromise = api.app.openDirectoryDialog()
     const firstReq = currentDirectoryPick()
     expect(firstReq).not.toBeNull()
+    expect(firstReq?.mode).toBe('fixed-root')
 
     const secondPromise = api.app.openDirectoryDialog()
     await expect(firstPromise).resolves.toBeNull()
@@ -533,30 +553,57 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
     const secondReq = currentDirectoryPick()
     expect(secondReq).not.toBeNull()
     expect(secondReq!.id).not.toBe(firstReq!.id)
+    expect(secondReq?.mode).toBe('fixed-root')
 
-    settleDirectoryPick(secondReq!.id, '/data/workspace/second')
-    await expect(secondPromise).resolves.toBe('/data/workspace/second')
+    settleDirectoryPick(secondReq!.id, '/documents/Projects/second')
+    await expect(secondPromise).resolves.toBe('/documents/Projects/second')
     expect(currentDirectoryPick()).toBeNull()
   })
 
-  it('IOS-DIR-03 fs.listDirectories 在宿主机原生项目区正确解析默认/~ /相对路径/根目录/一级目录及 parent/home', async () => {
+  it('IOS-DIR-03 / IOS-FS-LIST-01 fs.listDirectories 根目录锁定、自动确保根目录（容错）与子路径解析（零 Unkernel）', async () => {
     const api = await createApi()
 
-    // 缺省 / 空串 / 空白 / '~' 均解析为原生项目区 /documents/Projects（经 hostClient，不启 Unkernel）
-    for (const params of [undefined, {}, { path: '' }, { path: '   ' }, { path: '~' }]) {
+    // 1. 缺省 / 空串 / 空白 / '~' / 固定根自身 / 带尾斜杠 -> parent: null，先 mkdir(home, { recursive: true })
+    for (const params of [
+      undefined,
+      {},
+      { path: '' },
+      { path: '   ' },
+      { path: '~' },
+      { path: '/documents/Projects' },
+      { path: '/documents/Projects/' }
+    ]) {
+      mocks.hostClient.mkdir!.mockClear()
       mocks.hostClient.readdir.mockClear()
       mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'demo', is_dir: true }])
       const res = await api.fs.listDirectories(params)
+      expect(mocks.hostClient.mkdir).toHaveBeenCalledTimes(1)
+      expect(mocks.hostClient.mkdir).toHaveBeenCalledWith('/documents/Projects', {
+        recursive: true
+      })
       expect(mocks.hostClient.readdir).toHaveBeenCalledWith('/documents/Projects')
       expect(res).toEqual({
         path: '/documents/Projects',
-        parent: '/documents',
+        parent: null,
         home: '/documents/Projects',
         entries: [{ name: 'demo', path: '/documents/Projects/demo' }]
       })
     }
 
-    // '~/sub' 基于 /documents/Projects 展开
+    // 根目录 mkdir 失败时静默容错，仍正常执行 readdir
+    mocks.hostClient.mkdir!.mockClear()
+    mocks.hostClient.mkdir!.mockRejectedValueOnce(new Error('EEXIST'))
+    mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'ok', is_dir: true }])
+    const tolerateRes = await api.fs.listDirectories()
+    expect(tolerateRes).toEqual({
+      path: '/documents/Projects',
+      parent: null,
+      home: '/documents/Projects',
+      entries: [{ name: 'ok', path: '/documents/Projects/ok' }]
+    })
+
+    // 2. 子路径 '~/sub'、'a/b'、'/documents/Projects/sub'：正确计算 parent 且不对根重复调 mkdir
+    mocks.hostClient.mkdir!.mockClear()
     mocks.hostClient.readdir.mockResolvedValueOnce([])
     const tildeSub = await api.fs.listDirectories({ path: '~/sub' })
     expect(mocks.hostClient.readdir).toHaveBeenLastCalledWith('/documents/Projects/sub')
@@ -566,7 +613,6 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
       home: '/documents/Projects'
     })
 
-    // 相对路径 'a/b' 基于 /documents/Projects 展开
     mocks.hostClient.readdir.mockResolvedValueOnce([])
     const rel = await api.fs.listDirectories({ path: 'a/b' })
     expect(mocks.hostClient.readdir).toHaveBeenLastCalledWith('/documents/Projects/a/b')
@@ -576,35 +622,53 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
       home: '/documents/Projects'
     })
 
-    // Documents 边界 '/documents'：parent 为 null
-    mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'Projects', is_dir: true }])
-    const docsRoot = await api.fs.listDirectories({ path: '/documents' })
-    expect(docsRoot).toEqual({
-      path: '/documents',
-      parent: null,
-      home: '/documents/Projects',
-      entries: [{ name: 'Projects', path: '/documents/Projects' }]
-    })
-
-    // 根目录 '/'：parent 为 null，子项路径无双斜杠 '//'
-    mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'etc', is_dir: true }])
-    const root = await api.fs.listDirectories({ path: '/' })
-    expect(mocks.hostClient.readdir).toHaveBeenLastCalledWith('/')
-    expect(root).toEqual({
-      path: '/',
-      parent: null,
-      home: '/documents/Projects',
-      entries: [{ name: 'etc', path: '/etc' }]
-    })
-
-    // 一级目录 '/etc'：parent 为 '/'
     mocks.hostClient.readdir.mockResolvedValueOnce([])
-    const topLevel = await api.fs.listDirectories({ path: '/etc' })
-    expect(topLevel).toMatchObject({
-      path: '/etc',
-      parent: '/',
+    const absSub = await api.fs.listDirectories({ path: '/documents/Projects/sub' })
+    expect(mocks.hostClient.readdir).toHaveBeenLastCalledWith('/documents/Projects/sub')
+    expect(absSub).toMatchObject({
+      path: '/documents/Projects/sub',
+      parent: '/documents/Projects',
       home: '/documents/Projects'
     })
+    expect(mocks.hostClient.mkdir).not.toHaveBeenCalled()
+
+    // 零 Unkernel 启动
+    expect(mocks.driver.ensureClient).not.toHaveBeenCalled()
+  })
+
+  it('IOS-FS-LIST-02 fs.listDirectories 越界路径 fail-closed 返回 EACCES 且零 readdir/mkdir', async () => {
+    const api = await createApi()
+
+    const outsidePaths = [
+      '/documents',
+      '/documents/shuvix',
+      '/documents/Projects2',
+      '/documents/ProjectsEvil',
+      '/',
+      '/etc',
+      '/tmp',
+      '..',
+      '../shuvix',
+      '~/..',
+      '~/../shuvix',
+      '/documents/Projects/..',
+      '/documents/Projects/sub/../..'
+    ]
+
+    for (const badPath of outsidePaths) {
+      mocks.hostClient.readdir.mockClear()
+      mocks.hostClient.mkdir!.mockClear()
+      const res = await api.fs.listDirectories({ path: badPath })
+      expect(res, `path=${badPath}`).toMatchObject({
+        parent: null,
+        home: '/documents/Projects',
+        entries: [],
+        error: 'EACCES'
+      })
+      expect(mocks.hostClient.readdir, `path=${badPath}`).not.toHaveBeenCalled()
+      expect(mocks.hostClient.mkdir, `path=${badPath}`).not.toHaveBeenCalled()
+    }
+    expect(mocks.driver.ensureClient).not.toHaveBeenCalled()
   })
 
   it('IOS-DIR-04 fs.listDirectories 过滤普通文件与隐藏目录、按名称排序，并在 500 条上限处截断', async () => {
@@ -657,15 +721,15 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
     expect(res501.truncated).toBe(true)
   })
 
-  it('IOS-DIR-05 fs.listDirectories 错误降级永不 reject，提取 POSIX 错误码并透传非 POSIX 错误', async () => {
+  it('IOS-DIR-05 / IOS-FS-LIST-03 fs.listDirectories 在合法边界内错误降级永不 reject，提取 POSIX 错误码并透传非 POSIX 错误', async () => {
     const api = await createApi()
 
     for (const code of ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'] as const) {
       mocks.hostClient.readdir.mockRejectedValueOnce(new Error(`readdir failed: ${code}: detail`))
-      const res = await api.fs.listDirectories({ path: '/bad' })
+      const res = await api.fs.listDirectories({ path: '/documents/Projects/sub' })
       expect(res).toEqual({
-        path: '/bad',
-        parent: '/',
+        path: '/documents/Projects/sub',
+        parent: '/documents/Projects',
         home: '/documents/Projects',
         entries: [],
         error: code
@@ -673,14 +737,131 @@ describe('createIosWindowApi · directory dialog & fs.listDirectories', () => {
     }
 
     mocks.hostClient.readdir.mockRejectedValueOnce(new Error('host fs crashed'))
-    const generic = await api.fs.listDirectories({ path: '/bad' })
+    const generic = await api.fs.listDirectories({ path: '/documents/Projects/sub' })
     expect(generic).toEqual({
-      path: '/bad',
-      parent: '/',
+      path: '/documents/Projects/sub',
+      parent: '/documents/Projects',
       home: '/documents/Projects',
       entries: [],
       error: 'host fs crashed'
     })
+  })
+
+  it('IOS-FS-CREATE-01 fs.createDirectory 正常建目录（根/尾斜杠/空/~/~/sub、Unicode 与空格名、根 mkdir 容错、零 Unkernel）', async () => {
+    const api = await createApi()
+
+    // 根路径变体：先 mkdir(home, { recursive: true }) 再 mkdir(target, { recursive: false })
+    for (const [parentPath, rawName, expectedName] of [
+      ['/documents/Projects', 'app-1', 'app-1'],
+      ['/documents/Projects/', '  my app  ', 'my app'],
+      ['', '我的项目 01', '我的项目 01'],
+      ['~', 'alpha_2', 'alpha_2']
+    ] as const) {
+      mocks.hostClient.mkdir!.mockClear()
+      const res = await api.fs.createDirectory({ parentPath, name: rawName })
+      expect(res, `${parentPath}/${rawName}`).toEqual({
+        ok: true,
+        path: `/documents/Projects/${expectedName}`
+      })
+      expect(mocks.hostClient.mkdir).toHaveBeenCalledTimes(2)
+      expect(mocks.hostClient.mkdir).toHaveBeenNthCalledWith(1, '/documents/Projects', {
+        recursive: true
+      })
+      expect(mocks.hostClient.mkdir).toHaveBeenNthCalledWith(
+        2,
+        `/documents/Projects/${expectedName}`,
+        { recursive: false }
+      )
+    }
+
+    // 根 mkdir({ recursive: true }) 抛错静默容错，仍继续创建目标目录
+    mocks.hostClient.mkdir!.mockClear()
+    mocks.hostClient.mkdir!.mockRejectedValueOnce(new Error('EEXIST')).mockResolvedValueOnce()
+    await expect(
+      api.fs.createDirectory({ parentPath: '/documents/Projects', name: 'after-root-err' })
+    ).resolves.toEqual({ ok: true, path: '/documents/Projects/after-root-err' })
+    expect(mocks.hostClient.mkdir).toHaveBeenCalledTimes(2)
+
+    // 子路径 '~/sub'：不重复对根调 mkdir，直接建子目录
+    mocks.hostClient.mkdir!.mockClear()
+    await expect(
+      api.fs.createDirectory({ parentPath: '~/sub', name: 'nested-app' })
+    ).resolves.toEqual({ ok: true, path: '/documents/Projects/sub/nested-app' })
+    expect(mocks.hostClient.mkdir).toHaveBeenCalledTimes(1)
+    expect(mocks.hostClient.mkdir).toHaveBeenCalledWith('/documents/Projects/sub/nested-app', {
+      recursive: false
+    })
+
+    expect(mocks.driver.ensureClient).not.toHaveBeenCalled()
+  })
+
+  it('IOS-FS-CREATE-02 fs.createDirectory 越界 parentPath 返回 EACCES 且零 mkdir', async () => {
+    const api = await createApi()
+
+    const outsideParents = [
+      '/documents',
+      '/documents/shuvix',
+      '/documents/Projects2',
+      '/',
+      '/etc',
+      '/temp_workspace',
+      '/documents/Projects/..',
+      '/documents/Projects/sub/../..',
+      '..',
+      '../shuvix'
+    ]
+
+    for (const parentPath of outsideParents) {
+      mocks.hostClient.mkdir!.mockClear()
+      await expect(
+        api.fs.createDirectory({ parentPath, name: 'ok-name' }),
+        `parentPath=${parentPath}`
+      ).resolves.toEqual({ ok: false, error: 'EACCES' })
+      expect(mocks.hostClient.mkdir, `parentPath=${parentPath}`).not.toHaveBeenCalled()
+    }
+    expect(mocks.driver.ensureClient).not.toHaveBeenCalled()
+  })
+
+  it('IOS-FS-CREATE-03 fs.createDirectory 非法名 EINVAL、无 mkdir ENOSYS 与底层错误码/EIO 映射', async () => {
+    const api = await createApi()
+
+    // 1. 非法名称 -> EINVAL 且零 mkdir
+    for (const badName of ['', '   ', '.', '.hidden', '..', 'a/b', 'a\\b', 'a..b']) {
+      mocks.hostClient.mkdir!.mockClear()
+      await expect(
+        api.fs.createDirectory({ parentPath: '/documents/Projects', name: badName }),
+        `name=${JSON.stringify(badName)}`
+      ).resolves.toEqual({ ok: false, error: 'EINVAL' })
+      expect(mocks.hostClient.mkdir, `name=${JSON.stringify(badName)}`).not.toHaveBeenCalled()
+    }
+
+    // 2. 宿主 client 无 mkdir -> ENOSYS
+    const savedMkdir = mocks.hostClient.mkdir
+    delete mocks.hostClient.mkdir
+    await expect(
+      api.fs.createDirectory({ parentPath: '/documents/Projects', name: 'valid' })
+    ).resolves.toEqual({ ok: false, error: 'ENOSYS' })
+    mocks.hostClient.mkdir = savedMkdir
+
+    // 3. 底层 POSIX 错误码提取与未知错误兜底 EIO
+    for (const code of ['EEXIST', 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'] as const) {
+      mocks.hostClient.mkdir!.mockReset()
+      mocks.hostClient
+        .mkdir!.mockResolvedValueOnce(undefined) // 根 mkdir recursive
+        .mockRejectedValueOnce(new Error(`mkdir failed: ${code}: detail`))
+      await expect(
+        api.fs.createDirectory({ parentPath: '/documents/Projects', name: 'target' }),
+        code
+      ).resolves.toEqual({ ok: false, error: code })
+    }
+
+    mocks.hostClient.mkdir!.mockReset()
+    mocks.hostClient
+      .mkdir!.mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('disk full unknown'))
+    await expect(
+      api.fs.createDirectory({ parentPath: '/documents/Projects', name: 'target' })
+    ).resolves.toEqual({ ok: false, error: 'EIO' })
   })
 })
 

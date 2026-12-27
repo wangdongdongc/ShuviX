@@ -2199,7 +2199,15 @@
     "pickFolderChoose": "このフォルダーを選択",
     "pickFolderNew": "新しいフォルダー",
     "pickFolderNewPlaceholder": "フォルダー名を入力",
-    "pickFolderNewCreate": "作成"
+    "pickFolderNewCreate": "作成",
+    "fixedPickTitle": "プロジェクトフォルダーを選択",
+    "fixedPickLocation": "保存先：{{folder}}",
+    "fixedPickEmpty": "プロジェクトフォルダーがまだありません。新しく作成してください",
+    "fixedPickRetry": "再試行",
+    "pickFolderNewExists": "同じ名前のフォルダーがすでにあります",
+    "pickFolderNewInvalid": "スラッシュ、先頭のドット、または .. は使えません",
+    "pickFolderNewDenied": "フォルダーを作成する権限がありません",
+    "pickFolderNewError": "フォルダーを作成できませんでした（{{code}}）"
   },
   "mobile": {
     "tabSessions": "チャット",

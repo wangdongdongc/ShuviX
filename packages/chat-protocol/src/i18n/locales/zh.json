@@ -2199,7 +2199,15 @@
     "pickFolderChoose": "选择这个文件夹",
     "pickFolderNew": "新建文件夹",
     "pickFolderNewPlaceholder": "输入文件夹名称",
-    "pickFolderNewCreate": "创建"
+    "pickFolderNewCreate": "创建",
+    "fixedPickTitle": "选择项目文件夹",
+    "fixedPickLocation": "位置：{{folder}}",
+    "fixedPickEmpty": "还没有项目文件夹，新建一个开始吧",
+    "fixedPickRetry": "重试",
+    "pickFolderNewExists": "同名文件夹已存在",
+    "pickFolderNewInvalid": "名称不能包含斜杠、点号开头或 ..",
+    "pickFolderNewDenied": "没有权限在此创建文件夹",
+    "pickFolderNewError": "创建文件夹失败（{{code}}）"
   },
   "mobile": {
     "tabSessions": "会话",

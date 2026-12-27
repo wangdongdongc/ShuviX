@@ -90,7 +90,7 @@ export const iosPlatformBridge: MobilePlatformBridge = {
     return { success: true }
   },
 
-  openDirectoryDialog: () => requestDirectoryPick(),
+  openDirectoryDialog: () => requestDirectoryPick({ mode: 'fixed-root' }),
 
   async testSshConnection(params, store, language) {
     if (!Capacitor.isNativePlatform()) {

@@ -2199,7 +2199,15 @@
     "pickFolderChoose": "Choose this folder",
     "pickFolderNew": "New folder",
     "pickFolderNewPlaceholder": "Folder name",
-    "pickFolderNewCreate": "Create"
+    "pickFolderNewCreate": "Create",
+    "fixedPickTitle": "Choose a project folder",
+    "fixedPickLocation": "Location: {{folder}}",
+    "fixedPickEmpty": "No project folders yet. Create one to get started.",
+    "fixedPickRetry": "Retry",
+    "pickFolderNewExists": "A folder with this name already exists",
+    "pickFolderNewInvalid": "Name cannot contain slashes, start with a dot, or include ..",
+    "pickFolderNewDenied": "Permission denied",
+    "pickFolderNewError": "Failed to create folder ({{code}})"
   },
   "mobile": {
     "tabSessions": "Chats",

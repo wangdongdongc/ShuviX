@@ -1,5 +1,16 @@
 /**
- * 宿主能力矩阵（HostCapabilities）：声明当前宿主（Desktop / Remote Web / iOS）实际支持哪些可选能力域。
+ * 宿主项目目录选择模式：
+ * - `'arbitrary'`（默认）：允许在宿主机文件系统上任意浏览与选择目录（桌面 Electron、连接桌面宿主的远程 Web）；
+ * - `'fixed-root'`：限定在宿主预置的固定项目根目录下选择直接子文件夹或新建文件夹（iOS、Android 等移动端/沙盒端）。
+ *
+ * 后续扩展其他非桌面端（如 Android、平板原生壳等）时，只需在对应宿主的 `HostCapabilities` 中声明
+ * `projectDirectoryMode: 'fixed-root'` 并让 `fs:listDirectories` / `fs:createDirectory` 以固定项目根为边界，
+ * 即可自动复用同一套固定位置目录选择与新建文件夹体验。
+ */
+export type ProjectDirectoryMode = 'arbitrary' | 'fixed-root'
+
+/**
+ * 宿主能力矩阵（HostCapabilities）：声明当前宿主（Desktop / Remote Web / iOS / 未来 Android 等）实际支持哪些可选能力域。
  *
  * - 桌面端与远程 Web 默认全部开启（`DEFAULT_HOST_CAPABILITIES`）；
  * - 移动端（如 iOS 原生壳）显式关闭不支持的桌面专属能力，UI 据此隐藏空壳入口，
@@ -40,6 +51,8 @@ export interface HostCapabilities {
   projectKnowledgeBases: boolean
   /** 系统任务通知（非 Electron 宿主默认不展示；iOS 原生壳显式开启） */
   taskNotifications?: boolean
+  /** 项目目录选择模式：`'fixed-root'` = 仅在固定项目根目录下选择/新建子文件夹；缺省 `'arbitrary'` = 任意目录 */
+  projectDirectoryMode?: ProjectDirectoryMode
 }
 
 export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
@@ -58,7 +71,8 @@ export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   autoUpdate: true,
   widgets: true,
   projectExtensions: true,
-  projectKnowledgeBases: true
+  projectKnowledgeBases: true,
+  projectDirectoryMode: 'arbitrary'
 }
 
 export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
@@ -78,7 +92,8 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   widgets: false,
   projectExtensions: true,
   projectKnowledgeBases: false,
-  taskNotifications: true
+  taskNotifications: true,
+  projectDirectoryMode: 'fixed-root'
 }
 
 export function getHostCapabilities(partial?: Partial<HostCapabilities>): HostCapabilities {

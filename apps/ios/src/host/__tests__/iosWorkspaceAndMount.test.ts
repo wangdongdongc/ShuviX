@@ -414,15 +414,24 @@ describe('iOS 工作区挂载与宿主直连文件契约（IOS-WS-03..IOS-WS-06�
       512 * 1024
     )
 
-    // fs.listDirectories
+    // fs.listDirectories（固定根目录锁定，parent 为 null，且越界返回 EACCES）
     mocks.hostClient.readdir.mockResolvedValueOnce([{ name: 'proj-f', is_dir: true }])
     const listRes = await api.fs.listDirectories()
     expect(listRes).toEqual({
       path: '/documents/Projects',
-      parent: '/documents',
+      parent: null,
       home: '/documents/Projects',
       entries: [{ name: 'proj-f', path: '/documents/Projects/proj-f' }]
     })
+    mocks.hostClient.readdir.mockClear()
+    await expect(api.fs.listDirectories({ path: '/documents' })).resolves.toEqual({
+      path: '/documents',
+      parent: null,
+      home: '/documents/Projects',
+      entries: [],
+      error: 'EACCES'
+    })
+    expect(mocks.hostClient.readdir).not.toHaveBeenCalled()
 
     // fs.createDirectory：合法建目录
     const okDir = await api.fs.createDirectory({
@@ -434,23 +443,32 @@ describe('iOS 工作区挂载与宿主直连文件契约（IOS-WS-03..IOS-WS-06�
       recursive: false
     })
 
-    // fs.createDirectory：越出 documentsPath 边界返回 EACCES 且零 mkdir
+    // fs.createDirectory：越出 projectsPath 边界返回 EACCES 且零 mkdir
     mocks.hostClient.mkdir!.mockClear()
-    await expect(api.fs.createDirectory({ parentPath: '/etc', name: 'bad' })).resolves.toEqual({
-      ok: false,
-      error: 'EACCES'
-    })
-    await expect(
-      api.fs.createDirectory({ parentPath: '/documents/../private', name: 'bad' })
-    ).resolves.toEqual({ ok: false, error: 'EACCES' })
+    for (const badParent of [
+      '/documents',
+      '/documents/Projects2',
+      '/etc',
+      '/documents/../private'
+    ]) {
+      await expect(
+        api.fs.createDirectory({ parentPath: badParent, name: 'bad' }),
+        badParent
+      ).resolves.toEqual({
+        ok: false,
+        error: 'EACCES'
+      })
+    }
     expect(mocks.hostClient.mkdir).not.toHaveBeenCalled()
 
-    // fs.createDirectory：非法名返回 EINVAL
-    for (const badName of ['', '  ', '.', '..', 'a/b', 'a\\b', 'a..b']) {
+    // fs.createDirectory：非法名（含前导点号）返回 EINVAL 且零 mkdir
+    for (const badName of ['', '  ', '.', '.hidden', '..', 'a/b', 'a\\b', 'a..b']) {
       await expect(
-        api.fs.createDirectory({ parentPath: '/documents/Projects', name: badName })
+        api.fs.createDirectory({ parentPath: '/documents/Projects', name: badName }),
+        badName
       ).resolves.toEqual({ ok: false, error: 'EINVAL' })
     }
+    expect(mocks.hostClient.mkdir).not.toHaveBeenCalled()
 
     // fs.createDirectory：宿主 client 无 mkdir 返回 ENOSYS
     const savedMkdir = mocks.hostClient.mkdir
