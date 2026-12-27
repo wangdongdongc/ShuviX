@@ -803,7 +803,7 @@ describe('实例归谁（BRL：A 在项目里，B 不在任何项目里，两条
     for (const s of existing) if (s.id !== a && s.id !== b) await deleteSession(s.id)
     for (const sid of [...browserSids]) if (sid !== a && sid !== b) await deleteSession(sid)
 
-    const closeLine = `closeSession ${a}: 3 builtin server(s) closed`
+    const closeLine = `closeSession ${a}: 4 builtin server(s) closed`
     await deleteSession(a)
     await until(() => app.mainLog().includes(closeLine), 'A released its own instance')
     expect(countInLog(closeLine)).toBe(1)

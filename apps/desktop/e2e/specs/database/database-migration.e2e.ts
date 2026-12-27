@@ -30,6 +30,7 @@ import {
 const BROWSER_ID = 'builtin-mcp-browser'
 const SSH_ID = 'builtin-mcp-ssh'
 const CHROME_ID = 'builtin-mcp-chrome'
+const WEB_SEARCH_ID = 'builtin-mcp-web-search'
 const MIGRATION_LINE = 'Running migration v28'
 const ALL_DB_TOOLS = DATABASE_TOOL_NAMES.map(dbTool).sort()
 
@@ -138,7 +139,7 @@ describe('迁移 v28', () => {
         .filter((r) => r.type === 'inproc')
         .map((r) => r.id)
         .sort()
-    ).toEqual([BROWSER_ID, CHROME_ID, DATABASE_SERVER_ID, SSH_ID])
+    ).toEqual([BROWSER_ID, CHROME_ID, DATABASE_SERVER_ID, SSH_ID, WEB_SEARCH_ID])
     // 之后的迁移照跑，库版本只会往上走（v27 区同一个写法）
     expect(Number(userVersion())).toBeGreaterThanOrEqual(28)
     expect(migrationRuns()).toBe(1)
