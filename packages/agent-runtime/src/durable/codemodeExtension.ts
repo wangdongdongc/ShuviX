@@ -27,7 +27,7 @@ import type { CodemodeHostConfig } from './seams'
 export { CODEMODE_TOOL_NAME }
 
 /** 启用 `codemode` 时默认收拢为 `callers: ['tools']`（仅在代码模式内调用）的内置能力服务器 */
-export const CODEMODE_BUILTIN_MCP_SERVERS = ['browser', 'ssh', 'database'] as const
+export const CODEMODE_BUILTIN_MCP_SERVERS = ['browser', 'ssh', 'database', 'web_search'] as const
 
 const CODEMODE_BUILTIN_MCP_SET: ReadonlySet<string> = new Set(CODEMODE_BUILTIN_MCP_SERVERS)
 
@@ -55,6 +55,8 @@ export const BUILTIN_MCP_NAMESPACE_DESCRIPTIONS: Readonly<Record<string, string>
   ssh: 'SSH access to remote hosts from SSH config: list hosts, run commands, transfer or sync files.',
   database:
     'Query and inspect configured SQL databases: list connections, inspect schema, and run SQL.',
+  web_search:
+    'Web search and web retrieval via the configured provider (in-app browser search, or full Tavily / Exa MCP tools).',
   chrome: "Control the user's real Chrome tabs: read pages, click, fill forms, and navigate."
 }
 

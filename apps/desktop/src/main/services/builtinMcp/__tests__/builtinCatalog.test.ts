@@ -32,6 +32,10 @@ vi.mock('../chromeServer', () => ({
   createChromeMcpServerFactory: () => () => undefined,
   CHROME_MCP_SERVER_NAME: 'chrome'
 }))
+vi.mock('../webSearchServer', () => ({
+  createDesktopWebSearchMcpServerFactory: () => () => undefined,
+  WEB_SEARCH_MCP_SERVER_NAME: 'web_search'
+}))
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} })
 }))

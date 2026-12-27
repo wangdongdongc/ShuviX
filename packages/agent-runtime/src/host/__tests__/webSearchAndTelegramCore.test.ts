@@ -76,6 +76,7 @@ describe('host/webSearchCore', () => {
     expect(cfg).toEqual({
       provider: 'browser',
       browserEngine: 'Google',
+      browserSupported: true,
       keys: {
         tavily: { saved: true, last4: '' },
         exa: { saved: true, last4: '9876' }
@@ -104,6 +105,22 @@ describe('host/webSearchCore', () => {
     const afterDel = await core.deleteKey('tavily')
     expect(keys.has('tavily')).toBe(false)
     expect(afterDel.keys.tavily).toEqual({ saved: false, last4: '' })
+  })
+
+  it('WS-HOST-05 WebSearchApiCore 在 browserSupported: false 时 config() 返回 browserSupported: false', async () => {
+    const core = new WebSearchApiCore({
+      getSetting: () => undefined,
+      browserEngineName: () => 'Google',
+      browserSupported: false,
+      findKey: () => '',
+      setKey: () => undefined,
+      deleteKey: () => undefined,
+      defaultFetch: async () => new Response(JSON.stringify({ results: [] }), { status: 200 })
+    })
+
+    const cfg = await core.config()
+    expect(cfg.browserSupported).toBe(false)
+    expect(cfg.provider).toBe('browser')
   })
 
   it('WS-C-02 buildApiSearchRequest 与 parseApiSearchResponse 请求格式、错误分类、过滤去重与 snippet 回落链', () => {

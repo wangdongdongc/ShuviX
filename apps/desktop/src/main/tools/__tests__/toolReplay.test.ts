@@ -98,17 +98,7 @@ vi.mock('../../services/widget/widgetRegistry', () => ({
   WIDGET_ID_REGEX: /^[a-z0-9]+(-[a-z0-9]+)+$/
 }))
 vi.mock('../../services/widgetWindowService', () => ({ open: vi.fn() }))
-// web_search 连着内置浏览器与询问通道：只看它的 replay 声明
-vi.mock('../../services/browser', () => ({
-  runWebSearch: vi.fn(),
-  configuredSearchEngine: vi.fn(),
-  WEB_SEARCH_MAX_RESULTS: 10
-}))
-// web_search 的 API 方式（services/webSearchApiService）读设置与密钥表 —— 真的会去开数据库
-vi.mock('../../services/webSearchApiService', () => ({
-  configuredWebSearchProvider: () => 'browser',
-  searchWithApi: vi.fn()
-}))
+// web_search 已迁为内置 MCP 服务器（services/builtinMcp/webSearchServer.ts），不再是通用内置工具
 vi.mock('../../services/userInputBroker', () => ({ respondToUserInput: vi.fn() }))
 vi.mock('../../services/widgetPreviewService', () => ({
   parsePreviewSizes: vi.fn(),
@@ -131,7 +121,6 @@ import { SkillTool } from '../../services/skillTool'
 import { WidgetTool } from '../widget'
 import { ShowImageTool } from '../showImage'
 import '../taskList'
-import '../webSearch'
 
 const ctx = { sessionId: 'sess-replay' } as ToolContext
 
@@ -158,14 +147,6 @@ describe('RT 桌面内置工具的重跑策略', () => {
     expect(meta?.factory).toBeDefined()
     const tool = meta!.factory!(ctx) as { name: string; replay: string }
     expect(tool.name).toBe('update_plan')
-    expect(tool.replay).toBe('safe')
-  })
-
-  it('RT-WS web_search 重跑只是再搜一次 → safe', () => {
-    const meta = registered.find((m) => m.name === 'web_search')
-    expect(meta?.factory).toBeDefined()
-    const tool = meta!.factory!(ctx) as { name: string; replay: string }
-    expect(tool.name).toBe('web_search')
     expect(tool.replay).toBe('safe')
   })
 

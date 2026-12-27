@@ -142,10 +142,11 @@ describe('选的方式与设置页那一份', () => {
     expect(configuredWebSearchProvider()).toBe(expected)
   })
 
-  it('WS-2 nothing set: browser, Google, no keys — and no other field', () => {
+  it('WS-2 nothing set: browser, Google, browserSupported=true, no keys — and no other field', () => {
     expect(webSearchConfig()).toEqual({
       provider: 'browser',
       browserEngine: 'Google',
+      browserSupported: true,
       keys: { tavily: { saved: false, last4: '' }, exa: { saved: false, last4: '' } }
     })
   })

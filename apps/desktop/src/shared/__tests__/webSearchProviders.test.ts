@@ -24,10 +24,18 @@ describe('webSearchProviders', () => {
     expect(DEFAULT_WEB_SEARCH_PROVIDER).toBe('browser')
   })
 
-  it('WP-2 exactly Tavily and Exa, with their endpoints', () => {
+  it('WP-2 exactly Tavily and Exa, with their REST and MCP endpoints', () => {
     expect(WEB_SEARCH_API_PROVIDERS).toEqual({
-      tavily: { name: 'Tavily', endpoint: 'https://api.tavily.com/search' },
-      exa: { name: 'Exa', endpoint: 'https://api.exa.ai/search' }
+      tavily: {
+        name: 'Tavily',
+        endpoint: 'https://api.tavily.com/search',
+        mcpUrl: 'https://mcp.tavily.com/mcp/'
+      },
+      exa: {
+        name: 'Exa',
+        endpoint: 'https://api.exa.ai/search',
+        mcpUrl: 'https://mcp.exa.ai/mcp'
+      }
     })
     expect(WEB_SEARCH_API_PROVIDER_IDS).toEqual(['tavily', 'exa'])
   })

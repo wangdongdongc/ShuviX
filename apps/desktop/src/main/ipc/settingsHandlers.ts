@@ -9,6 +9,8 @@ import { syncSkillBuiltinProject } from '../services/skillNotes'
 import { appEventBus } from '../utils/appEventBus'
 import type { SettingsSetParams } from '../types'
 import { sandboxStatus } from '../services/sandbox'
+import { resetWebSearchMcp } from '../services/mcpService'
+import { WEB_SEARCH_PROVIDER_SETTING } from '../../shared/webSearchProviders'
 
 /**
  * 同步 ShuviX 主题选择到 Electron nativeTheme.themeSource
@@ -79,6 +81,10 @@ export function registerSettingsHandlers(): void {
       BrowserWindow.getAllWindows().forEach((win) => {
         win.webContents.setZoomFactor(zoom)
       })
+    }
+    // 搜索方式变更时断开内置 web_search MCP 并清空旧工具缓存，便于下次按新提供商刷新工具
+    if (params.key === WEB_SEARCH_PROVIDER_SETTING) {
+      await resetWebSearchMcp()
     }
     // settings.changed 由 settingsService.set 在数据层发布（覆盖所有调用方），此处不再重复广播
     return { success: true }

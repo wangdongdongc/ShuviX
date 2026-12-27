@@ -532,7 +532,9 @@ export class MobileToolAndSecurityHost {
           ? this.deps.getProjectService().getById(session.projectId)
           : undefined
         const baseOverlay = session?.settings?.enabledTools ?? project?.settings.enabledTools ?? []
-        const overlay = codemodeActive ? [...new Set([...baseOverlay, 'mcp:ssh'])] : baseOverlay
+        const overlay = codemodeActive
+          ? [...new Set([...baseOverlay, 'mcp:ssh', 'mcp:web_search'])]
+          : baseOverlay
         const mcpRuntime = this.deps.getMcpRuntime()
         const mcp =
           overlay.length > 0 && mcpRuntime

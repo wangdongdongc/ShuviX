@@ -182,6 +182,7 @@ describe('KNOWN_SETTINGS —— web_search 的搜索方式', () => {
       'webSearchProvider',
       'webSearchBrowser',
       'webSearchBrowserHint',
+      'webSearchBrowserUnavailable',
       'webSearchBrowserSettings',
       'webSearchNoKey',
       'webSearchKeySaved',
@@ -221,6 +222,6 @@ describe('KNOWN_SETTINGS —— web_search 的搜索方式', () => {
       expect(typeof hint === 'string' && hint.trim() !== '').toBe(true)
     }
     expect(leaf(en, 'tool.webSearchHint')).not.toMatch(/search engine chosen there/i)
-    expect(leaf(en, 'tool.webSearchHint')).toMatch(/search API/i)
+    expect(leaf(en, 'tool.webSearchHint')).toMatch(/MCP/i)
   })
 })

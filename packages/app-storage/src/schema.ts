@@ -57,6 +57,42 @@ export const APP_SCHEMA_MIGRATIONS: readonly AppSchemaMigration[] = [
         CREATE UNIQUE INDEX IF NOT EXISTS idx_http_credentials_scope ON http_credentials(host, pathPrefix);
       `)
     }
+  },
+  {
+    version: 47,
+    description:
+      '种子内置网络搜索 MCP 服务器（web_search，桌面与移动端共用；撞名自定义行让位改名）',
+    async up(db) {
+      await db.exec(`
+        UPDATE mcp_servers
+        SET name = CASE
+          WHEN NOT EXISTS (SELECT 1 FROM mcp_servers WHERE name = 'web_search-custom')
+            THEN 'web_search-custom'
+          ELSE 'web_search-custom-' || id
+        END,
+        updatedAt = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+        WHERE name = 'web_search' AND id != 'builtin-mcp-web-search';
+
+        INSERT OR IGNORE INTO mcp_servers
+          (id, name, type, command, args, env, url, headers, isEnabled, isBuiltin, cachedTools, metadata, createdAt, updatedAt)
+        VALUES (
+          'builtin-mcp-web-search',
+          'web_search',
+          'inproc',
+          '',
+          '[]',
+          '{}',
+          '',
+          '{}',
+          1,
+          1,
+          '[]',
+          '{}',
+          CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+          CAST(strftime('%s', 'now') AS INTEGER) * 1000
+        );
+      `)
+    }
   }
 ]
 

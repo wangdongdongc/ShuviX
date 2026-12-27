@@ -45,15 +45,20 @@ export interface McpApi {
   getTools: (id: string) => Promise<McpToolInfo[]>
 }
 
+export interface McpServerExtraHelpers {
+  /** 刷新该 server 的列表与工具展示；`probe = true` 时同时触发一次 `connect` 重新探测上游工具 */
+  refresh: (probe?: boolean) => Promise<void>
+}
+
 export interface McpClientPanelProps {
   api: McpApi
   caps?: { allowStdio?: boolean }
   /**
    * 宿主给某台 server 的附加设置，画在该行展开区里、工具列表之后；返回 null 即没有。
-   * 用于内置能力服务器自带的设置（桌面：内置 browser 的站点数据 / 证书处理）——
+   * 用于内置能力服务器自带的设置（桌面：内置 browser 的站点数据 / 证书处理、内置 web_search 的搜索方式）——
    * 设置跟着能力走，而不是散落在别的页面。
    */
-  renderServerExtra?: (server: McpServerInfo) => React.ReactNode
+  renderServerExtra?: (server: McpServerInfo, helpers: McpServerExtraHelpers) => React.ReactNode
 }
 
 function ToolDescItem({ tool }: { tool: McpToolInfo }): React.JSX.Element {
@@ -259,6 +264,23 @@ export function McpClientPanel({
     }
   }
 
+  const reloadServer = async (id: string, probe = false): Promise<void> => {
+    if (probe) {
+      await handleTestRefresh(id)
+      return
+    }
+    setTestErrors((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    await loadServers()
+    if (expandedId === id) {
+      setTools(await api.getTools(id))
+    }
+  }
+
   return (
     <div className="flex-1 px-5 py-5 space-y-5">
       <SettingsSection
@@ -333,8 +355,8 @@ export function McpClientPanel({
                     )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {/* 外部服务器：一次性测试并刷新工具列表（经当前运行环境的 shuvix-execd 探测） */}
-                    {s.type !== 'inproc' && (
+                    {/* 外部服务器或支持探测的内置服务器（如 web_search）：一次性测试并刷新工具列表 */}
+                    {(s.type !== 'inproc' || (s.isBuiltin === 1 && s.name === 'web_search')) && (
                       <button
                         onClick={() => void handleTestRefresh(s.id)}
                         disabled={isTesting}
@@ -397,7 +419,9 @@ export function McpClientPanel({
                       </div>
                     )}
                     {(() => {
-                      const extra = renderServerExtra?.(s)
+                      const extra = renderServerExtra?.(s, {
+                        refresh: (probe) => reloadServer(s.id, probe)
+                      })
                       return extra ? (
                         <div className="mt-3" data-mcp-server-extra={s.name}>
                           {extra}

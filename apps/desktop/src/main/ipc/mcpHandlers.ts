@@ -2,7 +2,7 @@
  * MCP Server 管理 IPC 处理器（桌面薄适配层）—— 增删改查校验与编排复用 `@shuvix/agent-runtime` 的 `McpCrudCore`。
  */
 import { isAbsolute } from 'node:path'
-import { McpCrudCore } from '@shuvix/agent-runtime'
+import { McpCrudCore, WEB_SEARCH_MCP_SERVER_NAME } from '@shuvix/agent-runtime'
 import { defineHandler } from './registry'
 import { mcpService } from '../services/mcpService'
 import { mcpDao } from '../dao/mcpDao'
@@ -42,6 +42,13 @@ export function registerMcpHandlers(): void {
   defineHandler('mcp:delete', (_ctx, id: string) => mcpCrud.delete(id))
 
   defineHandler('mcp:connect', async (_ctx, id: string) => {
+    const row = mcpDao.pick(id, ['type', 'name'])
+    if (row?.type === 'inproc' && row.name === WEB_SEARCH_MCP_SERVER_NAME) {
+      const probeSessionId = '__probe__'
+      const { ok, error } = await mcpService.connect(id, { sessionId: probeSessionId })
+      await mcpService.disconnect(id, probeSessionId).catch(() => undefined)
+      return { success: ok, error }
+    }
     const { ok, error } = await mcpService.connect(id)
     return { success: ok, error }
   })

@@ -332,7 +332,7 @@ export function createMobileRuntimeStack(deps: MobileRuntimeWiringDeps): MobileR
     toolHost: deps.toolsAndSecurity.createToolHost(),
     codemode: createCodemodeHostConfig({
       sandbox: getIosCodemodeSandbox(),
-      defaultMcpServers: ['ssh']
+      defaultMcpServers: ['ssh', 'web_search']
     }),
     redaction: deps.redaction,
     redactionPolicy: (request) =>
@@ -715,6 +715,7 @@ export function createMobileRuntimeStack(deps: MobileRuntimeWiringDeps): MobileR
     getSetting: (key) => deps.settings.get(key),
     browserEngineName: () =>
       SEARCH_ENGINES[searchEngineOf(deps.settings.get(SEARCH_ENGINE_SETTING))].name,
+    browserSupported: false,
     findKey: (provider) => deps.auxiliaryStores.webSearchKeys.find(provider),
     setKey: (provider, apiKey) => deps.auxiliaryStores.webSearchKeys.set(provider, apiKey),
     deleteKey: (provider) => deps.auxiliaryStores.webSearchKeys.delete(provider),

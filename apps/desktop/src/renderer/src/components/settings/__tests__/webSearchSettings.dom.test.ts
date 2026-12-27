@@ -527,22 +527,140 @@ describe('测试', () => {
 })
 
 describe('挂在哪', () => {
-  it('WU-26 ToolSettings：web_search 子页挂 WebSearchSettings，bash 挂 SandboxSettings，别的不挂', async () => {
+  it('WU-26 ToolSettings：web_search 已迁至 MCP 设置，ToolSettings 仅在 bash 挂 SandboxSettings，别的不挂', async () => {
     m = await mountInto(ToolSettings, {})
     const render = captured.props?.renderToolExtra
     expect(render).toBeTypeOf('function')
-
-    const webSearch = render!('web_search')
-    expect(isValidElement(webSearch)).toBe(true)
-    expect((webSearch as ReactElement).type).toBe(WebSearchSettings)
 
     const bash = render!('bash')
     expect(isValidElement(bash)).toBe(true)
     expect((bash as ReactElement).type).toBe(SandboxSettings)
 
-    for (const name of ['read', 'web_fetch', 'webSearch', 'WEB_SEARCH', '']) {
+    for (const name of ['web_search', 'read', 'web_fetch', 'webSearch', 'WEB_SEARCH', '']) {
       expect(render!(name), name).toBeNull()
     }
     expect(ws.config).not.toHaveBeenCalled()
+  })
+})
+
+describe('onConfigChanged 联动与无内置浏览器宿主边界（WS-DOM-03..WS-DOM-05）', () => {
+  async function mountWithCallback(
+    config: WebSearchConfig,
+    onConfigChanged: (probe: boolean) => void
+  ): Promise<void> {
+    ws.config.mockResolvedValue(config)
+    m = await mountInto(WebSearchSettings, { onConfigChanged })
+    await flush()
+  }
+
+  it('WS-DOM-03 / WS-DOM-04 onConfigChanged(probe)：切 provider、保存/删除密钥与 settings.set 失败回滚', async () => {
+    const onConfigChanged = vi.fn()
+    await mountWithCallback(
+      cfg({
+        provider: 'browser',
+        browserSupported: true,
+        keys: { tavily: NO_KEY, exa: saved('9876') }
+      }),
+      onConfigChanged
+    )
+
+    // 1. 切至未存密钥的第三方（tavily）→ onConfigChanged(false)
+    click(radio('tavily'))
+    await flush()
+    expect(onConfigChanged).toHaveBeenLastCalledWith(false)
+
+    // 2. 保存当前选中服务商（tavily）的密钥 → onConfigChanged(true)
+    ws.setKey.mockResolvedValueOnce(
+      cfg({
+        provider: 'tavily',
+        browserSupported: true,
+        keys: { tavily: saved('1234'), exa: saved('9876') }
+      })
+    )
+    typeInto(input('tavily')!, KEY)
+    click(saveButton('tavily')!)
+    await flush()
+    expect(onConfigChanged).toHaveBeenLastCalledWith(true)
+
+    // 3. 删除密钥 → onConfigChanged(false)
+    ws.deleteKey.mockResolvedValueOnce(
+      cfg({
+        provider: 'tavily',
+        browserSupported: true,
+        keys: { tavily: NO_KEY, exa: saved('9876') }
+      })
+    )
+    click(deleteButton('tavily')!)
+    await flush()
+    expect(onConfigChanged).toHaveBeenLastCalledWith(false)
+
+    // 4. 切至已存密钥的第三方（exa）→ onConfigChanged(true)
+    click(radio('exa'))
+    await flush()
+    expect(onConfigChanged).toHaveBeenLastCalledWith(true)
+
+    // 5. 桌面（browserSupported: true）切回浏览器 → onConfigChanged(true)
+    click(radio('browser'))
+    await flush()
+    expect(onConfigChanged).toHaveBeenLastCalledWith(true)
+
+    // 6. settings.set 失败时回滚且不触发 onConfigChanged
+    onConfigChanged.mockClear()
+    api.settings.set.mockRejectedValueOnce(new Error('write failed'))
+    click(radio('exa'))
+    await flush()
+    expect(checked()).toEqual(['browser'])
+    expect(onConfigChanged).not.toHaveBeenCalled()
+  })
+
+  it('WS-DOM-05 无内置浏览器宿主（browserSupported: false 或 browserView: false）显示不可用文案、隐藏「浏览器设置」按钮、切回浏览器传 false', async () => {
+    const browserSettingsBtn = (): HTMLButtonElement | undefined =>
+      [...row('browser').querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Browser settings'
+      )
+
+    // 场景 A：config.browserSupported === false（iOS 宿主）
+    const onChangedA = vi.fn()
+    await mountWithCallback(
+      cfg({ provider: 'browser', browserSupported: false, keys: { tavily: NO_KEY, exa: NO_KEY } }),
+      onChangedA
+    )
+    expect(row('browser').textContent).toContain(
+      'In-app browser search is not yet available on this device'
+    )
+    expect(browserSettingsBtn()).toBeUndefined()
+
+    // 切去 tavily 再切回 browser → onConfigChanged(false)
+    click(radio('tavily'))
+    await flush()
+    onChangedA.mockClear()
+    click(radio('browser'))
+    await flush()
+    expect(onChangedA).toHaveBeenCalledWith(false)
+    m!.unmount()
+    m = null
+
+    // 场景 B：caps.browserView === false 且 config 未显式给 browserSupported → 回退到 caps.browserView (false)
+    ;(api.app as Record<string, unknown>).capabilities = { browserView: false }
+    const onChangedB = vi.fn()
+    await mountWithCallback(cfg({ provider: 'browser' }), onChangedB)
+    expect(row('browser').textContent).toContain(
+      'In-app browser search is not yet available on this device'
+    )
+    expect(browserSettingsBtn()).toBeUndefined()
+
+    click(radio('exa'))
+    await flush()
+    onChangedB.mockClear()
+    click(radio('browser'))
+    await flush()
+    expect(onChangedB).toHaveBeenCalledWith(false)
+    m!.unmount()
+    m = null
+
+    // 场景 C：browserSupported === true 但 caps.browserView === false → 仍隐藏「浏览器设置」按钮
+    ;(api.app as Record<string, unknown>).capabilities = { browserView: false }
+    await mountWithCallback(cfg({ provider: 'browser', browserSupported: true }), vi.fn())
+    expect(browserSettingsBtn()).toBeUndefined()
   })
 })

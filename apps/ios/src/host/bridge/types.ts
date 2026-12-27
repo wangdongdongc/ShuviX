@@ -48,7 +48,8 @@ const IOS_FIXED_BUILTIN_MCP_SERVERS: ReadonlySet<string> = new Set([
   'ssh',
   'browser',
   'database',
-  'chrome'
+  'chrome',
+  'web_search'
 ])
 
 export function isFixedBuiltinMcpToolEntry(entry: string): boolean {

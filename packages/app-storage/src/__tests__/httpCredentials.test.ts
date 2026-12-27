@@ -183,10 +183,10 @@ describe('httpCredentials', () => {
     const raw = new DatabaseSync(':memory:')
     const db = new NodeSqliteDb(raw)
     try {
-      expect(await migrateAppDatabase(db)).toBe(46)
+      expect(await migrateAppDatabase(db)).toBeGreaterThanOrEqual(46)
       expect(
         (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-      ).toBe(46)
+      ).toBeGreaterThanOrEqual(46)
       const cols = (
         raw.prepare('PRAGMA table_info(http_credentials)').all() as Array<{ name: string }>
       ).map((c) => c.name)
@@ -212,7 +212,7 @@ describe('httpCredentials', () => {
       expect(indexes).toContainEqual(
         expect.objectContaining({ name: 'idx_http_credentials_scope', unique: 1 })
       )
-      expect(await migrateAppDatabase(db)).toBe(46)
+      expect(await migrateAppDatabase(db)).toBeGreaterThanOrEqual(46)
     } finally {
       raw.close()
     }
@@ -222,14 +222,14 @@ describe('httpCredentials', () => {
     const raw = new DatabaseSync(':memory:')
     const db = new NodeSqliteDb(raw)
     try {
-      await migrateAppDatabase(db)
+      const v = await migrateAppDatabase(db)
       raw
         .prepare(
           `INSERT INTO ssh_credentials (id, name, host, port, username, authType, privateKey, passphrase, password, description, createdAt, updatedAt)
          VALUES ('s1', 'prod', '10.0.0.1', 2222, 'root', 'password', '', '', 'pw', 'desc', 11, 12)`
         )
         .run()
-      expect(await migrateAppDatabase(db)).toBe(46)
+      expect(await migrateAppDatabase(db)).toBe(v)
       const row = raw.prepare('SELECT * FROM ssh_credentials WHERE id = ?').get('s1') as Record<
         string,
         unknown

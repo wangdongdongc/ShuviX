@@ -27,6 +27,11 @@ interface BuiltinMcpServerPresentationDef {
   hintKey: string
   /** 这台内置 server 的全部工具名（不带前缀）—— 不在其中的不认，见文件头 */
   toolNames: readonly string[]
+  /**
+   * 是否允许动态工具名（如 `web_search` 代理 Tavily / Exa 官方远程 MCP 时，上游工具名随服务商变化）。
+   * 仅匹配不含 `__` 的非空工具名，仍能防止叫 `web_search__x` 的自定义 server 冒充。
+   */
+  allowDynamicTools?: boolean
   /** server 级渲染配置（不含 label） */
   presentation: Omit<ToolPresentation, 'label'>
   /** 个别工具的渲染覆写（如 ssh exec 的终端形态） */
@@ -36,6 +41,7 @@ interface BuiltinMcpServerPresentationDef {
 }
 
 const BROWSER_ICON: Omit<ToolPresentation, 'label'> = { icon: 'Globe', iconColor: '#60a5fa' }
+const WEB_SEARCH_ICON: Omit<ToolPresentation, 'label'> = { icon: 'Globe', iconColor: '#38bdf8' }
 const DATABASE_ICON: Omit<ToolPresentation, 'label'> = { icon: 'Database', iconColor: '#f59e0b' }
 /** 组件的操作：操作是组件自己定的，没有固定清单，按保留的前缀认（见 widgetServers.ts） */
 const WIDGET_ICON: Omit<ToolPresentation, 'label'> = { icon: 'Wrench', iconColor: '#f59e0b' }
@@ -172,6 +178,21 @@ export const BUILTIN_MCP_PRESENTATIONS: Record<string, BuiltinMcpServerPresentat
             .filter(Boolean)
             .join(' · ') || undefined
         : undefined
+  },
+  web_search: {
+    labelKey: 'tool.webSearchLabel',
+    hintKey: 'tool.webSearchHint',
+    toolNames: ['search'],
+    allowDynamicTools: true,
+    presentation: WEB_SEARCH_ICON,
+    summary: (tool, args) => {
+      const detail =
+        asStr(args.query) ??
+        asStr(args.url) ??
+        (Array.isArray(args.urls) ? asStr(args.urls[0]) : undefined) ??
+        asStr(args.input)
+      return tool === 'search' ? detail : [tool, detail].filter(Boolean).join(' · ') || undefined
+    }
   }
 }
 
@@ -182,6 +203,7 @@ const LEGACY_TOOL_PRESENTATIONS: Record<
 > = {
   browser: { labelKey: 'tool.browserLabel', presentation: BROWSER_ICON },
   database: { labelKey: 'tool.remoteDbLabel', presentation: DATABASE_ICON },
+  web_search: { labelKey: 'tool.webSearchLabel', presentation: WEB_SEARCH_ICON },
   // 任务列表曾是实验的内置 MCP `plan`（2026-11-14 转为内置工具 `update_plan`，摘要见 toolSummaries）
   mcp__plan__update: { labelKey: 'tool.taskListLabel', presentation: TASK_LIST_PRESENTATION }
 }
@@ -189,6 +211,7 @@ const LEGACY_TOOL_PRESENTATIONS: Record<
 /**
  * `mcp__<server>__<tool>` → { server, tool }；只认内置 server 的**真实工具名** ——
  * 前缀对上但工具名不在清单里的（比如一台叫 `browser__x` 的自定义 server）一律不认。
+ * 声明了 `allowDynamicTools` 的 server（如代理第三方远程 MCP 的 `web_search`）放行所有不含 `__` 的非空工具名。
  */
 export function parseBuiltinMcpToolName(
   toolName: string
@@ -197,7 +220,9 @@ export function parseBuiltinMcpToolName(
     const prefix = `mcp__${server}__`
     if (!toolName.startsWith(prefix)) continue
     const tool = toolName.slice(prefix.length)
-    return def.toolNames.includes(tool) ? { server, tool } : undefined
+    if (def.toolNames.includes(tool)) return { server, tool }
+    if (def.allowDynamicTools && tool.length > 0 && !tool.includes('__')) return { server, tool }
+    return undefined
   }
   return undefined
 }

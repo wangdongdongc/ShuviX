@@ -87,7 +87,7 @@ export const IOS_HOST_CAPABILITIES: Readonly<HostCapabilities> = {
   dbCredentials: true,
   sshCredentials: true,
   httpCredentials: true,
-  webSearchConfig: false,
+  webSearchConfig: true,
   autoUpdate: false,
   widgets: false,
   projectExtensions: true,

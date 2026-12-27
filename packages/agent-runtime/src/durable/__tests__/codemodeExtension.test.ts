@@ -25,10 +25,13 @@ import {
 import { obj, str } from '@earendil-works/pi-schema'
 import { describe, expect, it } from 'vitest'
 import {
+  CODEMODE_BUILTIN_MCP_SERVERS,
   createCodemodeHostConfig,
   createCompactCodemodeExtension,
   describeCodemodeTool,
-  renderCompactCodemodeSection
+  mcpNamespaceDescription,
+  renderCompactCodemodeSection,
+  resolveCodemodeMcpCallers
 } from '../codemodeExtension'
 import type { CodemodeHostConfig } from '../seams'
 import { mcpServerExtension, mcpServerExtensionName } from '../lock'
@@ -348,5 +351,22 @@ describe('describeCodemodeTool（CM-04）', () => {
     })
     expect(second).toBe(first)
     expect(second).toEqual(first)
+  })
+})
+
+describe('web_search 内置 MCP 与 Codemode callers 决议（WS-CM-01 / WS-CM-02）', () => {
+  it('WS-CM-01 CODEMODE_BUILTIN_MCP_SERVERS 包含 web_search 且提供命名空间描述', () => {
+    expect(CODEMODE_BUILTIN_MCP_SERVERS).toContain('web_search')
+    const desc = mcpNamespaceDescription('web_search')
+    expect(typeof desc).toBe('string')
+    expect(desc!.trim().length).toBeGreaterThan(0)
+    expect(desc).toMatch(/web search/i)
+  })
+
+  it('WS-CM-02 resolveCodemodeMcpCallers("web_search") 仅在 codemodeActive: true 时返回 ["tools"]', () => {
+    expect(resolveCodemodeMcpCallers('web_search', { codemodeActive: true })).toEqual(['tools'])
+    expect(resolveCodemodeMcpCallers('web_search', { codemodeActive: false })).toBeUndefined()
+    expect(resolveCodemodeMcpCallers('web_search', {})).toBeUndefined()
+    expect(resolveCodemodeMcpCallers('web_search')).toBeUndefined()
   })
 })

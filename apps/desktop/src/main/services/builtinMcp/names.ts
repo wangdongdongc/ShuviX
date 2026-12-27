@@ -6,10 +6,16 @@
  */
 
 /** 固定内置能力服务器名（与 `BUILTIN_MCP_FACTORIES` 的键一一对应） */
-export const FIXED_BUILTIN_MCP_SERVERS = ['ssh', 'browser', 'database', 'chrome'] as const
+export const FIXED_BUILTIN_MCP_SERVERS = [
+  'ssh',
+  'browser',
+  'database',
+  'chrome',
+  'web_search'
+] as const
 
 /** 开启代码模式时自动挂载并收拢为 `callers: ['tools']` 的桌面内置 MCP 服务器（不含 `tab` 专用的 `chrome`） */
-export const CODEMODE_BUILTIN_MCP_SERVERS = ['browser', 'ssh', 'database'] as const
+export const CODEMODE_BUILTIN_MCP_SERVERS = ['browser', 'ssh', 'database', 'web_search'] as const
 
 const FIXED_BUILTIN_MCP_SET: ReadonlySet<string> = new Set(FIXED_BUILTIN_MCP_SERVERS)
 const CODEMODE_BUILTIN_MCP_SET: ReadonlySet<string> = new Set(CODEMODE_BUILTIN_MCP_SERVERS)

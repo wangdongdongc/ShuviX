@@ -42,7 +42,7 @@ export class WebSearchApiError extends Error {
     readonly reason: string
   ) {
     super(
-      `${reason} The user chose ${WEB_SEARCH_API_PROVIDERS[provider].name} for web search in ShuviX's settings (Settings → LLM tools → web_search), and ShuviX does not switch to another search method on its own. ` +
+      `${reason} The user chose ${WEB_SEARCH_API_PROVIDERS[provider].name} for web search in ShuviX's settings (Settings → MCP → web_search), and ShuviX does not switch to another search method on its own. ` +
         `Tell the user, do not call web_search again this turn, and get what you need another way if you can.`
     )
     this.name = 'WebSearchApiError'
@@ -191,6 +191,7 @@ export function networkError(
 export interface WebSearchCorePorts {
   getSetting: (key: string) => string | undefined | null
   browserEngineName: () => string
+  browserSupported?: boolean
   findKey: (provider: WebSearchApiProviderId) => Promise<string> | string
   setKey: (provider: WebSearchApiProviderId, key: string) => Promise<void> | void
   deleteKey: (provider: WebSearchApiProviderId) => Promise<void> | void
@@ -222,6 +223,7 @@ export class WebSearchApiCore {
     return {
       provider: this.configuredProvider(),
       browserEngine: this.ports.browserEngineName(),
+      browserSupported: this.ports.browserSupported ?? true,
       keys: Object.fromEntries(entries) as WebSearchConfig['keys']
     }
   }

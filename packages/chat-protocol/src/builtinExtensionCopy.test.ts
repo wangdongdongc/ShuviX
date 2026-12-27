@@ -97,3 +97,19 @@ describe('builtinExtensionCopy — 任务列表', () => {
     expect(builtinMcpCopy('mcp:plan', T)).toBeUndefined()
   })
 })
+
+describe('builtinExtensionCopy — web_search（WS-CP-06）', () => {
+  it('WS-CP-06 web_search 与 mcp:web_search 返回本地化 label/hint，冒名 web_search__evil 返回 undefined', () => {
+    for (const bundle of [en, zh, ja]) {
+      const expected = {
+        label: bundle.tool.webSearchLabel,
+        hint: bundle.tool.webSearchHint
+      }
+      expect(builtinMcpCopy('web_search', tOf(bundle))).toEqual(expected)
+      expect(builtinMcpCopy('mcp:web_search', tOf(bundle))).toEqual(expected)
+    }
+    const t = tOf(en)
+    expect(builtinMcpCopy('web_search__evil', t)).toBeUndefined()
+    expect(builtinMcpCopy('mcp:web_search__evil', t)).toBeUndefined()
+  })
+})

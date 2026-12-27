@@ -49,7 +49,11 @@ vi.mock('../../dao/webSearchKeyDao', () => ({
 vi.mock('../../services/readPageRenderer', () => ({
   readUrlSession: () => ({ fetch: h.sessionFetch })
 }))
+vi.mock('../../services/mcpService', () => ({
+  resetWebSearchMcp: vi.fn(async () => {})
+}))
 
+import { resetWebSearchMcp } from '../../services/mcpService'
 import { attachIpcAdapter } from '../ipcAdapter'
 import { registerWebSearchHandlers } from '../webSearchHandlers'
 
@@ -73,6 +77,7 @@ beforeEach(() => {
   h.settings.clear()
   h.keys.clear()
   h.sessionFetch.mockReset()
+  vi.mocked(resetWebSearchMcp).mockClear()
 })
 
 describe('webSearch:*', () => {
@@ -91,6 +96,7 @@ describe('webSearch:*', () => {
     expect(await invoke('webSearch:config')).toEqual({
       provider: 'exa',
       browserEngine: 'Google',
+      browserSupported: true,
       keys: { tavily: { saved: false, last4: '' }, exa: { saved: true, last4: '9876' } }
     })
   })
@@ -166,5 +172,21 @@ describe('webSearch:*', () => {
     answers.push(await invoke('webSearch:deleteKey', 'tavily'))
     expect(JSON.stringify(answers)).not.toContain(KEY)
     expect(JSON.stringify(answers)).not.toContain(KEY.slice(-5))
+  })
+
+  it('WS-HOST-03 webSearch:setKey 与 webSearch:deleteKey 成功后调用 resetWebSearchMcp，校验失败时不误调', async () => {
+    await invoke('webSearch:setKey', { provider: 'tavily', apiKey: KEY })
+    expect(resetWebSearchMcp).toHaveBeenCalledTimes(1)
+
+    await invoke('webSearch:deleteKey', 'tavily')
+    expect(resetWebSearchMcp).toHaveBeenCalledTimes(2)
+
+    // 参数校验失败不触发 resetWebSearchMcp
+    vi.mocked(resetWebSearchMcp).mockClear()
+    await expect(
+      invoke('webSearch:setKey', { provider: 'tavily', apiKey: '   ' })
+    ).rejects.toThrow()
+    await expect(invoke('webSearch:deleteKey', 'browser')).rejects.toThrow()
+    expect(resetWebSearchMcp).not.toHaveBeenCalled()
   })
 })

@@ -542,3 +542,104 @@ describe('stdio 的工作目录（metadata.cwd）', () => {
     expect(cwdShown()).toBe(false)
   })
 })
+
+describe('内置 web_search 行的操作按钮与 helpers.refresh（WS-DOM-01 / WS-DOM-02）', () => {
+  const WEB_SEARCH = row({
+    id: 'builtin-mcp-web-search',
+    name: 'web_search',
+    type: 'inproc',
+    isBuiltin: 1,
+    createdAt: 3
+  })
+  const SSH = row({
+    id: 'builtin-mcp-ssh',
+    name: 'ssh',
+    type: 'inproc',
+    isBuiltin: 1,
+    createdAt: 4
+  })
+
+  const refreshBtnOf = (name: string): HTMLButtonElement | null =>
+    serverRow(name).querySelector('svg.lucide-refresh-cw')?.closest('button') ?? null
+  const editBtnOf = (name: string): HTMLButtonElement | null =>
+    serverRow(name).querySelector('svg.lucide-pencil')?.closest('button') ?? null
+  const deleteBtnOf = (name: string): HTMLButtonElement | null =>
+    serverRow(name).querySelector('svg.lucide-trash-2')?.closest('button') ?? null
+
+  it('WS-DOM-01 内置 web_search 显示刷新按钮、隐藏编辑、禁用删除；其他内置 inproc 不显示刷新按钮', async () => {
+    servers = [WEB_SEARCH, BROWSER, SSH]
+    toolsById = { [WEB_SEARCH.id]: [], [BROWSER.id]: [], [SSH.id]: [] }
+    await renderPanel()
+
+    expect(refreshBtnOf('web_search')).not.toBeNull()
+    expect(editBtnOf('web_search')).toBeNull()
+    expect(deleteBtnOf('web_search')?.disabled).toBe(true)
+
+    expect(refreshBtnOf('browser')).toBeNull()
+    expect(refreshBtnOf('ssh')).toBeNull()
+  })
+
+  it('WS-DOM-02 点击刷新走 connect → list → getTools 并展示错误；helpers.refresh(false) 只重载不连，helpers.refresh(true) 走探测', async () => {
+    servers = [WEB_SEARCH]
+    toolsById = { [WEB_SEARCH.id]: [tool(WEB_SEARCH.id, 'mcp__web_search__search')] }
+
+    const callOrder: string[] = []
+    api.connect.mockImplementation(async () => {
+      callOrder.push('connect')
+      return { success: true }
+    })
+    api.list.mockImplementation(async () => {
+      callOrder.push('list')
+      return servers
+    })
+    api.getTools.mockImplementation(async (id: string) => {
+      callOrder.push('getTools')
+      return toolsById[id] ?? []
+    })
+
+    let capturedHelpers: { refresh: (probe?: boolean) => Promise<void> } | null = null
+    await renderPanel({
+      renderServerExtra: (s, helpers) => {
+        if (s.name === 'web_search') {
+          capturedHelpers = helpers
+          return createElement('div', { 'data-probe': 'ws-extra' }, 'ws')
+        }
+        return null
+      }
+    })
+    await toggle('web_search')
+    expect(capturedHelpers).not.toBeNull()
+
+    // 1. 点击刷新按钮：connect → list → getTools
+    callOrder.length = 0
+    await click(refreshBtnOf('web_search')!)
+    expect(callOrder).toEqual(['connect', 'list', 'getTools'])
+    expect(api.connect).toHaveBeenCalledWith(WEB_SEARCH.id)
+    expect(api.getTools).toHaveBeenCalledWith(WEB_SEARCH.id)
+
+    // 2. connect 返回失败错误 → 展示错误文案
+    api.connect.mockResolvedValueOnce({ success: false, error: 'Missing Tavily key' })
+    await click(refreshBtnOf('web_search')!)
+    expect(serverRow('web_search').textContent).toContain('Missing Tavily key')
+
+    // 3. helpers.refresh(false)：只重载 list + getTools，不调 connect，且清掉旧错误
+    callOrder.length = 0
+    api.connect.mockClear()
+    await act(async () => {
+      await capturedHelpers!.refresh(false)
+    })
+    await flush()
+    expect(api.connect).not.toHaveBeenCalled()
+    expect(callOrder).toEqual(['list', 'getTools'])
+    expect(serverRow('web_search').textContent).not.toContain('Missing Tavily key')
+
+    // 4. helpers.refresh(true)：走探测 connect → list → getTools
+    callOrder.length = 0
+    await act(async () => {
+      await capturedHelpers!.refresh(true)
+    })
+    await flush()
+    expect(api.connect).toHaveBeenCalledWith(WEB_SEARCH.id)
+    expect(callOrder).toEqual(['connect', 'list', 'getTools'])
+  })
+})

@@ -1,15 +1,16 @@
 /**
- * web_search 的搜索方式（设置 → LLM 工具 → web_search 子页，经 BuiltinToolsView 的 renderToolExtra 挂在工具卡片下面）。
+ * 内置 `web_search` MCP 的搜索方式设置（设置 → MCP → web_search 展开区，经 McpSettings 挂在工具列表下面）。
  *
- * 三行单选：内置浏览器（缺省）、Tavily、Exa。用户裁定（2026-11-16）：选哪个就用哪个，API 失败就报失败，不自动换方式 ——
- * 所以没有密钥的那家也选得上，行下面说一句「搜索会失败」。
+ * 三行单选：内置浏览器（缺省）、Tavily、Exa。用户裁定（2026-11-16）：选哪个就用哪个，失败就报失败，
+ * 不自动换方式 —— 所以没有密钥的那家也选得上，行下面说一句「搜索会失败」。
  *
- * 密钥只进不出：只在选中的那一行里填，存下之后界面拿到的只有「存没存」和末四位（主进程 webSearch:*）；要换就删掉重填。
- * 「测试」用存着的密钥真的搜一次，结果写在同一行下面，不弹框。
+ * 密钥只进不出：只在选中的那一行里填，存下之后界面拿到的只有「存没存」和末四位（宿主 webSearch:*）；
+ * 要换就删掉重填。「测试」用存着的密钥真的搜一次，结果写在同一行下面，不弹框。
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ExternalLink, Trash2 } from 'lucide-react'
+import { getHostCapabilities } from '@shuvix/chat-protocol/hostCapabilities'
 import {
   WEB_SEARCH_API_PROVIDER_IDS,
   WEB_SEARCH_API_PROVIDERS,
@@ -26,8 +27,16 @@ const SMALL_BUTTON =
 
 type TestState = { running: true } | { running: false; result: WebSearchTestResult }
 
-export function WebSearchSettings(): React.JSX.Element | null {
+export interface WebSearchSettingsProps {
+  /** 搜索方式或密钥变更后回调，供 MCP 面板刷新工具列表（`probe = true` 表示同时探测新工具） */
+  onConfigChanged?: (probe: boolean) => void
+}
+
+export function WebSearchSettings({
+  onConfigChanged
+}: WebSearchSettingsProps = {}): React.JSX.Element | null {
   const { t } = useTranslation()
+  const caps = getHostCapabilities(window.api.app?.capabilities)
   const [config, setConfig] = useState<WebSearchConfig | null>(null)
   const [draft, setDraft] = useState('')
   const [saveError, setSaveError] = useState('')
@@ -45,6 +54,8 @@ export function WebSearchSettings(): React.JSX.Element | null {
 
   if (!config) return null
 
+  const browserSupported = config.browserSupported ?? caps.browserView
+
   const choose = (provider: WebSearchProviderId): void => {
     const previous = config.provider
     if (provider === previous) return
@@ -53,6 +64,11 @@ export function WebSearchSettings(): React.JSX.Element | null {
     setSaveError('')
     void window.api.settings
       .set({ key: WEB_SEARCH_PROVIDER_SETTING, value: provider })
+      .then(() => {
+        const shouldProbe =
+          provider === 'browser' ? browserSupported : Boolean(config.keys[provider]?.saved)
+        onConfigChanged?.(shouldProbe)
+      })
       .catch((error: unknown) => {
         // 没写进去：界面退回原来那一项，别让人以为已经换了
         setConfig((current) => (current ? { ...current, provider: previous } : current))
@@ -70,6 +86,7 @@ export function WebSearchSettings(): React.JSX.Element | null {
         setDraft('')
         setSaveError('')
         setTests((all) => ({ ...all, [provider]: undefined }))
+        onConfigChanged?.(next.provider === provider)
       })
       .catch((error: unknown) =>
         setSaveError(error instanceof Error ? error.message : String(error))
@@ -83,6 +100,7 @@ export function WebSearchSettings(): React.JSX.Element | null {
         setConfig(next)
         setSaveError('')
         setTests((all) => ({ ...all, [provider]: undefined }))
+        onConfigChanged?.(false)
       })
       .catch((error: unknown) =>
         setSaveError(error instanceof Error ? error.message : String(error))
@@ -116,7 +134,7 @@ export function WebSearchSettings(): React.JSX.Element | null {
   const rowClass = 'flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left text-xs'
 
   return (
-    <div className="px-5 pb-5" data-web-search-settings>
+    <div data-web-search-settings>
       <SettingsSection title={t('settings.webSearchProvider')}>
         <div
           role="radiogroup"
@@ -136,10 +154,12 @@ export function WebSearchSettings(): React.JSX.Element | null {
                 {t('settings.webSearchBrowser')}
               </span>
               <span className="min-w-0 flex-1 truncate text-[11px] text-text-tertiary">
-                {t('settings.webSearchBrowserHint', { engine: config.browserEngine })}
+                {browserSupported
+                  ? t('settings.webSearchBrowserHint', { engine: config.browserEngine })
+                  : t('settings.webSearchBrowserUnavailable')}
               </span>
             </button>
-            {config.provider === 'browser' && (
+            {config.provider === 'browser' && browserSupported && caps.browserView && (
               <button
                 type="button"
                 onClick={() => void window.api.browserView.openSettings()}

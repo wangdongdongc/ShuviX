@@ -104,8 +104,13 @@ vi.mock('../../runtime/iosCodemodeSandbox', async (importOriginal) => {
   }
 })
 
-import { CODEMODE_TOOL_NAME, describeCodemodeTool } from '@shuvix/agent-runtime'
+import {
+  CODEMODE_TOOL_NAME,
+  describeCodemodeTool,
+  mcpNamespaceDescription
+} from '@shuvix/agent-runtime'
 import { closeIosCodemodeSandbox, getIosCodemodeSandbox } from '../../runtime/iosCodemodeSandbox'
+import { normalizeIosEnabledTools } from '../bridge/types'
 import { createIosWindowApi } from '../iosApiBridge'
 import { IosMcpRuntime } from '../iosMcpServers'
 
@@ -158,14 +163,14 @@ describe('createIosWindowApi · Codemode 契约（CM-12..CM-14）', () => {
     expect(presEn[CODEMODE_TOOL_NAME]?.label).toBe(enLocale.tool.codemodeLabel)
   })
 
-  it('CM-13 SessionHost 固定装配 codemode（models: false、defaultMcpServers: ["ssh"]）', async () => {
+  it('CM-13 SessionHost 固定装配 codemode（models: false、defaultMcpServers: ["ssh", "web_search"]）', async () => {
     await createApi()
 
     expect(mocks.capturedSessionHostOpts).toHaveLength(1)
     const codemodeCfg = mocks.capturedSessionHostOpts[0]!.codemode
     expect(codemodeCfg).toBeDefined()
     expect(codemodeCfg!.models).toBe(false)
-    expect(codemodeCfg!.defaultMcpServers).toEqual(['ssh'])
+    expect(codemodeCfg!.defaultMcpServers).toEqual(['ssh', 'web_search'])
   })
 
   it('CM-13 IosMcpRuntime.resolveServersForOverlay 在 codemodeActive 时仅收拢内置 ssh，第三方保持直调且不修改原始注册对象', async () => {
@@ -241,5 +246,52 @@ describe('createIosWindowApi · Codemode 契约（CM-12..CM-14）', () => {
     const secondSandbox = mocks.capturedSessionHostOpts[1]!.codemode!.sandbox
     expect(secondSandbox).toBe(getIosCodemodeSandbox())
     expect(secondSandbox).not.toBe(firstSandbox)
+  })
+
+  it('WS-CM-05 normalizeIosEnabledTools 过滤 mcp:web_search / -mcp:web_search；resolveServersForOverlay 在 codemodeActive: true 时为 web_search 附带 callers: ["tools"] 与命名空间描述', async () => {
+    // 1. normalizeIosEnabledTools 滤除 mcp:web_search 与 -mcp:web_search，保留第三方 MCP
+    expect(
+      normalizeIosEnabledTools([
+        'mcp:web_search',
+        '-mcp:web_search',
+        'mcp:docs',
+        '-mcp:legacy',
+        'mcp:web_search-custom'
+      ])
+    ).toEqual(['mcp:docs', '-mcp:legacy', 'mcp:web_search-custom'])
+
+    // 2. IosMcpRuntime.resolveServersForOverlay(['mcp:web_search'], sid, true)
+    const runtime = new IosMcpRuntime(new InMemoryMcpServerDao())
+    const searchTool = defineTool({
+      name: 'mcp__web_search__search',
+      description: 'Search the web',
+      parameters: obj({ query: str() }),
+      execute: async () => ({ output: [{ type: 'text', text: 'ok' }] })
+    })
+
+    vi.spyOn(runtime.manager, 'ensureServerByName').mockResolvedValue({ ok: true })
+    vi.spyOn(runtime.manager, 'getRegistrationsByServerName').mockReturnValue([searchTool as never])
+    vi.spyOn(runtime.manager, 'declarationsOf').mockReturnValue([
+      {
+        name: 'mcp__web_search__search',
+        description: 'Search the web',
+        inputSchema: { type: 'object' },
+        trusted: true
+      }
+    ])
+
+    const active = await runtime.resolveServersForOverlay(['mcp:web_search'], 's-ws', true)
+    expect(active).toHaveLength(1)
+    expect(active[0]!.server).toBe('web_search')
+    expect(active[0]!.description).toBe(mcpNamespaceDescription('web_search'))
+    expect(active[0]!.tools).toHaveLength(1)
+    expect(active[0]!.tools[0]!.callers).toEqual(['tools'])
+    // 不修改原始注册对象
+    expect(searchTool.callers).toBeUndefined()
+
+    // 对照：codemodeActive: false 不收拢 callers
+    const inactive = await runtime.resolveServersForOverlay(['mcp:web_search'], 's-ws', false)
+    expect(inactive).toHaveLength(1)
+    expect(inactive[0]!.tools[0]!.callers).toBeUndefined()
   })
 })

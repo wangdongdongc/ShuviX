@@ -326,9 +326,10 @@ describe('buildToolSummary — web_search', () => {
     )
   })
 
-  it("TS-WS-2 labelKey 'tool.webSearchLabel'，图标 'Globe'", () => {
-    expect(BUILTIN_TOOL_PRESENTATIONS.web_search.labelKey).toBe('tool.webSearchLabel')
-    expect(BUILTIN_TOOL_PRESENTATIONS.web_search.presentation?.icon).toBe('Globe')
+  it("TS-WS-2 labelKey 'tool.webSearchLabel'，图标 'Globe'（已迁至内置 MCP，历史名仍保留摘要与兜底呈现）", () => {
+    expect(BUILTIN_TOOL_PRESENTATIONS.web_search).toBeUndefined()
+    expect(buildToolSummary('web_search', { query: 'legacy query' })).toBe('legacy query')
+    expect(buildToolSummary('mcp__web_search__search', { query: 'mcp query' })).toBe('mcp query')
   })
 
   it.each([

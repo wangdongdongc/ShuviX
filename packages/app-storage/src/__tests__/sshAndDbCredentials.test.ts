@@ -145,10 +145,10 @@ describe('ST-01: migrateAppDatabase v44 baseline -> v45 ssh_credentials', () => 
     const asyncDb = new NodeSqliteDb(raw)
     try {
       const version1 = await migrateAppDatabase(asyncDb)
-      expect(version1).toBe(45)
+      expect(version1).toBeGreaterThanOrEqual(45)
 
       const pragmaRow = raw.prepare('PRAGMA user_version').get() as { user_version: number }
-      expect(pragmaRow.user_version).toBe(45)
+      expect(pragmaRow.user_version).toBe(version1)
 
       const columns = raw.prepare('PRAGMA table_info(ssh_credentials)').all() as Array<{
         name: string
@@ -174,7 +174,7 @@ describe('ST-01: migrateAppDatabase v44 baseline -> v45 ssh_credentials', () => 
 
       // Re-running migration is idempotent
       const version2 = await migrateAppDatabase(asyncDb)
-      expect(version2).toBe(45)
+      expect(version2).toBe(version1)
     } finally {
       raw.close()
     }

@@ -80,7 +80,7 @@ describe('BA bot 基座档案', () => {
     }
   } as const
   const TOOLS =
-    'bash, powershell, read, ls, grep, glob, ask, suggest, update_plan, show_image, web_search, write, edit, session, agent, knowledge, artifact, widget, tool_search, skill'
+    'bash, powershell, read, ls, grep, glob, ask, suggest, update_plan, show_image, write, edit, session, agent, knowledge, artifact, widget, tool_search, skill'
 
   it.each(Object.keys(BOT) as Array<keyof typeof BOT>)(
     'BA-3 %s：工具面含 bash / powershell 且不显式声明 MCP；description 与正文不再要求把活全交给子会话、不再禁止用 write/edit 干活、不再说没有 shell',
@@ -193,43 +193,19 @@ describe('BA show_image', () => {
 })
 
 /**
- * 网络搜索（`web_search`，2026-11-16）：三条主路线基座持有它，紧跟在 show_image 之后；bot 与其余档案都没有
+ * 网络搜索（`web_search`）：已迁移为内置 MCP 服务器（codemode 自动挂载），所有内置档案均不再在 `shuvix-tools` 中显式声明
  */
 describe('BA web_search', () => {
-  // bot 自 2026-11-16 起也有（用户裁定）：遇到人机验证不再停住，自动触发的消息让它把会话当作无人值守
-  const HOLDERS = ['work', 'chat', 'coding', 'bot']
-  const NON_HOLDERS = [
-    'notebook',
-    'tab',
-    'explore',
-    'titler',
-    'knowledge-writer',
-    'permission-reviewer'
-  ]
   const toolsOf = (file: string): string[] => {
     const text = readFileSync(join(MD_DIR, file), 'utf8')
     const line = /^shuvix-tools: (.*)$/m.exec(text)?.[1] ?? ''
     return line.split(',').map((t) => t.trim())
   }
 
-  it.each(HOLDERS.flatMap(localized))(
-    'BA-WS-1 %s：shuvix-tools 里恰有一个 web_search，紧跟在 show_image 之后',
-    (file) => {
-      const tools = toolsOf(file)
-      expect(tools.filter((t) => t === 'web_search')).toHaveLength(1)
-      const at = tools.indexOf('show_image')
-      expect(tools.slice(at, at + 2)).toEqual(['show_image', 'web_search'])
-    }
-  )
-
-  it.each(NON_HOLDERS.flatMap(localized))('BA-WS-2 %s：没有 web_search', (file) => {
-    expect(toolsOf(file)).not.toContain('web_search')
-  })
-
-  it('BA-WS-3 目录里每个 md：持有 web_search 的恰是 work / chat / coding / bot 的三语十二份', () => {
+  it('BA-WS-3 目录里每个 md 均不再在 shuvix-tools 中显式声明已迁为内置 MCP 的 web_search', () => {
     const files = readdirSync(MD_DIR).filter((f) => f.endsWith('.md'))
     const holders = files.filter((f) => toolsOf(f).includes('web_search')).sort()
-    expect(holders).toStrictEqual(HOLDERS.flatMap(localized).sort())
+    expect(holders).toStrictEqual([])
   })
 })
 

@@ -118,9 +118,15 @@ beforeEach(() => {
 })
 
 describe('桌面端 MCP 命名空间描述（CC-12..CC-13）', () => {
-  it('CC-12 四台固定内置 MCP 在四条生命周期路径返回非空且严格相等的 description；connect: false 时未连接服务器进 pending', async () => {
+  it('CC-12 五台固定内置 MCP 在四条生命周期路径返回非空且严格相等的 description；connect: false 时未连接服务器进 pending', async () => {
     const host = makeHost()
-    expect(FIXED_BUILTIN_MCP_SERVERS).toEqual(['ssh', 'browser', 'database', 'chrome'])
+    expect(FIXED_BUILTIN_MCP_SERVERS).toEqual([
+      'ssh',
+      'browser',
+      'database',
+      'chrome',
+      'web_search'
+    ])
 
     for (const server of FIXED_BUILTIN_MCP_SERVERS) {
       mocks.statusByName.mockReturnValue('connected')

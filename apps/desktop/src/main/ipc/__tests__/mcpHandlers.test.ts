@@ -323,3 +323,40 @@ describe('记住的 transport（metadata.transport）随地址走', () => {
     ])
   })
 })
+
+describe('mcp:connect — 内置 web_search 探针连接（WS-HOST-04）', () => {
+  it('WS-HOST-04 对内置 web_search（inproc）传入 { sessionId: "__probe__" } 探测并在结束后断开探针连接', async () => {
+    state.rows.push(
+      row('builtin-mcp-web-search', 'web_search', {
+        type: 'inproc',
+        command: '',
+        isBuiltin: 1
+      })
+    )
+
+    const okRes = await invoke('mcp:connect', 'builtin-mcp-web-search')
+    expect(okRes).toEqual({ success: true, error: undefined })
+    expect(mcpService.connect).toHaveBeenCalledWith('builtin-mcp-web-search', {
+      sessionId: '__probe__'
+    })
+    expect(mcpService.disconnect).toHaveBeenCalledWith('builtin-mcp-web-search', '__probe__')
+
+    // 探测失败时也确保断开探针连接并透出错误信息
+    vi.mocked(mcpService.connect).mockResolvedValueOnce({ ok: false, error: 'Missing API key' })
+    vi.mocked(mcpService.connect).mockClear()
+    vi.mocked(mcpService.disconnect).mockClear()
+    const failRes = await invoke('mcp:connect', 'builtin-mcp-web-search')
+    expect(failRes).toEqual({ success: false, error: 'Missing API key' })
+    expect(mcpService.connect).toHaveBeenCalledWith('builtin-mcp-web-search', {
+      sessionId: '__probe__'
+    })
+    expect(mcpService.disconnect).toHaveBeenCalledWith('builtin-mcp-web-search', '__probe__')
+
+    // 对照：普通外部 MCP 与其他内置 server 不走探针会话
+    vi.mocked(mcpService.connect).mockClear()
+    vi.mocked(mcpService.disconnect).mockClear()
+    await invoke('mcp:connect', 'u2')
+    expect(mcpService.connect).toHaveBeenCalledWith('u2')
+    expect(mcpService.disconnect).not.toHaveBeenCalled()
+  })
+})

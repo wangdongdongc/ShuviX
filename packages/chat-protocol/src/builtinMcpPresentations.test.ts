@@ -115,7 +115,8 @@ describe('parseBuiltinMcpToolName — 认名字要认全', () => {
       'browser',
       'chrome',
       'database',
-      'ssh'
+      'ssh',
+      'web_search'
     ])
   })
 
@@ -527,5 +528,115 @@ describe('任务列表（内置工具 update_plan；旧名 mcp__plan__update 的
     // 改了名的自定义 server（v37 迁移给撞名行起的名字）拿不到这条呈现；新名字不靠兜底（宿主表里有它）
     expect(fallbackToolPresentation('mcp__plan-custom__update', T)).toBeUndefined()
     expect(fallbackToolPresentation('update_plan', T)).toBeUndefined()
+  })
+})
+
+/**
+ * 内置能力服务器 `web_search`（含动态远程 MCP 工具名）—— WS-CP-03 / WS-CP-04 / WS-CP-05。
+ */
+describe('web_search 内置 MCP —— 认领、兜底呈现与折叠摘要（WS-CP-03..WS-CP-05）', () => {
+  it('WS-CP-03 parseBuiltinMcpToolName：认领内置 search 与动态工具，拒绝所有冒充名', () => {
+    expect(parseBuiltinMcpToolName('mcp__web_search__search')).toEqual({
+      server: 'web_search',
+      tool: 'search'
+    })
+    for (const tool of ['tavily_search', 'web_search_exa', 'crawl']) {
+      expect(parseBuiltinMcpToolName(`mcp__web_search__${tool}`), tool).toEqual({
+        server: 'web_search',
+        tool
+      })
+    }
+
+    for (const spoofed of [
+      'mcp__web_search__evil__search',
+      'mcp__web_search__a__b',
+      'mcp__web_search__',
+      'mcp__Web_Search__search',
+      'mcp__web_search-custom__search'
+    ]) {
+      expect(parseBuiltinMcpToolName(spoofed), spoofed).toBeUndefined()
+    }
+  })
+
+  it('WS-CP-04 BUILTIN_TOOL_PRESENTATIONS 已无 web_search；fallbackToolPresentation 覆盖历史/新内置/动态工具并拒绝冒充与原型名', () => {
+    expect(Object.prototype.hasOwnProperty.call(BUILTIN_TOOL_PRESENTATIONS, 'web_search')).toBe(
+      false
+    )
+    expect(BUILTIN_TOOL_PRESENTATIONS.web_search).toBeUndefined()
+
+    const expected = {
+      label: 'T(tool.webSearchLabel)',
+      icon: 'Globe',
+      iconColor: '#38bdf8'
+    }
+    expect(fallbackToolPresentation('web_search', T)).toStrictEqual(expected)
+    expect(fallbackToolPresentation('mcp__web_search__search', T)).toStrictEqual(expected)
+    expect(fallbackToolPresentation('mcp__web_search__tavily_extract', T)).toStrictEqual(expected)
+
+    for (const invalid of [
+      'mcp__web_search__evil__tool',
+      'toString',
+      'constructor',
+      '__proto__',
+      'hasOwnProperty'
+    ]) {
+      expect(fallbackToolPresentation(invalid, T), invalid).toBeUndefined()
+    }
+  })
+
+  it('WS-CP-05 buildToolSummary / builtinMcpToolSummary：历史名、search、动态工具优先级与边界安全降级', () => {
+    // 历史名 web_search 按 query
+    expect(buildToolSummary('web_search', { query: 'rust async' })).toBe('rust async')
+    expect(buildToolSummary('web_search', { query: '   ' })).toBeUndefined()
+
+    // mcp__web_search__search 仅出 query，不加 "search · " 前缀
+    expect(buildToolSummary('mcp__web_search__search', { query: 'vitest' })).toBe('vitest')
+    expect(builtinMcpToolSummary('mcp__web_search__search', { query: 'vitest' })).toBe('vitest')
+    expect(builtinMcpToolSummary('mcp__web_search__search', {})).toBeUndefined()
+
+    // 动态工具按 query > url > urls[0] > input 输出 `<tool> · <detail>`
+    const dyn = 'mcp__web_search__tavily_extract'
+    expect(
+      buildToolSummary(dyn, {
+        query: 'q-first',
+        url: 'https://u.example',
+        urls: ['https://arr.example'],
+        input: 'in'
+      })
+    ).toBe('tavily_extract · q-first')
+    expect(
+      buildToolSummary(dyn, {
+        url: 'https://u.example',
+        urls: ['https://arr.example'],
+        input: 'in'
+      })
+    ).toBe('tavily_extract · https://u.example')
+    expect(
+      buildToolSummary(dyn, {
+        urls: ['https://arr.example', 'https://second.example'],
+        input: 'in'
+      })
+    ).toBe('tavily_extract · https://arr.example')
+    expect(buildToolSummary(dyn, { input: 'raw input' })).toBe('tavily_extract · raw input')
+
+    // 无参数或仅空白时仅输出 <tool>
+    expect(buildToolSummary(dyn, {})).toBe('tavily_extract')
+    expect(builtinMcpToolSummary(dyn, { query: '   ', url: '' })).toBe('tavily_extract')
+
+    // urls 空数组 / 非字符串首元素（null / 对象 / 布尔）安全降级
+    expect(buildToolSummary(dyn, { urls: [], input: 'fallback-in' })).toBe(
+      'tavily_extract · fallback-in'
+    )
+    expect(buildToolSummary(dyn, { urls: [{}, 'https://second.example'] })).toBe('tavily_extract')
+    expect(buildToolSummary(dyn, { urls: [true, 'https://second.example'] })).toBe('tavily_extract')
+    expect(
+      buildToolSummary(dyn, { urls: [null, 'https://second.example'], input: 'fallback-in' })
+    ).toBe('tavily_extract · fallback-in')
+
+    // 冒充名返回 undefined
+    expect(
+      builtinMcpToolSummary('mcp__web_search__evil__tool', { query: 'sneaky' })
+    ).toBeUndefined()
+    expect(buildToolSummary('mcp__web_search__evil__tool', { query: 'sneaky' })).toBeUndefined()
   })
 })

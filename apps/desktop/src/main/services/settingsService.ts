@@ -59,7 +59,7 @@ export const KNOWN_SETTINGS: Record<string, SettingMeta> = {
   },
   'webSearch.provider': {
     labelKey: 'settings.webSearchProvider',
-    desc: 'browser | tavily | exa — how the web_search tool searches: the in-app browser with its search engine (default), or a search API whose key is saved under Settings → LLM tools → web_search; a failing API is reported, never replaced by another method'
+    desc: 'browser | tavily | exa — how the built-in web_search MCP server searches: the in-app browser with its search engine (default), or the full official remote MCP of Tavily / Exa whose key is saved under Settings → MCP → web_search; a failing provider is reported, never replaced by another method'
   },
   'voice.tts.enabled': {
     labelKey: 'settings.voiceTtsEnabled',

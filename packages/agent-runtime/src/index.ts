@@ -179,6 +179,17 @@ export {
 } from './ssh/backend'
 export { createSharedSshMcpServer, type CreateSharedSshMcpServerOptions } from './ssh/mcpServer'
 export {
+  createSharedWebSearchMcpServer,
+  WEB_SEARCH_MCP_SERVER_NAME,
+  WEB_SEARCH_MCP_SERVER_ID,
+  WEB_SEARCH_DEFAULT_RESULTS,
+  WEB_SEARCH_MAX_RESULTS,
+  type CreateSharedWebSearchMcpServerOptions,
+  type RemoteWebSearchMcpClient,
+  type RemoteWebSearchMcpClientFactory,
+  type WebSearchUrlGateContext
+} from './webSearch/mcpServer'
+export {
   createExecSshBackend,
   testExecSshConnection,
   toExecSshHops,

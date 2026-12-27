@@ -3,7 +3,7 @@
  * 宿主能力矩阵对 MCP 设置页（SettingsPanel / McpSettings）的 UI 透传单测（TC-UI-01 .. TC-UI-03）。
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { act, createElement } from 'react'
+import { act, createElement, isValidElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
@@ -26,6 +26,10 @@ interface TabProps {
 interface McpPanelProps {
   api?: unknown
   caps?: { allowStdio?: boolean }
+  renderServerExtra?: (
+    server: Record<string, unknown>,
+    helpers: { refresh: (probe?: boolean) => Promise<void> }
+  ) => React.ReactNode
 }
 
 const rec = vi.hoisted(() => ({
@@ -87,6 +91,7 @@ vi.mock('../ChromeExtensionSettings', () => ({ ChromeExtensionSettings: () => nu
 
 import { SettingsPanel, type SettingsPanelProps } from '../SettingsPanel'
 import { McpSettings } from '../McpSettings'
+import { WebSearchSettings, type WebSearchSettingsProps } from '../WebSearchSettings'
 import { useSettingsStore } from '../../../stores/settingsStore'
 
 declare global {
@@ -217,5 +222,35 @@ describe('SettingsPanel & McpSettings host capability wiring (TC-UI-01 .. TC-UI-
     setHostApi({ ...DEFAULT_HOST_CAPABILITIES, mcpStdio: false })
     await renderEl(createElement(McpSettings, { key: 'no-stdio' }))
     expect(rec.mcpPanel.at(-1)?.caps).toEqual({ allowStdio: false })
+  })
+
+  it('WS-DOM-06 McpSettings 展开内置 web_search 渲染 <WebSearchSettings /> 并透传刷新回调；自定义同名非内置行不渲染', async () => {
+    setHostApi(DEFAULT_HOST_CAPABILITIES)
+    await renderEl(createElement(McpSettings, { key: 'ws-extra' }))
+
+    const renderExtra = rec.mcpPanel.at(-1)?.renderServerExtra
+    expect(renderExtra).toBeTypeOf('function')
+
+    const refresh = vi.fn(async () => undefined)
+    const builtinNode = renderExtra!(
+      { id: 'builtin-mcp-web-search', name: 'web_search', type: 'inproc', isBuiltin: 1 },
+      { refresh }
+    )
+    expect(isValidElement(builtinNode)).toBe(true)
+    const el = builtinNode as ReactElement<WebSearchSettingsProps>
+    expect(el.type).toBe(WebSearchSettings)
+    expect(el.props.onConfigChanged).toBeTypeOf('function')
+
+    el.props.onConfigChanged!(true)
+    expect(refresh).toHaveBeenCalledWith(true)
+    el.props.onConfigChanged!(false)
+    expect(refresh).toHaveBeenCalledWith(false)
+
+    // 自定义同名非内置行（isBuiltin: 0）不渲染 WebSearchSettings
+    const customNode = renderExtra!(
+      { id: 'mcp-custom-ws', name: 'web_search', type: 'http', isBuiltin: 0 },
+      { refresh }
+    )
+    expect(customNode).toBeNull()
   })
 })

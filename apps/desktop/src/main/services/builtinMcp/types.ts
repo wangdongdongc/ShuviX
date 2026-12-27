@@ -6,6 +6,7 @@
  * eslint-plugin-boundaries 不让内聚模块反向依赖 `services/` 根目录的扁平服务。
  * 由上层注入，边界与依赖方向都保持原样。
  */
+import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { BuiltinMcpScope, ExecSshClientPort } from '@shuvix/agent-runtime'
 import type { InputRequest, InputResponse } from '@shuvix/chat-protocol/types/inputRequest'
 import type { ChatEventPayload } from '../toolContext'
@@ -32,4 +33,6 @@ export interface DesktopBuiltinMcpScope extends BuiltinMcpScope {
     isRemote: boolean
     remoteCwd?: string
   }>
+  /** 隔离 cookie 的 fetch（给 `web_search` 远程 MCP 代理用；由上层 `mcpService` 注入） */
+  webSearchFetch?: FetchLike
 }

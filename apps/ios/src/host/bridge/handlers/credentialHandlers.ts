@@ -1,7 +1,11 @@
 /**
  * 远程凭据、商业搜索 API、Telegram Bot 登记与诊断日志处理器。
  */
-import { fetchTelegramBotIdentity, validateTelegramBotToken } from '@shuvix/agent-runtime'
+import {
+  fetchTelegramBotIdentity,
+  validateTelegramBotToken,
+  WEB_SEARCH_MCP_SERVER_NAME
+} from '@shuvix/agent-runtime'
 import { testHttpCredentialConnection, type HttpCredentialUpdateInput } from '@shuvix/app-storage'
 import type {
   HttpCredentialAddParams,
@@ -192,8 +196,16 @@ export function createCredentialHandlers(ctx: MobileHostContext): CredentialHand
 
     webSearch: {
       config: () => ctx.webSearch.config(),
-      setKey: (params) => ctx.webSearch.setKey(params?.provider, params?.apiKey),
-      deleteKey: (provider) => ctx.webSearch.deleteKey(provider),
+      setKey: async (params) => {
+        const config = await ctx.webSearch.setKey(params?.provider, params?.apiKey)
+        await ctx.mcpRuntime.resetBuiltin(WEB_SEARCH_MCP_SERVER_NAME)
+        return config
+      },
+      deleteKey: async (provider) => {
+        const config = await ctx.webSearch.deleteKey(provider)
+        await ctx.mcpRuntime.resetBuiltin(WEB_SEARCH_MCP_SERVER_NAME)
+        return config
+      },
       test: (provider) => ctx.webSearch.testProvider(provider)
     },
 

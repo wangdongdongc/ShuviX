@@ -1,7 +1,9 @@
 /**
  * 系统、设置、运行环境、终端、目录浏览、通知、日志与桌面专属安全回退处理器。
  */
+import { WEB_SEARCH_MCP_SERVER_NAME } from '@shuvix/agent-runtime'
 import { DEFAULT_RUNTIME_ENV_SETTING_KEY } from '@shuvix/chat-protocol/runtimeEnvironment'
+import { WEB_SEARCH_PROVIDER_SETTING } from '@shuvix/chat-protocol/webSearchProviders'
 import {
   assertMountedGuestWorkspace,
   resolveWorkspaceMountSpec
@@ -61,6 +63,9 @@ export function createSystemHandlers(ctx: MobileHostContext): SystemHandlers {
       set: async (params) => {
         if (params.key) {
           await ctx.settings.set(params.key, params.value)
+          if (params.key === WEB_SEARCH_PROVIDER_SETTING) {
+            await ctx.mcpRuntime.resetBuiltin(WEB_SEARCH_MCP_SERVER_NAME)
+          }
           ctx.emitAppEvent({ type: 'settings.changed', keys: [params.key] })
         }
         return { success: true }

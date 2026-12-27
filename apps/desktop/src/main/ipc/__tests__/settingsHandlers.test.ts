@@ -36,7 +36,9 @@ vi.mock('../../services/knowledgeNotes', () => ({ syncKnowledgeBuiltinProject: v
 vi.mock('../../services/skillNotes', () => ({ syncSkillBuiltinProject: vi.fn() }))
 vi.mock('../../utils/appEventBus', () => ({ appEventBus: { publish: vi.fn() } }))
 vi.mock('../../services/sandbox', () => ({ sandboxStatus: vi.fn() }))
+vi.mock('../../services/mcpService', () => ({ resetWebSearchMcp: vi.fn(async () => {}) }))
 
+import { resetWebSearchMcp } from '../../services/mcpService'
 import { registerSettingsHandlers } from '../settingsHandlers'
 
 const CONTEXT: ClientContext = {
@@ -55,6 +57,7 @@ beforeEach(() => {
   for (const mock of [mocks.getAllOptimistic, mocks.getOptimistic, mocks.getAll, mocks.get]) {
     mock.mockReset()
   }
+  vi.mocked(resetWebSearchMcp).mockClear()
   registerSettingsHandlers()
 })
 
@@ -72,5 +75,24 @@ describe('settingsHandlers · 公开读取 committed 快照', () => {
     expect(mocks.get).toHaveBeenCalledWith('key')
     expect(mocks.getAllOptimistic).not.toHaveBeenCalled()
     expect(mocks.getOptimistic).not.toHaveBeenCalled()
+  })
+
+  it('WS-HOST-03 settings:set("webSearch.provider", ...) 调用 resetWebSearchMcp，其他 settings key 不误调', async () => {
+    await call<Promise<{ success: boolean }>>('settings:set', {
+      key: 'webSearch.provider',
+      value: 'tavily'
+    })
+    expect(resetWebSearchMcp).toHaveBeenCalledTimes(1)
+
+    vi.mocked(resetWebSearchMcp).mockClear()
+    await call<Promise<{ success: boolean }>>('settings:set', {
+      key: 'general.theme',
+      value: 'dark'
+    })
+    await call<Promise<{ success: boolean }>>('settings:set', {
+      key: 'general.fontSize',
+      value: '16'
+    })
+    expect(resetWebSearchMcp).not.toHaveBeenCalled()
   })
 })

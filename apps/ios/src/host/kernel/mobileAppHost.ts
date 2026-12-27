@@ -12,8 +12,11 @@ import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import {
   createModelRegistry,
   createSharedSshMcpServer,
+  createSharedWebSearchMcpServer,
   ProviderOAuthCoordinator,
   resolvePosixPath,
+  urlObjectOf,
+  WEB_SEARCH_MCP_SERVER_NAME,
   type ConfigShareCore,
   type FrameLink,
   type GoalCore,
@@ -43,6 +46,10 @@ import {
   type SettingsStore
 } from '@shuvix/app-storage'
 import type { AppEvent } from '@shuvix/chat-protocol/appEvents'
+import {
+  WEB_SEARCH_PROVIDER_SETTING,
+  webSearchProviderOf
+} from '@shuvix/chat-protocol/webSearchProviders'
 import { boundBotOf } from '@shuvix/chat-protocol/botSession'
 import { DAILY_PROJECT_ID } from '@shuvix/chat-protocol/dailyNotes'
 import type { ChatEvent } from '@shuvix/chat-protocol/events'
@@ -267,6 +274,36 @@ export class MobileAppHost {
         transport
       )
     )
+
+    this.mcpRuntime.registerBuiltin(WEB_SEARCH_MCP_SERVER_NAME, (scope, transport) => {
+      const isProbe = scope.sessionId === '__probe__'
+      return createSharedWebSearchMcpServer(
+        {
+          getProvider: () => webSearchProviderOf(this.settings.get(WEB_SEARCH_PROVIDER_SETTING)),
+          getApiKey: (provider) => this.auxiliaryStores.webSearchKeys.find(provider),
+          enforceUrl: isProbe
+            ? undefined
+            : async (url, ctx) => {
+                await this.toolsAndSecurity
+                  .securityFor(
+                    scope.sessionId,
+                    this.workspace.workspaceDirForSession(scope.sessionId)
+                  )
+                  .enforceUrl(urlObjectOf(url, 'app'), {
+                    toolCallId: ctx.toolCallId,
+                    ...ctx.owner,
+                    toolName: ctx.toolName,
+                    description: ctx.description,
+                    abortError: 'Aborted',
+                    missingChannel: 'deny'
+                  })
+              },
+          fetch: (input, init) => fetch(input, init),
+          onLog: (level, message) => iosAppLog.append(level, 'web-search-mcp', message)
+        },
+        transport
+      )
+    })
 
     this.userRegistries = new IosUserRegistries({
       getLanguage: () => this.settings.get('general.language') || 'zh',

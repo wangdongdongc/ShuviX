@@ -204,10 +204,10 @@ describe('Codemode Phase 2 · 桌面宿主接线', () => {
     expect(mocks.settingsGet).toHaveBeenCalledWith('session.cacheWarming')
   })
 
-  it('CM-DM-06 buildSessionHostDeps 装配 defaultMcpServers 精确等于 CODEMODE_BUILTIN_MCP_SERVERS（browser/ssh/database）且不含 chrome', () => {
+  it('CM-DM-06 buildSessionHostDeps 装配 defaultMcpServers 精确等于 CODEMODE_BUILTIN_MCP_SERVERS（browser/ssh/database/web_search）且不含 chrome', () => {
     const deps = buildSessionHostDeps({}, () => undefined)
     expect(deps.codemode?.defaultMcpServers).toEqual(CODEMODE_BUILTIN_MCP_SERVERS)
-    expect(deps.codemode?.defaultMcpServers).toEqual(['browser', 'ssh', 'database'])
+    expect(deps.codemode?.defaultMcpServers).toEqual(['browser', 'ssh', 'database', 'web_search'])
     expect(deps.codemode?.defaultMcpServers).not.toContain('chrome')
   })
 })

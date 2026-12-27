@@ -4,7 +4,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite'
 import { InMemoryMcpServerDao, SettingsStore } from '@shuvix/app-storage'
-import { McpManager } from '@shuvix/agent-runtime'
+import { McpManager, createSharedWebSearchMcpServer } from '@shuvix/agent-runtime'
+import { createCredentialHandlers } from '../bridge/handlers/credentialHandlers'
+import { createSystemHandlers } from '../bridge/handlers/systemHandlers'
+import type { MobileHostContext } from '../bridge/hostContext'
 import {
   DEFAULT_HOST_CAPABILITIES,
   IOS_HOST_CAPABILITIES,
@@ -886,5 +889,148 @@ describe('tools.list and session/project MCP selection (TC-SEL-01 .. TC-SEL-07)'
     })
     expect(botSession.projectId).toBeNull()
     expect(botSession.settings.enabledTools).toEqual([])
+  })
+})
+
+// ============================================================================
+// E. 内置 web_search 探针连接与设置联动（WS-HOST-04 / WS-HOST-05）
+// ============================================================================
+
+describe('iOS 内置 web_search 探针连接、resetBuiltin 与处理器联动（WS-HOST-04 / WS-HOST-05）', () => {
+  it('WS-HOST-04 IosMcpRuntime.connect 对内置 web_search 使用 __probe__ 连接、刷新 cachedTools 后断开探针连接', async () => {
+    const store = new InMemoryMcpServerDao()
+    await store.insert(
+      makeServer({
+        id: 'builtin-mcp-web-search',
+        name: 'web_search',
+        type: 'inproc',
+        url: '',
+        isBuiltin: 1,
+        cachedTools: '[]'
+      })
+    )
+    const runtime = new IosMcpRuntime(store)
+    await runtime.initialize()
+
+    const seenSessions: string[] = []
+    runtime.registerBuiltin('web_search', async (scope, transport) => {
+      seenSessions.push(scope.sessionId)
+      await createSharedWebSearchMcpServer(
+        {
+          getProvider: () => 'browser',
+          getApiKey: () => ''
+        },
+        transport
+      )
+    })
+
+    const connectSpy = vi.spyOn(runtime.manager, 'connect')
+    const disconnectSpy = vi.spyOn(runtime.manager, 'disconnect')
+
+    const res = await runtime.connect('builtin-mcp-web-search')
+    expect(res).toEqual({ success: true })
+    expect(seenSessions).toEqual(['__probe__'])
+    expect(connectSpy).toHaveBeenCalledWith('builtin-mcp-web-search', { sessionId: '__probe__' })
+    expect(disconnectSpy).toHaveBeenCalledWith('builtin-mcp-web-search', '__probe__')
+
+    // cachedTools 已刷新并持久化，状态回到 disconnected（探针连接已断开）
+    const info = runtime.listInfo().find((s) => s.id === 'builtin-mcp-web-search')!
+    expect(info.toolCount).toBe(1)
+    expect(info.status).toBe('disconnected')
+    const persisted = await store.findById('builtin-mcp-web-search')
+    expect(JSON.parse(persisted!.cachedTools)).toHaveLength(1)
+  })
+
+  it('WS-HOST-05 IosMcpRuntime.resetBuiltin("web_search") 覆盖 DB 行与虚拟内置行，断开连接并清空 cachedTools', async () => {
+    // 1. 持久化 DB 行
+    const dbStore = new InMemoryMcpServerDao()
+    await dbStore.insert(
+      makeServer({
+        id: 'builtin-mcp-web-search',
+        name: 'web_search',
+        type: 'inproc',
+        url: '',
+        isBuiltin: 1,
+        cachedTools: JSON.stringify([
+          { name: 'tavily_search', description: 'Search', inputSchema: {} }
+        ])
+      })
+    )
+    const dbRuntime = new IosMcpRuntime(dbStore)
+    await dbRuntime.initialize()
+    const dbDisconnectSpy = vi.spyOn(dbRuntime.manager, 'disconnect')
+    const storeUpdateSpy = vi.spyOn(dbStore, 'updateCachedTools')
+
+    await dbRuntime.resetBuiltin('web_search')
+    expect(dbDisconnectSpy).toHaveBeenCalledWith('builtin-mcp-web-search')
+    expect(dbRuntime.findById('builtin-mcp-web-search')?.cachedTools).toBe('[]')
+    expect(storeUpdateSpy).toHaveBeenCalledWith('builtin-mcp-web-search', '[]')
+    expect((await dbStore.findById('builtin-mcp-web-search'))?.cachedTools).toBe('[]')
+
+    // 2. 虚拟内置行（不在 store 中，由 registerBuiltin 补种）
+    const virtualStore = new InMemoryMcpServerDao()
+    const virtualRuntime = new IosMcpRuntime(virtualStore)
+    await virtualRuntime.initialize()
+    virtualRuntime.registerBuiltin('web_search', vi.fn() as never)
+    const virtualRow = virtualRuntime.findById('builtin-web_search')!
+    virtualRow.cachedTools = JSON.stringify([
+      { name: 'search', description: 'Search', inputSchema: {} }
+    ])
+
+    const virtualDisconnectSpy = vi.spyOn(virtualRuntime.manager, 'disconnect')
+    const virtualStoreUpdateSpy = vi.spyOn(virtualStore, 'updateCachedTools')
+
+    await virtualRuntime.resetBuiltin('web_search')
+    expect(virtualDisconnectSpy).toHaveBeenCalledWith('builtin-web_search')
+    expect(virtualRuntime.findById('builtin-web_search')?.cachedTools).toBe('[]')
+    expect(virtualStoreUpdateSpy).not.toHaveBeenCalled()
+  })
+
+  it('WS-HOST-05 iOS credentialHandlers 与 systemHandlers 在密钥/provider 变更时触发 resetBuiltin("web_search")，其他设置不误调', async () => {
+    const resetBuiltin = vi.fn(async () => undefined)
+    const fakeConfig = {
+      provider: 'tavily' as const,
+      browserEngine: 'Google',
+      browserSupported: false,
+      keys: { tavily: { saved: true, last4: '1234' }, exa: { saved: false, last4: '' } }
+    }
+    const setSetting = vi.fn(async () => undefined)
+    const emitAppEvent = vi.fn()
+
+    const fakeCtx = {
+      webSearch: {
+        config: vi.fn(async () => fakeConfig),
+        setKey: vi.fn(async () => fakeConfig),
+        deleteKey: vi.fn(async () => fakeConfig),
+        testProvider: vi.fn(async () => ({ ok: true, count: 1, ms: 10 }))
+      },
+      mcpRuntime: { resetBuiltin },
+      settings: {
+        getAll: () => ({}),
+        get: () => undefined,
+        set: setSetting,
+        remove: vi.fn(async () => undefined)
+      },
+      emitAppEvent
+    } as unknown as MobileHostContext
+
+    const credHandlers = createCredentialHandlers(fakeCtx)
+    const sysHandlers = createSystemHandlers(fakeCtx)
+
+    await credHandlers.webSearch.setKey({ provider: 'tavily', apiKey: 'tvly-ios-1234' })
+    expect(resetBuiltin).toHaveBeenCalledTimes(1)
+    expect(resetBuiltin).toHaveBeenLastCalledWith('web_search')
+
+    await credHandlers.webSearch.deleteKey('tavily')
+    expect(resetBuiltin).toHaveBeenCalledTimes(2)
+    expect(resetBuiltin).toHaveBeenLastCalledWith('web_search')
+
+    await sysHandlers.settings.set({ key: 'webSearch.provider', value: 'exa' })
+    expect(resetBuiltin).toHaveBeenCalledTimes(3)
+    expect(resetBuiltin).toHaveBeenLastCalledWith('web_search')
+
+    resetBuiltin.mockClear()
+    await sysHandlers.settings.set({ key: 'general.theme', value: 'dark' })
+    expect(resetBuiltin).not.toHaveBeenCalled()
   })
 })

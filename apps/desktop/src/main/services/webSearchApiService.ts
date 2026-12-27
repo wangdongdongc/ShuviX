@@ -62,6 +62,7 @@ export function webSearchConfig(): WebSearchConfig {
   return {
     provider: configuredWebSearchProvider(),
     browserEngine: SEARCH_ENGINES[engine].name,
+    browserSupported: true,
     keys: Object.fromEntries(
       WEB_SEARCH_API_PROVIDER_IDS.map((id) => [id, keyStateOf(id)])
     ) as WebSearchConfig['keys']

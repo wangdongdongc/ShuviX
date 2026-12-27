@@ -31,9 +31,10 @@ const EXTRA_SUMMARY_BUILDERS: Record<string, ToolSummaryBuilder> = {
   // ── 桌面端主进程注册的内置工具 ──
   bash: shellCommandSummary,
   powershell: shellCommandSummary,
-  // ssh / database 曾是内置工具，现为内置 MCP server（见 builtinMcpPresentations）；保留供历史会话展示
+  // ssh / database / web_search 曾是内置工具，现为内置 MCP server（见 builtinMcpPresentations）；保留供历史会话展示
   ssh: field('description'),
   database: field('description'),
+  web_search: field('query'),
   ls: fileField('path'),
   glob: field('pattern'),
   grep: field('pattern'),

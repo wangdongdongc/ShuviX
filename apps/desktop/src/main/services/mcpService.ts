@@ -11,6 +11,8 @@
 import {
   McpManager,
   BuiltinMcpRegistry,
+  WEB_SEARCH_MCP_SERVER_ID,
+  WEB_SEARCH_MCP_SERVER_NAME,
   type BuiltinMcpScope,
   type McpManagerOptions
 } from '@shuvix/agent-runtime'
@@ -96,25 +98,36 @@ function createTransport(
   opts?: TransportOptions
 ): Transport | Promise<Transport> {
   if (server.type === 'inproc') {
-    if (!scope) throw new Error(`内置能力服务器 ${server.name} 需要会话上下文`)
-    const { sessionId } = scope
+    if (!scope && server.name !== WEB_SEARCH_MCP_SERVER_NAME) {
+      throw new Error(`内置能力服务器 ${server.name} 需要会话上下文`)
+    }
+    const sessionId = scope?.sessionId ?? '__probe__'
+    const isProbe = !scope
     // 两条通道都是**按 sessionId 找归属**的，所以补齐它们只需要会话 id；
     // 之所以在这一层补而不是让内置模块自己取，是边界规则（见 builtinMcp/types.ts）
     return builtinMcpRegistry.createClientTransport(server.name, {
       sessionId,
-      requestUserInput: (request) => requestUserInputFor(sessionId, request),
-      emitChatEvent: (event) => chatFrontendRegistry.broadcast({ ...event, sessionId }),
-      // 每次调用现问注册着的解析器 —— 连接活得比任何一次调用都久（重连也在调用途中懒发生），
-      // 建连时快照下来的身份会过时
-      agentOf: (conversationId) => agentResolver?.(sessionId, conversationId),
-      isRemoteExecEnv: () => sessionRuntimeEnvId(sessionId) !== HOST_ENVIRONMENT_ID,
-      resolveExecEnv: async () => {
-        const env = await resolveSessionExecEnv(sessionId)
-        return {
-          client: env.client,
-          isRemote: env.isRemote,
-          remoteCwd: env.remoteCwd
-        }
+      ...(isProbe
+        ? {}
+        : {
+            requestUserInput: (request) => requestUserInputFor(sessionId, request),
+            emitChatEvent: (event) => chatFrontendRegistry.broadcast({ ...event, sessionId }),
+            // 每次调用现问注册着的解析器 —— 连接活得比任何一次调用都久（重连也在调用途中懒发生），
+            // 建连时快照下来的身份会过时
+            agentOf: (conversationId) => agentResolver?.(sessionId, conversationId),
+            isRemoteExecEnv: () => sessionRuntimeEnvId(sessionId) !== HOST_ENVIRONMENT_ID,
+            resolveExecEnv: async () => {
+              const env = await resolveSessionExecEnv(sessionId)
+              return {
+                client: env.client,
+                isRemote: env.isRemote,
+                remoteCwd: env.remoteCwd
+              }
+            }
+          }),
+      webSearchFetch: async (input, init) => {
+        const { readUrlSession } = await import('./readPageRenderer')
+        return readUrlSession().fetch(typeof input === 'string' ? input : input.toString(), init)
       }
     })
   }
@@ -165,3 +178,13 @@ export const mcpService = new McpManager({
     error: (m) => log.error(m)
   }
 })
+
+/** 切换搜索方式或修改/删除 API 密钥后，断开内置 `web_search` 连接并清空过期工具缓存 */
+export async function resetWebSearchMcp(): Promise<void> {
+  await mcpService.disconnect(WEB_SEARCH_MCP_SERVER_ID).catch(() => undefined)
+  try {
+    mcpDao.updateCachedTools(WEB_SEARCH_MCP_SERVER_ID, '[]')
+  } catch {
+    /* ignore if row not seeded yet */
+  }
+}

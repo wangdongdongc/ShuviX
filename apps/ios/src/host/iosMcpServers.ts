@@ -12,6 +12,7 @@ import {
   McpManager,
   mcpNamespaceDescription,
   resolveCodemodeMcpCallers,
+  WEB_SEARCH_MCP_SERVER_NAME,
   type BuiltinMcpFactory,
   type BuiltinMcpScope,
   type ExecMcpClientPort,
@@ -36,6 +37,7 @@ export interface IosMcpRuntimeOptions {
 
 export class IosMcpRuntime {
   private readonly cache = new Map<string, McpServer>()
+  private readonly virtualBuiltinIds = new Set<string>()
   private readonly builtinRegistry = new BuiltinMcpRegistry<BuiltinMcpScope>()
   readonly manager: McpManager
 
@@ -55,7 +57,7 @@ export class IosMcpRuntime {
         updateCachedTools: (id, toolsJson) => {
           const row = this.cache.get(id)
           if (row) row.cachedTools = toolsJson
-          if (!id.startsWith('builtin-')) {
+          if (!this.virtualBuiltinIds.has(id)) {
             void this.store.updateCachedTools(id, toolsJson).catch(() => undefined)
           }
         },
@@ -64,17 +66,20 @@ export class IosMcpRuntime {
           if (row) {
             row.metadata = mergeMcpMetadataJson(row.metadata, { transport })
           }
-          if (!id.startsWith('builtin-')) {
+          if (!this.virtualBuiltinIds.has(id)) {
             void this.store.update(id, { metadata: { transport } }).catch(() => undefined)
           }
         }
       },
       createTransport: (server, scope) => {
         if (server.type === 'inproc') {
-          if (!scope) {
+          if (!scope && server.name !== WEB_SEARCH_MCP_SERVER_NAME) {
             throw new Error(`Builtin MCP server "${server.name}" requires session scope`)
           }
-          return this.builtinRegistry.createClientTransport(server.name, scope)
+          return this.builtinRegistry.createClientTransport(
+            server.name,
+            scope ?? { sessionId: '__probe__' }
+          )
         }
         throw new Error(`Unexpected direct transport creation for external MCP "${server.name}"`)
       },
@@ -82,14 +87,16 @@ export class IosMcpRuntime {
     })
   }
 
-  /** 注册进程内内置能力服务器（如 `ssh`），若缓存尚无同名内置行则补种一条虚拟内置行 */
+  /** 注册进程内内置能力服务器（如 `ssh` / `web_search`），若缓存尚无同名内置行则补种一条虚拟内置行 */
   registerBuiltin(name: string, factory: BuiltinMcpFactory<BuiltinMcpScope>): void {
     this.builtinRegistry.register(name, factory)
     const exists = [...this.cache.values()].some((r) => r.name === name && r.isBuiltin === 1)
     if (!exists) {
       const now = Date.now()
-      this.cache.set(`builtin-${name}`, {
-        id: `builtin-${name}`,
+      const id = `builtin-${name}`
+      this.virtualBuiltinIds.add(id)
+      this.cache.set(id, {
+        id,
         name,
         type: 'inproc',
         command: '',
@@ -107,12 +114,24 @@ export class IosMcpRuntime {
     }
   }
 
+  /** 断开指定内置服务器的所有连接并清空旧工具缓存（如切换 web_search 服务商或更新密钥后） */
+  async resetBuiltin(name: string): Promise<void> {
+    const row = [...this.cache.values()].find((r) => r.name === name && r.isBuiltin === 1)
+    if (!row) return
+    await this.manager.disconnect(row.id).catch(() => undefined)
+    row.cachedTools = '[]'
+    if (!this.virtualBuiltinIds.has(row.id)) {
+      await this.store.updateCachedTools(row.id, '[]').catch(() => undefined)
+    }
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     await this.manager.closeSession(sessionId).catch(() => undefined)
   }
 
   async initialize(): Promise<void> {
     this.cache.clear()
+    this.virtualBuiltinIds.clear()
     for (const row of await this.store.findAll()) {
       this.cache.set(row.id, row)
     }
@@ -164,7 +183,7 @@ export class IosMcpRuntime {
   }
 
   async update(id: string, fields: McpServerUpdateFields): Promise<void> {
-    if (id.startsWith('builtin-')) {
+    if (this.virtualBuiltinIds.has(id)) {
       const existing = this.cache.get(id)
       if (existing) {
         this.cache.set(id, {
@@ -193,7 +212,14 @@ export class IosMcpRuntime {
 
   async connect(id: string): Promise<{ success: boolean; error?: string }> {
     try {
-      const res = await this.manager.connect(id)
+      const row = this.cache.get(id)
+      const isWebSearchProbe = row?.type === 'inproc' && row.name === WEB_SEARCH_MCP_SERVER_NAME
+      const res = isWebSearchProbe
+        ? await this.manager.connect(id, { sessionId: '__probe__' })
+        : await this.manager.connect(id)
+      if (isWebSearchProbe) {
+        await this.manager.disconnect(id, '__probe__').catch(() => undefined)
+      }
       if (!res.ok) {
         return {
           success: false,

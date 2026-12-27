@@ -338,7 +338,7 @@ describe('失败', () => {
       expect(error.message.startsWith(error.reason)).toBe(true)
       const rest = error.message.slice(error.reason.length)
       expect(rest).toContain(`The user chose ${name} for web search`)
-      expect(rest).toContain('Settings → LLM tools → web_search')
+      expect(rest).toContain('Settings → MCP → web_search')
       expect(rest).toContain('does not switch to another search method')
       expect(rest).toContain('Tell the user')
       expect(rest).toContain('do not call web_search again this turn')
