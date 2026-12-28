@@ -388,18 +388,14 @@ function openSettingsWindow(tab?: string): void {
     title: `ShuviX — ${t('settings.title')}`,
     // Windows/Linux 下菜单栏默认隐藏（Alt 临时呼出），快捷键不受影响；macOS 菜单本就在系统栏
     ...(!isMac ? { autoHideMenuBar: true } : {}),
-    // macOS 使用隐藏标题栏 + 交通灯按钮 + 原生毛玻璃（默认主题下透出，其余主题实色覆盖）
+    // macOS 使用隐藏标题栏 + 交通灯按钮（Tahoe 悬浮玻璃侧栏在渲染层绘制，不启用会透出脏灰的旧 vibrancy）
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset',
-          trafficLightPosition: { x: 16, y: 18 },
-          vibrancy: 'under-window',
-          visualEffectState: 'followWindow',
-          backgroundColor: '#00000000'
+          trafficLightPosition: { x: 16, y: 18 }
         }
-      : {
-          backgroundColor: getThemeBgColor()
-        }),
+      : {}),
+    backgroundColor: getThemeBgColor(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
@@ -808,20 +804,15 @@ function newMainWindow(
     icon: join(__dirname, '../../resources/icon.png'),
     // Windows/Linux 下菜单栏默认隐藏（Alt 临时呼出），快捷键不受影响；macOS 菜单本就在系统栏
     ...(!isMac ? { autoHideMenuBar: true } : {}),
-    // macOS 使用隐藏标题栏 + 交通灯按钮 + 原生毛玻璃（默认主题下透出，其余主题实色覆盖）。
-    // y=14：全窗顶部为交通灯预留的是 40px 带（侧边栏 pt-10 / 聊天顶栏 h-10），12pt 的圆点
-    // 居中即 (40-12)/2=14 —— 与顶栏内 items-center 的标题文字同在 y=20 的中心线上（原 18 会低 4px）
+    // macOS 使用隐藏标题栏 + 交通灯按钮。
+    // { x: 18, y: 18 } 与悬浮圆角侧栏（8px 边距、15px 圆角）同心协调，侧栏收起时与 44px 聊天顶栏中心仅差 2px
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset',
-          trafficLightPosition: { x: 16, y: 14 },
-          vibrancy: 'under-window',
-          visualEffectState: 'followWindow',
-          backgroundColor: '#00000000'
+          trafficLightPosition: { x: 18, y: 18 }
         }
-      : {
-          backgroundColor
-        }),
+      : {}),
+    backgroundColor,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,

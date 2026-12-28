@@ -1623,6 +1623,7 @@ export function InputArea({
         {/* 卡片本体：磨砂模糊背景（悬浮时透出并虚化正文）+ 柔和阴影。
             询问面板长在这张卡片里时（笔记本）整张换语义描边 + 一圈极淡外环 */}
         <div
+          data-composer-card=""
           className={`border ${singleRow ? 'rounded-[24px]' : 'rounded-2xl'} bg-bg-primary/80 backdrop-blur-md shadow-md transition-colors ${
             isLegacy
               ? 'border-border-secondary/40'

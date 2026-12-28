@@ -68,7 +68,10 @@ export function SidebarResizeHandle({
       {/* 透明宽击中区域（左右各扩展 8px，兼顾鼠标与触屏手指） */}
       <div className="absolute inset-y-0 -left-2 -right-2" />
       {/* 可见高亮仅 1px 宽 */}
-      <div className="absolute inset-y-0 left-0 w-px group-hover:bg-accent/40 group-active:bg-accent/60 transition-colors" />
+      <div
+        data-sidebar-divider-indicator=""
+        className="absolute inset-y-0 left-0 w-px group-hover:bg-accent/40 group-active:bg-accent/60 transition-colors"
+      />
     </div>
   )
 }

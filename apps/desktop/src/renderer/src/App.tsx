@@ -284,6 +284,7 @@ function MainOrSettings(): React.JSX.Element {
         style={{ width: isSidebarOpen ? effectiveSidebarWidth : 0 }}
       >
         <div
+          data-sidebar-frame=""
           className="h-full"
           style={{ width: effectiveSidebarWidth, ...webSidebarColumnSafeStyle }}
         >

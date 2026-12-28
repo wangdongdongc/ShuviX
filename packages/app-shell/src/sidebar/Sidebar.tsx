@@ -286,6 +286,7 @@ export function Sidebar({
       {/* 底部设置栏 + 宿主额外按钮（桌面更新提示） */}
       {!hideFooter && (
         <div
+          data-sidebar-footer=""
           className={`flex items-center gap-1 px-2 py-1.5 border-t border-border-secondary/30 transition-opacity duration-200 ${dim ? 'opacity-30 hover:opacity-100' : ''}`}
         >
           <button
