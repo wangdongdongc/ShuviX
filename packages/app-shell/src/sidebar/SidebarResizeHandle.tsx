@@ -60,6 +60,7 @@ export function SidebarResizeHandle({
 
   return (
     <div
+      data-sidebar-divider=""
       className="flex-shrink-0 w-px bg-border-secondary/50 cursor-col-resize relative group z-10 touch-none"
       onMouseDown={startDrag}
       onPointerDown={onPointerDown}

@@ -274,7 +274,11 @@ function MainOrSettings(): React.JSX.Element {
   ) : compact ? (
     <MobileShell />
   ) : (
-    <div className="relative flex h-full bg-bg-primary" style={webOuterHorizontalSafeStyle}>
+    <div
+      data-app-shell=""
+      className="relative flex h-full bg-bg-primary"
+      style={webOuterHorizontalSafeStyle}
+    >
       <div
         className={`flex-shrink-0 overflow-hidden ${isWebHost ? 'bg-bg-secondary/50' : ''} ${isSidebarResizing ? '' : 'transition-[width] duration-200 ease-in-out'}`}
         style={{ width: isSidebarOpen ? effectiveSidebarWidth : 0 }}

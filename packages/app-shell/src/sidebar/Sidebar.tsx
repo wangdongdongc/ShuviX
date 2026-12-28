@@ -220,6 +220,7 @@ export function Sidebar({
   return (
     <div
       data-sidebar-density={density}
+      data-sidebar-surface=""
       className={`flex flex-col h-full ${density === 'touch' ? '' : 'bg-bg-secondary/50'}`}
     >
       {/* 窗口拖拽带（macOS）；打开文件夹在「项目」分节头的菜单里 */}

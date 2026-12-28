@@ -334,3 +334,89 @@ html[data-vertical-bar-edge='leading'] .dialog-panel {
     transform: translateY(0);
   }
 }
+
+/*
+ * macOS 原生侧栏毛玻璃（Vibrancy）—— 仅在 Electron macOS 主窗口/设置窗口且使用「默认」深浅主题时生效。
+ * 窗口底层启用了 Electron `vibrancy: 'under-window'` + `visualEffectState: 'followWindow'`；这里把窗口根与
+ * 外壳设为透明，并在侧栏/设置栏上叠一层极轻的半透明提亮/稳色罩层，保留 65%–70% 原生壁纸与模糊通透感，
+ * 同时避免背后深色/亮色窗口把明度拉出与正文区（#ffffff / #1e1e1e）的割裂感。
+ * 切换到其他编辑器主题时选择器不命中，整窗回到该主题的实色底。
+ */
+html[data-mac-vibrancy='true']:is([data-theme='default-dark'], [data-theme='default-light']),
+html[data-mac-vibrancy='true']:is([data-theme='default-dark'], [data-theme='default-light']) body,
+html[data-mac-vibrancy='true']:is([data-theme='default-dark'], [data-theme='default-light'])
+  :is([data-app-shell], [data-settings-shell]) {
+  background-color: transparent;
+}
+html[data-mac-vibrancy='true'][data-theme='default-light']
+  :is([data-sidebar-surface], [data-settings-header], [data-settings-nav]) {
+  background-color: rgba(255, 255, 255, 0.34);
+}
+html[data-mac-vibrancy='true'][data-theme='default-light'] [data-sidebar-surface] {
+  --color-bg-hover: rgba(0, 0, 0, 0.055);
+  --color-bg-active: rgba(0, 0, 0, 0.085);
+  --color-bg-tertiary: rgba(0, 0, 0, 0.055);
+}
+html[data-mac-vibrancy='true'][data-theme='default-light']
+  [data-sidebar-surface]
+  .opacity-30:not(:hover):not(:focus-within) {
+  opacity: 0.48;
+}
+html[data-mac-vibrancy='true'][data-theme='default-light']
+  [data-sidebar-surface]
+  [data-sidebar-view][aria-pressed='true'] {
+  background-color: rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.07),
+    0 0 0 0.5px rgba(0, 0, 0, 0.05);
+}
+html[data-mac-vibrancy='true'][data-theme='default-light'] [data-sidebar-divider] {
+  background-color: var(--color-bg-primary);
+  box-shadow: inset 0.5px 0 0 rgba(0, 0, 0, 0.08);
+}
+html[data-mac-vibrancy='true'][data-theme='default-light'] [data-settings-header] {
+  border-bottom-color: rgba(0, 0, 0, 0.065);
+}
+html[data-mac-vibrancy='true'][data-theme='default-light'] [data-settings-nav] {
+  --color-bg-hover: rgba(0, 0, 0, 0.05);
+  border-right-color: rgba(0, 0, 0, 0.065);
+}
+html[data-mac-vibrancy='true'][data-theme='default-dark']
+  :is([data-sidebar-surface], [data-settings-header], [data-settings-nav]) {
+  background-color: rgba(28, 28, 30, 0.3);
+}
+html[data-mac-vibrancy='true'][data-theme='default-dark'] [data-sidebar-surface] {
+  --color-bg-hover: rgba(255, 255, 255, 0.085);
+  --color-bg-active: rgba(255, 255, 255, 0.14);
+  --color-bg-tertiary: rgba(255, 255, 255, 0.09);
+}
+html[data-mac-vibrancy='true'][data-theme='default-dark']
+  [data-sidebar-surface]
+  .opacity-30:not(:hover):not(:focus-within) {
+  opacity: 0.45;
+}
+html[data-mac-vibrancy='true']
+  :is(.group\/library:hover, .group\/library:focus-within)
+  [data-sidebar-library]
+  .opacity-30 {
+  opacity: 1;
+}
+html[data-mac-vibrancy='true'][data-theme='default-dark']
+  [data-sidebar-surface]
+  [data-sidebar-view][aria-pressed='true'] {
+  background-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+}
+html[data-mac-vibrancy='true'][data-theme='default-dark'] [data-sidebar-divider] {
+  background-color: var(--color-bg-primary);
+  box-shadow: inset 0.5px 0 0 rgba(255, 255, 255, 0.08);
+}
+html[data-mac-vibrancy='true'][data-theme='default-dark'] [data-settings-header] {
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+html[data-mac-vibrancy='true'][data-theme='default-dark'] [data-settings-nav] {
+  --color-bg-hover: rgba(255, 255, 255, 0.075);
+  border-right-color: rgba(255, 255, 255, 0.07);
+}

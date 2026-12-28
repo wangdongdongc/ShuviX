@@ -170,6 +170,7 @@ import {
   registerCustomProtocolSchemes
 } from './services/customProtocols'
 import { applyNativeThemeSource } from './ipc/settingsHandlers'
+import { attachMacWindowAppearance, installMacAppearanceListeners } from './services/macAppearance'
 import { createLogger } from './logger'
 import { mark, measure, measureAsync, step } from './perf'
 import { logLaunchTiming } from './utils/stallWatchdog/launchTiming'
@@ -387,20 +388,26 @@ function openSettingsWindow(tab?: string): void {
     title: `ShuviX — ${t('settings.title')}`,
     // Windows/Linux 下菜单栏默认隐藏（Alt 临时呼出），快捷键不受影响；macOS 菜单本就在系统栏
     ...(!isMac ? { autoHideMenuBar: true } : {}),
-    // macOS 使用隐藏标题栏 + 交通灯按钮
+    // macOS 使用隐藏标题栏 + 交通灯按钮 + 原生毛玻璃（默认主题下透出，其余主题实色覆盖）
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset',
-          trafficLightPosition: { x: 16, y: 18 }
+          trafficLightPosition: { x: 16, y: 18 },
+          vibrancy: 'under-window',
+          visualEffectState: 'followWindow',
+          backgroundColor: '#00000000'
         }
-      : {}),
-    backgroundColor: getThemeBgColor(),
+      : {
+          backgroundColor: getThemeBgColor()
+        }),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
       contextIsolation: true
     }
   })
+
+  attachMacWindowAppearance(settingsWindow, { vibrancy: true })
 
   // 与主窗口同样的守卫：设置页里的链接不该把这个窗口带去外站（preload 对新页面照样生效）
   guardAppWindow(settingsWindow)
@@ -779,6 +786,8 @@ function createWindow(): void {
   // 阻止应用变成浏览器，去向交给 externalOpen 那道闸（http(s) → 系统浏览器）
   step('createWindow › guard', () => guardAppWindow(win))
 
+  step('createWindow › mac appearance', () => attachMacWindowAppearance(win, { vibrancy: true }))
+
   step('createWindow › listeners', () => attachMainWindowListeners(win))
 
   // 开发环境加载 HMR URL（失败会重试），生产环境加载本地文件
@@ -799,16 +808,20 @@ function newMainWindow(
     icon: join(__dirname, '../../resources/icon.png'),
     // Windows/Linux 下菜单栏默认隐藏（Alt 临时呼出），快捷键不受影响；macOS 菜单本就在系统栏
     ...(!isMac ? { autoHideMenuBar: true } : {}),
-    // macOS 使用隐藏标题栏 + 交通灯按钮。
+    // macOS 使用隐藏标题栏 + 交通灯按钮 + 原生毛玻璃（默认主题下透出，其余主题实色覆盖）。
     // y=14：全窗顶部为交通灯预留的是 40px 带（侧边栏 pt-10 / 聊天顶栏 h-10），12pt 的圆点
     // 居中即 (40-12)/2=14 —— 与顶栏内 items-center 的标题文字同在 y=20 的中心线上（原 18 会低 4px）
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset',
-          trafficLightPosition: { x: 16, y: 14 }
+          trafficLightPosition: { x: 16, y: 14 },
+          vibrancy: 'under-window',
+          visualEffectState: 'followWindow',
+          backgroundColor: '#00000000'
         }
-      : {}),
-    backgroundColor,
+      : {
+          backgroundColor
+        }),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
@@ -1108,6 +1121,9 @@ app.whenReady().then(async () => {
   measure('applyNativeTheme', () => {
     applyNativeThemeSource(settingsDao.findByKey('general.theme'))
   })
+
+  // macOS 原生外观监听：所有应用窗口跟随系统强调色并在系统设置/明暗变化时实时同步
+  if (!isHeadless()) measure('macAppearance', () => installMacAppearanceListeners())
 
   // 无头运行没有窗口，菜单（与它的快捷键）没有用处
   if (!isHeadless()) measure('setupMenu', () => setupApplicationMenu())

@@ -183,8 +183,9 @@ export function SettingsContainer({
     )
   }
   return (
-    <div className="h-full bg-bg-primary flex flex-col">
+    <div data-settings-shell="" className="h-full bg-bg-primary flex flex-col">
       <div
+        data-settings-header=""
         className={`${draggableHeader ? 'titlebar-drag ' : ''}flex items-center border-b border-border-secondary bg-bg-secondary ${
           macTrafficLights
             ? 'px-6 pt-10 pb-4'
@@ -218,7 +219,10 @@ export function SettingsContainer({
           ))}
         </div>
 
-        <div className="flex-1 min-w-0 flex flex-col pb-[var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px))]">
+        <div
+          data-settings-content=""
+          className="flex-1 min-w-0 flex flex-col bg-bg-primary pb-[var(--shuvix-safe-bottom,env(safe-area-inset-bottom,0px))]"
+        >
           {active?.content}
         </div>
       </div>
