@@ -278,6 +278,7 @@ jobs:
             apps/desktop/dist/*.zip
             apps/desktop/dist/*.exe
             apps/desktop/dist/*.yml
+            !apps/desktop/dist/builder-debug.yml
             !apps/desktop/dist/*.blockmap
           if-no-files-found: ignore
 
@@ -406,6 +407,7 @@ jobs:
             apps/desktop/dist/*.AppImage
             apps/desktop/dist/*.deb
             apps/desktop/dist/*.yml
+            !apps/desktop/dist/builder-debug.yml
           if-no-files-found: ignore
 
   # ---- Chrome 扩展构建：纯 Vite 产物（无原生模块），打成可「开发者模式加载」的 zip ----
@@ -481,9 +483,10 @@ jobs:
       - name: Build release notes
         run: node .github/scripts/release-notes.mjs "${GITHUB_REF_NAME}" > release-notes.md && cat release-notes.md
 
-      - name: Download all artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: dist-*
           path: dist
           merge-multiple: true
 
