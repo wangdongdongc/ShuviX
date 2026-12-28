@@ -6,8 +6,8 @@ import type { ChromePanelAppearance } from '@shuvix/chat-protocol/chromeBridge'
 
 export const DEFAULT_APPEARANCE: ChromePanelAppearance = {
   theme: 'system',
-  darkTheme: 'github-dark',
-  lightTheme: 'github-light',
+  darkTheme: 'default-dark',
+  lightTheme: 'default-light',
   fontSize: 14,
   focusMode: true,
   language: navigator.language

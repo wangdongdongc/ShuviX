@@ -5,12 +5,12 @@ export function resolveTerminalTheme(): ITheme {
   const s = getComputedStyle(document.documentElement)
   const v = (name: string): string => s.getPropertyValue(name).trim()
 
-  const bgPrimary = v('--theme-bg-primary') || '#0d1117'
-  const textPrimary = v('--theme-text-primary') || '#e6edf3'
-  const textSecondary = v('--theme-text-secondary') || '#8b949e'
-  const textTertiary = v('--theme-text-tertiary') || '#6e7681'
-  const borderPrimary = v('--theme-border-primary') || '#30363d'
-  const accent = v('--theme-accent') || '#58a6ff'
+  const bgPrimary = v('--theme-bg-primary') || '#1e1e1e'
+  const textPrimary = v('--theme-text-primary') || '#ebebed'
+  const textSecondary = v('--theme-text-secondary') || '#98989d'
+  const textTertiary = v('--theme-text-tertiary') || '#6e6e73'
+  const borderPrimary = v('--theme-border-primary') || '#3d3d40'
+  const accent = v('--theme-accent') || '#0a84ff'
 
   const shared = {
     background: bgPrimary,

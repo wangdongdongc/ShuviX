@@ -66,9 +66,9 @@ describe('什么都没选过的实例', () => {
     expect(await app.main.eval<string | null>(`localStorage.getItem('theme')`)).toBe('system')
 
     await emulateScheme('dark')
-    await until(async () => (await dataTheme()) === 'github-dark', 'follows emulated dark')
+    await until(async () => (await dataTheme()) === 'default-dark', 'follows emulated dark')
     await emulateScheme('light')
-    await until(async () => (await dataTheme()) === 'github-light', 'follows emulated light')
+    await until(async () => (await dataTheme()) === 'default-light', 'follows emulated light')
 
     await app.main.send('Emulation.setEmulatedMedia', { features: [] })
   })

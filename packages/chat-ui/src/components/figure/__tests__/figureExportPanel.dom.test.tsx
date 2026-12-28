@@ -373,11 +373,11 @@ describe('配色 → 主题 id（P-3）', () => {
     })
     await choose('scheme', 'light')
     expect(source.build).toHaveBeenLastCalledWith(
-      expect.objectContaining({ themeId: 'github-light' })
+      expect.objectContaining({ themeId: 'default-light' })
     )
     await choose('scheme', 'dark')
     expect(source.build).toHaveBeenLastCalledWith(
-      expect.objectContaining({ themeId: 'github-dark' })
+      expect.objectContaining({ themeId: 'default-dark' })
     )
   })
 })

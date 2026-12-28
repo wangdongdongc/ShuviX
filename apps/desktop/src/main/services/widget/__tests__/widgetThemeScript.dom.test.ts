@@ -189,8 +189,8 @@ describe('TS 头部主题脚本', () => {
   })
 
   it.each<[boolean, string, string]>([
-    [true, 'github-dark', 'dark'],
-    [false, 'github-light', 'light']
+    [true, 'default-dark', 'dark'],
+    [false, 'default-light', 'light']
   ])('TS-6 导出项目的选择：系统深色 = %s → %s', (dark, id, scheme) => {
     mql.matches = dark
     boot(WIDGET_EXPORT_THEME)

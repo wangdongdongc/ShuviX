@@ -62,7 +62,7 @@ const APPEARANCE_TAB = readFileSync(
 const requireHere = createRequire(import.meta.url)
 const TAILWIND_DIR = dirname(requireHere.resolve('tailwindcss/package.json'))
 
-const GITHUB = { light: 'github-light', dark: 'github-dark' }
+const DEFAULTS = { light: 'default-light', dark: 'default-dark' }
 
 /** AppearanceTab.tsx 里一份名单（`export const <NAME> … = [ … ]`）的 id */
 function listIds(name: string): string[] {
@@ -120,22 +120,22 @@ afterEach(() => {
 })
 
 describe('TH 主题名单与设置', () => {
-  it('TH-1 11 套主题（7 深 4 浅），与设置页的两份名单一致', () => {
+  it('TH-1 13 套主题（8 深 5 浅），与设置页的两份名单一致', () => {
     const schemes = widgetThemeSchemes()
     const dark = listIds('DARK_THEMES')
     const light = listIds('LIGHT_THEMES')
-    expect(dark).toHaveLength(7)
-    expect(light).toHaveLength(4)
+    expect(dark).toHaveLength(8)
+    expect(light).toHaveLength(5)
 
-    expect(schemes.size).toBe(11)
+    expect(schemes.size).toBe(13)
     const darkHere = [...schemes].filter(([, s]) => s === 'dark').map(([id]) => id)
     const lightHere = [...schemes].filter(([, s]) => s === 'light').map(([id]) => id)
     expect(darkHere.sort()).toEqual([...dark].sort())
     expect(lightHere.sort()).toEqual([...light].sort())
   })
 
-  it('TH-2 缺省 = 跟随系统 + GitHub 那一对', () => {
-    expect(widgetThemeStateOf({})).toEqual({ mode: 'system', ...GITHUB })
+  it('TH-2 缺省 = 跟随系统 + 默认那一对', () => {
+    expect(widgetThemeStateOf({})).toEqual({ mode: 'system', ...DEFAULTS })
   })
 
   it.each<[string | undefined, WidgetThemeState['mode']]>([
@@ -170,13 +170,13 @@ describe('TH 主题名单与设置', () => {
     ['空串', { light: '', dark: '' }],
     ['深色那格写 light', { dark: 'light' }],
     ['浅色那格写 dark', { light: 'dark' }]
-  ])('TH-2 %s → GitHub 那一对', (_label, slots) => {
+  ])('TH-2 %s → 默认那一对', (_label, slots) => {
     const state = widgetThemeStateOf({ mode: 'light', ...slots })
-    expect(state).toEqual({ mode: 'light', ...GITHUB })
+    expect(state).toEqual({ mode: 'light', ...DEFAULTS })
   })
 
   it('TH-3 currentWidgetTheme：没注入 = 缺省；每次现读；注入 null 回到缺省', () => {
-    expect(currentWidgetTheme()).toEqual({ mode: 'system', ...GITHUB })
+    expect(currentWidgetTheme()).toEqual({ mode: 'system', ...DEFAULTS })
 
     let value: { mode?: string; light?: string; dark?: string } = {
       mode: 'system',
@@ -195,7 +195,7 @@ describe('TH 主题名单与设置', () => {
     expect(reader).toHaveBeenCalledTimes(2)
 
     setWidgetThemeReader(null)
-    expect(currentWidgetTheme()).toEqual({ mode: 'system', ...GITHUB })
+    expect(currentWidgetTheme()).toEqual({ mode: 'system', ...DEFAULTS })
     expect(reader).toHaveBeenCalledTimes(2)
   })
 
@@ -215,11 +215,11 @@ describe('TH 语义色名', () => {
     expect([...keys].sort()).toEqual([...EXPECTED_NAMES].sort())
   })
 
-  it('TH-6 引用的 --theme-* 在 11 个主题块里都有声明；--viz-* 在 `:root, [data-theme]` 块里有声明', () => {
+  it('TH-6 引用的 --theme-* 在 13 个主题块里都有声明；--viz-* 在 `:root, [data-theme]` 块里有声明', () => {
     const themeVars = referenced('--theme-')
     expect(themeVars.length).toBeGreaterThan(0)
     const ids = [...widgetThemeSchemes().keys()]
-    expect(ids).toHaveLength(11)
+    expect(ids).toHaveLength(13)
     for (const id of ids) {
       const declared = declaredIn(new RegExp(`\\[data-theme='${id}'\\]`), '--theme-')
       for (const v of themeVars) expect(declared.has(v), `${id} declares ${v}`).toBe(true)

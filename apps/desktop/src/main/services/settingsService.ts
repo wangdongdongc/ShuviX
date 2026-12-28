@@ -18,11 +18,11 @@ export const KNOWN_SETTINGS: Record<string, SettingMeta> = {
   'general.theme': { labelKey: 'settings.theme', desc: 'dark | light | system' },
   'general.darkTheme': {
     labelKey: 'settings.darkThemeVariant',
-    desc: 'dark | github-dark | nord | tokyo-night'
+    desc: 'default-dark | github-dark | dracula | one-dark | catppuccin-mocha | gruvbox-dark | nord | tokyo-night'
   },
   'general.lightTheme': {
     labelKey: 'settings.lightThemeVariant',
-    desc: 'light | github-light | solarized-light'
+    desc: 'default-light | github-light | one-light | catppuccin-latte | solarized-light'
   },
   'general.language': { labelKey: 'settings.language', desc: 'zh | en | ja' },
   'general.fontSize': { labelKey: 'settings.fontSize', desc: 'number as string, 12-20' },

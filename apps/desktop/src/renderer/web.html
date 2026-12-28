@@ -27,8 +27,8 @@
         }
         var themeId =
           mode === 'light'
-            ? localStorage.getItem('lightTheme') || 'github-light'
-            : localStorage.getItem('darkTheme') || 'github-dark'
+            ? localStorage.getItem('lightTheme') || 'default-light'
+            : localStorage.getItem('darkTheme') || 'default-dark'
         var root = document.documentElement
         root.setAttribute('data-theme', themeId)
         root.style.colorScheme = mode === 'light' ? 'light' : 'dark'

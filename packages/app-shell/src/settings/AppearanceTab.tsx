@@ -19,6 +19,7 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 
 /** 内置主题清单（id 与 themes.css / settingsStore 对齐） */
 export const DARK_THEMES: { id: string; labelKey: string }[] = [
+  { id: 'default-dark', labelKey: 'settings.themeDefault' },
   { id: 'github-dark', labelKey: 'settings.themeGitHubDark' },
   { id: 'dracula', labelKey: 'settings.themeDracula' },
   { id: 'one-dark', labelKey: 'settings.themeOneDark' },
@@ -29,6 +30,7 @@ export const DARK_THEMES: { id: string; labelKey: string }[] = [
 ]
 
 export const LIGHT_THEMES: { id: string; labelKey: string }[] = [
+  { id: 'default-light', labelKey: 'settings.themeDefault' },
   { id: 'github-light', labelKey: 'settings.themeGitHubLight' },
   { id: 'one-light', labelKey: 'settings.themeOneLight' },
   { id: 'catppuccin-latte', labelKey: 'settings.themeCatppuccinLatte' },

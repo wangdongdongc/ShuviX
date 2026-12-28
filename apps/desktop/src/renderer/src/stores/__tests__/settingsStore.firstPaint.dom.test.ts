@@ -61,8 +61,8 @@ describe('settingsStore 读到设置之前的主题', () => {
   it('FT-1 什么都没存 → 缺省，loaded 还是 false', async () => {
     const state = (await freshStore()).getState()
     expect(state.theme).toBe('system')
-    expect(state.darkTheme).toBe('github-dark')
-    expect(state.lightTheme).toBe('github-light')
+    expect(state.darkTheme).toBe('default-dark')
+    expect(state.lightTheme).toBe('default-light')
     expect(state.loaded).toBe(false)
   })
 
@@ -120,8 +120,8 @@ describe('settingsStore 读到设置之前的主题', () => {
     })
     const state = (await freshStore()).getState()
     expect(state.theme).toBe('system')
-    expect(state.darkTheme).toBe('github-dark')
-    expect(state.lightTheme).toBe('github-light')
+    expect(state.darkTheme).toBe('default-dark')
+    expect(state.lightTheme).toBe('default-light')
   })
 
   it('FT-6 设置读回来之后以设置为准，并写回 localStorage', async () => {
@@ -136,11 +136,11 @@ describe('settingsStore 读到设置之前的主题', () => {
     const state = store.getState()
     expect(state.theme).toBe('dark')
     expect(state.darkTheme).toBe('nord')
-    expect(state.lightTheme).toBe('github-light')
+    expect(state.lightTheme).toBe('default-light')
     expect(state.loaded).toBe(true)
     expect(localStorage.getItem('theme')).toBe('dark')
     expect(localStorage.getItem('darkTheme')).toBe('nord')
-    expect(localStorage.getItem('lightTheme')).toBe('github-light')
+    expect(localStorage.getItem('lightTheme')).toBe('default-light')
     expect(localStorage.getItem('language')).toBe('ja')
   })
 

@@ -35,8 +35,8 @@ export const DEFAULT_IOS_WORKSPACE_PATHS: Readonly<NativeWorkspacePaths> = {
 export const DEFAULT_SETTINGS: Record<string, string> = {
   'general.language': 'zh',
   'general.theme': 'system',
-  'general.darkTheme': 'github-dark',
-  'general.lightTheme': 'github-light',
+  'general.darkTheme': 'default-dark',
+  'general.lightTheme': 'default-light',
   'general.fontSize': '14',
   'general.uiZoom': '100',
   'general.autoCheckUpdate': 'false',

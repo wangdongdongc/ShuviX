@@ -1,4 +1,4 @@
-/* ShuviX 共享主题 token —— 11 套（7 深 4 浅），桌面与扩展共用。
+/* ShuviX 共享主题 token —— 13 套（8 深 5 浅），桌面与扩展共用。
    纯 CSS 自定义属性，靠 document data-theme 应用；@theme 映射留在各宿主入口 CSS。 */
 
 /* ========== 字族 token ==========
@@ -187,8 +187,37 @@
 
 /* ========== 深色主题 ========== */
 
-/* GitHub Dark（默认深色） */
+/* 默认深色（macOS 风格中性深灰） */
 :root,
+[data-theme='default-dark'] {
+  color-scheme: dark;
+  --theme-bg-primary: #1e1e1e;
+  --theme-bg-secondary: #262628;
+  --theme-bg-tertiary: #323234;
+  --theme-bg-hover: #3a3a3c;
+  --theme-bg-active: #48484a;
+  --theme-border-primary: #3d3d40;
+  --theme-border-secondary: #2e2e30;
+  --theme-text-primary: #ebebed;
+  --theme-text-secondary: #98989d;
+  --theme-text-tertiary: #6e6e73;
+  --theme-accent: #0a84ff;
+  --theme-accent-hover: #409cff;
+  --theme-accent-muted: rgba(10, 132, 255, 0.16);
+  /* CodeMirror token 调色板 —— FilePreview CodeView 通过 var() 引用，切主题瞬时重绘 */
+  --cm-tok-keyword: #fc5fa3;
+  --cm-tok-string: #fc6a5d;
+  --cm-tok-number: #d0bf69;
+  --cm-tok-comment: #7f8c98;
+  --cm-tok-function: #67b7a4;
+  --cm-tok-type: #d0a8ff;
+  --cm-tok-variable: #ebebed;
+  --cm-tok-constant: #d0bf69;
+  --cm-tok-operator: #fc5fa3;
+  --cm-tok-punctuation: #98989d;
+}
+
+/* GitHub Dark */
 [data-theme='github-dark'] {
   color-scheme: dark;
   --theme-bg-primary: #0d1117;
@@ -387,7 +416,35 @@
 
 /* ========== 浅色主题 ========== */
 
-/* GitHub Light（默认浅色） */
+/* 默认浅色（macOS 风格中性浅灰） */
+[data-theme='default-light'] {
+  color-scheme: light;
+  --theme-bg-primary: #ffffff;
+  --theme-bg-secondary: #f2f2f3;
+  --theme-bg-tertiary: #e8e8ea;
+  --theme-bg-hover: #e0e0e2;
+  --theme-bg-active: #d6d6d8;
+  --theme-border-primary: #d1d1d6;
+  --theme-border-secondary: #e5e5ea;
+  --theme-text-primary: #1d1d1f;
+  --theme-text-secondary: #6e6e73;
+  --theme-text-tertiary: #8e8e93;
+  --theme-accent: #007aff;
+  --theme-accent-hover: #0066d6;
+  --theme-accent-muted: rgba(0, 122, 255, 0.12);
+  --cm-tok-keyword: #ad3da4;
+  --cm-tok-string: #c41a16;
+  --cm-tok-number: #1c00cf;
+  --cm-tok-comment: #6c7986;
+  --cm-tok-function: #3e8087;
+  --cm-tok-type: #6f42c1;
+  --cm-tok-variable: #1d1d1f;
+  --cm-tok-constant: #1c00cf;
+  --cm-tok-operator: #ad3da4;
+  --cm-tok-punctuation: #6e6e73;
+}
+
+/* GitHub Light */
 [data-theme='github-light'] {
   color-scheme: light;
   --theme-bg-primary: #ffffff;

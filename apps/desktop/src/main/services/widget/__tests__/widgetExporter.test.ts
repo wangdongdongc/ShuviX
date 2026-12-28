@@ -355,7 +355,7 @@ describe('WC-88..91 主题跟着导出', () => {
     expect(html.slice(open + '<script>'.length, close)).toBe(themeBootScript(WIDGET_EXPORT_THEME))
     expect(html).toContain('var forced = null;')
     expect(html).toContain(
-      `var state = ${JSON.stringify({ mode: 'system', light: 'github-light', dark: 'github-dark' })};`
+      `var state = ${JSON.stringify({ mode: 'system', light: 'default-light', dark: 'default-dark' })};`
     )
   })
 

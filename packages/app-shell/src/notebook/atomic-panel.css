@@ -47,7 +47,37 @@
   background-color: transparent !important;
 }
 
-/* —— 代码块语法高亮：映射到 ShuviX 的 hljs 双色板（跟随明暗主题）—— */
+/* —— 代码块语法高亮：映射到 ShuviX 的 hljs 配色（跟随明暗主题）—— */
+[data-theme='default-dark'] {
+  --atomic-editor-hl-keyword: #fc5fa3;
+  --atomic-editor-hl-string: #fc6a5d;
+  --atomic-editor-hl-number: #d0bf69;
+  --atomic-editor-hl-comment: #7f8c98;
+  --atomic-editor-hl-function: #67b7a4;
+  --atomic-editor-hl-type: #d0a8ff;
+  --atomic-editor-hl-variable: #5dd8ff;
+  --atomic-editor-hl-property: #67b7a4;
+  --atomic-editor-hl-operator: #ebebed;
+  --atomic-editor-hl-tag: #9ef1dd;
+  --atomic-editor-hl-regexp: #9ef1dd;
+  --atomic-editor-hl-escape: #d0bf69;
+  --atomic-editor-hl-invalid: #ffdcd7;
+}
+[data-theme='default-light'] {
+  --atomic-editor-hl-keyword: #ad3da4;
+  --atomic-editor-hl-string: #c41a16;
+  --atomic-editor-hl-number: #1c00cf;
+  --atomic-editor-hl-comment: #6c7986;
+  --atomic-editor-hl-function: #3e8087;
+  --atomic-editor-hl-type: #6f42c1;
+  --atomic-editor-hl-variable: #272ad8;
+  --atomic-editor-hl-property: #3e8087;
+  --atomic-editor-hl-operator: #1d1d1f;
+  --atomic-editor-hl-tag: #267507;
+  --atomic-editor-hl-regexp: #267507;
+  --atomic-editor-hl-escape: #1c00cf;
+  --atomic-editor-hl-invalid: #b42318;
+}
 [data-theme='dark'],
 [data-theme='github-dark'],
 [data-theme='nord'],

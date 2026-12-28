@@ -8,6 +8,7 @@ import {
 
 /** 深色系主题 ID */
 export type DarkThemeId =
+  | 'default-dark'
   | 'github-dark'
   | 'dracula'
   | 'one-dark'
@@ -16,7 +17,12 @@ export type DarkThemeId =
   | 'nord'
   | 'tokyo-night'
 /** 浅色系主题 ID */
-export type LightThemeId = 'github-light' | 'one-light' | 'catppuccin-latte' | 'solarized-light'
+export type LightThemeId =
+  | 'default-light'
+  | 'github-light'
+  | 'one-light'
+  | 'catppuccin-latte'
+  | 'solarized-light'
 
 /** 笔记本编辑器外观预设 */
 export type NotebookThemeId = 'default' | 'things'
@@ -131,12 +137,12 @@ function lastKnownTheme(): Pick<SettingsState, 'theme' | 'darkTheme' | 'lightThe
     const mode = localStorage.getItem('theme') || 'system'
     return {
       theme: mode === 'light' || mode === 'system' ? mode : 'dark',
-      darkTheme: (localStorage.getItem('darkTheme') as DarkThemeId | null) || 'github-dark',
-      lightTheme: (localStorage.getItem('lightTheme') as LightThemeId | null) || 'github-light'
+      darkTheme: (localStorage.getItem('darkTheme') as DarkThemeId | null) || 'default-dark',
+      lightTheme: (localStorage.getItem('lightTheme') as LightThemeId | null) || 'default-light'
     }
   } catch {
     // 拿不到 localStorage（站点数据被禁用、非浏览器环境）：内联脚本同样什么也没设，等设置读回来
-    return { theme: 'system', darkTheme: 'github-dark', lightTheme: 'github-light' }
+    return { theme: 'system', darkTheme: 'default-dark', lightTheme: 'default-light' }
   }
 }
 
@@ -189,10 +195,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
 
   /** 从 settings 表加载通用设置（不覆盖当前会话的 activeProvider/activeModel） */
   loadSettings: (settings) => {
-    const rawDark = settings['general.darkTheme'] || 'github-dark'
-    const darkTheme = (rawDark === 'dark' ? 'github-dark' : rawDark) as DarkThemeId
-    const rawLight = settings['general.lightTheme'] || 'github-light'
-    const lightTheme = (rawLight === 'light' ? 'github-light' : rawLight) as LightThemeId
+    const rawDark = settings['general.darkTheme'] || 'default-dark'
+    const darkTheme = (rawDark === 'dark' ? 'default-dark' : rawDark) as DarkThemeId
+    const rawLight = settings['general.lightTheme'] || 'default-light'
+    const lightTheme = (rawLight === 'light' ? 'default-light' : rawLight) as LightThemeId
     set({
       theme: (settings['general.theme'] as 'dark' | 'light' | 'system') || 'system',
       darkTheme,

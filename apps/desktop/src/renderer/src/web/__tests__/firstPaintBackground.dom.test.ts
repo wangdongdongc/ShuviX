@@ -259,9 +259,9 @@ describe('FP-8 web.html 的内联脚本', () => {
     new Function(inlineThemeScript())()
   }
 
-  it('FP-8a 什么都没存 → github-dark、深色、不垫底色', () => {
+  it('FP-8a 什么都没存 → default-dark、深色、不垫底色', () => {
     runInline()
-    expect(html().getAttribute('data-theme')).toBe('github-dark')
+    expect(html().getAttribute('data-theme')).toBe('default-dark')
     expect(html().style.colorScheme).toBe('dark')
     expect(html().style.backgroundColor).toBe('')
   })
@@ -276,19 +276,19 @@ describe('FP-8 web.html 的内联脚本', () => {
     expect(html().style.backgroundColor).toBe('rgb(1, 2, 3)')
   })
 
-  it('FP-8c theme=system + 系统深色 → github-dark、深色', () => {
+  it('FP-8c theme=system + 系统深色 → default-dark、深色', () => {
     localStorage.setItem('theme', 'system')
     runInline()
     expect(window.matchMedia).toHaveBeenCalledWith('(prefers-color-scheme: dark)')
-    expect(html().getAttribute('data-theme')).toBe('github-dark')
+    expect(html().getAttribute('data-theme')).toBe('default-dark')
     expect(html().style.colorScheme).toBe('dark')
   })
 
-  it('FP-8c theme=system + 系统浅色 → github-light、浅色', () => {
+  it('FP-8c theme=system + 系统浅色 → default-light、浅色', () => {
     localStorage.setItem('theme', 'system')
     dark = false
     runInline()
-    expect(html().getAttribute('data-theme')).toBe('github-light')
+    expect(html().getAttribute('data-theme')).toBe('default-light')
     expect(html().style.colorScheme).toBe('light')
   })
 

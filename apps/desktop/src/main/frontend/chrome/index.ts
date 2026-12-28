@@ -36,13 +36,13 @@ import {
 /** 侧边栏外观：与桌面渲染层 settingsStore.loadSettings 同一套取值与缺省 */
 export function panelAppearance(): ChromePanelAppearance {
   const get = (key: string): string | undefined => settingsDao.findByKey(key) || undefined
-  const rawDark = get('general.darkTheme') || 'github-dark'
-  const rawLight = get('general.lightTheme') || 'github-light'
+  const rawDark = get('general.darkTheme') || 'default-dark'
+  const rawLight = get('general.lightTheme') || 'default-light'
   const theme = get('general.theme') || 'system'
   return {
     theme: theme === 'light' || theme === 'system' ? theme : 'dark',
-    darkTheme: rawDark === 'dark' ? 'github-dark' : rawDark,
-    lightTheme: rawLight === 'light' ? 'github-light' : rawLight,
+    darkTheme: rawDark === 'dark' ? 'default-dark' : rawDark,
+    lightTheme: rawLight === 'light' ? 'default-light' : rawLight,
     fontSize: Number(get('general.fontSize')) || 14,
     focusMode: get('appearance.focusMode') !== 'false',
     language: get('general.language') || i18next.language || 'en'

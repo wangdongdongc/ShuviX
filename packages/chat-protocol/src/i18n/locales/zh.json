@@ -822,6 +822,7 @@
     "lightThemeVariant": "浅色主题",
     "notebookTheme": "笔记本主题",
     "notebookThemeDefault": "默认",
+    "themeDefault": "默认",
     "themeGitHubDark": "GitHub Dark",
     "themeDracula": "Dracula",
     "themeOneDark": "One Dark",

@@ -27,8 +27,8 @@ const WIDGET = 'theme-probe'
 const THEME_KEYS = ['general.theme', 'general.darkTheme', 'general.lightTheme'] as const
 const DEFAULTS: Record<(typeof THEME_KEYS)[number], string> = {
   'general.theme': 'system',
-  'general.darkTheme': 'github-dark',
-  'general.lightTheme': 'github-light'
+  'general.darkTheme': 'default-dark',
+  'general.lightTheme': 'default-light'
 }
 
 /** 组件界面：主题名、明暗、计数器；themeColor 挂在 window 上给 spec 调 */

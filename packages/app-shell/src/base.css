@@ -925,6 +925,108 @@ span.sb-icon {
   color: var(--color-text-primary);
 }
 
+/* 默认深色主题 token 配色（macOS / Xcode 风格） */
+[data-theme='default-dark'] .hljs-keyword,
+[data-theme='default-dark'] .hljs-selector-tag,
+[data-theme='default-dark'] .hljs-built_in {
+  color: #fc5fa3;
+}
+[data-theme='default-dark'] .hljs-string,
+[data-theme='default-dark'] .hljs-attr {
+  color: #fc6a5d;
+}
+[data-theme='default-dark'] .hljs-number,
+[data-theme='default-dark'] .hljs-literal,
+[data-theme='default-dark'] .hljs-symbol {
+  color: #d0bf69;
+}
+[data-theme='default-dark'] .hljs-comment,
+[data-theme='default-dark'] .hljs-doctag {
+  color: #7f8c98;
+  font-style: italic;
+}
+[data-theme='default-dark'] .hljs-function,
+[data-theme='default-dark'] .hljs-title {
+  color: #67b7a4;
+}
+[data-theme='default-dark'] .hljs-type,
+[data-theme='default-dark'] .hljs-title.class_ {
+  color: #d0a8ff;
+}
+[data-theme='default-dark'] .hljs-params {
+  color: #ebebed;
+}
+[data-theme='default-dark'] .hljs-meta {
+  color: #fd8f3f;
+}
+[data-theme='default-dark'] .hljs-variable,
+[data-theme='default-dark'] .hljs-template-variable {
+  color: #5dd8ff;
+}
+[data-theme='default-dark'] .hljs-selector-class,
+[data-theme='default-dark'] .hljs-regexp {
+  color: #9ef1dd;
+}
+[data-theme='default-dark'] .hljs-addition {
+  color: #aff5b4;
+  background: rgba(48, 209, 88, 0.14);
+}
+[data-theme='default-dark'] .hljs-deletion {
+  color: #ffdcd7;
+  background: rgba(255, 69, 58, 0.16);
+}
+
+/* 默认浅色主题 token 配色（macOS / Xcode 风格） */
+[data-theme='default-light'] .hljs-keyword,
+[data-theme='default-light'] .hljs-selector-tag,
+[data-theme='default-light'] .hljs-built_in {
+  color: #ad3da4;
+}
+[data-theme='default-light'] .hljs-string,
+[data-theme='default-light'] .hljs-attr {
+  color: #c41a16;
+}
+[data-theme='default-light'] .hljs-number,
+[data-theme='default-light'] .hljs-literal,
+[data-theme='default-light'] .hljs-symbol {
+  color: #1c00cf;
+}
+[data-theme='default-light'] .hljs-comment,
+[data-theme='default-light'] .hljs-doctag {
+  color: #6c7986;
+  font-style: italic;
+}
+[data-theme='default-light'] .hljs-function,
+[data-theme='default-light'] .hljs-title {
+  color: #3e8087;
+}
+[data-theme='default-light'] .hljs-type,
+[data-theme='default-light'] .hljs-title.class_ {
+  color: #6f42c1;
+}
+[data-theme='default-light'] .hljs-params {
+  color: #1d1d1f;
+}
+[data-theme='default-light'] .hljs-meta {
+  color: #78492a;
+}
+[data-theme='default-light'] .hljs-variable,
+[data-theme='default-light'] .hljs-template-variable {
+  color: #272ad8;
+}
+[data-theme='default-light'] .hljs-selector-class,
+[data-theme='default-light'] .hljs-regexp {
+  color: #267507;
+}
+[data-theme='default-light'] .hljs-addition {
+  color: #1b7f37;
+  background: rgba(52, 199, 89, 0.12);
+}
+[data-theme='default-light'] .hljs-deletion {
+  color: #b42318;
+  background: rgba(255, 59, 48, 0.1);
+}
+
 /* 暗色主题 token 配色（所有深色系主题共用） */
 [data-theme='dark'] .hljs-keyword,
 [data-theme='dark'] .hljs-selector-tag,

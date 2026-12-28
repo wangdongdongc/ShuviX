@@ -72,8 +72,8 @@ export function figureThemeId(
   rootThemeId: string,
   appearance: Pick<ChatAppearance, 'lightTheme' | 'darkTheme'> | undefined
 ): string {
-  if (scheme === 'light') return appearance?.lightTheme || 'github-light'
-  if (scheme === 'dark') return appearance?.darkTheme || 'github-dark'
+  if (scheme === 'light') return appearance?.lightTheme || 'default-light'
+  if (scheme === 'dark') return appearance?.darkTheme || 'default-dark'
   return rootThemeId
 }
 

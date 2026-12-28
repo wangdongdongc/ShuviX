@@ -33,8 +33,8 @@ export interface WidgetThemeState {
   dark: string
 }
 
-const DEFAULT_LIGHT = 'github-light'
-const DEFAULT_DARK = 'github-dark'
+const DEFAULT_LIGHT = 'default-light'
+const DEFAULT_DARK = 'default-dark'
 
 /** 导出项目里的选择：没有设置可读，跟系统明暗、用默认那一对 */
 export const WIDGET_EXPORT_THEME: WidgetThemeState = {

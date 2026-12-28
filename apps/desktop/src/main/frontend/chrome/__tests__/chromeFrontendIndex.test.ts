@@ -345,8 +345,8 @@ describe('PA-1 / PA-2 panelAppearance', () => {
     i18next.language = 'ja'
     expect(panelAppearance()).toStrictEqual({
       theme: 'system',
-      darkTheme: 'github-dark',
-      lightTheme: 'github-light',
+      darkTheme: 'default-dark',
+      lightTheme: 'default-light',
       fontSize: 14,
       focusMode: true,
       language: 'ja'
@@ -371,12 +371,12 @@ describe('PA-1 / PA-2 panelAppearance', () => {
     expect(panelAppearance().theme).toBe(expected)
   })
 
-  it('PA-2 旧的主题名 dark / light 换成 github-dark / github-light，其余原样', () => {
+  it('PA-2 旧的主题名 dark / light 换成 default-dark / default-light，其余原样', () => {
     mocks.settings.set('general.darkTheme', 'dark')
     mocks.settings.set('general.lightTheme', 'light')
     expect(panelAppearance()).toMatchObject({
-      darkTheme: 'github-dark',
-      lightTheme: 'github-light'
+      darkTheme: 'default-dark',
+      lightTheme: 'default-light'
     })
     mocks.settings.set('general.darkTheme', 'dracula')
     mocks.settings.set('general.lightTheme', 'solarized-light')

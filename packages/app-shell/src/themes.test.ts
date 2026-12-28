@@ -153,12 +153,13 @@ describe('themes.css —— 每套主题都声明 color-scheme', () => {
     body: m[2]
   }))
 
-  it('自检：11 套主题块都被解析出来了', () => {
-    expect(blocks.map((b) => b.theme)).toHaveLength(11)
-    expect(new Set(blocks.map((b) => b.theme)).size).toBe(11) // 没有重名块
+  it('自检：13 套主题块都被解析出来了', () => {
+    expect(blocks.map((b) => b.theme)).toHaveLength(13)
+    expect(new Set(blocks.map((b) => b.theme)).size).toBe(13) // 没有重名块
   })
 
   it.each([
+    'default-dark',
     'github-dark',
     'nord',
     'tokyo-night',
@@ -166,6 +167,7 @@ describe('themes.css —— 每套主题都声明 color-scheme', () => {
     'one-dark',
     'catppuccin-mocha',
     'gruvbox-dark',
+    'default-light',
     'github-light',
     'solarized-light',
     'one-light',
@@ -371,9 +373,9 @@ describe('themes.css —— 分类框的 tint / ink 与中性 wash（TH-1…6）
     }
   })
 
-  it('TH-3 11 套主题 × 8 槽：tint 上的 ink 对比度都 ≥ 4.5（按 css 里的公式、图直接坐在页面底上复算）', () => {
-    // 前提：11 套主题的底色与明暗都解析出来了（缺一项，下面那套主题会变成 NaN 而不是报错）
-    expect(THEMES).toHaveLength(11)
+  it('TH-3 13 套主题 × 8 槽：tint 上的 ink 对比度都 ≥ 4.5（按 css 里的公式、图直接坐在页面底上复算）', () => {
+    // 前提：13 套主题的底色与明暗都解析出来了（缺一项，下面那套主题会变成 NaN 而不是报错）
+    expect(THEMES).toHaveLength(13)
     for (const t of THEMES) {
       expect(t.scheme, t.theme).toMatch(/^(dark|light)$/)
       expect(t.bgPrimary, t.theme).toMatch(/^#[0-9a-f]{3,6}$/i)
@@ -385,7 +387,7 @@ describe('themes.css —— 分类框的 tint / ink 与中性 wash（TH-1…6）
     expect(failures).toEqual([])
   })
 
-  it('TH-4 自检：对比度公式对得上 WCAG 的已知值；恰好算了 88 对、都是有限数', () => {
+  it('TH-4 自检：对比度公式对得上 WCAG 的已知值；恰好算了 104 对、都是有限数', () => {
     const black = hexRgb('#000')
     const white = hexRgb('#fff')
     expect(contrast(black, white)).toBeCloseTo(21, 5)
@@ -398,8 +400,8 @@ describe('themes.css —— 分类框的 tint / ink 与中性 wash（TH-1…6）
     expect(hexRgb('#abc')).toEqual(hexRgb('#aabbcc'))
 
     const pairs = inkPairs(PAGE_FRACTION)
-    expect(pairs).toHaveLength(88)
-    expect(new Set(pairs.map((p) => `${p.theme}/${p.slot}`)).size).toBe(88)
+    expect(pairs).toHaveLength(104)
+    expect(new Set(pairs.map((p) => `${p.theme}/${p.slot}`)).size).toBe(104)
     for (const pair of pairs) {
       expect(Number.isFinite(pair.ratio), `${pair.theme} viz-${pair.slot}`).toBe(true)
       expect(pair.ratio).toBeGreaterThanOrEqual(1)

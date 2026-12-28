@@ -289,6 +289,7 @@ function showMainWindow(): void {
 
 /** 各主题对应的窗口背景色（用于创建窗口时避免白闪） */
 const THEME_BG_COLORS: Record<string, string> = {
+  'default-dark': '#1e1e1e',
   'github-dark': '#0d1117',
   dracula: '#282a36',
   'one-dark': '#282c34',
@@ -296,6 +297,7 @@ const THEME_BG_COLORS: Record<string, string> = {
   'gruvbox-dark': '#282828',
   nord: '#2e3440',
   'tokyo-night': '#1a1b26',
+  'default-light': '#ffffff',
   'github-light': '#ffffff',
   'one-light': '#fafafa',
   'catppuccin-latte': '#eff1f5',
@@ -312,16 +314,16 @@ function getThemeBgColor(): string {
       const resolved = dark ? 'dark' : 'light'
       themeId =
         resolved === 'light'
-          ? settingsDao.findByKey('general.lightTheme') || 'github-light'
-          : settingsDao.findByKey('general.darkTheme') || 'github-dark'
+          ? settingsDao.findByKey('general.lightTheme') || 'default-light'
+          : settingsDao.findByKey('general.darkTheme') || 'default-dark'
     } else if (mode === 'light') {
-      themeId = settingsDao.findByKey('general.lightTheme') || 'github-light'
+      themeId = settingsDao.findByKey('general.lightTheme') || 'default-light'
     } else {
-      themeId = settingsDao.findByKey('general.darkTheme') || 'github-dark'
+      themeId = settingsDao.findByKey('general.darkTheme') || 'default-dark'
     }
-    return THEME_BG_COLORS[themeId] || '#0d1117'
+    return THEME_BG_COLORS[themeId] || '#1e1e1e'
   } catch {
-    return '#0d1117'
+    return '#1e1e1e'
   }
 }
 
