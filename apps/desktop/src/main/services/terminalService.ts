@@ -5,6 +5,7 @@
  * - 远程运行环境（Unkernel / 未来 Docker / SSH）：经 `runtimeDriverRegistry` 取得环境 `ExecClient`
  *   并按需挂载工作区，复用完全相同的 `ptyOpen` / `write` / `resize` / `kill` 生命周期。
  */
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
@@ -33,11 +34,24 @@ const terminals = new Map<string, TerminalInstance>()
 const pendingWindowCancels = new Map<number, Set<() => void>>()
 let counter = 0
 
-function getDefaultLocalShell(): string {
-  if (process.platform === 'win32') {
-    return process.env.COMSPEC || 'powershell.exe'
+export function getDefaultLocalShell(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  exists: (p: string) => boolean = existsSync
+): string {
+  if (platform === 'win32') {
+    return env.COMSPEC?.trim() || 'powershell.exe'
   }
-  return process.env.SHELL || '/bin/zsh'
+  const envShell = env.SHELL?.trim()
+  if (envShell && exists(envShell)) return envShell
+  const candidates =
+    platform === 'darwin'
+      ? ['/bin/zsh', '/bin/bash', '/bin/sh']
+      : ['/bin/bash', '/bin/zsh', '/bin/sh']
+  for (const candidate of candidates) {
+    if (exists(candidate)) return candidate
+  }
+  return envShell || '/bin/sh'
 }
 
 export interface CreateTerminalParams {
@@ -91,10 +105,12 @@ async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
     for (const [k, v] of Object.entries(process.env)) {
       if (typeof v === 'string') env[k] = v
     }
-    env.TERM ??= 'xterm-256color'
+    const shell = getDefaultLocalShell()
+    if (!env.TERM?.trim()) env.TERM = 'xterm-256color'
+    if (process.platform !== 'win32') env.SHELL = shell
     return {
       execClient,
-      argv: [getDefaultLocalShell()],
+      argv: [shell],
       cwd: cwd || process.env.HOME || '/',
       env,
       envLabel: HOST_ENVIRONMENT_ID

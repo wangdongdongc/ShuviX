@@ -65,6 +65,10 @@ export SHUVIX_DATA_DIR
 export SHUVIX_WORKSPACE_DIR
 export HOME="${SHUVIX_DATA_DIR}/home"
 export XDG_CONFIG_HOME="${SHUVIX_DATA_DIR}/.config"
+_env_shell="$(printenv SHELL 2>/dev/null || true)"
+_env_term="$(printenv TERM 2>/dev/null || true)"
+export SHELL="${_env_shell:-/bin/bash}"
+export TERM="${_env_term:-xterm-256color}"
 
 CMD=(
   "$SHUVIX_BIN"
