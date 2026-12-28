@@ -76,14 +76,12 @@ export interface BotsSectionCaps {
   archivedProjects?: Array<{ id: string; name: string }>
 }
 
-/** 每组先给几条（超出的折在「查看更多」后面）—— 侧栏一眼该看得完，旧会话按需再放 */
+/** 每组先给几条（超出的折在「查看更多」后面）—— 侧栏一眼该看得完，旧会话按需再放；每次点「查看更多」再多放同等数量 */
 const GROUP_VISIBLE_LIMIT = 8
-/** 两层导航里进了某一组之后那一页先放出的条数：那一页整屏都是这一组，不必像树里那样只露 8 条 */
+/** 两层导航里进了某一组之后那一页先放出的条数（每次点「查看更多」再多放同等数量）：那一页整屏都是这一组，不必像树里那样只露 8 条 */
 const SCOPE_VISIBLE_LIMIT = 30
 /** 顶层搜索最多列出几条 */
 const SEARCH_RESULT_LIMIT = 50
-/** 每点一次「查看更多」再多放出的条数 */
-const GROUP_PAGE_SIZE = 20
 
 /** 侧栏右键菜单「在运行环境中新建」子菜单项 */
 export interface SidebarRuntimeEnvOption {
@@ -191,8 +189,8 @@ export interface DrillNav {
 
 /**
  * 按项目分组的会话列表（桌面/扩展共用）—— 项目为骨架，会话填入，末尾临时对话组
- * （摊开的纯分节：无图标无折叠，见 SessionGroup 的 temp 形态；仍受每组 20 条的
- * 「查看全部」限额约束；侧栏里常驻，没有临时会话时是一行「新对话」，日历里没有就不画）。侧栏再经 projectsSection 给项目组套一层同形态的「项目」分节
+ * （摊开的纯分节：无图标无折叠，见 SessionGroup 的 temp 形态；仍受每组默认展示条数与
+ * 「查看更多」限额约束；侧栏里常驻，没有临时会话时是一行「新对话」，日历里没有就不画）。侧栏再经 projectsSection 给项目组套一层同形态的「项目」分节
  * 标题 —— 于是「项目」与「临时对话」是两个并列的分节（各自上方一条分隔线），而不再是
  * 顶栏标题与它下面的一切。
  * 数据读 chat-ui 的 chatStore（sessions/active/streams/pending/shared/telegram），项目列表由宿主传入。
@@ -242,8 +240,8 @@ export function ProjectSessionGroups({
   const { dim } = useFocusDim()
   const handleSelect = onSelect ?? setActiveSessionId
 
-  // 各组经「查看更多」额外放出的条数（每点一次加一页），组内会话很多时不至于一下全铺开
-  const [extraVisible, setExtraVisible] = useState<Record<string, number>>({})
+  // 各组经「查看更多」额外展开的页数（每点一次多展示一页，每页条数等于该组默认展示条数）
+  const [extraPages, setExtraPages] = useState<Record<string, number>>({})
 
   // 项目名快查表（用于排序/标签）
   const projectNames = useMemo(() => {
@@ -721,7 +719,7 @@ export function ProjectSessionGroups({
     location?: (s: Session) => string,
     initialLimit = GROUP_VISIBLE_LIMIT
   ): React.JSX.Element => {
-    const limit = initialLimit + (extraVisible[groupKey] ?? 0)
+    const limit = initialLimit * (1 + (extraPages[groupKey] ?? 0))
     const shownSessions =
       groupSessions.length <= limit ? groupSessions : groupSessions.slice(0, limit)
     return (
@@ -768,9 +766,9 @@ export function ProjectSessionGroups({
         {shownSessions.length < groupSessions.length && (
           <div
             onClick={() =>
-              setExtraVisible((prev) => ({
+              setExtraPages((prev) => ({
                 ...prev,
-                [groupKey]: (prev[groupKey] ?? 0) + GROUP_PAGE_SIZE
+                [groupKey]: (prev[groupKey] ?? 0) + 1
               }))
             }
             // 与同组会话项一致：活动组内逐项淡化（本行永不是选中项，故恒淡）；

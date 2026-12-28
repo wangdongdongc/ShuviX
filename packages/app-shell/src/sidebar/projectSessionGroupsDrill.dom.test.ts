@@ -17,7 +17,7 @@
  *   DR-10..14 只画那一组；工具栏里的「新对话」（项目 / 聊天直接建，bot 先选位置）；知识库文件夹 / Bot 文件排在会话与空态上方
  *             （归档 / 缺失 / pending registry 不展示）
  *   DR-15..16-row 标准单行会话行（无 detail/time/preview/row-dot、有图标与常规状态标记，不调用 `api.list`）
- *   DR-21..23 组内变更重渲染与 30/+20 分页全程零拉取 `api.list`
+ *   DR-21..23 组内变更重渲染与 30/+30 分页全程零拉取 `api.list`
  *   DR-24..27 标准单行未读点（含 agent/pending/resident 优先级）、子会话折叠/展开、bot 行位置语义、点行与右键
  *   DR-28..31 空组与不在了的组（项目被删、bot 不在了、bot 归档了）
  *   DR-32 从组里回到顶层
@@ -903,16 +903,21 @@ describe('drill inside a group: rows', () => {
     expect(api.list).not.toHaveBeenCalled()
   })
 
-  it('DR-22 / DR-23 55 sessions: view-more adds 20 and leaves 5, with zero preview fetches', async () => {
-    store.sessions = many(55)
+  it('DR-22 / DR-23 65 sessions: view-more adds 30 and leaves 5, with zero preview fetches', async () => {
+    store.sessions = many(65)
     await mount({ drill: drillAt('p1') })
     expect(sessionRows()).toHaveLength(30)
-    expect(viewMore()!.textContent).toBe(`${S.viewMore}25`)
+    expect(viewMore()!.textContent).toBe(`${S.viewMore}35`)
     expect(api.list).not.toHaveBeenCalled()
 
     await click(viewMore()!)
-    expect(sessionRows()).toHaveLength(50)
+    expect(sessionRows()).toHaveLength(60)
     expect(viewMore()!.textContent).toBe(`${S.viewMore}5`)
+    expect(api.list).not.toHaveBeenCalled()
+
+    await click(viewMore()!)
+    expect(sessionRows()).toHaveLength(65)
+    expect(viewMore()).toBeNull()
     expect(api.list).not.toHaveBeenCalled()
   })
 
@@ -2526,15 +2531,20 @@ describe('drill: tempInPlace', () => {
     expect(scopeList()).toBeNull()
   })
 
-  it('DR-TP2 tempInPlace shows 8 rows before view-more and pages by 20 without fetching previews', async () => {
-    store.sessions = Array.from({ length: 10 }, (_, i) => temp(`t${i}`))
+  it('DR-TP2 tempInPlace shows 8 rows before view-more and pages by 8 without fetching previews', async () => {
+    store.sessions = Array.from({ length: 18 }, (_, i) => temp(`t${i}`))
     await mount({ drill: { ...drillAt(null), tempInPlace: true } })
 
     expect(rowIds()).toEqual(['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7'])
-    expect(viewMore()!.textContent).toBe(`${S.viewMore}2`)
+    expect(viewMore()!.textContent).toBe(`${S.viewMore}10`)
 
     await click(viewMore()!)
-    expect(sessionRows()).toHaveLength(10)
+    expect(sessionRows()).toHaveLength(16)
+    expect(viewMore()!.textContent).toBe(`${S.viewMore}2`)
+    expect(api.list).not.toHaveBeenCalled()
+
+    await click(viewMore()!)
+    expect(sessionRows()).toHaveLength(18)
     expect(viewMore()).toBeNull()
     expect(api.list).not.toHaveBeenCalled()
   })
