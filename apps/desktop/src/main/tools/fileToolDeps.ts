@@ -15,6 +15,10 @@ import { posix as posixPath } from 'node:path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { createWorkspacePathMapper } from '@shuvix/chat-protocol/sessionWorkspace'
 import {
+  controlPlaneFileSystemPort,
+  isControlPlanePath
+} from '../utils/toolUtils/controlPlaneFsPort'
+import {
   createDesktopExecFileSystemPort,
   nodeFileSystemPort
 } from '../utils/toolUtils/nodeFileSystemPort'
@@ -30,7 +34,12 @@ import {
   withFileLock
 } from '../utils/toolUtils/fileTime'
 import { getDesktopResourceGateway } from '../services/resourceWiring'
-import { expectedToolRemoteCwd, resolveToolExecEnv, toolRuntimeEnvId } from './toolExecEnv'
+import {
+  expectedToolRemoteCwd,
+  isToolRemoteExecEnv,
+  resolveToolExecEnv,
+  toolRuntimeEnvId
+} from './toolExecEnv'
 import {
   resolveProjectConfig,
   getDesktopSecurityContext,
@@ -86,11 +95,12 @@ export function bundleRelOf(absPath: string): string | null {
 
 export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoders): FileToolDeps {
   const sid = ctx.sessionId
-  const isRemote = (): boolean => toolRuntimeEnvId(sid) !== HOST_ENVIRONMENT_ID
+  const isRemote = (): boolean => isToolRemoteExecEnv(sid)
+  const isMountedRemote = (): boolean => toolRuntimeEnvId(sid) !== HOST_ENVIRONMENT_ID
   let cachedRemoteCwd: string | undefined
   let cachedMapGuestPath: ((guestPath: string) => string) | undefined
   const mapGuestToHost = (p: string): string => {
-    if (!isRemote()) return p
+    if (!isMountedRemote()) return p
     if (cachedMapGuestPath) return cachedMapGuestPath(p)
     const hostRoot = resolveProjectConfig(sid).workingDirectory
     const guestRoot = cachedRemoteCwd ?? expectedToolRemoteCwd(sid)
@@ -103,17 +113,35 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
     return env.client
   })
 
-  const activePort = (): FileToolDeps['port'] => (isRemote() ? remotePort : nodeFileSystemPort)
+  // 控制面内部路径（如知识库管理员、笔记本编辑 /config 下的 md）恒走控制面本机 fs，
+  // 避免在外部默认 shuvix-execd（双容器）模式下把控制面 /config 文件误发给执行容器
+  const portForPath = (p: string): FileToolDeps['port'] => {
+    if (isRemote() && !isMountedRemote() && isControlPlanePath(p)) {
+      return controlPlaneFileSystemPort
+    }
+    return isRemote() ? remotePort : nodeFileSystemPort
+  }
   const dynamicPort: FileToolDeps['port'] = {
-    stat: (p) => activePort().stat(p),
-    readTextLines: (p) => activePort().readTextLines(p),
-    readFile: (p) => activePort().readFile(p),
-    readBytes: (p, offset, length) => activePort().readBytes(p, offset, length),
-    writeFile: (p, content) => activePort().writeFile(p, content),
-    readdir: (p) => activePort().readdir(p),
-    readLink: (p) => activePort().readLink!(p),
-    rename: (from, to) => activePort().rename!(from, to),
-    remove: (p) => activePort().remove!(p)
+    stat: (p) => portForPath(p).stat(p),
+    readTextLines: (p) => portForPath(p).readTextLines(p),
+    readFile: (p) => portForPath(p).readFile(p),
+    readBytes: (p, offset, length) => portForPath(p).readBytes(p, offset, length),
+    writeFile: (p, content) => portForPath(p).writeFile(p, content),
+    readdir: (p) => portForPath(p).readdir(p),
+    readLink: (p) => portForPath(p).readLink!(p),
+    rename: async (from, to) => {
+      const srcPort = portForPath(from)
+      const dstPort = portForPath(to)
+      if (srcPort !== dstPort) {
+        const err = new Error(
+          `Cannot rename across control-plane and execution-plane filesystems: "${from}" -> "${to}"`
+        ) as NodeJS.ErrnoException
+        err.code = 'EXDEV'
+        throw err
+      }
+      await srcPort.rename!(from, to)
+    },
+    remove: (p) => portForPath(p).remove!(p)
   }
 
   const resourceGateway = getDesktopResourceGateway(sid)
@@ -131,7 +159,7 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
         }
         if (isRemote()) {
           await assertNotModifiedSinceReadAsync(sid, p, async (path) => {
-            const st = await remotePort.stat(path)
+            const st = await portForPath(path).stat(path)
             return st ? st.mtimeMs : null
           })
           return
@@ -145,7 +173,9 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
     // 远程 POSIX 运行环境统一按 POSIX 路径解析到远程工作目录
     resolvePath: (p, mode) => {
       if (isRemote()) {
-        const base = cachedRemoteCwd ?? expectedToolRemoteCwd(sid)
+        const base = isMountedRemote()
+          ? (cachedRemoteCwd ?? expectedToolRemoteCwd(sid))
+          : (cachedRemoteCwd ?? resolveProjectConfig(sid).workingDirectory)
         return posixPath.isAbsolute(p) ? posixPath.normalize(p) : posixPath.resolve(base, p)
       }
       const cwd = resolveProjectConfig(sid).workingDirectory

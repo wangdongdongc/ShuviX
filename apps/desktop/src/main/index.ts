@@ -200,6 +200,16 @@ import {
   secondInstanceVerdict,
   writeHeadlessAddress
 } from './utils/headlessInstance'
+import {
+  resolveDefaultExecdConfig,
+  validateContainerExecdConfig
+} from './utils/execd/defaultExecdConfig'
+import {
+  getDefaultExecClient,
+  isExternalDefaultExecd,
+  peekDefaultExecSysInfo,
+  stopDefaultExecClient
+} from './utils/execd/defaultExecClient'
 import { NETWORK_ADMISSION_POLICY, NETWORK_PORT_KEY, parseNetworkPort } from '../shared/network'
 const log = createLogger('App')
 
@@ -238,6 +248,17 @@ if (headlessArgs.help) {
     bind: headlessArgs.bind,
     container: headlessArgs.container
   })
+  // 容器控制面模式强制要求配置外部 shuvix-execd；非容器模式下若显式配置了 SHUVIX_DEFAULT_EXECD_URL 也提前校验
+  try {
+    if (headlessArgs.container) {
+      validateContainerExecdConfig(process.env)
+    } else {
+      resolveDefaultExecdConfig(process.env)
+    }
+  } catch (err) {
+    printHeadlessLine(headlessArgsErrorLine(err instanceof Error ? err.message : String(err)))
+    app.exit(2)
+  }
   const deprecation = headlessArgs.container ? undefined : headlessDeprecationLine(headlessArgs)
   if (deprecation) printHeadlessLine(deprecation)
   // macOS：不要 Dock 图标（ready 之后再藏一次，见下）
@@ -1284,25 +1305,36 @@ app.whenReady().then(async () => {
   )
 
   // Chrome 扩展：桥服务（本地组件连进来）+ 每次启动重写原生消息宿主的启动脚本与各浏览器的清单。
+  // 容器控制面模式下没有本机 Chrome 扩展原生宿主，跳过启动以避免只读根文件系统上无谓报错。
   // token 与 CLI 共用 —— cliServer.start 同步生成，此刻已经在了
   step('registerChromeFrontend', () => registerChromeFrontend())
-  step('chromeBridge.start', () =>
-    chromeBridge
-      .start({
-        socketPath: chromeBridgeSocketPath({
-          home: homedir(),
-          platform: process.platform,
-          user: userInfo().username,
-          // Windows 的命名管道没有 0600 那种门，名字又是可猜的：每次启动换一个随机后缀，
-          // 真实地址只写进用户目录下的地址文件（本地组件现读），敲门的前提于是与 token 同一道
-          nonce: process.platform === 'win32' ? randomBytes(6).toString('hex') : undefined
-        }),
-        addressFile: chromeBridgeAddressFile(homedir()),
-        getToken: () => cliServer.getToken()
-      })
-      .catch((err) => log.error(`chromeBridge.start failed: ${err}`))
-  )
   if (!isContainerMode()) {
+    const safeUsername = (): string => {
+      try {
+        return userInfo().username || 'shuvix'
+      } catch {
+        return (
+          process.env.USER?.trim() ||
+          (typeof process.getuid === 'function' ? String(process.getuid()) : 'shuvix')
+        )
+      }
+    }
+    step('chromeBridge.start', () =>
+      chromeBridge
+        .start({
+          socketPath: chromeBridgeSocketPath({
+            home: homedir(),
+            platform: process.platform,
+            user: safeUsername(),
+            // Windows 的命名管道没有 0600 那种门，名字又是可猜的：每次启动换一个随机后缀，
+            // 真实地址只写进用户目录下的地址文件（本地组件现读），敲门的前提于是与 token 同一道
+            nonce: process.platform === 'win32' ? randomBytes(6).toString('hex') : undefined
+          }),
+          addressFile: chromeBridgeAddressFile(homedir()),
+          getToken: () => cliServer.getToken()
+        })
+        .catch((err) => log.error(`chromeBridge.start failed: ${err}`))
+    )
     step('installChromeNativeHost', () => void installChromeNativeHost())
   }
 
@@ -1341,7 +1373,9 @@ app.whenReady().then(async () => {
         logger: { warn: (message) => log.warn(message) }
       },
       hostCapabilities: () =>
-        getFixedWorkspaceRoot() ? { projectDirectoryMode: 'fixed-root' } : {},
+        getFixedWorkspaceRoot() || peekDefaultExecSysInfo()?.workspace_root
+          ? { projectDirectoryMode: 'fixed-root' }
+          : {},
       ...(isContainerMode()
         ? {}
         : {
@@ -1358,6 +1392,13 @@ app.whenReady().then(async () => {
           })
     })
   )
+  if (isExternalDefaultExecd()) {
+    void getDefaultExecClient().catch((err) => {
+      log.warn(
+        `Initial external shuvix-execd connection failed (will retry on demand): ${err instanceof Error ? err.message : String(err)}`
+      )
+    })
+  }
   if (isHeadless()) void networkReady.then(announceHeadlessNetwork)
 
   // 带着 md 文件启动：只开 md 窗口，主窗口等用户要（点 Dock / 再点一次应用图标）才开。
@@ -1411,6 +1452,7 @@ const sessionHostQuit = installSessionHostQuitHook(app, {
     cliServer.stop()
     disposePglite()
     closeAllWatchers()
+    void stopDefaultExecClient()
     knowledgeAgentManager.dispose()
   }
 })

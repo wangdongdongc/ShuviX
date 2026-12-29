@@ -8,7 +8,7 @@
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
+import { HOST_ENVIRONMENT_ID, workspaceModeOfEnv } from '@shuvix/chat-protocol/runtimeEnvironment'
 import {
   assertMountedGuestWorkspace,
   resolveWorkspaceMountSpec
@@ -16,6 +16,7 @@ import {
 import type { ExecClient, PtyHandle } from '@shuvix/exec-client'
 import { isClientAlive, onClientGone, pushTo, type ClientRef } from '../ipc/registry'
 import { createLogger } from '../logger'
+import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
 import { getLocalExecClient } from '../utils/execd/localExecDriver'
 import { getTempWorkspace, getTempWorkspaceBase } from '../utils/paths'
 import { runtimeEnvStore } from './runtimeEnv'
@@ -99,7 +100,8 @@ async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
   envLabel: string
 }> {
   const { runtimeEnvId, projectId, sessionId, cwd } = params
-  if (!runtimeEnvId || runtimeEnvId === HOST_ENVIRONMENT_ID) {
+  const effectiveEnvId = runtimeEnvId?.trim() || HOST_ENVIRONMENT_ID
+  if (effectiveEnvId === HOST_ENVIRONMENT_ID && !isExternalDefaultExecd()) {
     const execClient = await getLocalExecClient()
     const env: Record<string, string> = {}
     for (const [k, v] of Object.entries(process.env)) {
@@ -117,15 +119,18 @@ async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
     }
   }
 
-  const env = runtimeEnvStore.get(runtimeEnvId)
+  const env = runtimeEnvStore.get(effectiveEnvId)
   if (!env) {
-    throw new Error(`Runtime environment not found: ${runtimeEnvId}`)
+    throw new Error(`Runtime environment not found: ${effectiveEnvId}`)
   }
   const driver = runtimeDriverRegistry.get(env.kind)
   if (!driver) {
     throw new Error(`Runtime environment "${env.name}" has no registered execution driver`)
   }
-  const execClient = await driver.ensureClient(env)
+  const execClient =
+    effectiveEnvId === HOST_ENVIRONMENT_ID
+      ? await getDefaultExecClient()
+      : await driver.ensureClient(env)
   let hostCwd = cwd?.trim() || ''
   if (!hostCwd && sessionId?.trim()) {
     try {
@@ -143,26 +148,37 @@ async function resolveTerminalTarget(params: CreateTerminalParams): Promise<{
       hostCwd = ''
     }
   }
+  const workspaceMode = driver.workspaceMode ?? workspaceModeOfEnv(env)
   if (!hostCwd) {
-    hostCwd = safeFallbackRemoteHostCwd(sessionId)
+    hostCwd =
+      workspaceMode === 'native'
+        ? execClient.info?.workspace_root || execClient.info?.home_dir || '/'
+        : safeFallbackRemoteHostCwd(sessionId)
   }
-  const spec = resolveWorkspaceMountSpec({
-    hostWorkingDirectory: hostCwd,
-    projectId,
-    sessionId,
-    tempWorkspaceBase: safeTempWorkspaceBase()
-  })
-  const mounted = await driver.mountWorkspace(env, spec.mountKey, spec.hostPath)
-  const guestCwd = assertMountedGuestWorkspace(mounted, spec.hostPath)
+
+  let effectiveCwd = hostCwd
+  if (workspaceMode === 'mounted') {
+    if (!driver.mountWorkspace) {
+      throw new Error(`Runtime environment "${env.name}" requires mountWorkspace`)
+    }
+    const spec = resolveWorkspaceMountSpec({
+      hostWorkingDirectory: hostCwd,
+      projectId,
+      sessionId,
+      tempWorkspaceBase: safeTempWorkspaceBase()
+    })
+    const mounted = await driver.mountWorkspace(env, spec.mountKey, spec.hostPath)
+    effectiveCwd = assertMountedGuestWorkspace(mounted, spec.hostPath)
+  }
+
+  const remoteShell = execClient.info?.shell?.trim()
   return {
     execClient,
-    argv: [
-      '/bin/sh',
-      '-c',
-      'if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'
-    ],
-    cwd: guestCwd,
-    envLabel: runtimeEnvId
+    argv: remoteShell
+      ? [remoteShell, '-l']
+      : ['/bin/sh', '-c', 'if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'],
+    cwd: effectiveCwd,
+    envLabel: effectiveEnvId
   }
 }
 

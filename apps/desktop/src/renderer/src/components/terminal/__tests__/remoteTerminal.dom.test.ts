@@ -26,7 +26,7 @@ import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import ja from '@shuvix/chat-protocol/i18n/locales/ja.json'
 import {
   DEFAULT_ENVIRONMENT_CAPABILITIES,
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentStatus
@@ -161,9 +161,9 @@ function makeCustomEnv(id: string, name: string): RuntimeEnvironment {
   return {
     id,
     name,
-    kind: 'unikernel',
+    kind: 'unkernel',
     builtin: false,
-    config: { ...DEFAULT_UNIKERNEL_CONFIG },
+    config: { ...DEFAULT_UNKERNEL_CONFIG },
     capabilities: { ...DEFAULT_ENVIRONMENT_CAPABILITIES },
     createdAt: 1000,
     updatedAt: 1000

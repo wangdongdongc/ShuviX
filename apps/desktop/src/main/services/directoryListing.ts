@@ -12,7 +12,8 @@
  */
 import { readdir, stat } from 'fs/promises'
 import { homedir } from 'os'
-import { dirname, isAbsolute, join, resolve } from 'path'
+import { dirname, isAbsolute, join, posix as posixPath, resolve } from 'path'
+import type { ExecClient } from '@shuvix/exec-client'
 import type { DirectoryListing, ListDirectoriesParams } from '../../shared/serverFs'
 
 export type { DirectoryListing, ListDirectoriesParams }
@@ -74,5 +75,62 @@ export async function listDirectories(
   const entries = names
     .slice(0, MAX_DIRECTORY_ENTRIES)
     .map((name) => ({ name, path: join(path, name) }))
+  return truncated ? { ...base, entries, truncated: true } : { ...base, entries }
+}
+
+function resolvePosixListingPath(raw: unknown, home: string): string {
+  const baseHome = posixPath.resolve('/', home || '/')
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (text === '' || text === '~') return baseHome
+  if (text.startsWith('~/')) return posixPath.resolve(baseHome, text.slice(2))
+  return posixPath.isAbsolute(text) ? posixPath.resolve(text) : posixPath.resolve(baseHome, text)
+}
+
+/** 经 SEP v1 `ExecClient` 列举默认执行环境中的子目录（用于 Docker 双容器 / 外部宿主机 `shuvix-execd`） */
+export async function listDirectoriesViaExecClient(
+  client: ExecClient,
+  params: ListDirectoriesParams | undefined,
+  homeOverride?: string
+): Promise<DirectoryListing> {
+  const home = posixPath.resolve('/', homeOverride || client.info?.home_dir || '/')
+  const path = resolvePosixListingPath(params?.path, home)
+  const parentPath = posixPath.dirname(path)
+  const base = { path, parent: parentPath === path ? null : parentPath, home }
+
+  try {
+    const info = await client.stat(path)
+    if (!info.exists) return { ...base, entries: [], error: 'ENOENT' }
+    if (!info.is_dir) return { ...base, entries: [], error: 'ENOTDIR' }
+  } catch (error) {
+    return { ...base, entries: [], error: errorCodeOf(error) }
+  }
+
+  let dirents: Awaited<ReturnType<ExecClient['readdir']>>
+  try {
+    dirents = await client.readdir(path)
+  } catch (error) {
+    return { ...base, entries: [], error: errorCodeOf(error) }
+  }
+
+  const showHidden = params?.showHidden === true
+  const names: string[] = []
+  for (const dirent of dirents) {
+    if (!showHidden && dirent.name.startsWith('.')) continue
+    if (dirent.is_dir) {
+      names.push(dirent.name)
+    } else if (dirent.is_symlink) {
+      try {
+        const target = await client.stat(posixPath.join(path, dirent.name))
+        if (target.exists && target.is_dir) names.push(dirent.name)
+      } catch {
+        /* 断掉的链接：不列 */
+      }
+    }
+  }
+  names.sort((a, b) => collator.compare(a, b))
+  const truncated = names.length > MAX_DIRECTORY_ENTRIES
+  const entries = names
+    .slice(0, MAX_DIRECTORY_ENTRIES)
+    .map((name) => ({ name, path: posixPath.join(path, name) }))
   return truncated ? { ...base, entries, truncated: true } : { ...base, entries }
 }

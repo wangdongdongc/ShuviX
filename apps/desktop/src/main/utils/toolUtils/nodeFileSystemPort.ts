@@ -1,11 +1,13 @@
 /**
- * 桌面 FileSystemPort 实现 —— 统一经 `shuvix-execd`（SEP v1 `ExecClient`）执行所有底层文件 I/O。
- * 本机默认使用 `getLocalExecClient()`，远程运行环境通过 `createDesktopExecFileSystemPort(getClient)` 注入。
+ * 桌面默认执行环境 FileSystemPort 实现 —— 统一经 `shuvix-execd`（SEP v1 `ExecClient`）执行所有底层文件 I/O。
+ * 默认使用 `getDefaultExecClient()`（桌面为本机 `local`，外部执行环境模式下为 `remote`）；
+ * 特定会话运行环境（如 Unkernel）通过 `createDesktopExecFileSystemPort(getClient)` 注入。
+ * 控制面自身 `/config` 与 `/data` 文件请使用 `controlPlaneFileSystemPort`（`controlPlaneFsPort.ts`）。
  */
 import iconv from 'iconv-lite'
 import type { FileSystemPort } from '@shuvix/agent-runtime'
 import { createExecFileSystemPort, type ExecClient } from '@shuvix/exec-client'
-import { getLocalExecClient } from '../execd/localExecDriver'
+import { getDefaultExecClient } from '../execd/defaultExecClient'
 
 /** 保留换行、回车、制表与 ANSI ESC；其余 C0/C1 控制字符不直接送进模型输出 */
 export const isDisallowedControlCodePoint = (cp: number): boolean =>
@@ -89,7 +91,7 @@ export async function* readDecodedTextLines(
   path: string,
   encoding: string,
   escapeControls = false,
-  getClient: () => Promise<ExecClient> | ExecClient = getLocalExecClient
+  getClient: () => Promise<ExecClient> | ExecClient = getDefaultExecClient
 ): AsyncGenerator<string> {
   const client = await getClient()
   const decoded = decodeByteStream(client.readStream(path), encoding)
@@ -116,6 +118,6 @@ export function createDesktopExecFileSystemPort(
   })
 }
 
-/** 默认本机桌面 FileSystemPort（走 LocalExecDriver -> shuvix-execd） */
+/** 默认执行环境 FileSystemPort（走 getDefaultExecClient -> shuvix-execd） */
 export const nodeFileSystemPort: FileSystemPort =
-  createDesktopExecFileSystemPort(getLocalExecClient)
+  createDesktopExecFileSystemPort(getDefaultExecClient)

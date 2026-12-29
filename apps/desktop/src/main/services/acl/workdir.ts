@@ -11,6 +11,10 @@
 import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
 import { resolveSessionWorkingDirectory } from '@shuvix/chat-protocol/sessionWorkspace'
 import { projectDao } from '../../dao/projectDao'
+import {
+  getRemoteTempWorkspacePath,
+  isExternalDefaultExecd
+} from '../../utils/execd/defaultExecClient'
 import { getTempWorkspace } from '../../utils/paths'
 import { sessionRecords } from '../sessionRecords'
 
@@ -18,10 +22,14 @@ export function sessionWorkingDirectory(sessionId: string): string {
   const row = sessionRecords.pick(sessionId, ['projectId', 'settings'])
   const projectId = projectContextIdOf(row)
   const projectPath = projectId ? projectDao.pick(projectId, ['path'])?.path : undefined
+  const useExternalDefault = isExternalDefaultExecd()
   return resolveSessionWorkingDirectory({
     sessionId,
     projectPath,
     settingsWorkingDirectory: row?.settings?.workingDirectory,
-    tempWorkspaceFor: (sid) => getTempWorkspace(sid, { create: false })
+    tempWorkspaceFor: (sid) =>
+      useExternalDefault
+        ? getRemoteTempWorkspacePath(sid)
+        : getTempWorkspace(sid, { create: false })
   })
 }

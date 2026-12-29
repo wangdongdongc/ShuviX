@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1
+#
+# ShuviX reference execution container image (multi-arch: linux/amd64, linux/arm64).
+#
+# Intentionally language-neutral: ships only minimal OS utilities + static `shuvix-execd`
+# (no Node.js, Python, Go, or Rust pre-installed). Treat this container as a long-lived
+# persistent workspace where you and the agent install whatever toolchains you need.
+#
+# Upgrading ShuviX:
+#   - Routine ShuviX control-plane updates (`docker compose pull shuvix && docker compose up -d shuvix`)
+#     never recreate this container; your installed packages and tools stay intact.
+#   - To upgrade `shuvix-execd` itself without recreating this container, mount the shared
+#     `execd-bin` volume at `/run/shuvix-bin` (see docker/docker-compose.yml) and run
+#     `docker restart shuvix-runner`.
+#
+# You can replace this image with ANY Linux image of your choice (e.g. ubuntu:24.04 or a custom
+# devcontainer) as long as it runs `shuvix-execd` per the execution-node specification in README.md.
+
+FROM debian:bookworm-slim
+
+ARG TARGETARCH
+ARG EXECD_DIR=apps/desktop/resources/execd
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PUID=1000 \
+    PGID=1000 \
+    TZ=UTC \
+    SHELL=/bin/bash \
+    TERM=xterm-256color \
+    SHUVIX_EXECD_LISTEN=tcp://0.0.0.0:7767 \
+    SHUVIX_WORKSPACE_DIR=/workspace \
+    SHUVIX_RUNNER_SUDO=0
+
+COPY ${EXECD_DIR}/ /tmp/execd/
+COPY docker/runner-entrypoint.sh /usr/local/bin/shuvix-runner-entrypoint.sh
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      tini \
+      gosu \
+      tzdata \
+      ca-certificates \
+      bash \
+      curl \
+      git \
+      openssh-client \
+      ripgrep \
+      jq \
+      procps \
+      sudo \
+      less \
+      vim-tiny; \
+    rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH}" in \
+      amd64) execd_src="/tmp/execd/linux-x64/shuvix-execd" ;; \
+      arm64) execd_src="/tmp/execd/linux-arm64/shuvix-execd" ;; \
+      *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    install -m 0755 "${execd_src}" /usr/local/bin/shuvix-execd; \
+    rm -rf /tmp/execd; \
+    chmod 0755 /usr/local/bin/shuvix-runner-entrypoint.sh; \
+    groupadd -g 1000 shuvix; \
+    useradd -u 1000 -g 1000 -m -s /bin/bash shuvix; \
+    mkdir -p /workspace /home/shuvix; \
+    chown -R 1000:1000 /workspace /home/shuvix
+
+VOLUME ["/workspace"]
+
+EXPOSE 7767
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/shuvix-runner-entrypoint.sh"]

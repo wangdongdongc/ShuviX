@@ -12,6 +12,7 @@ import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPre
 import { registerBuiltinTool } from '../services/toolRegistry'
 import { presentImages } from '../services/shownImages'
 import { resolveProjectConfig } from '../services/toolContext'
+import { resolveToolExecEnv } from './toolExecEnv'
 import { t } from '../i18n'
 
 registerBuiltinTool({
@@ -22,12 +23,18 @@ registerBuiltinTool({
   factory: (ctx) =>
     createSuggestTool({
       label: t(BUILTIN_TOOL_PRESENTATIONS.suggest.labelKey),
-      presentImages: (images) =>
-        presentImages({
+      presentImages: async (images) => {
+        const execEnv = await resolveToolExecEnv(ctx.sessionId)
+        return presentImages({
           sessionId: ctx.sessionId,
-          workingDirectory: resolveProjectConfig(ctx.sessionId).workingDirectory,
-          images
+          workingDirectory: execEnv.isRemote
+            ? (execEnv.remoteCwd ?? resolveProjectConfig(ctx.sessionId).workingDirectory)
+            : resolveProjectConfig(ctx.sessionId).workingDirectory,
+          images,
+          execClient: execEnv.client,
+          isRemote: execEnv.isRemote
         })
+      }
     }),
   presentation: BUILTIN_TOOL_PRESENTATIONS.suggest.presentation,
   describe: () => ({

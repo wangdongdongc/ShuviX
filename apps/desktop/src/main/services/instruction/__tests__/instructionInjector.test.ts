@@ -46,7 +46,11 @@ vi.mock('fs', async (importOriginal) => {
   }
 })
 
-import { resolveInstructionContent } from '../instructionInjector'
+import type { ExecClient, FsStatResult } from '@shuvix/exec-client'
+import {
+  resolveInstructionContent,
+  resolveInstructionContentViaExecClient
+} from '../instructionInjector'
 
 const roots: string[] = []
 let dir = ''
@@ -173,5 +177,79 @@ describe('resolveInstructionContent —— 单选语义', () => {
     write('BIG.md', body)
 
     expect(resolveInstructionContent(dir, ['BIG.md'])!.content.length).toBe(body.length)
+  })
+})
+
+describe('D-06 resolveInstructionContentViaExecClient —— 远端单选解析', () => {
+  const enc = new TextEncoder()
+
+  function makeRemoteClient(
+    files: Record<string, { kind: 'file'; content: string } | { kind: 'dir' } | { kind: 'error' }>
+  ): { client: ExecClient; stat: ReturnType<typeof vi.fn>; readBytes: ReturnType<typeof vi.fn> } {
+    const stat = vi.fn(async (p: string): Promise<FsStatResult> => {
+      const entry = files[p]
+      if (!entry) return { exists: false, is_file: false, is_dir: false, is_symlink: false }
+      if (entry.kind === 'error') throw new Error('EACCES')
+      if (entry.kind === 'dir') {
+        return { exists: true, is_file: false, is_dir: true, is_symlink: false }
+      }
+      return { exists: true, is_file: true, is_dir: false, is_symlink: false }
+    })
+    const readBytes = vi.fn(async (p: string) => {
+      const entry = files[p]
+      if (!entry || entry.kind !== 'file') throw new Error('ENOENT')
+      return { data: enc.encode(entry.content), eof: true }
+    })
+    return { client: { stat, readBytes } as unknown as ExecClient, stat, readBytes }
+  }
+
+  it('D-06 按候选顺序命中首个存在且非空文件，跳过空文件/目录/错误/缺失并 trim 内容', async () => {
+    const { client, readBytes } = makeRemoteClient({
+      '/workspace/proj/EMPTY.md': { kind: 'file', content: '   \n\t  ' },
+      '/workspace/proj/DIR.md': { kind: 'dir' },
+      '/workspace/proj/BROKEN.md': { kind: 'error' },
+      '/workspace/proj/CLAUDE.md': { kind: 'file', content: '\n  # Project Rules  \n' },
+      '/workspace/proj/AGENTS.md': { kind: 'file', content: 'SECOND' }
+    })
+
+    const res = await resolveInstructionContentViaExecClient(client, '/workspace/proj', [
+      'MISSING.md',
+      'EMPTY.md',
+      'DIR.md',
+      'BROKEN.md',
+      'CLAUDE.md',
+      'AGENTS.md'
+    ])
+    expect(res).toEqual({ filename: 'CLAUDE.md', content: '# Project Rules' })
+    // 命中 CLAUDE.md 后不再读取 AGENTS.md
+    expect(readBytes).not.toHaveBeenCalledWith(
+      '/workspace/proj/AGENTS.md',
+      expect.anything(),
+      expect.anything()
+    )
+
+    // 翻转候选顺序命中 AGENTS.md
+    const flipped = await resolveInstructionContentViaExecClient(client, '/workspace/proj', [
+      'AGENTS.md',
+      'CLAUDE.md'
+    ])
+    expect(flipped).toEqual({ filename: 'AGENTS.md', content: 'SECOND' })
+  })
+
+  it('D-06 空 workingDir / 空 candidates 短路不发 RPC；全部不命中返回 null', async () => {
+    const { client, stat } = makeRemoteClient({
+      '/workspace/proj/EMPTY.md': { kind: 'file', content: '   ' }
+    })
+
+    expect(await resolveInstructionContentViaExecClient(client, '', ['AGENTS.md'])).toBeNull()
+    expect(await resolveInstructionContentViaExecClient(client, '/workspace/proj', [])).toBeNull()
+    expect(stat).not.toHaveBeenCalled()
+
+    expect(
+      await resolveInstructionContentViaExecClient(client, '/workspace/proj', [
+        'EMPTY.md',
+        'NONE.md'
+      ])
+    ).toBeNull()
   })
 })

@@ -8,7 +8,7 @@ import type {
   SshCredentialTestParams,
   SshCredentialTestResult
 } from '@shuvix/chat-protocol/types/sshCredential'
-import { getLocalExecClient } from '../utils/execd/localExecDriver'
+import { getDefaultExecClient } from '../utils/execd/defaultExecClient'
 
 /**
  * 执行一次真实 SSH 握手与认证测试，不保存任何状态，结束后立即关闭整条连接链。
@@ -16,7 +16,7 @@ import { getLocalExecClient } from '../utils/execd/localExecDriver'
 export async function testSshCredentialConnection(
   params: SshCredentialTestParams,
   lookupById: (id: string) => SshCredentialRecord | undefined,
-  getClient: () => Promise<ExecSshClientPort> | ExecSshClientPort = getLocalExecClient
+  getClient: () => Promise<ExecSshClientPort> | ExecSshClientPort = getDefaultExecClient
 ): Promise<SshCredentialTestResult> {
   return testExecSshConnection(params, lookupById, getClient)
 }

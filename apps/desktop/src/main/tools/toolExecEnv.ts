@@ -4,7 +4,7 @@
  * 真实运行及显式 mock `sessionExecEnv` 的测试均走真实的 `resolveSessionExecEnv`。
  */
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
-import { getLocalExecClient } from '../utils/execd/localExecDriver'
+import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
 import type { ResolvedSessionExecEnv } from '../services/sessionExecEnv'
 import * as toolContext from '../services/toolContext'
 
@@ -22,6 +22,10 @@ export function toolRuntimeEnvId(sessionId: string): string {
   } catch {
     return HOST_ENVIRONMENT_ID
   }
+}
+
+export function isToolRemoteExecEnv(sessionId: string): boolean {
+  return toolRuntimeEnvId(sessionId) !== HOST_ENVIRONMENT_ID || isExternalDefaultExecd()
 }
 
 export function expectedToolRemoteCwd(sessionId: string): string {
@@ -43,10 +47,14 @@ export async function resolveToolExecEnv(sessionId: string): Promise<ResolvedSes
   if (mod && typeof mod.resolveSessionExecEnv === 'function') {
     return await mod.resolveSessionExecEnv(sessionId)
   }
-  const client = await getLocalExecClient()
+  const client = await getDefaultExecClient()
+  const isExt = isExternalDefaultExecd()
   return {
     envId: HOST_ENVIRONMENT_ID,
-    isRemote: false,
+    kind: isExt ? 'remote' : 'host',
+    workspaceMode: 'native',
+    isolated: false,
+    isRemote: isExt,
     client,
     sysInfo: client.info,
     mapHostPath: (p) => p,

@@ -8,10 +8,10 @@
  *    `shuvix-execd` 静态二进制并返回 SEP v1 `ExecClient`、管理工作区挂载与生命周期状态。
  */
 import {
-  HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentKind,
-  type RuntimeEnvironmentStatus
+  type RuntimeEnvironmentStatus,
+  type RuntimeWorkspaceMode
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import type { ExecClient } from '@shuvix/exec-client'
 
@@ -19,6 +19,8 @@ export type RuntimeStatusListener = (status: RuntimeEnvironmentStatus) => void
 
 export interface RuntimeEnvironmentDriver {
   readonly kind: RuntimeEnvironmentKind
+  /** 工作区归属模式：`'native'`（目录原生在执行端）或 `'mounted'`（需从默认环境热挂入 `/workspace/<key>`） */
+  readonly workspaceMode: RuntimeWorkspaceMode
   /** 准备阶段：在设置页完成基础镜像缓存与环境盘初始化（不再安装任何 Node.js） */
   prepare?(env: RuntimeEnvironment): Promise<RuntimeEnvironmentStatus>
   /** 离线导入本地镜像文件（如 `.erofs`），用于网络受限场景 */
@@ -29,11 +31,12 @@ export interface RuntimeEnvironmentDriver {
   getClient(envId: string): ExecClient | undefined
   runningEnvIds(): string[]
   /**
-   * 强制将宿主机工作目录（项目目录或临时对话工作目录）挂载到运行环境内的 `/workspace/<mountKey>`。
+   * 仅 `workspaceMode === 'mounted'` 驱动需要实现：
+   * 强制将默认执行环境工作目录挂载到运行环境内的 `/workspace/<mountKey>`。
    * 返回挂载后的 Guest 绝对路径；不允许静默回退到虚拟机内部目录。
    */
-  mountWorkspace(env: RuntimeEnvironment, mountKey: string, hostPath: string): Promise<string>
-  unmountWorkspace(envId: string, mountKey: string): Promise<void>
+  mountWorkspace?(env: RuntimeEnvironment, mountKey: string, hostPath: string): Promise<string>
+  unmountWorkspace?(envId: string, mountKey: string): Promise<void>
   stop(envId: string): Promise<void>
   stopAll(): Promise<void>
   getStatus(envId: string): RuntimeEnvironmentStatus
@@ -86,7 +89,7 @@ export class RuntimeDriverRegistry {
   }
 
   getStatusForEnv(env: RuntimeEnvironment): RuntimeEnvironmentStatus {
-    if (env.id === HOST_ENVIRONMENT_ID || env.kind === 'host') {
+    if (env.kind === 'host') {
       return { envId: env.id, phase: 'running', readiness: 'ready', mountedProjects: [] }
     }
     const driver = this.drivers.get(env.kind)

@@ -166,7 +166,7 @@ describe('createIosWindowApi · runtimeEnv contract', () => {
     expect(list.environments[0]).toMatchObject({
       id: IOS_SANDBOX_ENV_ID,
       name: 'Alpine Linux (shuvix-execd)',
-      kind: 'unikernel',
+      kind: 'unkernel',
       builtin: true
     })
     expect(list.environments.some((env) => env.id === HOST_ENVIRONMENT_ID)).toBe(false)

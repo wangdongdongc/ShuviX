@@ -207,18 +207,21 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
         : null
 
     const unconfinedReason: UnconfinedReason = execEnv.isRemote
-      ? 'remote'
+      ? execEnv.isolated
+        ? ''
+        : 'remote'
       : unconfinedReasonOf(this.spec, escalate, plan)
     const sandbox = sandboxStateOf(unconfinedReason)
 
-    // 是否询问由安全模块决定：内置 ask-on-command 只问没被圈住的命令（sandboxed=false）
+    // 是否询问由安全模块决定：内置 ask-on-command 只问没被圈住的命令（sandboxed=false）。
+    // 注意：按环境显式 `isolated` 属性而非 `isRemote` 判定 —— 连接宿主机或未隔离外部 execd 时仍应走命令审批！
     const outcome = await getDesktopSecurityContext(this.ctx).enforceCommand(
       // cwd 供安全模块把重定向目标解析成绝对路径
       {
         channel: this.spec.shell,
         command: params.command,
         cwd: effectiveCwd,
-        ...(plan || execEnv.isRemote ? { sandboxed: true } : {}),
+        ...(plan || execEnv.isolated ? { sandboxed: true } : {}),
         unconfinedReason
       },
       {
@@ -253,13 +256,17 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
       }
     }
 
-    // 注入 SHUVIX_SESSION_ID 与配对的 SHUVIX_SESSION_KEY，让 shuvix-cli 把当前会话交给主进程核对
-    // （主进程据此把 widget 目录记进会话权限表、停本会话的后台任务…；只报 id 不算数，见 cliSession.ts）
-    const extraEnv = {
-      ...config.envVars,
-      SHUVIX_SESSION_ID: this.ctx.sessionId,
-      [CLI_SESSION_KEY_ENV]: cliSessionKey(this.ctx.sessionId)
-    }
+    // 仅本机执行环境注入 SHUVIX_SESSION_KEY 给同机 shuvix-cli（远端容器/宿主机没有控制面 cliServer socket，不外泄密钥）
+    const extraEnv = execEnv.isRemote
+      ? {
+          ...config.envVars,
+          SHUVIX_SESSION_ID: this.ctx.sessionId
+        }
+      : {
+          ...config.envVars,
+          SHUVIX_SESSION_ID: this.ctx.sessionId,
+          [CLI_SESSION_KEY_ENV]: cliSessionKey(this.ctx.sessionId)
+        }
     // 没进沙箱的命令也用本会话的临时目录（受限的那份随计划给）：系统提示词让模型把临时文件放这里，
     // mktemp 之类就不该落到另一个地方
     const tempEnv =

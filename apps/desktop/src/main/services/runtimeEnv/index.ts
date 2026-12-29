@@ -1,8 +1,10 @@
 /**
- * 实验性运行环境注册表（文件存储，零 DB 迁移）：
+ * 运行环境注册表（文件存储，零 DB 迁移）：
  *
- * - 内置默认环境 `host` 恒定存在，不可编辑、不可删除；
- * - 自定义运行环境（当前支持 `unikernel`）各占 `~/.shuvix/environments/<id>/` 子目录，
+ * - 内置默认环境（ID 恒为 `HOST_ENVIRONMENT_ID`）不可编辑、不可删除：
+ *   - 桌面 / 本机模式：kind = `'host'`（由本机 `shuvix-execd --stdio` 驱动）；
+ *   - 配置了外部 `SHUVIX_DEFAULT_EXECD_URL`（如 Docker 控制面容器）：kind = `'remote'`（由外部常驻 `shuvix-execd` 驱动）；
+ * - 自定义运行环境（当前支持 `unkernel`，兼容读取历史 `unikernel` 字段）各占 `~/.shuvix/environments/<id>/` 子目录，
  *   配置写入 `env.json`（临时文件 + 原子重命名），与后续的 `data.img` 持久盘同目录自包含。
  *
  * 本模块是内聚服务子目录（不反向依赖上层平铺服务）：默认环境 ID 的读写由 IPC / 业务层经 settingsService 负责。
@@ -20,14 +22,18 @@ import { join } from 'path'
 import { v7 as uuidv7 } from 'uuid'
 import {
   DEFAULT_ENVIRONMENT_CAPABILITIES,
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
   type EnvironmentCapabilities,
   type RuntimeEnvironment,
   type RuntimeEnvironmentCreateParams,
   type RuntimeEnvironmentUpdateParams,
-  type UnikernelEnvConfig
+  type UnkernelEnvConfig
 } from '@shuvix/chat-protocol/runtimeEnvironment'
+import {
+  resolveDefaultExecdConfig,
+  toPublicRemoteExecdConfig
+} from '../../utils/execd/defaultExecdConfig'
 import { getDefaultEnvironmentsDir } from '../../utils/paths'
 import { createLogger } from '../../logger'
 
@@ -41,11 +47,34 @@ const BUILTIN_HOST_ENV: Readonly<RuntimeEnvironment> = {
   name: 'Local Host',
   kind: 'host',
   builtin: true,
+  isolated: false,
   capabilities: {
     mcpViaHost: true
   },
   createdAt: 0,
   updatedAt: 0
+}
+
+function buildBuiltinDefaultEnv(): RuntimeEnvironment {
+  try {
+    const remoteCfg = resolveDefaultExecdConfig()
+    if (remoteCfg) {
+      return {
+        id: HOST_ENVIRONMENT_ID,
+        name: 'External shuvix-execd',
+        kind: 'remote',
+        builtin: true,
+        isolated: remoteCfg.isolated,
+        remoteConfig: toPublicRemoteExecdConfig(remoteCfg),
+        capabilities: { mcpViaHost: true },
+        createdAt: 0,
+        updatedAt: 0
+      }
+    }
+  } catch (err) {
+    log.warn(`Invalid external default shuvix-execd config: ${String(err)}`)
+  }
+  return { ...BUILTIN_HOST_ENV, capabilities: { ...BUILTIN_HOST_ENV.capabilities } }
 }
 
 function assertSafeId(id: string): void {
@@ -69,10 +98,10 @@ function clampInt(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n))
 }
 
-function normalizeUnikernelConfig(
-  input?: Partial<UnikernelEnvConfig>,
-  base: UnikernelEnvConfig = DEFAULT_UNIKERNEL_CONFIG
-): UnikernelEnvConfig {
+function normalizeUnkernelConfig(
+  input?: Partial<UnkernelEnvConfig>,
+  base: UnkernelEnvConfig = DEFAULT_UNKERNEL_CONFIG
+): UnkernelEnvConfig {
   const networkMode = input?.networkMode ?? base.networkMode
   const mountMode = input?.mountMode ?? base.mountMode
   return {
@@ -94,16 +123,21 @@ function normalizeName(raw: string): string {
 
 function readEnvFile(filePath: string): RuntimeEnvironment | null {
   try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<RuntimeEnvironment>
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<
+      Omit<RuntimeEnvironment, 'kind'> & { kind: string }
+    >
     if (!parsed || typeof parsed.id !== 'string' || !SAFE_ID_RE.test(parsed.id)) return null
-    if (parsed.id === HOST_ENVIRONMENT_ID || parsed.kind !== 'unikernel') return null
+    // 兼容历史拼写 'unikernel' → 'unkernel'
+    const normalizedKind = parsed.kind === 'unikernel' ? 'unkernel' : parsed.kind
+    if (parsed.id === HOST_ENVIRONMENT_ID || normalizedKind !== 'unkernel') return null
     if (typeof parsed.name !== 'string' || !parsed.name.trim()) return null
     return {
       id: parsed.id,
       name: parsed.name.trim(),
-      kind: 'unikernel',
+      kind: 'unkernel',
       builtin: false,
-      config: normalizeUnikernelConfig(parsed.config),
+      isolated: true,
+      config: normalizeUnkernelConfig(parsed.config),
       capabilities: normalizeCapabilities(parsed.capabilities),
       createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : 0,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0
@@ -126,27 +160,33 @@ export class RuntimeEnvStore {
   constructor(private readonly baseDir: () => string = () => getDefaultEnvironmentsDir()) {}
 
   list(): RuntimeEnvironment[] {
+    const builtinDefault = buildBuiltinDefaultEnv()
     const custom: RuntimeEnvironment[] = []
-    const root = this.baseDir()
-    if (existsSync(root)) {
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith('_') || entry.name.startsWith('.')) {
-          continue
+    // 当默认执行环境为外部 remote 节点时，本机热挂载型 Unkernel 不可用，仅暴露内置默认环境
+    if (builtinDefault.kind !== 'remote') {
+      const root = this.baseDir()
+      if (existsSync(root)) {
+        for (const entry of readdirSync(root, { withFileTypes: true })) {
+          if (!entry.isDirectory() || entry.name.startsWith('_') || entry.name.startsWith('.')) {
+            continue
+          }
+          const envPath = join(root, entry.name, ENV_FILE_NAME)
+          if (!existsSync(envPath)) continue
+          const env = readEnvFile(envPath)
+          if (env && env.id === entry.name) custom.push(env)
         }
-        const envPath = join(root, entry.name, ENV_FILE_NAME)
-        if (!existsSync(envPath)) continue
-        const env = readEnvFile(envPath)
-        if (env && env.id === entry.name) custom.push(env)
       }
+      custom.sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name))
     }
-    custom.sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name))
-    return [{ ...BUILTIN_HOST_ENV, capabilities: { ...BUILTIN_HOST_ENV.capabilities } }, ...custom]
+    return [builtinDefault, ...custom]
   }
 
   get(id: string): RuntimeEnvironment | undefined {
+    const builtinDefault = buildBuiltinDefaultEnv()
     if (id === HOST_ENVIRONMENT_ID) {
-      return { ...BUILTIN_HOST_ENV, capabilities: { ...BUILTIN_HOST_ENV.capabilities } }
+      return builtinDefault
     }
+    if (builtinDefault.kind === 'remote') return undefined
     if (!SAFE_ID_RE.test(id)) return undefined
     const envPath = join(this.baseDir(), id, ENV_FILE_NAME)
     if (!existsSync(envPath)) return undefined
@@ -155,16 +195,24 @@ export class RuntimeEnvStore {
   }
 
   create(params: RuntimeEnvironmentCreateParams): RuntimeEnvironment {
-    if (params.kind !== 'unikernel') {
+    const builtinDefault = buildBuiltinDefaultEnv()
+    if (builtinDefault.kind === 'remote') {
+      throw new Error(
+        'Cannot create local Unkernel environments when an external default shuvix-execd is active'
+      )
+    }
+    const kind = (params.kind as string) === 'unikernel' ? 'unkernel' : params.kind
+    if (kind !== 'unkernel') {
       throw new Error(`Unsupported runtime environment kind: ${String(params.kind)}`)
     }
     const now = Date.now()
     const env: RuntimeEnvironment = {
       id: `uk-${uuidv7()}`,
       name: normalizeName(params.name),
-      kind: 'unikernel',
+      kind: 'unkernel',
       builtin: false,
-      config: normalizeUnikernelConfig(params.config),
+      isolated: true,
+      config: normalizeUnkernelConfig(params.config),
       capabilities: normalizeCapabilities(params.capabilities),
       createdAt: now,
       updatedAt: now
@@ -185,7 +233,7 @@ export class RuntimeEnvStore {
     const updated: RuntimeEnvironment = {
       ...existing,
       name: params.name !== undefined ? normalizeName(params.name) : existing.name,
-      config: normalizeUnikernelConfig(params.config, existing.config),
+      config: normalizeUnkernelConfig(params.config, existing.config),
       capabilities: normalizeCapabilities(params.capabilities, existing.capabilities),
       updatedAt: Date.now()
     }

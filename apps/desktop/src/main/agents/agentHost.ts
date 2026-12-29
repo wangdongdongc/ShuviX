@@ -95,15 +95,17 @@ import {
 } from '@shuvix/agent-runtime'
 import { botService } from '../services/botService'
 import { providerDao } from '../dao/providerDao'
-import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { sessionRecords } from '../services/sessionRecords'
 import {
   expectedRemoteWorkspaceCwd,
-  resolveSessionExecEnv,
-  sessionRuntimeEnvId
+  isSessionRemoteExecEnv,
+  resolveSessionExecEnv
 } from '../services/sessionExecEnv'
 import { projectDao } from '../dao/projectDao'
-import { resolveInstructionContent } from '../services/instruction'
+import {
+  resolveInstructionContent,
+  resolveInstructionContentViaExecClient
+} from '../services/instruction'
 import { chatFrontendRegistry } from '../frontend/core'
 import { wrapDurableTool, type ToolExecutionHooks } from '../services/wrapToolOutput'
 import { prepareArtifactHistory, recordArtifactChange } from '../services/artifacts/history'
@@ -707,7 +709,7 @@ export function renderHostEnvironmentDetails(sessionId: string): string {
 export async function desktopPromptBlocks(ctx: PromptBlocksCtx): Promise<PromptBlockTexts> {
   // 派生 agent 的 sessionId 是 agentId、cwd 是 ''：工作目录与项目都按根会话查（与 resolveInstruction 同口径）
   const rootSessionId = ctx.rootSessionId ?? ctx.sessionId
-  const isRemoteEnv = sessionRuntimeEnvId(rootSessionId) !== HOST_ENVIRONMENT_ID
+  const isRemoteEnv = isSessionRemoteExecEnv(rootSessionId)
   let remoteCwd: string | undefined
   let remoteOs: string | undefined
   let remotePlatform: string | undefined
@@ -836,9 +838,23 @@ export async function desktopPromptBlocks(ctx: PromptBlocksCtx): Promise<PromptB
  * 每次请求准备时现调 —— 内容不变 durable 就不重发，变了作为 `pi.system` 增量进下一次请求。
  */
 export const desktopPromptHost: PromptHost = {
-  // 候选清单来自 agent 档案；cwd 空串（未配置）时按会话项目配置兜底
-  resolveInstruction: (sessionId, cwd, candidates) =>
-    resolveInstructionContent(cwd || resolveProjectConfig(sessionId).workingDirectory, candidates),
+  // 候选清单来自 agent 档案；cwd 空串（未配置）时按会话项目配置兜底；
+  // 远程执行环境（外部默认 shuvix-execd 或 Unkernel）经 ExecClient 读取工作区中的指令文件
+  resolveInstruction: async (sessionId, cwd, candidates) => {
+    if (isSessionRemoteExecEnv(sessionId)) {
+      try {
+        const execEnv = await resolveSessionExecEnv(sessionId)
+        const dir = execEnv.remoteCwd || cwd || resolveProjectConfig(sessionId).workingDirectory
+        return await resolveInstructionContentViaExecClient(execEnv.client, dir, candidates)
+      } catch {
+        return null
+      }
+    }
+    return resolveInstructionContent(
+      cwd || resolveProjectConfig(sessionId).workingDirectory,
+      candidates
+    )
+  },
   resolveProjectPrompt: (sessionId) => sessionProject(sessionId)?.systemPrompt?.trim() || null,
   // 知识库引导：只列这条会话启用了哪几个库（不扫库、不数条目、不给路径 —— 路径只由 knowledge
   // 工具发放）；项目会话恒含项目库，一个都没启用就回 null、整段不注入。档案带不带 knowledge

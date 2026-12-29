@@ -45,6 +45,7 @@ import {
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExecClient, FsStatResult } from '@shuvix/exec-client'
 
 const h = vi.hoisted(() => ({
   userData: '',
@@ -916,5 +917,207 @@ describe('TL-82…87 · 摆出来的图登记进文件库', () => {
     )
     expect(images.map((i) => i.file)).toEqual([`${sha(bytes)}.png`])
     expect(existsSync(join(shownDir(sid), `${sha(bytes)}.png`))).toBe(true)
+  })
+})
+
+// ─── D-08 远程模式 ──────────────────────────────────────
+
+describe('D-08 · presentImages 远程模式（isRemote + execClient）', () => {
+  function makeRemoteExecClient(opts: {
+    realpathMap?: Record<string, string | Error>
+    statMap?: Record<string, FsStatResult>
+    streamMap?: Record<string, Uint8Array[]>
+  }): {
+    client: ExecClient
+    realpath: ReturnType<typeof vi.fn>
+    stat: ReturnType<typeof vi.fn>
+    readStream: ReturnType<typeof vi.fn>
+  } {
+    const realpath = vi.fn(async (p: string) => {
+      const entry = opts.realpathMap?.[p]
+      if (entry instanceof Error) throw entry
+      if (typeof entry === 'string') return entry
+      throw new Error(`ENOENT: ${p}`)
+    })
+    const stat = vi.fn(async (p: string): Promise<FsStatResult> => {
+      return (
+        opts.statMap?.[p] ?? {
+          exists: false,
+          is_file: false,
+          is_dir: false,
+          is_symlink: false
+        }
+      )
+    })
+    const readStream = vi.fn((p: string) => {
+      const chunks = opts.streamMap?.[p] ?? []
+      return (async function* () {
+        for (const c of chunks) yield c
+      })()
+    })
+    return {
+      client: { realpath, stat, readStream } as unknown as ExecClient,
+      realpath,
+      stat,
+      readStream
+    }
+  }
+
+  it('D-08 经 execClient.realpath / stat / readStream 读取远端图片并落盘快照（不读控制面本地 fs）', async () => {
+    const sid = freshSid()
+    const bytes = pngHeader(64, 32)
+    // 分成两块流式返回，验证分块拼接
+    const part1 = new Uint8Array(bytes.subarray(0, 12))
+    const part2 = new Uint8Array(bytes.subarray(12))
+    const { client, realpath, stat, readStream } = makeRemoteExecClient({
+      realpathMap: {
+        '/workspace/proj/charts/plot.png': '/workspace/proj/real/plot.png'
+      },
+      statMap: {
+        '/workspace/proj/real/plot.png': {
+          exists: true,
+          is_file: true,
+          is_dir: false,
+          is_symlink: false,
+          size: bytes.length
+        }
+      },
+      streamMap: {
+        '/workspace/proj/real/plot.png': [part1, part2]
+      }
+    })
+
+    const [image] = await presentImages(
+      {
+        sessionId: sid,
+        workingDirectory: '/workspace/proj',
+        images: one('charts/plot.png'),
+        execClient: client,
+        isRemote: true
+      },
+      noResize
+    )
+
+    expect(realpath).toHaveBeenCalledWith('/workspace/proj/charts/plot.png')
+    expect(stat).toHaveBeenCalledWith('/workspace/proj/real/plot.png')
+    expect(readStream).toHaveBeenCalledWith('/workspace/proj/real/plot.png')
+    expect(h.readPaths).toEqual([])
+    expect(image).toStrictEqual({
+      file: `${sha(bytes)}.png`,
+      source: '/workspace/proj/real/plot.png',
+      mimeType: 'image/png',
+      width: 64,
+      height: 32,
+      bytes: bytes.length
+    })
+    expect(readFileSync(join(shownDir(sid), image.file)).equals(bytes)).toBe(true)
+  })
+
+  it('D-08 远端路径缺失 / 非文件 / stat 超限 / 流式读取中途超限均拒绝且不落盘', async () => {
+    const maxBytes = 20 * 1024 * 1024
+    const { client, readStream } = makeRemoteExecClient({
+      realpathMap: {
+        '/workspace/dir': '/workspace/dir',
+        '/workspace/huge.png': '/workspace/huge.png',
+        '/workspace/stream-overflow.png': '/workspace/stream-overflow.png',
+        '/workspace/gone.png': '/workspace/gone.png'
+      },
+      statMap: {
+        '/workspace/dir': { exists: true, is_file: false, is_dir: true, is_symlink: false },
+        '/workspace/huge.png': {
+          exists: true,
+          is_file: true,
+          is_dir: false,
+          is_symlink: false,
+          size: maxBytes + 1
+        },
+        '/workspace/stream-overflow.png': {
+          exists: true,
+          is_file: true,
+          is_dir: false,
+          is_symlink: false,
+          size: 100
+        },
+        '/workspace/gone.png': { exists: false, is_file: false, is_dir: false, is_symlink: false }
+      },
+      streamMap: {
+        '/workspace/stream-overflow.png': [new Uint8Array(maxBytes), new Uint8Array(1)]
+      }
+    })
+
+    // 1. realpath 失败 -> no such file
+    await expect(
+      presentImages(
+        {
+          sessionId: freshSid(),
+          workingDirectory: '/workspace',
+          images: one('missing.png'),
+          execClient: client,
+          isRemote: true
+        },
+        noResize
+      )
+    ).rejects.toThrow('images[0].path: no such file: /workspace/missing.png')
+
+    // 2. stat.exists === false -> no such file
+    await expect(
+      presentImages(
+        {
+          sessionId: freshSid(),
+          workingDirectory: '/workspace',
+          images: one('/workspace/gone.png'),
+          execClient: client,
+          isRemote: true
+        },
+        noResize
+      )
+    ).rejects.toThrow('images[0].path: no such file: /workspace/gone.png')
+
+    // 3. stat.is_file === false -> not a file
+    await expect(
+      presentImages(
+        {
+          sessionId: freshSid(),
+          workingDirectory: '/workspace',
+          images: one('/workspace/dir'),
+          execClient: client,
+          isRemote: true
+        },
+        noResize
+      )
+    ).rejects.toThrow('images[0].path: not a file: /workspace/dir')
+
+    // 4. stat.size 超限 -> 直接拒绝，不调 readStream
+    const sidHuge = freshSid()
+    await expect(
+      presentImages(
+        {
+          sessionId: sidHuge,
+          workingDirectory: '/workspace',
+          images: one('/workspace/huge.png'),
+          execClient: client,
+          isRemote: true
+        },
+        noResize
+      )
+    ).rejects.toThrow(/the limit is/)
+    expect(readStream).not.toHaveBeenCalledWith('/workspace/huge.png')
+    expect(existsSync(shownDir(sidHuge))).toBe(false)
+
+    // 5. stat.size 骗小但流式读取超过上限 -> 立即中断并拒绝
+    const sidOverflow = freshSid()
+    await expect(
+      presentImages(
+        {
+          sessionId: sidOverflow,
+          workingDirectory: '/workspace',
+          images: one('/workspace/stream-overflow.png'),
+          execClient: client,
+          isRemote: true
+        },
+        noResize
+      )
+    ).rejects.toThrow(/exceeds limit/)
+    expect(existsSync(shownDir(sidOverflow))).toBe(false)
   })
 })

@@ -61,6 +61,19 @@ jobs:
           path: apps/desktop/resources/execd/${{ matrix.target }}/${{ matrix.bin }}
           if-no-files-found: error
 
+      - name: Stage standalone shuvix-execd release asset (${{ matrix.target }})
+        run: |
+          mkdir -p dist-execd
+          cp "apps/desktop/resources/execd/${{ matrix.target }}/${{ matrix.bin }}" "dist-execd/shuvix-execd-${{ matrix.target }}"
+          chmod +x "dist-execd/shuvix-execd-${{ matrix.target }}"
+
+      - name: Upload standalone shuvix-execd release asset (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-execd-${{ matrix.target }}
+          path: dist-execd/shuvix-execd-${{ matrix.target }}
+          if-no-files-found: error
+
   # ---- macOS / Windows 构建 ----
   build:
     needs: [build-execd]
@@ -450,7 +463,7 @@ jobs:
 
   # ---- 发布阶段：所有构建完成后创建 Release 并上传全部产物 ----
   publish:
-    needs: [build, build-linux, build-extension]
+    needs: [build-execd, build, build-linux, build-extension]
     # release-ci/** 分支只验证，不发布
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -489,11 +502,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # ---- Linux 服务器容器镜像：各架构在原生 runner 上复用 build-linux 的 .deb 构建 ----
+  # ---- Linux 服务器容器镜像：各架构在原生 runner 上构建控制面镜像（shuvix）与参考执行镜像（shuvix-runner） ----
   # v* tag：按 digest 推送到 ghcr.io，由 publish-docker 合并多架构 manifest；
   # release-ci/** 分支：仅本地构建校验，不推送。
   build-docker:
-    needs: [build-linux]
+    needs: [build-execd, build-linux]
     permissions:
       contents: read
       packages: write
@@ -521,11 +534,30 @@ jobs:
           name: dist-linux-${{ matrix.arch }}
           path: dist
 
+      - name: Download shuvix-execd (linux-x64 + linux-arm64)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: execd-linux-*
+          path: execd-stage
+
+      - name: Stage shuvix-execd binaries for runner image
+        run: |
+          for d in execd-stage/execd-*; do
+            target="${d##*/execd-}"
+            mkdir -p "apps/desktop/resources/execd/$target"
+            mv "$d"/* "apps/desktop/resources/execd/$target/"
+            chmod +x "apps/desktop/resources/execd/$target/shuvix-execd"
+          done
+          ls -lhR apps/desktop/resources/execd/
+
       - name: Verify .deb exists
         run: ls -lh dist/*-${{ matrix.deb_arch }}.deb
 
       - name: Lowercase repository name for GHCR
-        run: echo "IMAGE_NAME=ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+        run: |
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_NAME=ghcr.io/${REPO_LOWER}" >> "$GITHUB_ENV"
+          echo "RUNNER_IMAGE_NAME=ghcr.io/${REPO_LOWER}-runner" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -538,7 +570,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push image by digest (tag)
+      - name: Build and push control-plane image by digest (tag)
         if: startsWith(github.ref, 'refs/tags/v')
         id: build_push
         uses: docker/build-push-action@v6
@@ -554,14 +586,32 @@ jobs:
             org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.revision=${{ github.sha }}
 
-      - name: Export digest
+      - name: Build and push runner image by digest (tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: build_push_runner
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.runner
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            EXECD_DIR=apps/desktop/resources/execd
+          outputs: type=image,name=${{ env.RUNNER_IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Export digests
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          mkdir -p /tmp/digests
+          mkdir -p /tmp/digests /tmp/runner-digests
           digest="${{ steps.build_push.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
+          runner_digest="${{ steps.build_push_runner.outputs.digest }}"
+          touch "/tmp/runner-digests/${runner_digest#sha256:}"
 
-      - name: Upload digest
+      - name: Upload control-plane digest
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
@@ -570,7 +620,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Build image for CI verification (release-ci/**)
+      - name: Upload runner digest
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-runner-digest-${{ matrix.deb_arch }}
+          path: /tmp/runner-digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Build control-plane image for CI verification (release-ci/**)
         if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: docker/build-push-action@v6
         with:
@@ -582,7 +641,19 @@ jobs:
           load: true
           tags: shuvix:ci-${{ matrix.deb_arch }}
 
-  # ---- 合并 amd64 + arm64 多架构 manifest 到 GHCR ----
+      - name: Build runner image for CI verification (release-ci/**)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.runner
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            EXECD_DIR=apps/desktop/resources/execd
+          load: true
+          tags: shuvix-runner:ci-${{ matrix.deb_arch }}
+
+  # ---- 合并 amd64 + arm64 多架构 manifest 到 GHCR（shuvix + shuvix-runner） ----
   publish-docker:
     needs: [build-docker]
     if: startsWith(github.ref, 'refs/tags/v')
@@ -592,11 +663,18 @@ jobs:
       packages: write
 
     steps:
-      - name: Download digests
+      - name: Download control-plane digests
         uses: actions/download-artifact@v4
         with:
           path: /tmp/digests
           pattern: docker-digest-*
+          merge-multiple: true
+
+      - name: Download runner digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/runner-digests
+          pattern: docker-runner-digest-*
           merge-multiple: true
 
       - name: Log in to GitHub Container Registry
@@ -609,19 +687,29 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Create and push multi-arch manifest
+      - name: Create and push multi-arch manifests
         run: |
-          IMAGE_NAME="ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_NAME="ghcr.io/${REPO_LOWER}"
+          RUNNER_IMAGE_NAME="ghcr.io/${REPO_LOWER}-runner"
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
-          TAGS=(-t "${IMAGE_NAME}:${VERSION}" -t "${IMAGE_NAME}:${TAG}")
-          case "$TAG" in
-            *-*) ;;
-            *) TAGS+=(-t "${IMAGE_NAME}:latest") ;;
-          esac
-          SOURCES=()
-          for f in /tmp/digests/*; do
-            SOURCES+=("${IMAGE_NAME}@sha256:$(basename "$f")")
-          done
-          docker buildx imagetools create "${TAGS[@]}" "${SOURCES[@]}"
-          docker buildx imagetools inspect "${IMAGE_NAME}:${TAG}"
+
+          publish_manifest() {
+            local image="$1"
+            local digest_dir="$2"
+            local tags=(-t "${image}:${VERSION}" -t "${image}:${TAG}")
+            case "$TAG" in
+              *-*) ;;
+              *) tags+=(-t "${image}:latest") ;;
+            esac
+            local sources=()
+            for f in "$digest_dir"/*; do
+              sources+=("${image}@sha256:$(basename "$f")")
+            done
+            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+            docker buildx imagetools inspect "${image}:${TAG}"
+          }
+
+          publish_manifest "${IMAGE_NAME}" /tmp/digests
+          publish_manifest "${RUNNER_IMAGE_NAME}" /tmp/runner-digests

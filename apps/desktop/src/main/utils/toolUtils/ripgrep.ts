@@ -5,7 +5,7 @@
 import { SepError, type ExecClient } from '@shuvix/exec-client'
 import { appContainerExcludeGlobs } from '../appContainers'
 import { resolveHostExecdPath } from '../execd/execdBinary'
-import { getLocalExecClient } from '../execd/localExecDriver'
+import { getDefaultExecClient } from '../execd/defaultExecClient'
 
 /** 返回本机执行引擎二进制路径（兼容既有测试的二进制存在性守卫） */
 export function getRgPath(): string {
@@ -58,7 +58,7 @@ export async function rgFilesList(input: {
 }> {
   input.signal?.throwIfAborted()
 
-  const client = input.client ?? (await getLocalExecClient())
+  const client = input.client ?? (await getDefaultExecClient())
   const excludeGlobs = input.isRemote ? [] : await appContainerExcludeGlobs(input.cwd)
 
   try {
@@ -123,7 +123,7 @@ export async function rgSearch(input: {
 }): Promise<{ matches: RgMatch[]; truncated: boolean }> {
   input.signal?.throwIfAborted()
 
-  const client = input.client ?? (await getLocalExecClient())
+  const client = input.client ?? (await getDefaultExecClient())
   const excludeGlobs = input.isRemote ? [] : await appContainerExcludeGlobs(input.cwd)
 
   try {

@@ -8,7 +8,7 @@
  */
 import * as nodeFs from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix as posixPath, resolve } from 'node:path'
 import {
   createGitTool,
   buildGitToolDescription,
@@ -31,9 +31,9 @@ import {
   type ToolContext
 } from '../services/toolContext'
 import { registerBuiltinTool } from '../services/toolRegistry'
-import { createExecGitHttpClient } from '@shuvix/exec-client'
+import { createExecGitFsClient, createExecGitHttpClient } from '@shuvix/exec-client'
 import { createHttpCredentialAuthResolver } from '@shuvix/app-storage'
-import { getLocalExecClient } from '../utils/execd/localExecDriver'
+import { resolveToolExecEnv } from './toolExecEnv'
 
 /** 提取 gitconfig 文本 [user] 段的 name/email（简易 ini；不处理 include/includeIf 指令） */
 function parseUserSection(content: string): Partial<GitAuthor> {
@@ -73,7 +73,42 @@ async function globalGitAuthor(): Promise<GitAuthor | undefined> {
   return merged.name && merged.email ? (merged as GitAuthor) : undefined
 }
 
-function createDesktopGitEnv(sessionId: string): GitEnv {
+/** 经远程 ExecClient 读取执行环境内的 ~/.gitconfig */
+async function remoteGitAuthor(
+  client: Awaited<ReturnType<typeof resolveToolExecEnv>>['client']
+): Promise<GitAuthor | undefined> {
+  const home = client.info?.home_dir?.trim()
+  if (!home) return undefined
+  const candidates = [
+    posixPath.join(home, '.gitconfig'),
+    posixPath.join(home, '.config/git/config')
+  ]
+  const merged: Partial<GitAuthor> = {}
+  for (const file of candidates) {
+    try {
+      const res = await client.readBytes(file, 0, 64 * 1024)
+      const text = new TextDecoder('utf-8').decode(res.data)
+      const user = parseUserSection(text)
+      merged.name ??= user.name
+      merged.email ??= user.email
+    } catch {
+      // 文件不存在/不可读：继续下一个候选
+    }
+    if (merged.name && merged.email) break
+  }
+  return merged.name && merged.email ? (merged as GitAuthor) : undefined
+}
+
+async function createDesktopGitEnv(sessionId: string): Promise<GitEnv> {
+  const execEnv = await resolveToolExecEnv(sessionId)
+  if (execEnv.isRemote) {
+    const dir = execEnv.remoteCwd ?? resolveProjectConfig(sessionId).workingDirectory
+    return {
+      fs: createExecGitFsClient(() => execEnv.client) as unknown as GitFsClient,
+      dir,
+      resolveAuthorFallback: () => remoteGitAuthor(execEnv.client)
+    }
+  }
   return {
     fs: nodeFs as unknown as GitFsClient,
     dir: resolveProjectConfig(sessionId).workingDirectory,
@@ -91,12 +126,18 @@ function makeDesktopResolveDir(ctx: ToolContext) {
     opts: { action: string; mutates: boolean; toolCallId: string } & CallOwner
   ): Promise<string> => {
     const config = resolveProjectConfig(ctx.sessionId)
-    const abs = resolve(config.workingDirectory, requested)
+    const execEnv = await resolveToolExecEnv(ctx.sessionId)
+    const baseCwd = execEnv.isRemote
+      ? (execEnv.remoteCwd ?? config.workingDirectory)
+      : config.workingDirectory
+    const abs = execEnv.isRemote
+      ? posixPath.resolve(baseCwd, requested)
+      : resolve(baseCwd, requested)
     // 从前这里直接放行工作目录内的一切（不看权限表）—— 工作目录不适合当会话目录（家目录、ShuviX 的配置）
     // 或被用户改成只读时，git 照样不问就写。现在与文件工具同一条路：在表里就不问。真正该拦的 git 动作
     // 另按 action 精确处理（见 GIT_OPS 的 askReason 与下面的 askOp）
     const guard = opts.mutates ? assertWriteAllowed : assertReadAllowed
-    await guard(ctx, config, opts.toolCallId, GIT_TOOL_NAME, abs, requested, {
+    await guard(ctx, config, opts.toolCallId, GIT_TOOL_NAME, execEnv.mapGuestPath(abs), requested, {
       taskId: opts.taskId,
       conversationId: opts.conversationId
     })
@@ -150,7 +191,7 @@ registerBuiltinTool({
       getEnv: () => createDesktopGitEnv(ctx.sessionId),
       resolveHttp: async () =>
         createCredentialHttpClient(
-          createExecGitHttpClient(() => getLocalExecClient()),
+          createExecGitHttpClient(async () => (await resolveToolExecEnv(ctx.sessionId)).client),
           {
             resolveAuthHeaders: createHttpCredentialAuthResolver({
               findAll: async () =>

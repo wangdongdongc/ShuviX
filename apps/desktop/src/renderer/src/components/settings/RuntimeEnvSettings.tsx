@@ -18,15 +18,15 @@ import { ExperimentalTag } from '@shuvix/app-shell'
 import { useDialogClose } from '@shuvix/chat-ui'
 import {
   DEFAULT_ENVIRONMENT_CAPABILITIES,
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
-  UNIKERNEL_MEMORY_PRESETS,
+  UNKERNEL_MEMORY_PRESETS,
   type EnvironmentCapabilities,
   type RuntimeEnvironment,
   type RuntimeEnvironmentStatus,
-  type UnikernelEnvConfig,
-  type UnikernelMountMode,
-  type UnikernelNetworkMode
+  type UnkernelEnvConfig,
+  type UnkernelMountMode,
+  type UnkernelNetworkMode
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { InlineInput, SettingsRow, SettingsSection, Toggle } from './SettingsPrimitives'
 
@@ -133,9 +133,11 @@ export function RuntimeEnvSettings(): React.JSX.Element {
     }
   }
 
-  const canCreate = typeof window.api?.runtimeEnv?.create === 'function'
+  const hasRemoteBuiltin = environments.some((env) => env.builtin && env.kind === 'remote')
+  const canCreate = !hasRemoteBuiltin && typeof window.api?.runtimeEnv?.create === 'function'
   const canUpdate = typeof window.api?.runtimeEnv?.update === 'function'
-  const canImportImage = typeof window.api?.runtimeEnv?.importImage === 'function'
+  const canImportImage =
+    !hasRemoteBuiltin && typeof window.api?.runtimeEnv?.importImage === 'function'
 
   return (
     <div className="h-full overflow-y-auto" data-runtime-env-settings>
@@ -211,8 +213,14 @@ export function RuntimeEnvSettings(): React.JSX.Element {
   )
 }
 
-function formatEnvSummary(env: RuntimeEnvironment, t: (key: string) => string): string | undefined {
-  if (env.kind !== 'unikernel' || !env.config) return undefined
+function formatEnvSummary(
+  env: RuntimeEnvironment,
+  t: (key: string, opts?: Record<string, unknown>) => string
+): string | undefined {
+  if (env.kind === 'remote' && env.remoteConfig) {
+    return t('runtimeEnv.remoteDesc', { endpoint: env.remoteConfig.endpoint })
+  }
+  if (env.kind !== 'unkernel' || !env.config) return undefined
   const mountLabel =
     env.config.mountMode === 'ro' ? t('runtimeEnv.summaryMountRo') : t('runtimeEnv.summaryMountRw')
   const netLabel =
@@ -255,8 +263,10 @@ function EnvironmentCard({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const isHost = env.builtin && env.kind === 'host'
+  const isRemoteBuiltin = env.builtin && env.kind === 'remote'
+  const isBuiltinDefault = isHost || isRemoteBuiltin
   const summary = formatEnvSummary(env, t)
-  const readiness = isHost ? 'ready' : (status?.readiness ?? 'ready')
+  const readiness = isBuiltinDefault ? 'ready' : (status?.readiness ?? 'ready')
   const isReady = readiness === 'ready'
   const isPreparing = readiness === 'preparing'
   const phase = status?.phase ?? (isHost ? 'running' : 'stopped')
@@ -309,7 +319,11 @@ function EnvironmentCard({
               {isHost ? t('runtimeEnv.hostName') : env.name}
             </span>
             <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-bg-tertiary/70 text-text-secondary">
-              {isHost ? t('runtimeEnv.kindHost') : t('runtimeEnv.kindUnikernel')}
+              {env.kind === 'host'
+                ? t('runtimeEnv.kindHost')
+                : env.kind === 'remote'
+                  ? t('runtimeEnv.kindRemote')
+                  : t('runtimeEnv.kindUnkernel')}
             </span>
             {env.builtin && (
               <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-bg-tertiary/60 text-text-tertiary">
@@ -362,7 +376,7 @@ function EnvironmentCard({
 
         {/* 右侧准备/启停与默认切换按钮 */}
         <div className="shrink-0 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          {!isHost &&
+          {!isBuiltinDefault &&
             (!isReady ? (
               readiness === 'error' ? (
                 <>
@@ -481,8 +495,8 @@ function EnvironmentEditor({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [name, setName] = useState(env.name)
-  const [config, setConfig] = useState<UnikernelEnvConfig>(
-    env.config ?? { ...DEFAULT_UNIKERNEL_CONFIG }
+  const [config, setConfig] = useState<UnkernelEnvConfig>(
+    env.config ?? { ...DEFAULT_UNKERNEL_CONFIG }
   )
   const [capabilities, setCapabilities] = useState<EnvironmentCapabilities>({
     ...env.capabilities
@@ -493,7 +507,7 @@ function EnvironmentEditor({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const prevConfig = env.config ?? DEFAULT_UNIKERNEL_CONFIG
+  const prevConfig = env.config ?? DEFAULT_UNKERNEL_CONFIG
   const dirty =
     name.trim() !== env.name ||
     JSON.stringify(config) !== JSON.stringify(prevConfig) ||
@@ -546,7 +560,7 @@ function EnvironmentEditor({
       </div>
 
       {/* 基础镜像与资源配额 */}
-      <UnikernelConfigFields config={config} onChange={setConfig} />
+      <UnkernelConfigFields config={config} onChange={setConfig} />
 
       {/* 宿主机受保护通道能力 */}
       <CapabilitiesFields capabilities={capabilities} onChange={setCapabilities} />
@@ -613,21 +627,21 @@ function EnvironmentEditor({
   )
 }
 
-function UnikernelConfigFields({
+function UnkernelConfigFields({
   config,
   onChange
 }: {
-  config: UnikernelEnvConfig
-  onChange: (next: UnikernelEnvConfig) => void
+  config: UnkernelEnvConfig
+  onChange: (next: UnkernelEnvConfig) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
 
-  const mountOptions: { value: UnikernelMountMode; label: string }[] = [
+  const mountOptions: { value: UnkernelMountMode; label: string }[] = [
     { value: 'rw', label: t('runtimeEnv.mountRw') },
     { value: 'ro', label: t('runtimeEnv.mountRo') }
   ]
 
-  const networkOptions: { value: UnikernelNetworkMode; label: string }[] = [
+  const networkOptions: { value: UnkernelNetworkMode; label: string }[] = [
     { value: 'none', label: t('runtimeEnv.networkNone') },
     { value: 'host-proxy', label: t('runtimeEnv.networkHostProxy') }
   ]
@@ -654,7 +668,7 @@ function UnikernelConfigFields({
           <span>{t('runtimeEnv.memoryLabel')}</span>
         </div>
         <SegmentedPicker
-          options={UNIKERNEL_MEMORY_PRESETS.map((mb) => ({
+          options={UNKERNEL_MEMORY_PRESETS.map((mb) => ({
             value: mb,
             label: mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`
           }))}
@@ -731,7 +745,7 @@ function CreateRuntimeEnvDialog({
   const { t } = useTranslation()
   const { closing, handleClose } = useDialogClose(onClose)
   const [name, setName] = useState('')
-  const [config, setConfig] = useState<UnikernelEnvConfig>({ ...DEFAULT_UNIKERNEL_CONFIG })
+  const [config, setConfig] = useState<UnkernelEnvConfig>({ ...DEFAULT_UNKERNEL_CONFIG })
   const [capabilities, setCapabilities] = useState<EnvironmentCapabilities>({
     ...DEFAULT_ENVIRONMENT_CAPABILITIES
   })
@@ -747,7 +761,7 @@ function CreateRuntimeEnvDialog({
     try {
       const created = await window.api.runtimeEnv.create({
         name: name.trim(),
-        kind: 'unikernel',
+        kind: 'unkernel',
         config,
         capabilities,
         setAsDefault
@@ -801,10 +815,10 @@ function CreateRuntimeEnvDialog({
               <Box size={15} className="text-accent mt-0.5 shrink-0" />
               <div className="min-w-0">
                 <div className="text-[12px] font-medium text-text-primary">
-                  {t('runtimeEnv.kindUnikernel')}
+                  {t('runtimeEnv.kindUnkernel')}
                 </div>
                 <div className="text-[11px] text-text-tertiary mt-0.5">
-                  {t('runtimeEnv.kindUnikernelHint')}
+                  {t('runtimeEnv.kindUnkernelHint')}
                 </div>
               </div>
             </div>
@@ -823,7 +837,7 @@ function CreateRuntimeEnvDialog({
             />
           </div>
 
-          <UnikernelConfigFields config={config} onChange={setConfig} />
+          <UnkernelConfigFields config={config} onChange={setConfig} />
           <CapabilitiesFields capabilities={capabilities} onChange={setCapabilities} />
 
           {/* 创建后设为默认 */}

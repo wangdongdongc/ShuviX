@@ -6,4 +6,8 @@
  * 候选名不在本模块 —— 档案说了算（见 injector 头注释）。
  */
 
-export { resolveInstructionContent, type ResolvedInstruction } from './instructionInjector'
+export {
+  resolveInstructionContent,
+  resolveInstructionContentViaExecClient,
+  type ResolvedInstruction
+} from './instructionInjector'

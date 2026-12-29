@@ -2,8 +2,8 @@
  * Node.js ByteDuplex transport adapters for `@shuvix/exec-client`.
  */
 import type { ChildProcess } from 'node:child_process'
-import type net from 'node:net'
-import type { ByteDuplex } from '@shuvix/exec-client'
+import net from 'node:net'
+import { connectExecdDuplex, type ByteDuplex, type ExecClient } from '@shuvix/exec-client'
 
 /** Wrap a spawned `shuvix-execd --stdio` child process into a ByteDuplex. */
 export function createChildStdioDuplex(
@@ -163,5 +163,122 @@ export function createSocketDuplex(socket: net.Socket): ByteDuplex {
       notifyClose('closed by client')
       socket.destroy()
     }
+  }
+}
+
+export type ParsedExecdEndpoint =
+  | { kind: 'tcp'; host: string; port: number; label: string }
+  | { kind: 'unix'; path: string; label: string }
+
+/**
+ * Parse a `shuvix-execd` endpoint URI (`tcp://host:port` or `unix:///path/to/socket`).
+ */
+export function parseExecdEndpoint(raw: string): ParsedExecdEndpoint {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error('shuvix-execd endpoint cannot be empty')
+  }
+  if (trimmed.startsWith('unix://')) {
+    const sockPath = trimmed.slice('unix://'.length).trim()
+    if (!sockPath || !sockPath.startsWith('/')) {
+      throw new Error(
+        `Invalid shuvix-execd unix endpoint: "${raw}" (expected absolute path unix:///path/to/socket)`
+      )
+    }
+    return { kind: 'unix', path: sockPath, label: `unix://${sockPath}` }
+  }
+  if (!trimmed.startsWith('tcp://')) {
+    throw new Error(
+      `Unsupported shuvix-execd endpoint "${raw}" (expected explicit tcp://host:port or unix:///path/to/socket)`
+    )
+  }
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    throw new Error(`Invalid shuvix-execd endpoint: "${raw}"`)
+  }
+  const rawHostname = url.hostname
+  const host = rawHostname.replace(/^\[|\]$/g, '')
+  const port = Number(url.port)
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid shuvix-execd TCP endpoint: "${raw}" (expected tcp://host:port)`)
+  }
+  const displayHost = host.includes(':') ? `[${host}]` : host
+  return { kind: 'tcp', host, port, label: `tcp://${displayHost}:${port}` }
+}
+
+export interface ConnectExecdEndpointOptions {
+  pskHex?: string
+  authToken?: string
+  connectTimeoutMs?: number
+  handshakeTimeoutMs?: number
+  heartbeatIntervalMs?: number
+}
+
+/**
+ * Connect to a listening `shuvix-execd` daemon over TCP or Unix Domain Socket and perform SEP v1 handshake.
+ */
+export async function connectNodeExecdEndpoint(
+  endpointUrl: string,
+  opts: ConnectExecdEndpointOptions = {}
+): Promise<ExecClient> {
+  const parsed = parseExecdEndpoint(endpointUrl)
+  const connectTimeoutMs = opts.connectTimeoutMs ?? 10_000
+
+  const socket = await new Promise<net.Socket>((resolve, reject) => {
+    const sock =
+      parsed.kind === 'unix'
+        ? net.createConnection({ path: parsed.path })
+        : net.createConnection({ host: parsed.host, port: parsed.port })
+
+    let settled = false
+    const timer =
+      connectTimeoutMs > 0
+        ? setTimeout(() => {
+            if (settled) return
+            settled = true
+            sock.destroy()
+            reject(new Error(`Timed out connecting to shuvix-execd at ${parsed.label}`))
+          }, connectTimeoutMs)
+        : null
+    timer?.unref?.()
+
+    const cleanup = (): void => {
+      if (timer) clearTimeout(timer)
+      sock.off('connect', onConnect)
+      sock.off('error', onError)
+    }
+
+    const onConnect = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(sock)
+    }
+
+    const onError = (err: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      sock.destroy()
+      reject(new Error(`Failed to connect to shuvix-execd at ${parsed.label}: ${err.message}`))
+    }
+
+    sock.once('connect', onConnect)
+    sock.once('error', onError)
+  })
+
+  const duplex = createSocketDuplex(socket)
+  try {
+    return await connectExecdDuplex(duplex, opts.pskHex, {
+      sendPskLine: false,
+      authToken: opts.authToken,
+      handshakeTimeoutMs: opts.handshakeTimeoutMs,
+      heartbeatIntervalMs: opts.heartbeatIntervalMs
+    })
+  } catch (err) {
+    duplex.close()
+    throw err
   }
 }

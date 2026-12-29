@@ -38,7 +38,7 @@ import {
   searchBundle
 } from '../services/knowledge'
 import { knowledgeAgentManager } from '../services/knowledgeAgentManager'
-import { nodeFileSystemPort } from '../utils/toolUtils/nodeFileSystemPort'
+import { controlPlaneFileSystemPort } from '../utils/toolUtils/controlPlaneFsPort'
 import { t } from '../i18n'
 
 /**
@@ -51,7 +51,7 @@ function bundleIdOf(dir: string): string | null {
 
 export const makeKnowledgeTool = (ctx: ToolContext): ReturnType<typeof createKnowledgeTool> =>
   createKnowledgeTool({
-    port: nodeFileSystemPort,
+    port: controlPlaneFileSystemPort,
     sessionId: ctx.sessionId,
     workingDirectory: resolveProjectConfig(ctx.sessionId).workingDirectory,
     // ctx.sessionId 恒为根会话 id（派生 agent 按根会话解析；管理员临时会话即它自己）

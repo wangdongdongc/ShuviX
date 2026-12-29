@@ -1,6 +1,7 @@
-# Linux 容器化无头模式的端到端检查：在真正的 Ubuntu（x64 与 arm64）上构建本架构的 deb，
-# 用 docker/Dockerfile 打出容器镜像，按 linuxserver 风格（PUID/PGID + 三目录挂载 + 异端口映射）起容器，
-# 再通过 HTTP 与 WebSocket 走一遍网关模式、固定工作区（fixed-root）、文件属主与优雅退出。
+# Linux 容器化无头模式的端到端检查：在真正的 Ubuntu（x64 与 arm64）上构建本架构的 deb 与静态 shuvix-execd，
+# 分别打出只读控制面镜像（docker/Dockerfile）与极简参考执行镜像（docker/Dockerfile.runner），
+# 验证控制面缺失 SHUVIX_DEFAULT_EXECD_URL 时明确报错，随后通过私有网络 TCP + PSK 起双容器（控制面只读且不挂载 /workspace），
+# 跑通 HTTP / WebSocket / 固定工作区（落盘到 runner 的 /workspace）/ 控制面重建不丢 runner 状态与优雅退出。
 # 容器日志与主进程日志总是作为 artifact 上传。
 #
 # 手动触发，或推到 headless-ci/** 分支。
@@ -21,7 +22,7 @@ concurrency:
 
 jobs:
   headless:
-    name: headless container (${{ matrix.os }})
+    name: headless dual-container (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -56,13 +57,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential python3 fakeroot binutils
 
-      - name: Build shuvix-execd (linux-${{ matrix.arch }} + linux-arm64)
+      - name: Build shuvix-execd (linux-x64 + linux-arm64)
         run: |
           rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-          node scripts/build-execd.mjs --targets=linux-${{ matrix.arch }}
-          if [ "${{ matrix.arch }}" != "arm64" ]; then
-            node scripts/build-execd.mjs --targets=linux-arm64
-          fi
+          node scripts/build-execd.mjs --targets=linux-x64,linux-arm64
 
       - name: Verify lockfile native deps
         run: node .github/scripts/check-lockfile-natives.mjs
@@ -85,29 +83,79 @@ jobs:
           npx electron-builder --linux deb --${{ matrix.arch }} --publish never
           ls -lh dist/*.deb
 
-      - name: Build the ${{ matrix.deb_arch }} container image
+      - name: Build the ${{ matrix.deb_arch }} control-plane and runner images
         run: |
           docker build \
             -f docker/Dockerfile \
             --build-arg DEB_DIR=apps/desktop/dist \
             -t "shuvix:headless-${{ matrix.deb_arch }}" \
             .
+          docker build \
+            -f docker/Dockerfile.runner \
+            --build-arg EXECD_DIR=apps/desktop/resources/execd \
+            -t "shuvix-runner:headless-${{ matrix.deb_arch }}" \
+            .
 
-      - name: Start container with PUID/PGID, 3 volume mounts, and mapped port
+      - name: Fail-fast check when SHUVIX_DEFAULT_EXECD_URL is missing
+        run: |
+          if docker run --rm "shuvix:headless-${{ matrix.deb_arch }}" > /tmp/no-execd.log 2>&1; then
+            echo "Expected control-plane container to fail without SHUVIX_DEFAULT_EXECD_URL"
+            cat /tmp/no-execd.log
+            exit 1
+          fi
+          grep -qF 'SHUVIX_DEFAULT_EXECD_URL' /tmp/no-execd.log
+
+      - name: Start dual containers (read-only control plane + persistent runner over TCP + PSK)
         run: |
           base="$(mktemp -d)"
           mkdir -p "$base/config" "$base/data" "$base/workspace"
+          psk="$(openssl rand -hex 32)"
           echo "SHUVIX_VOL_BASE=$base" >> "$GITHUB_ENV"
+          echo "SHUVIX_TEST_PSK=$psk" >> "$GITHUB_ENV"
+
+          docker network create shuvix-ci-net
+          docker volume create shuvix-ci-execd-bin
+
+          docker run -d \
+            --name shuvix-runner-test \
+            --network shuvix-ci-net \
+            -e "PUID=${TEST_PUID}" \
+            -e "PGID=${TEST_PGID}" \
+            -e "SHUVIX_WORKSPACE_DIR=/workspace" \
+            -e "SHUVIX_EXECD_LISTEN=tcp://0.0.0.0:7767" \
+            -e "SHUVIX_EXECD_PSK=${psk}" \
+            -v "$base/workspace:/workspace" \
+            -v "shuvix-ci-execd-bin:/run/shuvix-bin:ro" \
+            "shuvix-runner:headless-${{ matrix.deb_arch }}"
+
+          runner_ready=0
+          for i in $(seq 1 30); do
+            if docker logs shuvix-runner-test 2>&1 | grep -F 'EXECD_READY' >/dev/null; then
+              runner_ready=1
+              break
+            fi
+            sleep 1
+          done
+          docker logs shuvix-runner-test
+          test "$runner_ready" -eq 1
+
           docker run -d \
             --name shuvix-headless-test \
+            --network shuvix-ci-net \
+            --read-only \
+            --tmpfs /tmp \
             --shm-size=256m \
             -p "127.0.0.1:${HOST_PORT}:${CONTAINER_PORT}" \
             -e "PUID=${TEST_PUID}" \
             -e "PGID=${TEST_PGID}" \
             -e "SHUVIX_PORT=${CONTAINER_PORT}" \
+            -e "SHUVIX_WORKSPACE_DIR=/workspace" \
+            -e "SHUVIX_DEFAULT_EXECD_URL=tcp://shuvix-runner-test:7767" \
+            -e "SHUVIX_DEFAULT_EXECD_PSK=${psk}" \
+            -e "SHUVIX_EXECD_BIN_EXPORT_DIR=/run/shuvix-bin" \
             -v "$base/config:/config" \
             -v "$base/data:/data" \
-            -v "$base/workspace:/workspace" \
+            -v "shuvix-ci-execd-bin:/run/shuvix-bin" \
             "shuvix:headless-${{ matrix.deb_arch }}"
 
           ready=0
@@ -129,10 +177,10 @@ jobs:
           cat caps.json
           grep -qF '"fixed-root"' caps.json
 
-      - name: WebSocket smoke client (container + gateway + fixed-root workspace)
+      - name: WebSocket smoke client (dual-container + gateway + fixed-root workspace via execd)
         run: node scripts/headless-smoke.mjs "http://127.0.0.1:${HOST_PORT}" --expect-container
 
-      - name: Verify linuxserver PUID/PGID ownership on mounted volumes
+      - name: Verify PUID/PGID ownership across control-plane and runner volumes
         run: |
           test "$(stat -c '%u:%g' "$SHUVIX_VOL_BASE/config")" = "${TEST_PUID}:${TEST_PGID}"
           test "$(stat -c '%u:%g' "$SHUVIX_VOL_BASE/data")" = "${TEST_PUID}:${TEST_PGID}"
@@ -140,22 +188,33 @@ jobs:
           test -f "$SHUVIX_VOL_BASE/data/data/shuvix.db"
           test "$(stat -c '%u:%g' "$SHUVIX_VOL_BASE/data/data/shuvix.db")" = "${TEST_PUID}:${TEST_PGID}"
 
-      - name: Graceful stop on docker stop (tini + SIGTERM)
+      - name: Verify runner survives control-plane recreation and picks up exported execd on restart
         run: |
+          docker exec shuvix-runner-test sh -c 'echo "runner-state-ok" > /tmp/persist-marker'
           docker stop -t 30 shuvix-headless-test
           logs="$(docker logs shuvix-headless-test 2>&1)"
           printf '%s\n' "$logs" | grep -F 'ShuviX headless: shutting down'
           printf '%s\n' "$logs" | grep -F 'ShuviX headless: stopped'
+          docker rm shuvix-headless-test
+
+          # Restart runner (not recreate) and verify exported shared binary + writable-layer state both survive
+          docker restart shuvix-runner-test
+          sleep 2
+          test "$(docker exec shuvix-runner-test cat /tmp/persist-marker)" = "runner-state-ok"
+          docker exec shuvix-runner-test test -x /run/shuvix-bin/shuvix-execd
 
       - name: Collect logs
         if: always()
         run: |
           mkdir -p headless-logs
           docker logs shuvix-headless-test > headless-logs/docker-shuvix.txt 2>&1 || true
+          docker logs shuvix-runner-test > headless-logs/docker-runner.txt 2>&1 || true
           if [ -n "${SHUVIX_VOL_BASE:-}" ]; then
             cp "$SHUVIX_VOL_BASE/data/logs/main.log" headless-logs/main.log 2>/dev/null || true
           fi
-          docker rm -f shuvix-headless-test 2>/dev/null || true
+          docker rm -f shuvix-headless-test shuvix-runner-test 2>/dev/null || true
+          docker network rm shuvix-ci-net 2>/dev/null || true
+          docker volume rm shuvix-ci-execd-bin 2>/dev/null || true
           ls -lh headless-logs
 
       - name: Upload logs

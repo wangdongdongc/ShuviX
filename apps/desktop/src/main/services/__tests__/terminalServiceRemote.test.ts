@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_ENVIRONMENT_CAPABILITIES,
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentKind
@@ -75,6 +75,8 @@ function createFakePtyCtrl(opts?: { syncExitCode?: number }): FakePtyCtrl {
 
 const mockState = vi.hoisted(() => ({
   localPtyOpen: vi.fn(),
+  externalDefaultExecd: false,
+  getDefaultExecClient: vi.fn(),
   envs: new Map<string, RuntimeEnvironment>(),
   drivers: new Map<RuntimeEnvironmentKind, Partial<RuntimeEnvironmentDriver>>(),
   driverRegistryGet: vi.fn(),
@@ -84,6 +86,10 @@ const mockState = vi.hoisted(() => ({
   tempWorkspaceBase: '/tmp/shuvix-term-test/temp_workspace'
 }))
 
+vi.mock('../../utils/execd/defaultExecClient', () => ({
+  isExternalDefaultExecd: () => mockState.externalDefaultExecd,
+  getDefaultExecClient: (...args: unknown[]) => mockState.getDefaultExecClient(...args)
+}))
 vi.mock('../../utils/execd/localExecDriver', () => ({
   getLocalExecClient: vi.fn(async () => ({
     ptyOpen: mockState.localPtyOpen
@@ -133,10 +139,10 @@ let definitions: () => readonly ChannelDefinition[]
 const UNKERNEL_ENV: RuntimeEnvironment = {
   id: 'env-uk-1',
   name: 'Alpine Sandbox',
-  kind: 'unikernel',
+  kind: 'unkernel',
   builtin: false,
   capabilities: DEFAULT_ENVIRONMENT_CAPABILITIES,
-  config: DEFAULT_UNIKERNEL_CONFIG,
+  config: DEFAULT_UNKERNEL_CONFIG,
   createdAt: 1,
   updatedAt: 1
 }
@@ -144,6 +150,8 @@ const UNKERNEL_ENV: RuntimeEnvironment = {
 beforeEach(async () => {
   vi.resetModules()
   mockState.localPtyOpen.mockReset()
+  mockState.externalDefaultExecd = false
+  mockState.getDefaultExecClient.mockReset()
   mockState.envs.clear()
   mockState.drivers.clear()
   mockState.driverRegistryGet.mockReset()
@@ -195,7 +203,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
     const ptyOpen = vi.fn(async () => remoteCtrl.handle)
     const mountWorkspace = vi.fn(async () => '/workspace/proj-1')
     mockState.envs.set(UNKERNEL_ENV.id, UNKERNEL_ENV)
-    mockState.drivers.set('unikernel', {
+    mockState.drivers.set('unkernel', {
       ensureClient: vi.fn(
         async () => ({ ptyOpen, info: { home_dir: '/home/user' } }) as unknown as ExecClient
       ),
@@ -248,7 +256,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
     await expect(create({ sender: wc }, { runtimeEnvId: UNKERNEL_ENV.id })).rejects.toThrow(
       /no registered execution driver/i
     )
-    mockState.drivers.set('unikernel', {
+    mockState.drivers.set('unkernel', {
       ensureClient: vi.fn(async () => {
         throw new Error('boot boom')
       })
@@ -262,7 +270,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
   it('U-SVC-05 窗口销毁与网络断连均正确清理远程 PTY', async () => {
     const remoteCtrl = createFakePtyCtrl()
     mockState.envs.set(UNKERNEL_ENV.id, UNKERNEL_ENV)
-    mockState.drivers.set('unikernel', {
+    mockState.drivers.set('unkernel', {
       ensureClient: vi.fn(
         async () =>
           ({
@@ -280,7 +288,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
     expect(remoteCtrl.kill).toHaveBeenCalledTimes(1)
 
     const netCtrl = createFakePtyCtrl()
-    mockState.drivers.set('unikernel', {
+    mockState.drivers.set('unkernel', {
       ensureClient: vi.fn(
         async () =>
           ({
@@ -301,7 +309,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
   it('U-SVC-07 远程 PTY 同步立即退出时自动清理并回送 terminal:exit', async () => {
     const syncExitCtrl = createFakePtyCtrl({ syncExitCode: 42 })
     mockState.envs.set(UNKERNEL_ENV.id, UNKERNEL_ENV)
-    mockState.drivers.set('unikernel', {
+    mockState.drivers.set('unkernel', {
       ensureClient: vi.fn(
         async () =>
           ({
@@ -324,7 +332,7 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
     const ptyOpen = vi.fn(async (_opts?: Record<string, unknown>) => createFakePtyCtrl().handle)
     const mountWorkspace = vi.fn(async (_env, mountKey: string) => `/workspace/${mountKey}`)
     mockState.envs.set(UNKERNEL_ENV.id, UNKERNEL_ENV)
-    mockState.drivers.set('unikernel', {
+    mockState.drivers.set('unkernel', {
       ensureClient: vi.fn(
         async () => ({ ptyOpen, info: { home_dir: '/home/user' } }) as unknown as ExecClient
       ),
@@ -395,5 +403,78 @@ describe('terminalService 统一 ExecClient PTY 路由（本机 + 远程）', ()
     ).rejects.toThrow(/failed to mount host working directory/i)
     expect(ptyOpen).not.toHaveBeenCalled()
     expect(mockState.localPtyOpen).not.toHaveBeenCalled()
+  })
+
+  it('D-11 外部默认 shuvix-execd 下不走 getLocalExecClient，使用远端 sysInfo.shell 与 workspace_root 打开 PTY', async () => {
+    mockState.externalDefaultExecd = true
+    const remoteCtrl = createFakePtyCtrl()
+    const remotePtyOpen = vi.fn(async () => remoteCtrl.handle)
+    const remoteBuiltinEnv: RuntimeEnvironment = {
+      id: HOST_ENVIRONMENT_ID,
+      name: 'External shuvix-execd',
+      kind: 'remote',
+      builtin: true,
+      isolated: false,
+      remoteConfig: {
+        endpoint: 'tcp://shuvix-runner:7767',
+        authMode: 'psk',
+        isolated: false
+      },
+      capabilities: DEFAULT_ENVIRONMENT_CAPABILITIES,
+      createdAt: 0,
+      updatedAt: 0
+    }
+    mockState.envs.set(HOST_ENVIRONMENT_ID, remoteBuiltinEnv)
+    mockState.drivers.set('remote', {
+      kind: 'remote',
+      workspaceMode: 'native',
+      ensureClient: vi.fn()
+    })
+    mockState.getDefaultExecClient.mockResolvedValue({
+      ptyOpen: remotePtyOpen,
+      info: {
+        shell: '/bin/zsh',
+        workspace_root: '/workspace',
+        home_dir: '/home/shuvix'
+      }
+    } as unknown as ExecClient)
+
+    const wc = new FakeWebContents(30)
+    const create = handled.get('terminal:create')!
+
+    // 1. 不传 runtimeEnvId 与 cwd -> 默认走外部默认 execd、cwd 取 workspace_root、argv 取 [shell, '-l']
+    const res1 = (await create({ sender: wc }, { cols: 100, rows: 30 })) as { terminalId: string }
+    expect(res1.terminalId).toMatch(/^term_/)
+    expect(mockState.localPtyOpen).not.toHaveBeenCalled()
+    expect(mockState.getDefaultExecClient).toHaveBeenCalledTimes(1)
+    expect(remotePtyOpen).toHaveBeenCalledWith({
+      argv: ['/bin/zsh', '-l'],
+      cwd: '/workspace',
+      cols: 100,
+      rows: 30
+    })
+
+    // 2. 传显式 runtimeEnvId='host' 且远端 sysInfo 无 shell / 无 workspace_root -> 回退 home_dir 与 POSIX shell 探测命令
+    remotePtyOpen.mockClear()
+    mockState.getDefaultExecClient.mockResolvedValueOnce({
+      ptyOpen: remotePtyOpen,
+      info: {
+        shell: '',
+        home_dir: '/home/runner'
+      }
+    } as unknown as ExecClient)
+
+    await create({ sender: wc }, { runtimeEnvId: HOST_ENVIRONMENT_ID, cols: 80, rows: 24 })
+    expect(mockState.localPtyOpen).not.toHaveBeenCalled()
+    expect(remotePtyOpen).toHaveBeenCalledWith({
+      argv: [
+        '/bin/sh',
+        '-c',
+        'if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'
+      ],
+      cwd: '/home/runner',
+      cols: 80,
+      rows: 24
+    })
   })
 })

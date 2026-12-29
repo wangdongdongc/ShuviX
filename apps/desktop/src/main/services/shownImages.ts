@@ -17,8 +17,9 @@
 import { createHash } from 'crypto'
 import { cpSync, existsSync, rmSync } from 'fs'
 import { mkdir, readFile, realpath, stat, writeFile } from 'fs/promises'
-import { basename, join } from 'path'
+import { basename, join, posix as posixPath } from 'path'
 import { nativeImage } from 'electron'
+import type { ExecClient } from '@shuvix/exec-client'
 import { parseImagePixelSize } from '@shuvix/agent-runtime'
 import {
   isShownImageFile,
@@ -152,30 +153,69 @@ async function writeSnapshot(dir: string, name: string, bytes: Buffer): Promise<
  * 给模型读的、可以照着改 —— 调用方据此整次失败，不留半截卡片。
  */
 export async function presentImages(
-  params: { sessionId: string; workingDirectory: string; images: readonly PresentImageRequest[] },
+  params: {
+    sessionId: string
+    workingDirectory: string
+    images: readonly PresentImageRequest[]
+    execClient?: ExecClient
+    isRemote?: boolean
+  },
   resize: DisplayResizer = nativeDisplayResizer
 ): Promise<ShownImage[]> {
-  const { sessionId, workingDirectory, images } = params
+  const { sessionId, workingDirectory, images, execClient, isRemote } = params
   if (!isSafeSessionId(sessionId)) throw new Error('This session cannot show images.')
   const dir = getShownImagesDir(sessionId)
   const out: ShownImage[] = []
   for (const { path, label } of images) {
-    const resolved = resolveReadPath(path, workingDirectory)
     let source: string
-    try {
-      source = await realpath(resolved)
-    } catch {
-      throw new Error(`${label}: no such file: ${resolved}`)
+    let bytes: Buffer
+    if (isRemote && execClient) {
+      const resolved = posixPath.isAbsolute(path)
+        ? posixPath.normalize(path)
+        : posixPath.resolve(workingDirectory, path)
+      try {
+        source = await execClient.realpath(resolved)
+      } catch {
+        throw new Error(`${label}: no such file: ${resolved}`)
+      }
+      const info = await execClient.stat(source)
+      if (!info.exists) throw new Error(`${label}: no such file: ${source}`)
+      if (!info.is_file) throw new Error(`${label}: not a file: ${source}`)
+      const sizeBytes = info.size ?? 0
+      if (sizeBytes > SHOW_IMAGE_LIMITS.maxBytes) {
+        throw new Error(
+          `${label}: ${source} is ${formatSize(sizeBytes)} (${sizeBytes} bytes); the limit is ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
+        )
+      }
+      const chunks: Buffer[] = []
+      let total = 0
+      for await (const chunk of execClient.readStream(source)) {
+        total += chunk.byteLength
+        if (total > SHOW_IMAGE_LIMITS.maxBytes) {
+          throw new Error(
+            `${label}: ${source} exceeds limit ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
+          )
+        }
+        chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+      }
+      bytes = Buffer.concat(chunks)
+    } else {
+      const resolved = resolveReadPath(path, workingDirectory)
+      try {
+        source = await realpath(resolved)
+      } catch {
+        throw new Error(`${label}: no such file: ${resolved}`)
+      }
+      const info = await stat(source)
+      if (!info.isFile()) throw new Error(`${label}: not a file: ${source}`)
+      if (info.size > SHOW_IMAGE_LIMITS.maxBytes) {
+        // 带上字节数：刚过上限的文件按 formatSize 四舍五入会和上限写成同一个数
+        throw new Error(
+          `${label}: ${source} is ${formatSize(info.size)} (${info.size} bytes); the limit is ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
+        )
+      }
+      bytes = await readFile(source)
     }
-    const info = await stat(source)
-    if (!info.isFile()) throw new Error(`${label}: not a file: ${source}`)
-    if (info.size > SHOW_IMAGE_LIMITS.maxBytes) {
-      // 带上字节数：刚过上限的文件按 formatSize 四舍五入会和上限写成同一个数
-      throw new Error(
-        `${label}: ${source} is ${formatSize(info.size)} (${info.size} bytes); the limit is ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
-      )
-    }
-    const bytes = await readFile(source)
     const format = sniffShownImageFormat(bytes)
     if (!format) {
       throw new Error(`${label}: ${source} is not a ${SHOWN_IMAGE_FORMAT_NAMES} image`)

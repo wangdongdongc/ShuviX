@@ -18,6 +18,7 @@ import type { ShowImageToolDetails } from '@shuvix/chat-protocol/types/chatMessa
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
 import { basename } from 'path'
 import { presentImages } from '../services/shownImages'
+import { resolveToolExecEnv } from './toolExecEnv'
 import { resolveProjectConfig, type ToolContext } from '../services/toolContext'
 import { registerBuiltinTool } from '../services/toolRegistry'
 import { t } from '../i18n'
@@ -100,10 +101,15 @@ export class ShowImageTool extends BaseTool<typeof ShowImageParamsSchema> {
       }
       return { path: o.path.trim(), label: `images[${i}].path` }
     })
+    const execEnv = await resolveToolExecEnv(this.ctx.sessionId)
     const images = await presentImages({
       sessionId: this.ctx.sessionId,
-      workingDirectory: resolveProjectConfig(this.ctx.sessionId).workingDirectory,
-      images: requests
+      workingDirectory: execEnv.isRemote
+        ? (execEnv.remoteCwd ?? resolveProjectConfig(this.ctx.sessionId).workingDirectory)
+        : resolveProjectConfig(this.ctx.sessionId).workingDirectory,
+      images: requests,
+      execClient: execEnv.client,
+      isRemote: execEnv.isRemote
     })
     const lines = images.map((image, i) => {
       const size = image.width && image.height ? ` (${image.width}×${image.height})` : ''

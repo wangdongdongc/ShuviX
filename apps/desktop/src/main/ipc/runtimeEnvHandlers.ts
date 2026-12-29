@@ -10,6 +10,7 @@ import {
 import { broadcastToClients, defineHandler } from './registry'
 import { runtimeEnvStore } from '../services/runtimeEnv'
 import { runtimeDriverRegistry } from '../services/runtimeEnv/driver'
+import '../services/runtimeEnv/remoteDriver'
 import '../services/runtimeEnv/unkernelManager'
 import { settingsService } from '../services/settingsService'
 
@@ -53,7 +54,7 @@ export function registerRuntimeEnvHandlers(): void {
     if (!target) {
       throw new Error(`Runtime environment not found: ${id}`)
     }
-    if (target.kind !== 'host') {
+    if (!target.builtin) {
       const status = runtimeDriverRegistry.getStatusForEnv(target)
       if ((status.readiness ?? 'ready') !== 'ready') {
         throw new Error(`Runtime environment "${target.name}" is not ready yet`)
@@ -88,7 +89,7 @@ export function registerRuntimeEnvHandlers(): void {
     const updated = runtimeEnvStore.update(params)
     broadcastToClients('runtimeEnv:changed')
     // 若正在运行的自定义环境的启动配置（内存、网络、挂载模式、发行版）有变化，直接重启实例使其立即生效
-    if (prev && updated.kind !== 'host') {
+    if (prev && !updated.builtin) {
       const driver = runtimeDriverRegistry.get(updated.kind)
       const status = driver?.getStatus(updated.id)
       const bootConfigChanged =
@@ -111,7 +112,7 @@ export function registerRuntimeEnvHandlers(): void {
 
   defineHandler('runtimeEnv:delete', async (_ctx, id: string) => {
     const existing = runtimeEnvStore.get(id)
-    if (existing && existing.kind !== 'host') {
+    if (existing && !existing.builtin) {
       await runtimeDriverRegistry.get(existing.kind)?.stop(id)
     }
     runtimeEnvStore.delete(id)
@@ -124,7 +125,7 @@ export function registerRuntimeEnvHandlers(): void {
 
   defineHandler('runtimeEnv:prepare', async (_ctx, id: string) => {
     const env = runtimeEnvStore.get(id)
-    const driver = env && env.kind !== 'host' ? runtimeDriverRegistry.get(env.kind) : undefined
+    const driver = env && !env.builtin ? runtimeDriverRegistry.get(env.kind) : undefined
     if (!env || !driver?.prepare) {
       throw new Error(`Runtime environment driver does not support prepare: ${id}`)
     }
@@ -135,7 +136,7 @@ export function registerRuntimeEnvHandlers(): void {
 
   defineHandler('runtimeEnv:importImage', async (_ctx, distro?: string) => {
     const targetDistro = (distro || 'alpine').trim() || 'alpine'
-    const driver = runtimeDriverRegistry.get('unikernel')
+    const driver = runtimeDriverRegistry.get('unkernel')
     if (!driver?.importImage) {
       throw new Error('Unkernel driver does not support image import')
     }
@@ -153,7 +154,7 @@ export function registerRuntimeEnvHandlers(): void {
 
   defineHandler('runtimeEnv:start', async (_ctx, id: string) => {
     const env = runtimeEnvStore.get(id)
-    const driver = env && env.kind !== 'host' ? runtimeDriverRegistry.get(env.kind) : undefined
+    const driver = env && !env.builtin ? runtimeDriverRegistry.get(env.kind) : undefined
     if (!env || !driver) {
       throw new Error(`Runtime environment driver not found: ${id}`)
     }
@@ -163,7 +164,7 @@ export function registerRuntimeEnvHandlers(): void {
 
   defineHandler('runtimeEnv:stop', async (_ctx, id: string) => {
     const env = runtimeEnvStore.get(id)
-    const driver = env && env.kind !== 'host' ? runtimeDriverRegistry.get(env.kind) : undefined
+    const driver = env && !env.builtin ? runtimeDriverRegistry.get(env.kind) : undefined
     if (!env || !driver) {
       return { envId: id, phase: 'stopped' as const, mountedProjects: [] }
     }

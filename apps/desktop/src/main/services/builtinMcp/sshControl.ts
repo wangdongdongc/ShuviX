@@ -78,7 +78,16 @@ function controlRoot(): string {
   // 而 /tmp 不可写的环境也需要一个出口。现读，不缓存。
   const override = process.env.SHUVIX_SSH_CONTROL_ROOT
   if (override) return override
-  const uid = typeof userInfo().uid === 'number' ? userInfo().uid : 0
+  const uid =
+    typeof process.getuid === 'function'
+      ? process.getuid()
+      : (() => {
+          try {
+            return typeof userInfo().uid === 'number' ? userInfo().uid : 0
+          } catch {
+            return 0
+          }
+        })()
   return `/tmp/shuvix-ssh-${uid}`
 }
 

@@ -9,16 +9,27 @@ import type { ByteDuplex } from './transport'
 
 export async function connectExecdDuplex(
   duplex: ByteDuplex,
-  pskHex: string,
-  opts: { heartbeatIntervalMs?: number; sendPskLine?: boolean } = {}
+  pskHex?: string,
+  opts: {
+    heartbeatIntervalMs?: number
+    handshakeTimeoutMs?: number
+    authToken?: string
+    sendPskLine?: boolean
+  } = {}
 ): Promise<ExecClient> {
-  // CLI --psk-stdin-line 模式的子进程先读一行明文 PSK；内嵌 FFI（serve_with_psk）直接把密钥传入握手、不读该行。
-  if (opts.sendPskLine !== false) {
-    await duplex.write(new TextEncoder().encode(`${pskHex}\n`))
-  }
-  const encrypted = await createEncryptedDuplex(duplex, pskHex)
-  const client = new ExecClient(encrypted, {
-    heartbeatIntervalMs: opts.heartbeatIntervalMs ?? 15_000
+  // CLI --psk-stdin-line 模式的子进程先读一行明文 PSK；TCP/Unix 监听与内嵌 FFI 直接握手、不读该行。
+  const effectiveDuplex = pskHex
+    ? await (async () => {
+        if (opts.sendPskLine !== false) {
+          await duplex.write(new TextEncoder().encode(`${pskHex}\n`))
+        }
+        return await createEncryptedDuplex(duplex, pskHex)
+      })()
+    : duplex
+  const client = new ExecClient(effectiveDuplex, {
+    heartbeatIntervalMs: opts.heartbeatIntervalMs ?? 15_000,
+    handshakeTimeoutMs: opts.handshakeTimeoutMs,
+    authToken: opts.authToken
   })
   await client.connect()
   return client

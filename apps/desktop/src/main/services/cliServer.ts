@@ -157,7 +157,12 @@ class CliServer {
   private socketPath(): string {
     if (this.socketPathCache) return this.socketPathCache
     if (this.isWindows()) {
-      const user = userInfo().username || 'shuvix'
+      let user = 'shuvix'
+      try {
+        user = userInfo().username || 'shuvix'
+      } catch {
+        user = process.env.USER?.trim() || 'shuvix'
+      }
       this.socketPathCache = `\\\\.\\pipe\\shuvix-cli-${user}`
     } else {
       this.socketPathCache = join(getShuvixConfigRoot(), 'cli.sock')

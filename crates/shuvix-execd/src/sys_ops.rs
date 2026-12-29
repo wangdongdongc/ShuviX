@@ -21,6 +21,8 @@ pub struct HelloResult {
     pub shell: String,
     pub home_dir: String,
     pub temp_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     pub pid: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uid: Option<u32>,
@@ -70,6 +72,10 @@ pub fn handle_hello(
     let shell = default_shell();
     let home_dir = home_directory();
     let temp_dir = env::temp_dir().to_string_lossy().into_owned();
+    let workspace_root = env::var("SHUVIX_WORKSPACE_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     #[cfg(unix)]
     let uid = Some(unsafe { libc::geteuid() });
@@ -98,6 +104,7 @@ pub fn handle_hello(
             shell,
             home_dir,
             temp_dir,
+            workspace_root,
             pid: std::process::id(),
             uid,
             max_frame_bytes: max_frame,

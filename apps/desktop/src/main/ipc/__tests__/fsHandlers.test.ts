@@ -25,7 +25,14 @@ const state = vi.hoisted(() => ({
   home: '',
   openPath: vi.fn(),
   showItemInFolder: vi.fn(),
-  listDirectories: vi.fn()
+  listDirectories: vi.fn(),
+  externalDefaultExecd: false,
+  getDefaultExecClient: vi.fn()
+}))
+
+vi.mock('../../utils/execd/defaultExecClient', () => ({
+  isExternalDefaultExecd: () => state.externalDefaultExecd,
+  getDefaultExecClient: (...args: unknown[]) => state.getDefaultExecClient(...args)
 }))
 
 vi.mock('electron', () => ({
@@ -127,11 +134,14 @@ beforeEach(() => {
   state.openPath.mockReset().mockResolvedValue('')
   state.showItemInFolder.mockReset()
   state.listDirectories.mockClear()
+  state.externalDefaultExecd = false
+  state.getDefaultExecClient.mockReset()
 })
 
 afterEach(() => {
   setNetworkPathGate(undefined)
   delete process.env.SHUVIX_WORKSPACE_DIR
+  state.externalDefaultExecd = false
   rmSync(state.root, { recursive: true, force: true })
   rmSync(state.home, { recursive: true, force: true })
 })
@@ -267,37 +277,37 @@ describe('DESK-06 fs:createDirectory', () => {
     }
   }
 
-  it('DESK-06 窗口合法建目录成功并返回真实路径；非法目录名返回 EINVAL；已存在返回 EEXIST；父目录不存在返回 ENOENT', () => {
-    const created = call(winCtx, 'fs:createDirectory', {
+  it('DESK-06 窗口合法建目录成功并返回真实路径；非法目录名返回 EINVAL；已存在返回 EEXIST；父目录不存在返回 ENOENT', async () => {
+    const created = (await call(winCtx, 'fs:createDirectory', {
       parentPath: state.root,
       name: '  new-folder  '
-    }) as { ok: true; path: string }
+    })) as { ok: true; path: string }
     expect(created).toStrictEqual({ ok: true, path: join(state.root, 'new-folder') })
     expect(existsSync(join(state.root, 'new-folder'))).toBe(true)
 
     // 已存在 -> EEXIST
     expect(
-      call(winCtx, 'fs:createDirectory', { parentPath: state.root, name: 'new-folder' })
+      await call(winCtx, 'fs:createDirectory', { parentPath: state.root, name: 'new-folder' })
     ).toStrictEqual({ ok: false, error: 'EEXIST' })
 
     // 非法名称 -> EINVAL（不创建任何目录）
     for (const badName of ['', '   ', '.', '..', 'a..b', 'a/b', 'a\\b']) {
       expect(
-        call(winCtx, 'fs:createDirectory', { parentPath: state.root, name: badName }),
+        await call(winCtx, 'fs:createDirectory', { parentPath: state.root, name: badName }),
         `badName=${JSON.stringify(badName)}`
       ).toStrictEqual({ ok: false, error: 'EINVAL' })
     }
 
     // 父目录不存在 -> ENOENT
     expect(
-      call(winCtx, 'fs:createDirectory', {
+      await call(winCtx, 'fs:createDirectory', {
         parentPath: join(state.root, 'does-not-exist'),
         name: 'child'
       })
     ).toStrictEqual({ ok: false, error: 'ENOENT' })
   })
 
-  it('DESK-06 网络上下文被 networkPathVerdict 拒绝时返回 EACCES 且不建目录', () => {
+  it('DESK-06 网络上下文被 networkPathVerdict 拒绝时返回 EACCES 且不建目录', async () => {
     const gate = vi.fn(() => ({
       allowed: false as const,
       decision: {
@@ -310,7 +320,7 @@ describe('DESK-06 fs:createDirectory', () => {
     }))
     setNetworkPathGate(gate)
 
-    const res = call(guardedNetCtx, 'fs:createDirectory', {
+    const res = await call(guardedNetCtx, 'fs:createDirectory', {
       parentPath: state.root,
       name: 'blocked-dir'
     })
@@ -424,20 +434,22 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
     expect(withHidden.entries.map((e) => e.name).sort()).toStrictEqual(['.secret', 'alpha', 'beta'])
   })
 
-  it('CT-FS-02 fs:createDirectory 在 SHUVIX_WORKSPACE_DIR 下创建直接子目录（支持省略/空/带尾斜杠 parentPath、自动 trim 与懒建根、重名 EEXIST）', () => {
+  it('CT-FS-02 fs:createDirectory 在 SHUVIX_WORKSPACE_DIR 下创建直接子目录（支持省略/空/带尾斜杠 parentPath、自动 trim 与懒建根、重名 EEXIST）', async () => {
     const fixedRoot = join(state.root, 'lazy-ws')
     process.env.SHUVIX_WORKSPACE_DIR = fixedRoot
 
     // fixedRoot 尚不存在，省略 parentPath 自动创建根并建子目录
     expect(existsSync(fixedRoot)).toBe(false)
-    expect(call(netCtx, 'fs:createDirectory', { name: '  proj-a  ' })).toStrictEqual({
+    expect(await call(netCtx, 'fs:createDirectory', { name: '  proj-a  ' })).toStrictEqual({
       ok: true,
       path: join(fixedRoot, 'proj-a')
     })
     expect(existsSync(join(fixedRoot, 'proj-a'))).toBe(true)
 
     // 空串 parentPath
-    expect(call(netCtx, 'fs:createDirectory', { parentPath: '', name: 'proj-b' })).toStrictEqual({
+    expect(
+      await call(netCtx, 'fs:createDirectory', { parentPath: '', name: 'proj-b' })
+    ).toStrictEqual({
       ok: true,
       path: join(fixedRoot, 'proj-b')
     })
@@ -445,7 +457,7 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
 
     // fixedRoot 本体
     expect(
-      call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: 'proj-c' })
+      await call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: 'proj-c' })
     ).toStrictEqual({
       ok: true,
       path: join(fixedRoot, 'proj-c')
@@ -454,7 +466,7 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
 
     // 带尾斜杠的 fixedRoot
     expect(
-      call(netCtx, 'fs:createDirectory', { parentPath: `${fixedRoot}/`, name: 'proj-d' })
+      await call(netCtx, 'fs:createDirectory', { parentPath: `${fixedRoot}/`, name: 'proj-d' })
     ).toStrictEqual({
       ok: true,
       path: join(fixedRoot, 'proj-d')
@@ -463,11 +475,11 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
 
     // 重名返回 EEXIST
     expect(
-      call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: 'proj-a' })
+      await call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: 'proj-a' })
     ).toStrictEqual({ ok: false, error: 'EEXIST' })
   })
 
-  it('CT-FS-03 fs:createDirectory 在 SHUVIX_WORKSPACE_DIR 下拒绝越界 parentPath（EACCES）与隐藏/非法名（EINVAL）', () => {
+  it('CT-FS-03 fs:createDirectory 在 SHUVIX_WORKSPACE_DIR 下拒绝越界 parentPath（EACCES）与隐藏/非法名（EINVAL）', async () => {
     const fixedRoot = join(state.root, 'ws-guard')
     mkdirSync(join(fixedRoot, 'sub'), { recursive: true })
     process.env.SHUVIX_WORKSPACE_DIR = fixedRoot
@@ -481,7 +493,7 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
       'relative/dir'
     ]) {
       expect(
-        call(netCtx, 'fs:createDirectory', { parentPath: badParent, name: 'escape-dir' }),
+        await call(netCtx, 'fs:createDirectory', { parentPath: badParent, name: 'escape-dir' }),
         `parent=${badParent}`
       ).toStrictEqual({ ok: false, error: 'EACCES' })
     }
@@ -491,7 +503,7 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
     // 隐藏目录名 → EINVAL
     for (const hidden of ['.git', '.hidden', ' .dot ']) {
       expect(
-        call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: hidden }),
+        await call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: hidden }),
         `hidden=${JSON.stringify(hidden)}`
       ).toStrictEqual({ ok: false, error: 'EINVAL' })
     }
@@ -499,7 +511,7 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
     // 非法名 → EINVAL
     for (const badName of ['', '   ', '.', '..', 'a..b', 'a/b', 'a\\b', 'bad\0name']) {
       expect(
-        call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: badName }),
+        await call(netCtx, 'fs:createDirectory', { parentPath: fixedRoot, name: badName }),
         `badName=${JSON.stringify(badName)}`
       ).toStrictEqual({ ok: false, error: 'EINVAL' })
     }
@@ -526,10 +538,10 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
     expect(listOnFile.home).toBe(fileAsRoot)
     expect(listOnFile.entries).toStrictEqual([])
 
-    const createOnFile = call(netCtx, 'fs:createDirectory', {
+    const createOnFile = (await call(netCtx, 'fs:createDirectory', {
       parentPath: fileAsRoot,
       name: 'child'
-    }) as { ok: boolean; error?: string }
+    })) as { ok: boolean; error?: string }
     expect(createOnFile.ok).toBe(false)
     expect(['EEXIST', 'ENOTDIR']).toContain(createOnFile.error)
 
@@ -546,7 +558,7 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
     expect(arbitraryList.home).toBe(state.home)
     expect(arbitraryList.entries.map((e) => e.name)).toStrictEqual(['existing-sub'])
     expect(
-      call(winCtx, 'fs:createDirectory', { parentPath: arbitraryDir, name: 'new-sub' })
+      await call(winCtx, 'fs:createDirectory', { parentPath: arbitraryDir, name: 'new-sub' })
     ).toStrictEqual({ ok: true, path: join(arbitraryDir, 'new-sub') })
 
     // ③ 非容器 + networkPathVerdict 拒绝时，网络上下文调 listDirectories 与 createDirectory 均返回 EACCES
@@ -569,11 +581,204 @@ describe('CT-FS 固定项目工作区根目录（SHUVIX_WORKSPACE_DIR）', () =>
     expect(deniedList.error).toBe('EACCES')
     expect(deniedList.entries).toStrictEqual([])
 
-    const deniedCreate = call(guardedNetCtx, 'fs:createDirectory', {
+    const deniedCreate = await call(guardedNetCtx, 'fs:createDirectory', {
       parentPath: arbitraryDir,
       name: 'blocked'
     })
     expect(deniedCreate).toStrictEqual({ ok: false, error: 'EACCES' })
     expect(existsSync(join(arbitraryDir, 'blocked'))).toBe(false)
+  })
+})
+
+describe('D-05 外部默认 shuvix-execd 模式下的 fs:listDirectories 与 fs:createDirectory', () => {
+  const guardedNetCtx: ClientContext = {
+    ...netCtx,
+    network: {
+      peer: {
+        address: '192.168.1.20',
+        port: 51234,
+        localAddress: '192.168.1.10',
+        localPort: 7766,
+        family: 'ipv4'
+      },
+      http: {
+        headers: {},
+        device: 'dev-1',
+        userAgent: 'UA/1'
+      }
+    }
+  }
+
+  function makeRemoteClient(opts?: {
+    homeDir?: string
+    workspaceRoot?: string
+    dirs?: Record<string, Array<{ name: string; is_dir: boolean }>>
+    existing?: Set<string>
+  }): {
+    info: { home_dir: string; workspace_root?: string }
+    mkdir: ReturnType<typeof vi.fn>
+    stat: ReturnType<typeof vi.fn>
+    readdir: ReturnType<typeof vi.fn>
+  } {
+    const existing = opts?.existing ?? new Set<string>(Object.keys(opts?.dirs ?? {}))
+    const dirs = opts?.dirs ?? {}
+    const mkdir = vi.fn(async (p: string) => {
+      existing.add(p)
+      if (!dirs[p]) dirs[p] = []
+    })
+    const stat = vi.fn(async (p: string) => ({
+      exists: existing.has(p),
+      is_dir: existing.has(p),
+      is_file: false,
+      is_symlink: false
+    }))
+    const readdir = vi.fn(async (p: string) =>
+      (dirs[p] ?? []).map((e) => ({
+        name: e.name,
+        is_dir: e.is_dir,
+        is_file: !e.is_dir,
+        is_symlink: false
+      }))
+    )
+    return {
+      info: {
+        home_dir: opts?.homeDir ?? '/home/runner',
+        ...(opts?.workspaceRoot ? { workspace_root: opts.workspaceRoot } : {})
+      },
+      mkdir,
+      stat,
+      readdir
+    }
+  }
+
+  it('D-05 fixed-root（workspace_root / SHUVIX_WORKSPACE_DIR）：锁定根列举与创建，拒绝越界 parentPath 与隐藏名，已存在返回 EEXIST', async () => {
+    state.externalDefaultExecd = true
+    const client = makeRemoteClient({
+      workspaceRoot: '/workspace',
+      dirs: {
+        '/workspace': [
+          { name: 'proj-a', is_dir: true },
+          { name: '.hidden', is_dir: true },
+          { name: 'readme.md', is_dir: false }
+        ]
+      },
+      existing: new Set(['/workspace', '/workspace/proj-a'])
+    })
+    state.getDefaultExecClient.mockResolvedValue(client)
+
+    // 传入越界路径仍锁定列 /workspace 且 parent === null
+    const listing = (await call(winCtx, 'fs:listDirectories', { path: '/etc' })) as {
+      path: string
+      parent: string | null
+      home: string
+      entries: Array<{ name: string; path: string }>
+    }
+    expect(listing).toStrictEqual({
+      path: '/workspace',
+      parent: null,
+      home: '/workspace',
+      entries: [{ name: 'proj-a', path: '/workspace/proj-a' }]
+    })
+    expect(state.listDirectories).not.toHaveBeenCalled()
+
+    // createDirectory 正常创建
+    const created = await call(winCtx, 'fs:createDirectory', { name: 'proj-b' })
+    expect(created).toStrictEqual({ ok: true, path: '/workspace/proj-b' })
+    expect(client.mkdir).toHaveBeenCalledWith('/workspace/proj-b', { recursive: false })
+
+    // 已存在 -> EEXIST
+    expect(
+      await call(winCtx, 'fs:createDirectory', { parentPath: '/workspace', name: 'proj-a' })
+    ).toStrictEqual({ ok: false, error: 'EEXIST' })
+
+    // 越界 parentPath -> EACCES；隐藏名 -> EINVAL
+    expect(
+      await call(winCtx, 'fs:createDirectory', { parentPath: '/etc', name: 'evil' })
+    ).toStrictEqual({ ok: false, error: 'EACCES' })
+    expect(
+      await call(winCtx, 'fs:createDirectory', { parentPath: '/workspace', name: '.git' })
+    ).toStrictEqual({ ok: false, error: 'EINVAL' })
+  })
+
+  it('D-05 自由浏览模式（无 fixed-root）：按远端 home_dir 浏览与建目录，权限策略拒绝返回 EACCES', async () => {
+    state.externalDefaultExecd = true
+    const client = makeRemoteClient({
+      homeDir: '/home/dev',
+      dirs: {
+        '/home/dev': [{ name: 'code', is_dir: true }],
+        '/home/dev/code': [{ name: 'shuvix', is_dir: true }]
+      },
+      existing: new Set(['/home/dev', '/home/dev/code', '/home/dev/code/shuvix'])
+    })
+    state.getDefaultExecClient.mockResolvedValue(client)
+
+    const listing = (await call(winCtx, 'fs:listDirectories', { path: '~/code' })) as {
+      path: string
+      parent: string | null
+      home: string
+      entries: Array<{ name: string; path: string }>
+    }
+    expect(listing).toStrictEqual({
+      path: '/home/dev/code',
+      parent: '/home/dev',
+      home: '/home/dev',
+      entries: [{ name: 'shuvix', path: '/home/dev/code/shuvix' }]
+    })
+
+    const created = await call(winCtx, 'fs:createDirectory', {
+      parentPath: '~/code',
+      name: 'new-repo'
+    })
+    expect(created).toStrictEqual({ ok: true, path: '/home/dev/code/new-repo' })
+
+    // 权限拒绝 -> listDirectories 与 createDirectory 均返回 EACCES
+    setNetworkPathGate(() => ({
+      allowed: false as const,
+      decision: {
+        effect: 'deny' as const,
+        matched: ['deny-net'],
+        winning: 'deny-net',
+        reason: 'denied'
+      },
+      downgraded: false
+    }))
+
+    const deniedList = (await call(guardedNetCtx, 'fs:listDirectories', {
+      path: '/home/dev/code'
+    })) as { error?: string; entries: unknown[] }
+    expect(deniedList.error).toBe('EACCES')
+    expect(deniedList.entries).toStrictEqual([])
+
+    const deniedCreate = await call(guardedNetCtx, 'fs:createDirectory', {
+      parentPath: '/home/dev/code',
+      name: 'blocked'
+    })
+    expect(deniedCreate).toStrictEqual({ ok: false, error: 'EACCES' })
+  })
+
+  it('D-05 外部 execd 不可达时返回 ECONNREFUSED（listDirectories 与 createDirectory 均降级）', async () => {
+    state.externalDefaultExecd = true
+    process.env.SHUVIX_WORKSPACE_DIR = '/workspace'
+    state.getDefaultExecClient.mockRejectedValue(new Error('connect ECONNREFUSED'))
+
+    const listRes = (await call(winCtx, 'fs:listDirectories')) as {
+      path: string
+      parent: string | null
+      entries: unknown[]
+      error?: string
+    }
+    expect(listRes).toStrictEqual({
+      path: '/workspace',
+      parent: null,
+      home: '/workspace',
+      entries: [],
+      error: 'ECONNREFUSED'
+    })
+
+    const createRes = await call(winCtx, 'fs:createDirectory', {
+      parentPath: '/workspace',
+      name: 'proj-x'
+    })
+    expect(createRes).toStrictEqual({ ok: false, error: 'ECONNREFUSED' })
   })
 })

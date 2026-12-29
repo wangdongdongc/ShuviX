@@ -16,7 +16,7 @@ import type { PromptBlocksCtx } from '@shuvix/agent-runtime'
 import { executeTool, resultText } from '@shuvix/agent-runtime/tools/testing/invokeTool'
 import {
   DEFAULT_ENVIRONMENT_CAPABILITIES,
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentKind,
@@ -121,7 +121,7 @@ function makeEnv(
     name: overrides.id,
     builtin: overrides.kind === 'host',
     capabilities: { ...DEFAULT_ENVIRONMENT_CAPABILITIES },
-    ...(overrides.kind === 'unikernel' ? { config: { ...DEFAULT_UNIKERNEL_CONFIG } } : {}),
+    ...(overrides.kind === 'unkernel' ? { config: { ...DEFAULT_UNKERNEL_CONFIG } } : {}),
     createdAt: 1,
     updatedAt: 1,
     ...overrides
@@ -195,6 +195,7 @@ function createFakeDriver(
 
   const driver: RuntimeEnvironmentDriver = {
     kind,
+    workspaceMode: kind === 'unkernel' ? 'mounted' : 'native',
     ensureClient,
     getClient,
     runningEnvIds,
@@ -270,17 +271,17 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
   it('SRI-REG-01 register / get / listKinds / unregister on isolated RuntimeDriverRegistry', () => {
     const reg = new RuntimeDriverRegistry()
     expect(reg.listKinds()).toEqual([])
-    expect(reg.get('unikernel')).toBeUndefined()
+    expect(reg.get('unkernel')).toBeUndefined()
 
-    const uk = createFakeDriver('unikernel')
+    const uk = createFakeDriver('unkernel')
     const unreg = reg.register(uk.driver)
 
-    expect(reg.get('unikernel')).toBe(uk.driver)
-    expect(reg.listKinds()).toEqual(['unikernel'])
+    expect(reg.get('unkernel')).toBe(uk.driver)
+    expect(reg.listKinds()).toEqual(['unkernel'])
     expect(uk.listenerCount()).toBe(1)
 
     unreg()
-    expect(reg.get('unikernel')).toBeUndefined()
+    expect(reg.get('unkernel')).toBeUndefined()
     expect(reg.listKinds()).toEqual([])
     expect(uk.listenerCount()).toBe(0)
 
@@ -291,8 +292,8 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
 
   it('SRI-REG-02 re-registering same kind replaces driver, detaches old listener, and old unregister does not remove new driver', () => {
     const reg = new RuntimeDriverRegistry()
-    const driverA = createFakeDriver('unikernel')
-    const driverB = createFakeDriver('unikernel')
+    const driverA = createFakeDriver('unkernel')
+    const driverB = createFakeDriver('unkernel')
     const received: RuntimeEnvironmentStatus[] = []
     reg.onStatusChange((s) => received.push(s))
 
@@ -300,8 +301,8 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
     expect(driverA.listenerCount()).toBe(1)
 
     const unregisterB = reg.register(driverB.driver)
-    expect(reg.get('unikernel')).toBe(driverB.driver)
-    expect(reg.listKinds()).toEqual(['unikernel'])
+    expect(reg.get('unkernel')).toBe(driverB.driver)
+    expect(reg.listKinds()).toEqual(['unkernel'])
     expect(driverA.listenerCount()).toBe(0)
     expect(driverB.listenerCount()).toBe(1)
 
@@ -320,7 +321,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
 
     // Calling old unregisterA must NOT remove driverB or detach driverB's listener
     unregisterA()
-    expect(reg.get('unikernel')).toBe(driverB.driver)
+    expect(reg.get('unkernel')).toBe(driverB.driver)
     expect(driverB.listenerCount()).toBe(1)
 
     const statusB2: RuntimeEnvironmentStatus = {
@@ -332,7 +333,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
     expect(received).toEqual([statusB1, statusB2])
 
     unregisterB()
-    expect(reg.get('unikernel')).toBeUndefined()
+    expect(reg.get('unkernel')).toBeUndefined()
     expect(driverB.listenerCount()).toBe(0)
   })
 
@@ -340,7 +341,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
     const reg = new RuntimeDriverRegistry()
     const dockerKind = 'docker' as RuntimeEnvironmentKind
     expect(reg.get(dockerKind)).toBeUndefined()
-    expect(reg.get('unikernel')).toBeUndefined()
+    expect(reg.get('unkernel')).toBeUndefined()
 
     const dockerEnv = makeEnv({ id: 'env-docker-1', kind: dockerKind })
     const status = reg.getStatusForEnv(dockerEnv)
@@ -357,7 +358,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
 
   it('SRI-REG-04 getStatusForEnv / listStatuses across host, registered driver, unregistered kind, and empty array', () => {
     const reg = new RuntimeDriverRegistry()
-    const uk = createFakeDriver('unikernel', {
+    const uk = createFakeDriver('unkernel', {
       getStatus: (envId) => ({
         envId,
         phase: 'running',
@@ -368,7 +369,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
     reg.register(uk.driver)
 
     const hostEnv = makeEnv({ id: HOST_ENVIRONMENT_ID, kind: 'host' })
-    const ukEnv = makeEnv({ id: 'uk-1', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-1', kind: 'unkernel' })
     const sshEnv = makeEnv({ id: 'ssh-1', kind: 'ssh' as RuntimeEnvironmentKind })
 
     expect(reg.getStatusForEnv(hostEnv)).toEqual({
@@ -418,7 +419,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
 
     const unsubBefore = reg.onStatusChange((s) => eventsBefore.push(s))
 
-    const d1 = createFakeDriver('unikernel')
+    const d1 = createFakeDriver('unkernel')
     const d2 = createFakeDriver('docker' as RuntimeEnvironmentKind)
     reg.register(d1.driver)
     reg.register(d2.driver)
@@ -450,7 +451,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
 
   it('SRI-REG-06 subscriber exception isolation', () => {
     const reg = new RuntimeDriverRegistry()
-    const uk = createFakeDriver('unikernel')
+    const uk = createFakeDriver('unkernel')
     reg.register(uk.driver)
 
     const receivedA: RuntimeEnvironmentStatus[] = []
@@ -477,7 +478,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
 
   it('SRI-REG-07 stopAll() calls all drivers and isolates individual driver rejections', async () => {
     const reg = new RuntimeDriverRegistry()
-    const d1 = createFakeDriver('unikernel', {
+    const d1 = createFakeDriver('unkernel', {
       stopAll: async () => {
         throw new Error('d1 stopAll failed')
       }
@@ -495,7 +496,7 @@ describe('A. RuntimeDriverRegistry contract (SRI-REG-01..08)', () => {
 
   it('SRI-REG-08 stop(envId) routes to running driver(s) for that envId and is a safe no-op when not running', async () => {
     const reg = new RuntimeDriverRegistry()
-    const d1 = createFakeDriver('unikernel', {
+    const d1 = createFakeDriver('unkernel', {
       runningEnvIds: () => ['env-a', 'env-shared'],
       stop: async (id) => {
         if (id === 'env-shared') throw new Error('d1 stop error')
@@ -559,7 +560,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
   })
 
   it('SRI-ENV-02 isMissingRuntimeEnv(sessionId) for host, existing remote env, and deleted remote env', () => {
-    const ukEnv = makeEnv({ id: 'uk-existing', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-existing', kind: 'unkernel' })
     const storeSpy = vi
       .spyOn(runtimeEnvStore, 'get')
       .mockImplementation((id) => (id === 'uk-existing' ? ukEnv : undefined))
@@ -601,7 +602,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
   })
 
   it('SRI-ENV-04 resolveSessionExecEnv for remote session with project calls ensureClient + mountWorkspace and returns remote workspace & sysInfo', async () => {
-    const ukEnv = makeEnv({ id: 'uk-1', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-1', kind: 'unkernel' })
     const remoteInfo = makeSysInfo({
       os: 'linux',
       arch: 'arm64',
@@ -609,7 +610,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
       home_dir: '/home/alpine'
     })
     const fakeRemoteClient = { info: remoteInfo } as unknown as ExecClient
-    const fakeDriver = createFakeDriver('unikernel', {
+    const fakeDriver = createFakeDriver('unkernel', {
       ensureClient: async () => fakeRemoteClient,
       mountWorkspace: async (_env, projectId) => `/workspace/${projectId}`
     })
@@ -643,7 +644,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
   })
 
   it('SRI-ENV-05 resolveSessionExecEnv for remote session without project mounts host temp workspace; rejects fail-closed when mountWorkspace returns empty', async () => {
-    const ukEnv = makeEnv({ id: 'uk-home', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-home', kind: 'unkernel' })
     vi.spyOn(runtimeEnvStore, 'get').mockReturnValue(ukEnv)
     mocks.sessionPickSettings.mockReturnValue({ runtimeEnvId: 'uk-home' })
 
@@ -651,7 +652,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
     const clientWithHome = {
       info: makeSysInfo({ home_dir: '/root' })
     } as unknown as ExecClient
-    const driver1 = createFakeDriver('unikernel', {
+    const driver1 = createFakeDriver('unkernel', {
       ensureClient: async () => clientWithHome,
       mountWorkspace: async (_env, mountKey) => `/workspace/${mountKey}`
     })
@@ -676,7 +677,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
     const clientAlpine = {
       info: makeSysInfo({ home_dir: '/home/alpine' })
     } as unknown as ExecClient
-    const driver2 = createFakeDriver('unikernel', {
+    const driver2 = createFakeDriver('unkernel', {
       ensureClient: async () => clientAlpine,
       mountWorkspace: async () => '' as string
     })
@@ -716,8 +717,8 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
 
   it('SRI-ENV-08 propagates driver.ensureClient rejection without falling back to getLocalExecClient', async () => {
     const localSpy = vi.spyOn(localExecManager, 'getClient')
-    const ukEnv = makeEnv({ id: 'uk-boom', kind: 'unikernel' })
-    const driver = createFakeDriver('unikernel', {
+    const ukEnv = makeEnv({ id: 'uk-boom', kind: 'unkernel' })
+    const driver = createFakeDriver('unkernel', {
       ensureClient: async () => {
         throw new Error('unikernel boot failed: OOM')
       }
@@ -740,9 +741,9 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
     expect(hostEnv.mapHostPath('/Users/me/proj/a/b.ts')).toBe('/Users/me/proj/a/b.ts')
 
     // 2) Mounted remote workspace
-    const ukEnv = makeEnv({ id: 'uk-map', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-map', kind: 'unkernel' })
     const remoteClient = { info: makeSysInfo() } as unknown as ExecClient
-    const mountedDriver = createFakeDriver('unikernel', {
+    const mountedDriver = createFakeDriver('unkernel', {
       ensureClient: async () => remoteClient,
       mountWorkspace: async () => '/workspace/proj-1'
     })
@@ -788,7 +789,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
   })
 
   it('SRI-ENV-10 desktopPromptBlocks renders remote remoteCwd / sysInfo for remote sessions and host metadata for local sessions', async () => {
-    const ukEnv = makeEnv({ id: 'uk-prompt', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-prompt', kind: 'unkernel' })
     const remoteInfo = makeSysInfo({
       os: 'linux',
       arch: 'arm64',
@@ -796,7 +797,7 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
       home_dir: '/root'
     })
     const remoteClient = { info: remoteInfo } as unknown as ExecClient
-    const fakeDriver = createFakeDriver('unikernel', {
+    const fakeDriver = createFakeDriver('unkernel', {
       ensureClient: async () => remoteClient,
       mountWorkspace: async () => '/workspace/proj-prompt'
     })
@@ -852,9 +853,9 @@ describe('B. sessionExecEnv contract (SRI-ENV-01..11)', () => {
   })
 
   it('SRI-ENV-11 bot session with projectId: null and settings.workProject still mounts the project workspace remotely', async () => {
-    const ukEnv = makeEnv({ id: 'uk-bot', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-bot', kind: 'unkernel' })
     const remoteClient = { info: makeSysInfo() } as unknown as ExecClient
-    const fakeDriver = createFakeDriver('unikernel', {
+    const fakeDriver = createFakeDriver('unkernel', {
       ensureClient: async () => remoteClient,
       mountWorkspace: async (_env, projectId) => `/workspace/${projectId}`
     })
@@ -1185,10 +1186,10 @@ describe('D. Architecture invariants (SRI-INV-01..04)', () => {
     expect(violations).toEqual([])
   })
 
-  it('SRI-INV-03 importing sessionExecEnv ensures runtimeDriverRegistry.get("unikernel") is registered with all required driver methods', () => {
-    const driver = runtimeDriverRegistry.get('unikernel')
+  it('SRI-INV-03 importing sessionExecEnv ensures runtimeDriverRegistry.get("unkernel") is registered with all required driver methods', () => {
+    const driver = runtimeDriverRegistry.get('unkernel')
     expect(driver).toBeDefined()
-    expect(driver!.kind).toBe('unikernel')
+    expect(driver!.kind).toBe('unkernel')
 
     const requiredMethods: Array<keyof RuntimeEnvironmentDriver> = [
       'ensureClient',
@@ -1207,7 +1208,7 @@ describe('D. Architecture invariants (SRI-INV-01..04)', () => {
   })
 
   it('SRI-INV-04 GrepTool on a remote session relativizes matched paths against POSIX remoteCwd rather than host config.workingDirectory', async () => {
-    const ukEnv = makeEnv({ id: 'uk-grep', kind: 'unikernel' })
+    const ukEnv = makeEnv({ id: 'uk-grep', kind: 'unkernel' })
     const remoteStat = vi.fn(async () => ({ exists: true, is_dir: true, is_file: false }))
     const remoteGrep = vi.fn(async (params: { cwd: string }) => {
       if (params.cwd === '/workspace/proj-grep/src/nested') {
@@ -1230,7 +1231,7 @@ describe('D. Architecture invariants (SRI-INV-01..04)', () => {
       grep: remoteGrep
     } as unknown as ExecClient
 
-    const fakeDriver = createFakeDriver('unikernel', {
+    const fakeDriver = createFakeDriver('unkernel', {
       ensureClient: async () => fakeRemoteClient,
       mountWorkspace: async () => '/workspace/proj-grep'
     })

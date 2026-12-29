@@ -360,8 +360,9 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
   const { sessionId, toolCallId, command, description, cwd, extraEnv, background } = params
   const logPath = join(getToolResultsDir(sessionId), taskLogFileName(toolCallId))
   const isRemote = Boolean(params.isRemote && params.execClient)
+  const remoteShell = params.execClient?.info?.shell?.trim() || '/bin/sh'
   const base = isRemote
-    ? { file: '/bin/sh', args: ['-c', command] }
+    ? { file: remoteShell, args: ['-c', command] }
     : shellInvocation(params.shell, command)
   const invocation = !isRemote && params.sandbox ? params.sandbox.wrap(base) : base
   // 宿主给的变量：沙箱计划的（TMPDIR 等），没套沙箱时是本会话的临时目录 —— 都盖过同名的项目变量

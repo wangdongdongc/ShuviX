@@ -16,7 +16,7 @@ import { basename, join } from 'node:path'
 import type {
   RuntimeEnvironmentPhase,
   RuntimeEnvironmentReadiness,
-  UnikernelEnvConfig
+  UnkernelEnvConfig
 } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { RpcChannel } from './channel'
 
@@ -25,7 +25,7 @@ interface PrepareParams {
   envDir: string
   cacheDir: string
   importedImagePath: string
-  config: UnikernelEnvConfig
+  config: UnkernelEnvConfig
 }
 
 interface BootParams {
@@ -34,7 +34,7 @@ interface BootParams {
   cacheDir: string
   importedImagePath: string
   execdHostPath: string
-  config: UnikernelEnvConfig
+  config: UnkernelEnvConfig
 }
 
 interface MountProjectParams {

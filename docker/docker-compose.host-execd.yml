@@ -1,0 +1,43 @@
+# ShuviX control-plane container connected to a host-native `shuvix-execd` daemon.
+#
+# Ideal for Linux development machines with an existing full toolchain:
+#   1. Download the static `shuvix-execd` binary for your arch from GitHub Releases.
+#   2. Create a 32-byte hex PSK file:
+#        mkdir -p ~/.shuvix-execd && chmod 700 ~/.shuvix-execd
+#        openssl rand -hex 32 > ~/.shuvix-execd/psk && chmod 600 ~/.shuvix-execd/psk
+#   3. Start `shuvix-execd` on the host (e.g. as a systemd --user service):
+#        shuvix-execd \
+#          --listen unix://$HOME/.shuvix-execd/execd.sock \
+#          --unix-mode 0600 \
+#          --psk-file $HOME/.shuvix-execd/psk
+#   4. Start the control plane:
+#        docker compose -f docker-compose.host-execd.yml up -d
+#
+# Note: Match PUID/PGID to your host user (`id -u` / `id -g`) so the control-plane
+# container can connect to the host Unix socket and read the mounted PSK file.
+
+services:
+  shuvix:
+    image: ghcr.io/wangdongdongc/shuvix:latest
+    container_name: shuvix
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      # Bind to 127.0.0.1 and expose through your own reverse proxy / gateway with authentication
+      - '127.0.0.1:7766:7766'
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      - SHUVIX_PORT=7766
+      - SHUVIX_DEFAULT_EXECD_URL=unix:///run/shuvix/execd.sock
+      - SHUVIX_DEFAULT_EXECD_PSK_FILE=/run/shuvix/psk
+      # Keep isolated=0 for host execution so ask-on-command approvals remain active
+      - SHUVIX_DEFAULT_EXECD_ISOLATED=0
+    volumes:
+      - ./config:/config
+      - ./data:/data
+      - ${HOME}/.shuvix-execd:/run/shuvix
+    shm_size: '256m'

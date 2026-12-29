@@ -13,7 +13,8 @@
  */
 
 import { readFileSync, statSync } from 'fs'
-import { join } from 'path'
+import { join, posix as posixPath } from 'path'
+import type { ExecClient } from '@shuvix/exec-client'
 import { createLogger } from '../../logger'
 
 const log = createLogger('InstructionInjector')
@@ -58,6 +59,40 @@ export function resolveInstructionContent(
     }
     log.info(`解析指令文件 file=${name} bytes=${content.length}`)
     return { filename: name, content }
+  }
+
+  log.info(`${workingDir} 下未命中清单 [${candidates.join(', ')}]，跳过注入`)
+  return null
+}
+
+const MAX_REMOTE_INSTRUCTION_BYTES = 512 * 1024
+
+/**
+ * 经 SEP v1 `ExecClient` 读取执行环境工作目录内的项目指令文件（用于外部 `shuvix-execd` / Unkernel）。
+ */
+export async function resolveInstructionContentViaExecClient(
+  client: ExecClient,
+  workingDir: string,
+  candidates: readonly string[]
+): Promise<ResolvedInstruction | null> {
+  if (!workingDir || candidates.length === 0) return null
+
+  for (const name of candidates) {
+    const absolutePath = posixPath.join(workingDir, name)
+    try {
+      const st = await client.stat(absolutePath)
+      if (!st.exists || !st.is_file) continue
+      const res = await client.readBytes(absolutePath, 0, MAX_REMOTE_INSTRUCTION_BYTES)
+      const content = new TextDecoder('utf-8').decode(res.data).trim()
+      if (!content) {
+        log.info(`跳过空文件 ${name}`)
+        continue
+      }
+      log.info(`解析远端指令文件 file=${name} bytes=${content.length}`)
+      return { filename: name, content }
+    } catch {
+      continue
+    }
   }
 
   log.info(`${workingDir} 下未命中清单 [${candidates.join(', ')}]，跳过注入`)

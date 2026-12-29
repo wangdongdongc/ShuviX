@@ -17,9 +17,8 @@ import {
   type McpManagerOptions
 } from '@shuvix/agent-runtime'
 import { requestUserInputFor } from './userInputBroker'
-import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
-import { resolveSessionExecEnv, sessionRuntimeEnvId } from './sessionExecEnv'
-import { getLocalExecClient } from '../utils/execd/localExecDriver'
+import { isSessionRemoteExecEnv, resolveSessionExecEnv } from './sessionExecEnv'
+import { getDefaultExecClient } from '../utils/execd/defaultExecClient'
 import { chatFrontendRegistry } from '../frontend/core/ChatFrontendRegistry'
 import type { DesktopBuiltinMcpScope } from './builtinMcp/types'
 import type { ToolAgentIdentity } from './toolAgent'
@@ -115,7 +114,7 @@ function createTransport(
             // 每次调用现问注册着的解析器 —— 连接活得比任何一次调用都久（重连也在调用途中懒发生），
             // 建连时快照下来的身份会过时
             agentOf: (conversationId) => agentResolver?.(sessionId, conversationId),
-            isRemoteExecEnv: () => sessionRuntimeEnvId(sessionId) !== HOST_ENVIRONMENT_ID,
+            isRemoteExecEnv: () => isSessionRemoteExecEnv(sessionId),
             resolveExecEnv: async () => {
               const env = await resolveSessionExecEnv(sessionId)
               return {
@@ -169,7 +168,7 @@ export const mcpService = new McpManager({
       const env = await resolveSessionExecEnv(scope.sessionId)
       return env.client
     }
-    return await getLocalExecClient()
+    return await getDefaultExecClient()
   },
   legacySse: true,
   logger: {

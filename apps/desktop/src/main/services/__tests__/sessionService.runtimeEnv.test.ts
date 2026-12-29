@@ -119,7 +119,7 @@ function makeEnv(id: string, name: string): RuntimeEnvironment {
   return {
     id,
     name,
-    kind: id === HOST_ENVIRONMENT_ID ? 'host' : 'unikernel',
+    kind: id === HOST_ENVIRONMENT_ID ? 'host' : 'unkernel',
     builtin: id === HOST_ENVIRONMENT_ID,
     capabilities: { mcpViaHost: true },
     createdAt: 1,

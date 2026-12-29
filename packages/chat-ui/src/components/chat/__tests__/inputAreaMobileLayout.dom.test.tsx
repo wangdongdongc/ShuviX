@@ -184,7 +184,7 @@ const ASK: InputRequest = {
 }
 
 const HOST_ENV = { id: HOST_ENVIRONMENT_ID, name: 'Host', kind: 'host' as const, ready: true }
-const VM_ENV = { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unikernel' as const, ready: true }
+const VM_ENV = { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unkernel' as const, ready: true }
 
 function makeSession(over: Partial<Session> = {}): Session {
   return {

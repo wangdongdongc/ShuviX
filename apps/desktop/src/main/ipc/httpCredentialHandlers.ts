@@ -10,7 +10,7 @@ import {
 } from '@shuvix/app-storage'
 import { defineHandler } from './registry'
 import { httpCredentialDao } from '../dao/httpCredentialDao'
-import { getLocalExecClient } from '../utils/execd/localExecDriver'
+import { getDefaultExecClient } from '../utils/execd/defaultExecClient'
 
 /**
  * HTTP 凭据管理 IPC（仅供设置页 UI 调用；不给任何 agent 工具暴露）。
@@ -42,7 +42,7 @@ export function registerHttpCredentialHandlers(): void {
       params,
       { findById: (id) => httpCredentialDao.findById(id) },
       async ({ url, method, headers, timeoutMs }) => {
-        const client = await getLocalExecClient()
+        const client = await getDefaultExecClient()
         const r = await client.netHttp({
           url,
           method,

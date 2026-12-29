@@ -14,7 +14,7 @@ import { act } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import {
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentStatus
@@ -36,9 +36,9 @@ function makeIosEnv(): RuntimeEnvironment {
   return {
     id: IOS_ENV_ID,
     name: IOS_ENV_NAME,
-    kind: 'unikernel',
+    kind: 'unkernel',
     builtin: true,
-    config: { ...DEFAULT_UNIKERNEL_CONFIG, memoryMiB: 256 },
+    config: { ...DEFAULT_UNKERNEL_CONFIG, memoryMiB: 256 },
     capabilities: { mcpViaHost: true },
     createdAt: 0,
     updatedAt: 0
@@ -57,13 +57,33 @@ function makeHostEnv(): RuntimeEnvironment {
   }
 }
 
+function makeRemoteBuiltinEnv(over: Partial<RuntimeEnvironment> = {}): RuntimeEnvironment {
+  return {
+    id: HOST_ENVIRONMENT_ID,
+    name: 'External shuvix-execd',
+    kind: 'remote',
+    builtin: true,
+    isolated: false,
+    remoteConfig: {
+      endpoint: 'tcp://shuvix-runner:7767',
+      authMode: 'psk',
+      isolated: false,
+      workspaceRoot: '/workspace'
+    },
+    capabilities: { mcpViaHost: true },
+    createdAt: 0,
+    updatedAt: 0,
+    ...over
+  }
+}
+
 function makeCustomEnv(over: Partial<RuntimeEnvironment> = {}): RuntimeEnvironment {
   return {
     id: CUSTOM_ENV_ID,
     name: 'My Alpine VM',
-    kind: 'unikernel',
+    kind: 'unkernel',
     builtin: false,
-    config: { ...DEFAULT_UNIKERNEL_CONFIG },
+    config: { ...DEFAULT_UNKERNEL_CONFIG },
     capabilities: { mcpViaHost: true },
     createdAt: 1,
     updatedAt: 1,
@@ -200,7 +220,7 @@ describe('RuntimeEnvSettings', () => {
     const c = card(IOS_ENV_ID)
     expect(c).not.toBeNull()
     expect(c!.textContent).toContain(IOS_ENV_NAME)
-    expect(c!.textContent).toContain(en.runtimeEnv.kindUnikernel)
+    expect(c!.textContent).toContain(en.runtimeEnv.kindUnkernel)
     expect(c!.textContent).toContain(en.runtimeEnv.builtinBadge)
     expect(c!.querySelector(`[data-runtime-env-default-badge="${IOS_ENV_ID}"]`)).not.toBeNull()
 
@@ -438,12 +458,12 @@ describe('RuntimeEnvSettings', () => {
     const rwEnv = makeCustomEnv({
       id: 'vm-rw',
       name: 'RW VM',
-      config: { ...DEFAULT_UNIKERNEL_CONFIG, mountMode: 'rw' }
+      config: { ...DEFAULT_UNKERNEL_CONFIG, mountMode: 'rw' }
     })
     const roEnv = makeCustomEnv({
       id: 'vm-ro',
       name: 'RO VM',
-      config: { ...DEFAULT_UNIKERNEL_CONFIG, mountMode: 'ro' }
+      config: { ...DEFAULT_UNKERNEL_CONFIG, mountMode: 'ro' }
     })
     const rt = installRuntimeEnvApi(
       {
@@ -504,5 +524,83 @@ describe('RuntimeEnvSettings', () => {
     expect(
       [...mountRowInDialog.querySelectorAll('button')].map((b) => b.textContent?.trim())
     ).toEqual([en.runtimeEnv.mountRw, en.runtimeEnv.mountRo])
+  })
+
+  it('E-01 外部默认 remote 环境展示 kindRemote / remoteDesc、隐藏新建/启停/准备/编辑/删除按钮且无凭据泄露', async () => {
+    const remoteEnv = makeRemoteBuiltinEnv()
+    installRuntimeEnvApi(
+      {
+        environments: [remoteEnv],
+        defaultEnvironmentId: HOST_ENVIRONMENT_ID,
+        statuses: {
+          [HOST_ENVIRONMENT_ID]: makeStatus(HOST_ENVIRONMENT_ID, {
+            phase: 'running',
+            readiness: 'ready'
+          })
+        }
+      },
+      // 即使桌面 API 上存在 create/update/delete/importImage，外部 remote 内置环境激活时也应隐藏新建与编辑
+      { desktopCapabilities: true }
+    )
+
+    await mount()
+
+    // 隐藏新建按钮
+    expect(m!.container.querySelector('[data-runtime-env-add]')).toBeNull()
+
+    const c = card(HOST_ENVIRONMENT_ID)
+    expect(c).not.toBeNull()
+    expect(c!.textContent).toContain('External shuvix-execd')
+    expect(c!.textContent).toContain(en.runtimeEnv.kindRemote)
+    expect(c!.textContent).toContain(
+      en.runtimeEnv.remoteDesc.replace('{{endpoint}}', 'tcp://shuvix-runner:7767')
+    )
+    expect(c!.textContent).toContain(en.runtimeEnv.builtinBadge)
+    expect(
+      c!.querySelector(`[data-runtime-env-default-badge="${HOST_ENVIRONMENT_ID}"]`)
+    ).not.toBeNull()
+    expect(
+      c!.querySelector('[data-runtime-env-phase]')?.getAttribute('data-runtime-env-phase')
+    ).toBe('running')
+
+    // 隐藏启停/准备/重试/导入/删除按钮
+    expect(c!.querySelector(`[data-runtime-env-start="${HOST_ENVIRONMENT_ID}"]`)).toBeNull()
+    expect(c!.querySelector(`[data-runtime-env-stop="${HOST_ENVIRONMENT_ID}"]`)).toBeNull()
+    expect(c!.querySelector(`[data-runtime-env-prepare="${HOST_ENVIRONMENT_ID}"]`)).toBeNull()
+    expect(c!.querySelector(`[data-runtime-env-retry="${HOST_ENVIRONMENT_ID}"]`)).toBeNull()
+    expect(c!.querySelector(`[data-runtime-env-import="${HOST_ENVIRONMENT_ID}"]`)).toBeNull()
+    expect(c!.querySelector(`[data-runtime-env-delete="${HOST_ENVIRONMENT_ID}"]`)).toBeNull()
+
+    // 点击卡片头不展开编辑表单
+    await clickAndFlush(c!.firstElementChild!)
+    expect(c!.querySelector('input')).toBeNull()
+
+    // DOM 中绝不含敏感凭据字段名
+    const fullHtml = m!.container.innerHTML
+    expect(fullHtml).not.toMatch(/pskHex|authToken/i)
+  })
+
+  it('E-02 unkernel 回归：渲染 kindUnkernel 名称且 DOM 中不出现旧拼写 unikernel', async () => {
+    installRuntimeEnvApi(
+      {
+        environments: [makeHostEnv(), makeCustomEnv()],
+        defaultEnvironmentId: HOST_ENVIRONMENT_ID,
+        statuses: {
+          [HOST_ENVIRONMENT_ID]: makeStatus(HOST_ENVIRONMENT_ID, { phase: 'running' }),
+          [CUSTOM_ENV_ID]: makeStatus(CUSTOM_ENV_ID, { phase: 'stopped', readiness: 'ready' })
+        }
+      },
+      { desktopCapabilities: true }
+    )
+
+    await mount()
+
+    const customCard = card(CUSTOM_ENV_ID)!
+    expect(customCard.textContent).toContain(en.runtimeEnv.kindUnkernel)
+    expect(m!.container.textContent).not.toMatch(/unikernel/i)
+
+    // 展开新建对话框同样不出现旧拼写
+    await clickAndFlush(m!.container.querySelector('[data-runtime-env-add]')!)
+    expect(m!.container.textContent).not.toMatch(/unikernel/i)
   })
 })

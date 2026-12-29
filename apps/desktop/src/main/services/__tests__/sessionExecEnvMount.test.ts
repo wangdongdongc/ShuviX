@@ -11,7 +11,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_ENVIRONMENT_CAPABILITIES,
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
+  HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentKind
 } from '@shuvix/chat-protocol/runtimeEnvironment'
@@ -22,8 +23,19 @@ const mocks = vi.hoisted(() => ({
   userDataDir: '',
   sessionPickSettings: vi.fn(),
   sessionFindById: vi.fn(),
-  projectFindById: vi.fn()
+  projectFindById: vi.fn(),
+  externalDefaultExecd: false,
+  getDefaultExecClient: vi.fn()
 }))
+
+vi.mock('../../utils/execd/defaultExecClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/execd/defaultExecClient')>()
+  return {
+    ...actual,
+    isExternalDefaultExecd: () => mocks.externalDefaultExecd,
+    getDefaultExecClient: (...args: unknown[]) => mocks.getDefaultExecClient(...args)
+  }
+})
 
 vi.mock('electron', () => ({
   app: {
@@ -56,13 +68,13 @@ import {
   unmountTempWorkspaceFromRuntimeEnvs
 } from '../sessionExecEnv'
 
-function makeEnv(id: string, kind: RuntimeEnvironmentKind = 'unikernel'): RuntimeEnvironment {
+function makeEnv(id: string, kind: RuntimeEnvironmentKind = 'unkernel'): RuntimeEnvironment {
   return {
     id,
     name: id,
     kind,
     builtin: false,
-    config: { ...DEFAULT_UNIKERNEL_CONFIG },
+    config: { ...DEFAULT_UNKERNEL_CONFIG },
     capabilities: { ...DEFAULT_ENVIRONMENT_CAPABILITIES },
     createdAt: 1,
     updatedAt: 1
@@ -91,6 +103,7 @@ function makeDriver(
   const client = { info: makeSysInfo() } as unknown as ExecClient
   return {
     kind,
+    workspaceMode: kind === 'unkernel' ? 'mounted' : 'native',
     ensureClient: vi.fn(async () => client),
     getClient: vi.fn(() => undefined),
     runningEnvIds: vi.fn(() => []),
@@ -114,9 +127,14 @@ beforeEach(() => {
   mocks.sessionPickSettings.mockReset()
   mocks.sessionFindById.mockReset()
   mocks.projectFindById.mockReset()
+  mocks.externalDefaultExecd = false
+  mocks.getDefaultExecClient.mockReset()
 })
 
 afterEach(() => {
+  mocks.externalDefaultExecd = false
+  delete process.env.SHUVIX_DEFAULT_EXECD_URL
+  delete process.env.SHUVIX_DEFAULT_EXECD_TEMP_DIR
   vi.restoreAllMocks()
   rmSync(mocks.userDataDir, { recursive: true, force: true })
 })
@@ -124,7 +142,7 @@ afterEach(() => {
 describe('sessionExecEnv 挂载键与清理契约（DESK-01..DESK-03）', () => {
   it('DESK-01 fork/子会话共享临时工作区挂载键复用 session-<ownerId>；无项目自定义目录挂载 session-<sessionId>', async () => {
     const ukEnv = makeEnv('uk-mount')
-    const driver = makeDriver('unikernel')
+    const driver = makeDriver('unkernel')
     vi.spyOn(runtimeEnvStore, 'get').mockReturnValue(ukEnv)
     vi.spyOn(runtimeDriverRegistry, 'get').mockReturnValue(driver)
 
@@ -185,10 +203,10 @@ describe('sessionExecEnv 挂载键与清理契约（DESK-01..DESK-03）', () => 
     const tempDir = join(mocks.userDataDir, 'temp_workspace', 'owner-sess')
     const unmountOrder: Array<[string, string, string]> = []
 
-    const ukDriver = makeDriver('unikernel', {
+    const ukDriver = makeDriver('unkernel', {
       runningEnvIds: vi.fn(() => ['uk-1', 'uk-2']),
       unmountWorkspace: vi.fn(async (envId, mountKey) => {
-        unmountOrder.push(['unikernel', envId, mountKey])
+        unmountOrder.push(['unkernel', envId, mountKey])
         if (envId === 'uk-1') {
           throw new Error('uk-1 unmount failed')
         }
@@ -202,9 +220,9 @@ describe('sessionExecEnv 挂载键与清理契约（DESK-01..DESK-03）', () => 
       })
     })
 
-    vi.spyOn(runtimeDriverRegistry, 'listKinds').mockReturnValue(['unikernel', dockerKind])
+    vi.spyOn(runtimeDriverRegistry, 'listKinds').mockReturnValue(['unkernel', dockerKind])
     vi.spyOn(runtimeDriverRegistry, 'get').mockImplementation((kind) =>
-      kind === 'unikernel' ? ukDriver : kind === dockerKind ? dockerDriver : undefined
+      kind === 'unkernel' ? ukDriver : kind === dockerKind ? dockerDriver : undefined
     )
 
     await expect(
@@ -212,9 +230,96 @@ describe('sessionExecEnv 挂载键与清理契约（DESK-01..DESK-03）', () => 
     ).resolves.toBeUndefined()
 
     expect(unmountOrder).toEqual([
-      ['unikernel', 'uk-1', 'session-owner-sess'],
-      ['unikernel', 'uk-2', 'session-owner-sess'],
+      ['unkernel', 'uk-1', 'session-owner-sess'],
+      ['unkernel', 'uk-2', 'session-owner-sess'],
       ['docker', 'dk-1', 'session-owner-sess']
     ])
+  })
+
+  it('D-09 外部默认 shuvix-execd 下：resolveSessionExecEnv 自动 mkdir 远端临时工作区，有显式项目目录时不 mkdir，清理时调 client.remove', async () => {
+    mocks.externalDefaultExecd = true
+    process.env.SHUVIX_DEFAULT_EXECD_URL = 'tcp://shuvix-runner:7767'
+    process.env.SHUVIX_DEFAULT_EXECD_TEMP_DIR = '/tmp/remote-sessions'
+
+    const mkdir = vi.fn(async () => undefined)
+    const remove = vi.fn(async () => undefined)
+    const remoteClient = {
+      info: makeSysInfo(),
+      mkdir,
+      remove
+    } as unknown as ExecClient
+
+    const remoteBuiltinEnv: RuntimeEnvironment = {
+      id: HOST_ENVIRONMENT_ID,
+      name: 'External shuvix-execd',
+      kind: 'remote',
+      builtin: true,
+      isolated: false,
+      remoteConfig: {
+        endpoint: 'tcp://shuvix-runner:7767',
+        authMode: 'psk',
+        isolated: false
+      },
+      capabilities: { ...DEFAULT_ENVIRONMENT_CAPABILITIES },
+      createdAt: 0,
+      updatedAt: 0
+    }
+    const remoteDriver = makeDriver('remote', {
+      workspaceMode: 'native',
+      ensureClient: vi.fn(async () => remoteClient)
+    })
+
+    vi.spyOn(runtimeEnvStore, 'get').mockReturnValue(remoteBuiltinEnv)
+    vi.spyOn(runtimeDriverRegistry, 'get').mockReturnValue(remoteDriver)
+    mocks.getDefaultExecClient.mockResolvedValue(remoteClient)
+
+    // 1. 临时会话（无项目、无 settings.workingDirectory）-> 自动在远端 mkdir 临时目录
+    mocks.sessionPickSettings.mockReturnValue({})
+    mocks.sessionFindById.mockReturnValue({
+      id: 'sess-remote-tmp',
+      projectId: null,
+      parentId: null,
+      settings: {}
+    })
+
+    const resolvedTmp = await resolveSessionExecEnv('sess-remote-tmp')
+    expect(resolvedTmp.kind).toBe('remote')
+    expect(resolvedTmp.workspaceMode).toBe('native')
+    expect(resolvedTmp.isRemote).toBe(true)
+    expect(resolvedTmp.isolated).toBe(false)
+    expect(resolvedTmp.remoteCwd).toBe('/tmp/remote-sessions/sess-remote-tmp')
+    expect(resolvedTmp.hostCwd).toBe('/tmp/remote-sessions/sess-remote-tmp')
+    expect(resolvedTmp.mapHostPath('/workspace/a')).toBe('/workspace/a')
+    expect(resolvedTmp.mapGuestPath('/workspace/a')).toBe('/workspace/a')
+    expect(mkdir).toHaveBeenCalledTimes(1)
+    expect(mkdir).toHaveBeenCalledWith('/tmp/remote-sessions/sess-remote-tmp', { recursive: true })
+
+    // 2. 项目会话（有显式 projectPath）-> 不调用 mkdir 创建临时目录
+    mkdir.mockClear()
+    mocks.projectFindById.mockReturnValue({ id: 'proj-remote', path: '/workspace/my-repo' })
+    mocks.sessionFindById.mockReturnValue({
+      id: 'sess-remote-proj',
+      projectId: 'proj-remote',
+      parentId: null,
+      settings: {}
+    })
+
+    const resolvedProj = await resolveSessionExecEnv('sess-remote-proj')
+    expect(resolvedProj.remoteCwd).toBe('/workspace/my-repo')
+    expect(mkdir).not.toHaveBeenCalled()
+
+    // 3. 清理临时工作区 -> 调 client.remove(tempDirPath, { recursive: true })
+    await unmountTempWorkspaceFromRuntimeEnvs(
+      'sess-remote-tmp',
+      '/tmp/remote-sessions/sess-remote-tmp'
+    )
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith('/tmp/remote-sessions/sess-remote-tmp', { recursive: true })
+
+    // 4. 远端不可达时清理静默容错不抛错
+    mocks.getDefaultExecClient.mockRejectedValueOnce(new Error('ECONNREFUSED'))
+    await expect(
+      unmountTempWorkspaceFromRuntimeEnvs('sess-remote-tmp', '/tmp/remote-sessions/sess-remote-tmp')
+    ).resolves.toBeUndefined()
   })
 })

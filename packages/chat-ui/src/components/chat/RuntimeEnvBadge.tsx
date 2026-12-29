@@ -96,8 +96,9 @@ export function RuntimeEnvBadge({
   if (!(hasCustomEnv || isNonHost)) return null
 
   const env = runtimeEnv.environments.find((e) => e.id === boundEnvId)
-  const isHost =
-    boundEnvId === HOST_ENVIRONMENT_ID && (hasHostEnv || runtimeEnv.environments.length === 0)
+  const isHost = env
+    ? env.kind === 'host'
+    : boundEnvId === HOST_ENVIRONMENT_ID && (hasHostEnv || runtimeEnv.environments.length === 0)
   const isMissing = !isHost && !env
   const label = isHost
     ? t('runtimeEnv.hostShortName')
@@ -257,7 +258,7 @@ export function RuntimeEnvBadge({
             </div>
             <div className="px-1 space-y-0.5 max-h-[220px] overflow-y-auto">
               {selectableEnvs.map((item) => {
-                const itemIsHost = item.id === HOST_ENVIRONMENT_ID
+                const itemIsHost = item.kind === 'host'
                 const selected = item.id === boundEnvId
                 return (
                   <button

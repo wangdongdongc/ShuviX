@@ -1,8 +1,22 @@
+# ShuviX dual-container deployment (control plane + persistent execution container).
+#
+# Generate a 32-byte hex PSK before first start (e.g. in a `.env` file next to this file):
+#   echo "SHUVIX_EXECD_PSK=$(openssl rand -hex 32)" > .env
+#   docker compose up -d
+#
+# Updating ShuviX without touching your persistent execution environment:
+#   docker compose pull shuvix && docker compose up -d shuvix
+#   # Optional: pick up a newer shuvix-execd binary without recreating `shuvix-runner`:
+#   docker restart shuvix-runner
+
 services:
   shuvix:
     image: ghcr.io/wangdongdongc/shuvix:latest
     container_name: shuvix
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
     ports:
       # Bind to 127.0.0.1 and expose through your own reverse proxy / gateway with authentication
       - '127.0.0.1:7766:7766'
@@ -11,8 +25,47 @@ services:
       - PGID=1000
       - TZ=UTC
       - SHUVIX_PORT=7766
+      - SHUVIX_WORKSPACE_DIR=/workspace
+      - SHUVIX_DEFAULT_EXECD_URL=tcp://shuvix-runner:7767
+      - 'SHUVIX_DEFAULT_EXECD_PSK=${SHUVIX_EXECD_PSK:?Set SHUVIX_EXECD_PSK (generate with: openssl rand -hex 32)}'
+      # Set to 1 if you treat shuvix-runner as an isolated sandbox (relaxes ask-on-command prompts)
+      - SHUVIX_DEFAULT_EXECD_ISOLATED=0
+      # Export the bundled static shuvix-execd binary so shuvix-runner can upgrade in place without recreation
+      - SHUVIX_EXECD_BIN_EXPORT_DIR=/run/shuvix-bin
     volumes:
       - ./config:/config
       - ./data:/data
-      - ./workspace:/workspace
+      - execd-bin:/run/shuvix-bin
+    networks:
+      - shuvix-internal
+    depends_on:
+      - shuvix-runner
     shm_size: '256m'
+
+  # Reference execution container (language-neutral).
+  # Replace `image:` with any Linux image you prefer as long as it runs `shuvix-execd`.
+  shuvix-runner:
+    image: ghcr.io/wangdongdongc/shuvix-runner:latest
+    container_name: shuvix-runner
+    restart: unless-stopped
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      - SHUVIX_WORKSPACE_DIR=/workspace
+      - SHUVIX_EXECD_LISTEN=tcp://0.0.0.0:7767
+      - 'SHUVIX_EXECD_PSK=${SHUVIX_EXECD_PSK:?Set SHUVIX_EXECD_PSK (generate with: openssl rand -hex 32)}'
+      # Set to 1 to allow passwordless sudo inside this execution container for installing packages
+      - SHUVIX_RUNNER_SUDO=0
+    volumes:
+      - ./workspace:/workspace
+      - execd-bin:/run/shuvix-bin:ro
+    networks:
+      - shuvix-internal
+
+networks:
+  shuvix-internal:
+    driver: bridge
+
+volumes:
+  execd-bin:

@@ -9,7 +9,7 @@ import { resolvePosixPath } from '@shuvix/agent-runtime'
 import type { Session } from '@shuvix/app-storage'
 import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
 import {
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment
 } from '@shuvix/chat-protocol/runtimeEnvironment'
@@ -70,9 +70,9 @@ export class MobileWorkspaceService {
       {
         id: IOS_SANDBOX_ENV_ID,
         name: 'Alpine Linux (shuvix-execd)',
-        kind: 'unikernel',
+        kind: 'unkernel',
         builtin: true,
-        config: { ...DEFAULT_UNIKERNEL_CONFIG, memoryMiB: 256 },
+        config: { ...DEFAULT_UNKERNEL_CONFIG, memoryMiB: 256 },
         capabilities: { mcpViaHost: true },
         createdAt: 0,
         updatedAt: 0

@@ -1,5 +1,7 @@
-# Keep Docker build context minimal — only Docker assets and packaged Linux .deb artifacts are needed.
+# Keep Docker build context minimal — only Docker assets, packaged Linux .deb artifacts, and static shuvix-execd binaries are needed.
 *
 !docker/entrypoint.sh
+!docker/runner-entrypoint.sh
 !apps/desktop/dist/*.deb
 !dist/*.deb
+!apps/desktop/resources/execd/**

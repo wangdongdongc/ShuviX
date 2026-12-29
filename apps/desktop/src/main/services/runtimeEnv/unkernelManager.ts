@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, renameSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
 import {
-  DEFAULT_UNIKERNEL_CONFIG,
+  DEFAULT_UNKERNEL_CONFIG,
   HOST_ENVIRONMENT_ID,
   type RuntimeEnvironment,
   type RuntimeEnvironmentPhase,
@@ -47,7 +47,8 @@ interface PrepareState {
 }
 
 export class UnkernelManager implements RuntimeEnvironmentDriver {
-  readonly kind = 'unikernel' as const
+  readonly kind = 'unkernel' as const
+  readonly workspaceMode = 'mounted' as const
   private readonly instances = new Map<string, ManagedInstance>()
   private readonly prepareStates = new Map<string, PrepareState>()
   private readonly listeners = new Set<RuntimeStatusListener>()
@@ -110,7 +111,7 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
   }
 
   async prepare(env: RuntimeEnvironment): Promise<RuntimeEnvironmentStatus> {
-    if (env.kind !== 'unikernel') {
+    if (env.kind !== 'unkernel') {
       throw new Error(`Unsupported runtime environment kind: ${env.kind}`)
     }
     const existing = this.prepareStates.get(env.id)
@@ -127,7 +128,7 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
       mkdirSync(envDir, { recursive: true })
       mkdirSync(cacheDir, { recursive: true })
 
-      const cfg = env.config ?? DEFAULT_UNIKERNEL_CONFIG
+      const cfg = env.config ?? DEFAULT_UNKERNEL_CONFIG
       const child = spawn(process.execPath, [this.hostScriptPath], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
@@ -219,7 +220,7 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
   }
 
   async ensureClient(env: RuntimeEnvironment): Promise<ExecClient> {
-    if (env.kind !== 'unikernel') {
+    if (env.kind !== 'unkernel') {
       throw new Error(`Unsupported runtime environment kind: ${env.kind}`)
     }
     const existing = this.instances.get(env.id)
@@ -313,7 +314,7 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
       }
     })
 
-    const cfg = env.config ?? DEFAULT_UNIKERNEL_CONFIG
+    const cfg = env.config ?? DEFAULT_UNKERNEL_CONFIG
     const execdHostPath = resolveUnkernelExecdPath()
 
     inst.booting = (async (): Promise<ExecClient> => {
@@ -367,7 +368,7 @@ export class UnkernelManager implements RuntimeEnvironmentDriver {
     mountKey: string,
     hostPath: string
   ): Promise<string> {
-    const cfg = env.config ?? DEFAULT_UNIKERNEL_CONFIG
+    const cfg = env.config ?? DEFAULT_UNKERNEL_CONFIG
     await this.ensureClient(env)
     const inst = this.instances.get(env.id)
     if (!inst) {

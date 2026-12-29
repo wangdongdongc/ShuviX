@@ -26,7 +26,13 @@ vi.mock('fs/promises', async (importOriginal) => {
   return { ...actual, default: { ...actual, readdir }, readdir }
 })
 
-import { MAX_DIRECTORY_ENTRIES, listDirectories, resolveListingPath } from '../directoryListing'
+import type { ExecClient, FsDirEntry, FsStatResult } from '@shuvix/exec-client'
+import {
+  MAX_DIRECTORY_ENTRIES,
+  listDirectories,
+  listDirectoriesViaExecClient,
+  resolveListingPath
+} from '../directoryListing'
 
 const HOME = resolve('/home/tester')
 const canRestrictReads = process.platform !== 'win32' && process.getuid?.() !== 0
@@ -207,5 +213,168 @@ describe('DL-6 主目录的缺省', () => {
     const listing = await listDirectories({ path: tmp })
     expect(listing.home).toBe(homedir())
     expect(listing.path).toBe(tmp)
+  })
+})
+
+describe('D-04 listDirectoriesViaExecClient', () => {
+  function makeExecClient(opts: {
+    homeDir?: string
+    statMap?: Record<string, FsStatResult | Error>
+    readdirMap?: Record<string, FsDirEntry[] | Error>
+  }): ExecClient {
+    return {
+      info: { home_dir: opts.homeDir ?? '/home/runner' },
+      stat: vi.fn(async (p: string) => {
+        const entry = opts.statMap?.[p]
+        if (entry instanceof Error) throw entry
+        return entry ?? { exists: false, is_file: false, is_dir: false, is_symlink: false }
+      }),
+      readdir: vi.fn(async (p: string) => {
+        const entry = opts.readdirMap?.[p]
+        if (entry instanceof Error) throw entry
+        return entry ?? []
+      })
+    } as unknown as ExecClient
+  }
+
+  const DIR_STAT: FsStatResult = {
+    exists: true,
+    is_file: false,
+    is_dir: true,
+    is_symlink: false
+  }
+  const FILE_STAT: FsStatResult = {
+    exists: true,
+    is_file: true,
+    is_dir: false,
+    is_symlink: false
+  }
+
+  it('D-04 路径解析（空 / ~ / ~/sub / 相对 / 绝对 / 根目录 parent=null）与目录/软链/隐藏过滤排序', async () => {
+    const client = makeExecClient({
+      homeDir: '/home/runner',
+      statMap: {
+        '/': DIR_STAT,
+        '/home/runner': DIR_STAT,
+        '/home/runner/work': DIR_STAT,
+        '/home/runner/work/link-dir': DIR_STAT,
+        '/home/runner/work/link-file': FILE_STAT,
+        '/home/runner/work/broken-link': new Error('ENOENT'),
+        '/home/runner/work/.hidden-link': DIR_STAT
+      },
+      readdirMap: {
+        '/': [],
+        '/home/runner': [{ name: 'work', is_dir: true, is_file: false, is_symlink: false }],
+        '/home/runner/work': [
+          { name: 'Beta', is_dir: true, is_file: false, is_symlink: false },
+          { name: 'a10', is_dir: true, is_file: false, is_symlink: false },
+          { name: 'a2', is_dir: true, is_file: false, is_symlink: false },
+          { name: 'alpha', is_dir: true, is_file: false, is_symlink: false },
+          { name: '.hidden', is_dir: true, is_file: false, is_symlink: false },
+          { name: 'plain.txt', is_dir: false, is_file: true, is_symlink: false },
+          { name: 'link-dir', is_dir: false, is_file: false, is_symlink: true },
+          { name: 'link-file', is_dir: false, is_file: false, is_symlink: true },
+          { name: 'broken-link', is_dir: false, is_file: false, is_symlink: true },
+          { name: '.hidden-link', is_dir: false, is_file: false, is_symlink: true }
+        ]
+      }
+    })
+
+    // 空 / ~ 默认展开到 home_dir
+    const homeListing = await listDirectoriesViaExecClient(client, undefined)
+    expect(homeListing).toStrictEqual({
+      path: '/home/runner',
+      parent: '/home',
+      home: '/home/runner',
+      entries: [{ name: 'work', path: '/home/runner/work' }]
+    })
+
+    // ~/work 展开、只列目录和指向目录的软链、隐藏目录默认过滤、自然排序
+    const workListing = await listDirectoriesViaExecClient(client, { path: '~/work' })
+    expect(workListing.path).toBe('/home/runner/work')
+    expect(workListing.parent).toBe('/home/runner')
+    expect(workListing.entries.map((e) => e.name)).toStrictEqual([
+      'a2',
+      'a10',
+      'alpha',
+      'Beta',
+      'link-dir'
+    ])
+    expect(workListing.entries[0].path).toBe('/home/runner/work/a2')
+
+    // showHidden: true 列出隐藏目录与隐藏目录软链
+    const hiddenListing = await listDirectoriesViaExecClient(client, {
+      path: 'work',
+      showHidden: true
+    })
+    expect(hiddenListing.entries.map((e) => e.name).sort()).toStrictEqual(
+      ['.hidden', '.hidden-link', 'a2', 'a10', 'alpha', 'Beta', 'link-dir'].sort()
+    )
+
+    // 根目录 parent 为 null
+    const rootListing = await listDirectoriesViaExecClient(client, { path: '/' })
+    expect(rootListing.path).toBe('/')
+    expect(rootListing.parent).toBeNull()
+  })
+
+  it('D-04 超过 MAX_DIRECTORY_ENTRIES 时截断并标记 truncated=true；恰等于上限不带 truncated', async () => {
+    const manyEntries: FsDirEntry[] = Array.from({ length: MAX_DIRECTORY_ENTRIES + 1 }, (_, i) => ({
+      name: `d${i}`,
+      is_dir: true,
+      is_file: false,
+      is_symlink: false
+    }))
+    const exactEntries = manyEntries.slice(0, MAX_DIRECTORY_ENTRIES)
+
+    const client = makeExecClient({
+      statMap: { '/many': DIR_STAT, '/exact': DIR_STAT },
+      readdirMap: { '/many': manyEntries, '/exact': exactEntries }
+    })
+
+    const trunc = await listDirectoriesViaExecClient(client, { path: '/many' })
+    expect(trunc.truncated).toBe(true)
+    expect(trunc.entries).toHaveLength(MAX_DIRECTORY_ENTRIES)
+    expect(trunc.entries[0].name).toBe('d0')
+    expect(trunc.entries[MAX_DIRECTORY_ENTRIES - 1].name).toBe(`d${MAX_DIRECTORY_ENTRIES - 1}`)
+
+    const exact = await listDirectoriesViaExecClient(client, { path: '/exact' })
+    expect(exact.entries).toHaveLength(MAX_DIRECTORY_ENTRIES)
+    expect('truncated' in exact).toBe(false)
+  })
+
+  it('D-04 错误码处理：ENOENT / ENOTDIR / stat 抛 EACCES / readdir 抛无 code 错误回退 EIO', async () => {
+    const eacces = Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    const client = makeExecClient({
+      statMap: {
+        '/missing': { exists: false, is_file: false, is_dir: false, is_symlink: false },
+        '/file.txt': FILE_STAT,
+        '/locked': eacces,
+        '/bad-read': DIR_STAT
+      },
+      readdirMap: {
+        '/bad-read': new Error('unexpected io failure')
+      }
+    })
+
+    expect(await listDirectoriesViaExecClient(client, { path: '/missing' })).toMatchObject({
+      path: '/missing',
+      entries: [],
+      error: 'ENOENT'
+    })
+    expect(await listDirectoriesViaExecClient(client, { path: '/file.txt' })).toMatchObject({
+      path: '/file.txt',
+      entries: [],
+      error: 'ENOTDIR'
+    })
+    expect(await listDirectoriesViaExecClient(client, { path: '/locked' })).toMatchObject({
+      path: '/locked',
+      entries: [],
+      error: 'EACCES'
+    })
+    expect(await listDirectoriesViaExecClient(client, { path: '/bad-read' })).toMatchObject({
+      path: '/bad-read',
+      entries: [],
+      error: 'EIO'
+    })
   })
 })

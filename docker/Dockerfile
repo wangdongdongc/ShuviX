@@ -1,7 +1,12 @@
 # syntax=docker/dockerfile:1
 #
-# ShuviX Linux server container image (multi-arch: linux/amd64, linux/arm64).
+# ShuviX Linux control-plane container image (multi-arch: linux/amd64, linux/arm64).
 # Reuses the architecture-matched .deb produced by `electron-builder --linux deb`.
+#
+# Control-plane only: holds /config and /data, serves Web/WS gateway, LLM orchestration,
+# policies, knowledge bases, and redaction. Agent commands, workspace files, terminal PTY,
+# and external stdio MCP run in an external `shuvix-execd` execution environment
+# (configured via SHUVIX_DEFAULT_EXECD_URL + SHUVIX_DEFAULT_EXECD_PSK).
 #
 # Local build example (after building the Linux .deb into apps/desktop/dist/):
 #   docker build -f docker/Dockerfile -t shuvix:local .
@@ -10,7 +15,8 @@
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #     -f docker/Dockerfile --build-arg DEB_DIR=dist -t ghcr.io/wangdongdongc/shuvix:latest .
 
-FROM debian:bookworm-slim
+ARG BASE_IMAGE=debian:bookworm-slim
+FROM ${BASE_IMAGE}
 
 ARG TARGETARCH
 ARG DEB_DIR=apps/desktop/dist
@@ -19,12 +25,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PUID=1000 \
     PGID=1000 \
     TZ=UTC \
-    SHELL=/bin/bash \
-    TERM=xterm-256color \
     SHUVIX_PORT=7766 \
     SHUVIX_CONFIG_DIR=/config \
     SHUVIX_DATA_DIR=/data \
-    SHUVIX_WORKSPACE_DIR=/workspace \
     SHUVIX_HEADLESS=1 \
     SHUVIX_CONTAINER=1
 
@@ -39,12 +42,6 @@ RUN set -eux; \
       tzdata \
       ca-certificates \
       curl \
-      git \
-      openssh-client \
-      ripgrep \
-      python3 \
-      jq \
-      procps \
       libgbm1 \
       libdrm2 \
       fonts-liberation \
@@ -54,11 +51,11 @@ RUN set -eux; \
     rm -rf /tmp/deb /var/lib/apt/lists/*; \
     chmod 0755 /usr/local/bin/shuvix-entrypoint.sh; \
     groupadd -g 1000 shuvix; \
-    useradd -u 1000 -g 1000 -m -s /bin/bash shuvix; \
-    mkdir -p /config /data /data/home /workspace; \
-    chown -R 1000:1000 /config /data /workspace
+    useradd -u 1000 -g 1000 -m -s /bin/sh shuvix; \
+    mkdir -p /config /data /data/home; \
+    chown -R 1000:1000 /config /data
 
-VOLUME ["/config", "/data", "/workspace"]
+VOLUME ["/config", "/data"]
 
 EXPOSE 7766
 

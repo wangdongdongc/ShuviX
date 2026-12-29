@@ -44,13 +44,13 @@ const HOST_ENV: ChatRuntimeEnvItem = {
 const ALPINE_ENV: ChatRuntimeEnvItem = {
   id: 'env-alpine',
   name: 'Alpine Dev',
-  kind: 'unikernel'
+  kind: 'unkernel'
 }
 
 const RUST_ENV: ChatRuntimeEnvItem = {
   id: 'env-rust',
   name: 'Rust Sandbox',
-  kind: 'unikernel'
+  kind: 'unkernel'
 }
 
 let container: HTMLDivElement

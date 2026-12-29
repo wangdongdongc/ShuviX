@@ -57,6 +57,10 @@ import { requestLiveDocument } from '../services/liveDocumentBridge'
 import { agentActorOf, withCallAgent } from '../services/toolAgent'
 import { botFileNoteFor } from '../services/botScheduleHint'
 import { policyBotAccessNoteFor } from '../services/botAccessHint'
+import {
+  controlPlaneFileSystemPort,
+  isControlPlanePath
+} from '../utils/toolUtils/controlPlaneFsPort'
 import { nodeFileSystemPort } from '../utils/toolUtils/nodeFileSystemPort'
 import { recordRead } from '../utils/toolUtils/fileTime'
 import { bundleRelOf, makeDesktopFileToolDeps } from './fileToolDeps'
@@ -329,7 +333,8 @@ async function readDocumentFile(
 ): Promise<{ text: string; bom: string; eol: '\r\n' | '\n' }> {
   let raw: string
   try {
-    raw = await nodeFileSystemPort.readFile(doc)
+    const port = isControlPlanePath(doc) ? controlPlaneFileSystemPort : nodeFileSystemPort
+    raw = await port.readFile(doc)
   } catch (err) {
     throw new Error(
       `Could not read the document file ${doc}: ${err instanceof Error ? err.message : String(err)}`

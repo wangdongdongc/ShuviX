@@ -1,14 +1,52 @@
 use shuvix_execd::{crypto, server};
 
 use std::env;
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 use zeroize::Zeroize;
 
 enum Mode {
     Stdio,
     ListenTcp(String),
+    ListenUnix(String),
+}
+
+fn serve_stream<R, W, F>(
+    reader: R,
+    writer: W,
+    psk: Option<[u8; crypto::PSK_LEN]>,
+    token: Option<String>,
+    on_authed: F,
+) where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+    F: FnMut() + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let res = if let Some(mut key) = psk {
+            let hs = crypto::server_handshake(reader, writer, &key);
+            key.zeroize();
+            match hs {
+                Ok((enc_r, enc_w)) => {
+                    server::serve_connection_with_hook(enc_r, enc_w, token, on_authed)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            server::serve_connection_with_hook(reader, writer, token, on_authed)
+        };
+        if let Err(e) = res {
+            eprintln!("[shuvix-execd] connection error: {e}");
+        }
+    });
 }
 
 fn main() -> ExitCode {
@@ -21,7 +59,9 @@ fn main() -> ExitCode {
     let mut mode = Mode::Stdio;
     let mut auth_token_env: Option<String> = None;
     let mut psk_env: Option<String> = None;
+    let mut psk_file: Option<String> = None;
     let mut psk_stdin_line = false;
+    let mut unix_mode: Option<u32> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -32,8 +72,29 @@ fn main() -> ExitCode {
                     eprintln!("[shuvix-execd] missing value for --listen");
                     return ExitCode::from(2);
                 };
-                let stripped = addr.strip_prefix("tcp://").unwrap_or(&addr).to_string();
-                mode = Mode::ListenTcp(stripped);
+                if let Some(path) = addr.strip_prefix("unix://") {
+                    if path.trim().is_empty() {
+                        eprintln!("[shuvix-execd] empty unix socket path for --listen");
+                        return ExitCode::from(2);
+                    }
+                    mode = Mode::ListenUnix(path.to_string());
+                } else {
+                    let stripped = addr.strip_prefix("tcp://").unwrap_or(&addr).to_string();
+                    mode = Mode::ListenTcp(stripped);
+                }
+            }
+            "--unix-mode" => {
+                let Some(raw) = args.next() else {
+                    eprintln!("[shuvix-execd] missing value for --unix-mode");
+                    return ExitCode::from(2);
+                };
+                match u32::from_str_radix(raw.trim_start_matches("0o"), 8) {
+                    Ok(m) if m <= 0o777 => unix_mode = Some(m),
+                    _ => {
+                        eprintln!("[shuvix-execd] invalid octal mode for --unix-mode: {raw}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             "--auth-token-env" => {
                 let Some(name) = args.next() else {
@@ -49,6 +110,13 @@ fn main() -> ExitCode {
                 };
                 psk_env = Some(name);
             }
+            "--psk-file" => {
+                let Some(path) = args.next() else {
+                    eprintln!("[shuvix-execd] missing value for --psk-file");
+                    return ExitCode::from(2);
+                };
+                psk_file = Some(path);
+            }
             "--psk-stdin-line" => {
                 psk_stdin_line = true;
             }
@@ -61,6 +129,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+
+    if psk_env.is_some() && psk_file.is_some() {
+        eprintln!("[shuvix-execd] cannot specify both --psk-env and --psk-file");
+        return ExitCode::from(2);
     }
 
     // Read secrets before spawning any threads, and immediately scrub them from process env
@@ -87,6 +160,23 @@ fn main() -> ExitCode {
             Ok(k) => psk = Some(k),
             Err(e) => {
                 eprintln!("[shuvix-execd] invalid PSK in {name}: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else if let Some(path) = psk_file {
+        let mut raw = match fs::read_to_string(&path) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[shuvix-execd] failed to read --psk-file {path}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let parsed = crypto::parse_psk_hex(raw.trim());
+        raw.zeroize();
+        match parsed {
+            Ok(k) => psk = Some(k),
+            Err(e) => {
+                eprintln!("[shuvix-execd] invalid PSK in {path}: {e}");
                 return ExitCode::from(2);
             }
         }
@@ -145,7 +235,7 @@ fn main() -> ExitCode {
                 match conn {
                     Ok(stream) => {
                         let _ = stream.set_nodelay(true);
-                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let reader = match stream.try_clone() {
                             Ok(r) => r,
                             Err(e) => {
@@ -154,44 +244,92 @@ fn main() -> ExitCode {
                             }
                         };
                         let reader_for_hook = stream.try_clone().ok();
-                        let token = expected_token.clone();
-                        let conn_psk = psk;
-                        std::thread::spawn(move || {
-                            let res = if let Some(mut key) = conn_psk {
-                                let hs = crypto::server_handshake(reader, stream, &key);
-                                key.zeroize();
-                                match hs {
-                                    Ok((enc_r, enc_w)) => server::serve_connection_with_hook(
-                                        enc_r,
-                                        enc_w,
-                                        token,
-                                        move || {
-                                            if let Some(ref s) = reader_for_hook {
-                                                let _ = s.set_read_timeout(None);
-                                            }
-                                        },
-                                    ),
-                                    Err(e) => Err(e),
-                                }
-                            } else {
-                                server::serve_connection_with_hook(
-                                    reader,
-                                    stream,
-                                    token,
-                                    move || {
-                                        if let Some(ref s) = reader_for_hook {
-                                            let _ = s.set_read_timeout(None);
-                                        }
-                                    },
-                                )
-                            };
-                            if let Err(e) = res {
-                                eprintln!("[shuvix-execd] connection error: {e}");
+                        serve_stream(reader, stream, psk, expected_token.clone(), move || {
+                            if let Some(ref s) = reader_for_hook {
+                                let _ = s.set_read_timeout(None);
                             }
                         });
                     }
                     Err(e) => {
                         eprintln!("[shuvix-execd] accept error: {e}");
+                    }
+                }
+            }
+        }
+        Mode::ListenUnix(sock_path) => {
+            if psk_stdin_line {
+                eprintln!("[shuvix-execd] --psk-stdin-line is only supported with --stdio");
+                return ExitCode::from(2);
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (sock_path, unix_mode);
+                eprintln!("[shuvix-execd] --listen unix:// is only supported on Unix platforms");
+                return ExitCode::from(2);
+            }
+            #[cfg(unix)]
+            {
+                let path = Path::new(&sock_path);
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        if let Err(e) = fs::create_dir_all(parent) {
+                            eprintln!(
+                                "[shuvix-execd] failed to create parent dir for {sock_path}: {e}"
+                            );
+                            return ExitCode::from(1);
+                        }
+                    }
+                }
+                if path.exists() {
+                    if let Err(e) = fs::remove_file(path) {
+                        eprintln!(
+                            "[shuvix-execd] failed to remove stale unix socket {sock_path}: {e}"
+                        );
+                        return ExitCode::from(1);
+                    }
+                }
+                let listener = match UnixListener::bind(path) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("[shuvix-execd] failed to bind unix://{sock_path}: {e}");
+                        return ExitCode::from(1);
+                    }
+                };
+                if let Some(mode_bits) = unix_mode {
+                    if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode_bits))
+                    {
+                        eprintln!(
+                            "[shuvix-execd] failed to chmod {sock_path} to {:o}: {e}",
+                            mode_bits
+                        );
+                        return ExitCode::from(1);
+                    }
+                }
+                let mut out = io::stdout();
+                let _ = writeln!(out, "EXECD_READY");
+                let _ = out.flush();
+
+                for conn in listener.incoming() {
+                    match conn {
+                        Ok(stream) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let reader = match stream.try_clone() {
+                                Ok(r) => r,
+                                Err(e) => {
+                                    eprintln!("[shuvix-execd] clone unix stream failed: {e}");
+                                    continue;
+                                }
+                            };
+                            let reader_for_hook = stream.try_clone().ok();
+                            serve_stream(reader, stream, psk, expected_token.clone(), move || {
+                                if let Some(ref s) = reader_for_hook {
+                                    let _ = s.set_read_timeout(None);
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            eprintln!("[shuvix-execd] unix accept error: {e}");
+                        }
                     }
                 }
             }
@@ -203,8 +341,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::protocol::*;
     use super::server::serve_connection;
+    use shuvix_execd::protocol::*;
     use serde_json::json;
     use std::io::{Cursor, PipeReader, PipeWriter};
     use std::thread;

@@ -46,8 +46,8 @@ export interface ChatVoiceConfig {
 export interface ChatRuntimeEnvItem {
   id: string
   name: string
-  kind: 'host' | 'unikernel'
-  /** 是否已准备就绪（宿主机恒为 true；缺省按 true 处理） */
+  kind: 'host' | 'remote' | 'unkernel'
+  /** 是否已准备就绪（默认环境恒为 true；缺省按 true 处理） */
   ready?: boolean
 }
 

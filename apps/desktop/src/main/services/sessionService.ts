@@ -8,7 +8,10 @@ import {
   type SessionContextStatus,
   type SystemPromptSectionDiff
 } from '@shuvix/chat-protocol/contextStatus'
-import { resolveSessionWorkingDirectory } from '@shuvix/chat-protocol/sessionWorkspace'
+import {
+  resolveSessionWorkingDirectory,
+  tempWorkspaceOwnerOf as sharedTempWorkspaceOwnerOf
+} from '@shuvix/chat-protocol/sessionWorkspace'
 import { v7 as uuidv7 } from 'uuid'
 import {
   isSessionScopedToolName,
@@ -42,6 +45,11 @@ import { projectService } from './projectService'
 import { settingsDao } from '../dao/settingsDao'
 import { t } from '../i18n'
 import { getTempWorkspace, getToolResultsBase, tempWorkspaceOwnerOf } from '../utils/paths'
+import {
+  getRemoteTempWorkspaceBase,
+  getRemoteTempWorkspacePath,
+  isExternalDefaultExecd
+} from '../utils/execd/defaultExecClient'
 import { filterAvailableTools } from './toolAggregator'
 import { isFixedBuiltinMcpToolEntry } from './builtinMcp/names'
 import { mcpService } from './mcpService'
@@ -179,11 +187,13 @@ function workingDirectoryOf(
   projectPath: string | undefined,
   settings: SessionSettings | undefined
 ): string {
+  const useExternalDefault = isExternalDefaultExecd()
   return resolveSessionWorkingDirectory({
     sessionId,
     projectPath,
     settingsWorkingDirectory: settings?.workingDirectory,
-    tempWorkspaceFor: (sid) => getTempWorkspace(sid)
+    tempWorkspaceFor: (sid) =>
+      useExternalDefault ? getRemoteTempWorkspacePath(sid) : getTempWorkspace(sid)
   })
 }
 
@@ -192,12 +202,14 @@ function workingDirectoryOf(
  * `settings.workingDirectory` 指着它（会话 fork、临时会话的子会话共用的），就留着。目录不在就什么都不查。
  */
 function removeTempWorkspaceIfUnused(dir: string, owner: string): void {
-  if (!existsSync(dir)) return
+  const useExternalDefault = isExternalDefaultExecd()
+  if (!useExternalDefault && !existsSync(dir)) return
   if (sessionRecords.pick(owner, ['id']) || sessionRecords.existsWithWorkingDirectory(dir)) return
-  // 若该临时目录仍挂载在运行中的 Unkernel/远程环境里，先异步尽力卸载再删宿主目录
+  // 若该临时目录位于外部默认执行环境或仍挂载在运行中的 Unkernel 环境里，异步尽力清理/卸载
   void import('./sessionExecEnv')
     .then((m) => m.unmountTempWorkspaceFromRuntimeEnvs?.(owner, dir))
     .catch(() => undefined)
+  if (useExternalDefault) return
   try {
     rmSync(dir, { recursive: true, force: true })
   } catch {
@@ -1166,7 +1178,7 @@ export class SessionService {
     const isTargetHost = normalized === HOST_ENVIRONMENT_ID
     if (!isTargetHost) {
       const target = runtimeEnvStore.get(normalized)
-      if (!target || target.kind === 'host') return false
+      if (!target || target.builtin) return false
       if (!runtimeDriverRegistry.get(target.kind)) return false
       const status = runtimeDriverRegistry.getStatusForEnv(target)
       if ((status.readiness ?? 'ready') !== 'ready') return false
@@ -1274,8 +1286,16 @@ export class SessionService {
     // 清理临时工作区：它自己的那一个，以及它借用的那一个 —— 都只在已经没有会话用它的时候删
     // （它的主人还在，或别的 fork 还指着它，就留着）。用户自己的目录（md 窗口）不是临时工作区，从不删；
     // 传 create: false 避免删除项目会话或从未落盘的会话时先凭空新建再删。
-    removeTempWorkspaceIfUnused(getTempWorkspace(id, { create: false }), id)
-    const borrowedFrom = sharedWorkspace ? tempWorkspaceOwnerOf(sharedWorkspace) : undefined
+    const useExternalDefault = isExternalDefaultExecd()
+    const ownTempDir = useExternalDefault
+      ? getRemoteTempWorkspacePath(id)
+      : getTempWorkspace(id, { create: false })
+    removeTempWorkspaceIfUnused(ownTempDir, id)
+    const borrowedFrom = sharedWorkspace
+      ? useExternalDefault
+        ? sharedTempWorkspaceOwnerOf(sharedWorkspace, getRemoteTempWorkspaceBase())
+        : tempWorkspaceOwnerOf(sharedWorkspace)
+      : undefined
     if (sharedWorkspace && borrowedFrom && borrowedFrom !== id) {
       removeTempWorkspaceIfUnused(sharedWorkspace, borrowedFrom)
     }

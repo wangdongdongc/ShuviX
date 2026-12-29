@@ -125,7 +125,7 @@ describe('RuntimeEnvBadge', () => {
   it('BADGE-01 iOS 单环境（已有会话）即使提供 onSwitchRuntimeEnv 也渲染静态 <span>，展示环境名而非「本机」，点击不弹浮层', async () => {
     const onSwitchRuntimeEnv = vi.fn(async () => true)
     hostMock.runtimeEnv = {
-      environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unikernel', ready: true }],
+      environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unkernel', ready: true }],
       defaultEnvironmentId: IOS_ENV_ID,
       onSwitchRuntimeEnv
     }
@@ -151,7 +151,7 @@ describe('RuntimeEnvBadge', () => {
 
   it('BADGE-02 iOS 单环境（欢迎页）无 activeSessionId 时渲染静态 <span> 展示 Alpine Linux (shuvix-execd)', async () => {
     hostMock.runtimeEnv = {
-      environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unikernel', ready: true }],
+      environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unkernel', ready: true }],
       defaultEnvironmentId: IOS_ENV_ID,
       onSwitchRuntimeEnv: vi.fn(async () => true)
     }
@@ -173,7 +173,7 @@ describe('RuntimeEnvBadge', () => {
     async (_label, brokenEnvId) => {
       const onSwitchRuntimeEnv = vi.fn(async () => true)
       hostMock.runtimeEnv = {
-        environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unikernel', ready: true }],
+        environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unkernel', ready: true }],
         defaultEnvironmentId: IOS_ENV_ID,
         onSwitchRuntimeEnv
       }
@@ -210,7 +210,7 @@ describe('RuntimeEnvBadge', () => {
     hostMock.runtimeEnv = {
       environments: [
         { id: HOST_ENVIRONMENT_ID, name: 'Host', kind: 'host', ready: true },
-        { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unikernel', ready: true }
+        { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unkernel', ready: true }
       ],
       defaultEnvironmentId: HOST_ENVIRONMENT_ID,
       onSwitchRuntimeEnv
@@ -252,8 +252,8 @@ describe('RuntimeEnvBadge', () => {
   it('BADGE-05 多环境但仅 1 个 ready: true（当前绑定该环境）渲染静态 <span>', async () => {
     hostMock.runtimeEnv = {
       environments: [
-        { id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unikernel', ready: true },
-        { id: 'vm-unready', name: 'Preparing VM', kind: 'unikernel', ready: false }
+        { id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unkernel', ready: true },
+        { id: 'vm-unready', name: 'Preparing VM', kind: 'unkernel', ready: false }
       ],
       defaultEnvironmentId: IOS_ENV_ID,
       onSwitchRuntimeEnv: vi.fn(async () => true)
@@ -273,7 +273,7 @@ describe('RuntimeEnvBadge', () => {
 
   it('BADGE-06 单环境且 ready: false、当前 isMissing 渲染静态 <span> 缺失态', async () => {
     hostMock.runtimeEnv = {
-      environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unikernel', ready: false }],
+      environments: [{ id: IOS_ENV_ID, name: IOS_ENV_NAME, kind: 'unkernel', ready: false }],
       defaultEnvironmentId: IOS_ENV_ID,
       onSwitchRuntimeEnv: vi.fn(async () => true)
     }
@@ -301,7 +301,7 @@ describe('RuntimeEnvBadge', () => {
       hostMock.runtimeEnv = {
         environments: [
           { id: HOST_ENVIRONMENT_ID, name: 'Host', kind: 'host', ready: true },
-          { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unikernel', ready: true }
+          { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unkernel', ready: true }
         ],
         defaultEnvironmentId: HOST_ENVIRONMENT_ID,
         ...(withCallback ? { onSwitchRuntimeEnv: vi.fn(async () => true) } : {})
@@ -324,7 +324,7 @@ describe('RuntimeEnvBadge', () => {
     hostMock.runtimeEnv = {
       environments: [
         { id: HOST_ENVIRONMENT_ID, name: 'Host', kind: 'host', ready: true },
-        { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unikernel', ready: true }
+        { id: 'vm-1', name: 'Alpine Sandbox', kind: 'unkernel', ready: true }
       ],
       defaultEnvironmentId: HOST_ENVIRONMENT_ID,
       onSwitchRuntimeEnv
@@ -352,5 +352,32 @@ describe('RuntimeEnvBadge', () => {
     expect(useChatStore.getState().welcomeRuntimeEnvId).toBe('vm-1')
     expect(onSwitchRuntimeEnv).not.toHaveBeenCalled()
     expect(pickerPanel()).toBeNull()
+  })
+
+  it('E-03 内置环境为 kind="remote" 时不误标为 Local Host，展示环境实际名称与 tooltip', async () => {
+    const REMOTE_NAME = 'External shuvix-execd'
+    hostMock.runtimeEnv = {
+      environments: [
+        { id: HOST_ENVIRONMENT_ID, name: REMOTE_NAME, kind: 'remote', ready: true },
+        { id: 'remote-extra', name: 'Build Runner', kind: 'remote', ready: true }
+      ],
+      defaultEnvironmentId: HOST_ENVIRONMENT_ID,
+      onSwitchRuntimeEnv: vi.fn(async () => true)
+    }
+    useChatStore.setState({
+      activeSessionId: SID,
+      sessions: [makeSession({ settings: { runtimeEnvId: HOST_ENVIRONMENT_ID } })]
+    })
+
+    await mount()
+
+    const el = badge()
+    expect(el).not.toBeNull()
+    expect(el!.getAttribute('data-runtime-env-id')).toBe(HOST_ENVIRONMENT_ID)
+    expect(el!.hasAttribute('data-runtime-env-missing')).toBe(false)
+    expect(el!.textContent).toContain(REMOTE_NAME)
+    expect(el!.textContent).not.toContain(zh.runtimeEnv.hostShortName)
+    expect(el!.getAttribute('title')).toContain(REMOTE_NAME)
+    expect(el!.getAttribute('title')).not.toContain(zh.runtimeEnv.hostName)
   })
 })
