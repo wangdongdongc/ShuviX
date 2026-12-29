@@ -2911,24 +2911,26 @@ export async function showSidebarView(main: CdpClient, view: MainSidebarView): P
     await sleep(200)
     now = await currentSidebarView(main)
   }
-  if (now === null || now === view) return
-  // 手机的视图切换只有三格（资料库是底栏的一页）：没有这一格就没有可切的，交给调用方在自己的页面里找
-  const clicked = await main.eval<boolean>(
-    `(() => { const b = ${SIDEBAR_VIEW_SWITCH}?.querySelector('[data-sidebar-view=${JSON.stringify(view)}]'); if (!b) return false; b.click(); return true })()`
-  )
-  if (!clicked) return
-  const shown =
-    view === 'sessions'
-      ? `document.querySelector('[data-sidebar-list]')`
-      : `document.querySelector('[data-sidebar-view-pane=${JSON.stringify(view)}]')`
-  await until(
-    () =>
-      main.eval<boolean>(
-        `(() => { const el = ${shown}; return !!el && el.style.display !== 'none' && el.getClientRects().length > 0 })()`
-      ),
-    `sidebar ${view} view shown`
-  )
-  // 资料库视图里默认子标签是「配置」；若之前停在「文件」，切回「配置」以保证注册表分组可见
+  if (now === null) return
+  if (now !== view) {
+    // 手机的视图切换只有三格（资料库是底栏的一页）：没有这一格就没有可切的，交给调用方在自己的页面里找
+    const clicked = await main.eval<boolean>(
+      `(() => { const b = ${SIDEBAR_VIEW_SWITCH}?.querySelector('[data-sidebar-view=${JSON.stringify(view)}]'); if (!b) return false; b.click(); return true })()`
+    )
+    if (!clicked) return
+    const shown =
+      view === 'sessions'
+        ? `document.querySelector('[data-sidebar-list]')`
+        : `document.querySelector('[data-sidebar-view-pane=${JSON.stringify(view)}]')`
+    await until(
+      () =>
+        main.eval<boolean>(
+          `(() => { const el = ${shown}; return !!el && el.style.display !== 'none' && el.getClientRects().length > 0 })()`
+        ),
+      `sidebar ${view} view shown`
+    )
+  }
+  // 资料库视图里默认子标签是「配置」；若之前停在「环境 / 文件 / 小组件」，切回「配置」以保证注册表分组可见
   if (view === 'library') {
     await main.eval(
       `document.querySelector('[data-sidebar-view-pane="library"] [data-library-tab="config"]')?.click()`
@@ -6923,6 +6925,246 @@ export interface SkillsSidebarPane {
 
 export function skillsSidebarPane(main: CdpClient): SkillsSidebarPane {
   return inSidebarView(main, rawSkillsSidebarPane(main), () => 'library')
+}
+
+export interface EnvSkillsSidebarPane {
+  /** 切到「资料库 → 环境」并等该环境卡片与技能列表加载完成 */
+  open(): Promise<void>
+  folders(): Promise<SkillFolderShot[]>
+  toggleFolder(dirName: string): Promise<void>
+  rows(): Promise<SkillRowShot[]>
+  rowsUnder(dirName: string): Promise<SkillRowShot[]>
+  flatRows(): Promise<SkillRowShot[]>
+  openSkill(name: string): Promise<void>
+  activeRow(): Promise<string | null>
+  envMenuIds(): Promise<string[] | null>
+  pickEnvMenu(actionId: string): Promise<void>
+  folderMenuIds(dirName: string): Promise<string[] | null>
+  pickFolderMenu(dirName: string, actionId: string): Promise<void>
+  skillMenuIds(name: string): Promise<string[] | null>
+  pickSkillMenu(name: string, actionId: string): Promise<void>
+  refresh(): Promise<void>
+  skillDirDialog(): SkillDirDialogPane
+}
+
+/** 切到侧栏「资料库 → 环境」二级 Tab 并等待面板可见 */
+async function ensureLibraryEnvironmentsTab(main: CdpClient): Promise<void> {
+  if ((await currentSidebarView(main)) !== 'library') {
+    await showSidebarView(main, 'library')
+  }
+  await main.eval(
+    `document.querySelector('[data-sidebar-view-pane="library"] [data-library-tab="environments"]')?.click()`
+  )
+  await until(
+    () =>
+      main.eval<boolean>(
+        `(() => { const el = document.querySelector('[data-sidebar-library-environments]'); return !!el && el.style.display !== 'none' && !!document.querySelector('[data-runtime-env-panel]') })()`
+      ),
+    'sidebar library environments tab shown'
+  )
+}
+
+export function envSkillsSidebarPane(main: CdpClient, envId = 'host'): EnvSkillsSidebarPane {
+  const CARD = `document.querySelector('[data-runtime-env-card=${JSON.stringify(envId)}]')`
+  const ENV_ROW = `document.querySelector('[data-runtime-env-row=${JSON.stringify(envId)}]')`
+  const BODY = `${ENV_ROW}?.nextElementSibling?.firstElementChild`
+  const prefix = `${envId}:`
+  const ALL_ROWS = `[...(${CARD}?.querySelectorAll('[data-env-skill-row]') ?? [])]`
+  const ALL_FOLDERS = `[...(${CARD}?.querySelectorAll('[data-env-skill-folder]') ?? [])]`
+  const ROW = (name: string): string =>
+    `document.querySelector('[data-env-skill-row=${JSON.stringify(`${prefix}${name}`)}]')`
+  const FOLDER = (dirName: string): string =>
+    `document.querySelector('[data-env-skill-folder=${JSON.stringify(`${prefix}${dirName}`)}]')`
+
+  const ROW_SHOT = `((r) => ({
+    name: (r.getAttribute('data-env-skill-row') ?? '').slice(${prefix.length}),
+    label: (r.querySelector('span.truncate')?.textContent ?? '').trim(),
+    off: r.hasAttribute('data-skill-off'),
+    indented: r.className.includes('sb-depth-2'),
+    active: r.className.includes('bg-bg-active')
+  }))`
+  const FOLDER_SHOT = `((f) => ({
+    dirName: (f.getAttribute('data-env-skill-folder') ?? '').slice(${prefix.length}),
+    label: (f.querySelector('span.truncate')?.textContent ?? '').trim(),
+    off: f.hasAttribute('data-skill-off'),
+    open: !!f.querySelector('.lucide-folder-open')
+  }))`
+
+  const shotsOf = (list: string): Promise<SkillRowShot[]> =>
+    main.eval<SkillRowShot[]>(`${list}.map(${ROW_SHOT})`)
+
+  const menuIds = async (scope: string, what: string): Promise<string[] | null> => {
+    await until(() => main.eval<boolean>(`${scope} !== null`), what)
+    const items = await openMenu(main, scope, 'menu-button')
+    return items ? items.filter((it) => it.id).map((it) => it.id as string) : null
+  }
+
+  const DIALOG = `document.querySelector('[data-skill-dir-dialog]')`
+  const DIALOG_INPUT = `${DIALOG}?.querySelector('input[type="text"]:last-of-type, input')`
+  const dialogOpen = (): Promise<boolean> => main.eval<boolean>(`${DIALOG} !== null`)
+  const clickDialogButton = async (fromEnd: number): Promise<void> => {
+    await main.eval(`(() => {
+      const buttons = [...(${DIALOG}?.querySelectorAll('button') ?? [])]
+      buttons[buttons.length - ${fromEnd}]?.click()
+      return true
+    })()`)
+    await sleep(200)
+  }
+
+  const raw: EnvSkillsSidebarPane = {
+    open: async () => {
+      await ensureLibraryEnvironmentsTab(main)
+      await until(() => main.eval<boolean>(`${ENV_ROW} !== null`), `runtime env "${envId}" row`)
+      const open = await main.eval<boolean>(
+        `${ENV_ROW}?.nextElementSibling?.style.gridTemplateRows === '1fr'`
+      )
+      if (!open) await main.eval(`${ENV_ROW}.click()`)
+      await until(
+        () =>
+          main.eval<boolean>(
+            `(${BODY}?.childElementCount ?? 0) > 0 && !${BODY}?.querySelector('.animate-spin')`
+          ),
+        `runtime env "${envId}" skills scanned`
+      )
+    },
+
+    folders: async () => {
+      await ensureLibraryEnvironmentsTab(main)
+      return main.eval<SkillFolderShot[]>(`${ALL_FOLDERS}.map(${FOLDER_SHOT})`)
+    },
+
+    toggleFolder: async (dirName) => {
+      await ensureLibraryEnvironmentsTab(main)
+      await until(
+        () => main.eval<boolean>(`${FOLDER(dirName)} !== null`),
+        `env skill folder "${dirName}"`
+      )
+      const before = await main.eval<boolean>(
+        `!!${FOLDER(dirName)}?.querySelector('.lucide-folder-open')`
+      )
+      await main.eval(`${FOLDER(dirName)}.click()`)
+      await until(
+        async () =>
+          (await main.eval<boolean>(
+            `!!${FOLDER(dirName)}?.querySelector('.lucide-folder-open')`
+          )) !== before,
+        `env skill folder "${dirName}" toggled`
+      )
+    },
+
+    rows: async () => {
+      await ensureLibraryEnvironmentsTab(main)
+      return shotsOf(ALL_ROWS)
+    },
+
+    rowsUnder: async (dirName) => {
+      await ensureLibraryEnvironmentsTab(main)
+      return shotsOf(
+        `[...(${FOLDER(dirName)}?.nextElementSibling?.querySelectorAll('[data-env-skill-row]') ?? [])]`
+      )
+    },
+
+    flatRows: async () => {
+      await ensureLibraryEnvironmentsTab(main)
+      return shotsOf(`${ALL_ROWS}.filter((el) => !el.className.includes('sb-depth-2'))`)
+    },
+
+    openSkill: async (name) => {
+      await ensureLibraryEnvironmentsTab(main)
+      await until(() => main.eval<boolean>(`${ROW(name)} !== null`), `env skill row "${name}"`)
+      await main.eval(`${ROW(name)}.click()`)
+      await until(
+        () => main.eval<boolean>(`(${ROW(name)}?.className ?? '').includes('bg-bg-active')`),
+        `env skill row "${name}" active`
+      )
+    },
+
+    activeRow: async () => {
+      await ensureLibraryEnvironmentsTab(main)
+      return main.eval<string | null>(
+        `(() => {
+          const hit = ${ALL_ROWS}.find((r) => r.className.includes('bg-bg-active'))
+          return hit ? (hit.getAttribute('data-env-skill-row') ?? '').slice(${prefix.length}) : null
+        })()`
+      )
+    },
+
+    envMenuIds: async () => {
+      await ensureLibraryEnvironmentsTab(main)
+      return menuIds(ENV_ROW, `runtime env "${envId}" header`)
+    },
+
+    pickEnvMenu: async (actionId) => {
+      await ensureLibraryEnvironmentsTab(main)
+      await pickFromMenu(main, ENV_ROW, actionId, `runtime env "${envId}" header`)
+    },
+
+    folderMenuIds: async (dirName) => {
+      await ensureLibraryEnvironmentsTab(main)
+      return menuIds(FOLDER(dirName), `env skill folder "${dirName}"`)
+    },
+
+    pickFolderMenu: async (dirName, actionId) => {
+      await ensureLibraryEnvironmentsTab(main)
+      await until(
+        () => main.eval<boolean>(`${FOLDER(dirName)} !== null`),
+        `env skill folder "${dirName}"`
+      )
+      await pickFromMenu(main, FOLDER(dirName), actionId, `env skill folder "${dirName}"`)
+    },
+
+    skillMenuIds: async (name) => {
+      await ensureLibraryEnvironmentsTab(main)
+      return menuIds(ROW(name), `env skill row "${name}"`)
+    },
+
+    pickSkillMenu: async (name, actionId) => {
+      await ensureLibraryEnvironmentsTab(main)
+      await until(() => main.eval<boolean>(`${ROW(name)} !== null`), `env skill row "${name}"`)
+      await pickFromMenu(main, ROW(name), actionId, `env skill row "${name}"`)
+    },
+
+    refresh: async () => {
+      await ensureLibraryEnvironmentsTab(main)
+      await pickFromMenu(main, ENV_ROW, 'refresh-skills', `runtime env "${envId}" header`)
+      await sleep(200)
+    },
+
+    skillDirDialog: () => ({
+      waitOpen: async () => {
+        await until(dialogOpen, 'skill dir dialog open')
+      },
+      waitClosed: async () => {
+        await until(async () => !(await dialogOpen()), 'skill dir dialog closed')
+      },
+      isOpen: dialogOpen,
+      path: () =>
+        main.eval<string>(
+          `(${DIALOG}?.querySelector('p[class*="font-mono"]')?.textContent ?? '').trim()`
+        ),
+      name: () => main.eval<string | null>(`${DIALOG_INPUT}?.value ?? null`),
+      setName: async (value) => {
+        await main.eval(`(() => {
+          const el = ${DIALOG_INPUT}
+          if (!el) return false
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype, 'value'
+          ).set
+          setter.call(el, ${JSON.stringify(value)})
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+          return true
+        })()`)
+      },
+      submit: () => clickDialogButton(1),
+      error: () =>
+        main.eval<string>(
+          `(${DIALOG}?.querySelector('p[class*="text-red"]')?.textContent ?? '').trim()`
+        ),
+      cancel: () => clickDialogButton(2)
+    })
+  }
+
+  return raw
 }
 
 function rawSkillsSidebarPane(main: CdpClient): SkillsSidebarPane {

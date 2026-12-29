@@ -48,9 +48,11 @@ import { sleep, until } from '../../harness/cdp'
 import { launchApp, type E2EApp } from '../../harness/launch'
 import {
   confirmPane,
+  envSkillsSidebarPane,
   registryNotePane,
   sidebarPane,
   skillsSidebarPane,
+  type EnvSkillsSidebarPane,
   type RegistryNotePane,
   type SkillsSidebarPane
 } from '../../harness/pages'
@@ -88,7 +90,10 @@ interface GroupShot {
 }
 
 let app: E2EApp
-let pane: SkillsSidebarPane
+/** 控制面「资料库 → 配置 → 内置技能」分组 */
+let builtinPane: SkillsSidebarPane
+/** 执行面「资料库 → 环境 → 本机」自定义技能分组 */
+let envPane: EnvSkillsSidebarPane
 let note: RegistryNotePane
 /** `~/.shuvix/skills` —— 默认目录（可写） */
 let skillsDir = ''
@@ -143,8 +148,8 @@ const bodyMarkerOf = (filePath: string): string => {
 
 /** 组头标签 —— 渲染进程 `t()` 出来的字，拿它当「界面语言换过去了」的判据 */
 const GROUP_LABEL: Record<'en' | 'zh', string> = {
-  en: en.sidebar.skillsGroup,
-  zh: zh.sidebar.skillsGroup
+  en: en.sidebar.builtinSkillsGroup,
+  zh: zh.sidebar.builtinSkillsGroup
 }
 
 /**
@@ -157,8 +162,8 @@ const setLanguage = async (lang: 'en' | 'zh'): Promise<void> => {
     `window.api.settings.set({ key: 'general.language', value: ${JSON.stringify(lang)} })`
   )
   await until(
-    async () => (await pane.label()) === GROUP_LABEL[lang],
-    `skills group label in ${lang}`
+    async () => (await builtinPane.label()) === GROUP_LABEL[lang],
+    `builtin skills group label in ${lang}`
   )
 }
 
@@ -199,43 +204,45 @@ beforeAll(async () => {
   await waitRendererReady(app.main)
   await createProject(app.main, { name: 'sk-project', path: projectPath })
 
-  pane = skillsSidebarPane(app.main)
+  builtinPane = skillsSidebarPane(app.main)
+  envPane = envSkillsSidebarPane(app.main, 'host')
   note = registryNotePane(app.main)
-  await pane.expand()
+  await builtinPane.expand()
   // 隔离实例默认跟系统语言走 —— 本地化文案与「读哪一版内置技能」都得先钉死
   await setLanguage('en')
+  await envPane.open()
 })
 
 afterAll(async () => {
   await app.stop()
 })
 
-describe('侧栏技能分组', () => {
-  it('SK-1 两层结构与顺序：内置技能平铺在最前、行首带锁 → 外部按添加顺序；内置与默认目录都不画文件夹行，它们的技能不缩进', async () => {
-    const folders = await pane.folders()
-    expect(folders.map((f) => f.dirName)).toEqual(['ext-a', 'ext-b'])
-    expect(folders.every((f) => !f.off)).toBe(true)
-    expect(folders.map((f) => f.label)).toEqual(['ext-a', 'ext-b'])
-    // 默认目录**没有**文件夹行 —— 它是这一组与智能体那组长得一样的那一半
-    expect(folders.map((f) => f.dirName)).not.toContain('default')
-
-    // 内置技能：行首的锁是「内置」的标记（只读，不能移除、不能删），同内置智能体 / 策略 / Hook 的行
-    const builtin = await pane.builtinRows()
+describe('侧栏技能分层（控制面内置技能 + 运行环境自定义技能）', () => {
+  it('SK-1 控制面仅展示内置技能（带锁、无目录行）；运行环境面板展示外部目录按添加顺序 + 默认目录平铺（无内置技能）', async () => {
+    // ① 控制面「内置技能」分组：只有内置技能（行首带锁），没有外部目录行，也没有默认技能
+    expect(await builtinPane.folders()).toEqual([])
+    expect(await builtinPane.flatRows()).toEqual([])
+    const builtin = await builtinPane.builtinRows()
     expect(builtin.map((r) => r.name)).toContain(BUILTIN_SKILL)
     expect(builtin.every((r) => !r.indented)).toBe(true)
 
-    // 目录下的行缩进，默认目录那一摞不缩进
-    const under = await pane.rowsUnder('ext-a')
+    // ② 运行环境「本机」分组：外部目录按添加顺序 + 默认目录平铺在最后，不含内置技能
+    const folders = await envPane.folders()
+    expect(folders.map((f) => f.dirName)).toEqual(['ext-a', 'ext-b'])
+    expect(folders.every((f) => !f.off)).toBe(true)
+    expect(folders.map((f) => f.label)).toEqual(['ext-a', 'ext-b'])
+    expect(folders.map((f) => f.dirName)).not.toContain('default')
+
+    const under = await envPane.rowsUnder('ext-a')
     expect(under.map((r) => r.name)).toEqual(['ext-a:ext-a-one', 'ext-a:ext-a-two'])
     expect(under.every((r) => r.indented)).toBe(true)
 
-    const flat = await pane.flatRows()
+    const flat = await envPane.flatRows()
     expect(flat.map((r) => r.name)).toEqual(['alpha', 'beta'])
     expect(flat.every((r) => !r.indented)).toBe(true)
-    // 平铺行排在最后：DOM 序 = 展示序
-    const all = (await pane.rows()).map((r) => r.name)
+    const all = (await envPane.rows()).map((r) => r.name)
     expect(all.slice(-2)).toEqual(['alpha', 'beta'])
-    expect(all[0]).toBe(BUILTIN_SKILL)
+    expect(all).not.toContain(BUILTIN_SKILL)
   })
 
   it('SK-2 项目级技能不列：盘上有、这一组里没有，宿主的分组清单里也没有 project 组', async () => {
@@ -243,15 +250,15 @@ describe('侧栏技能分组', () => {
     expect(existsSync(join(app.home, 'proj', '.claude', 'skills', 'proj-only', 'SKILL.md'))).toBe(
       true
     )
-    expect((await pane.rows()).some((r) => r.name.includes('proj-only'))).toBe(false)
+    expect((await envPane.rows()).some((r) => r.name.includes('proj-only'))).toBe(false)
     const groups = await listGroups()
     expect(groups.map((g) => g.dirName)).not.toContain('project')
     expect((await listSkills()).some((s) => s.source === 'project')).toBe(false)
   })
 
   it('SK-3 默认目录的技能：点行开这份 SKILL.md 的笔记本（可编辑），再点复用同一条会话', async () => {
-    await pane.openSkill('alpha')
-    expect(await pane.activeRow()).toBe('alpha')
+    await envPane.openSkill('alpha')
+    expect(await envPane.activeRow()).toBe('alpha')
 
     // ① IPC 先行：会话挂在默认目录的载体下，notebookPath 带一层目录名
     const opened = await openNote('alpha')
@@ -275,7 +282,7 @@ describe('侧栏技能分组', () => {
     expect(before.filter((n) => n.notebookPath === 'alpha/SKILL.md').map((n) => n.id)).toEqual([
       opened.id
     ])
-    await pane.openSkill('alpha')
+    await envPane.openSkill('alpha')
     expect(await registryNoteSessions(app.main, SKILL_DEFAULT_PROJECT_ID)).toEqual(before)
   })
 
@@ -290,8 +297,8 @@ describe('侧栏技能分组', () => {
     const bytesBefore = readFileSync(filePath)
     const mtimeBefore = statSync(filePath).mtimeMs
 
-    await pane.openSkill(BUILTIN_SKILL)
-    expect(await pane.activeRow()).toBe(BUILTIN_SKILL)
+    await builtinPane.openSkill(BUILTIN_SKILL)
+    expect(await builtinPane.activeRow()).toBe(BUILTIN_SKILL)
 
     const opened = await openNote(BUILTIN_SKILL)
     expect(opened.projectId).toBe(SKILL_BUILTIN_PROJECT_ID)
@@ -321,100 +328,104 @@ describe('侧栏技能分组', () => {
 
   it('SK-5 技能行菜单：默认目录给删除，外部 / 内置只给开关；关掉后行变淡且 IPC 对账', async () => {
     // 删除只对默认目录开放：外部目录是用户自己的文件夹（移除来源即可），内置随包发布
-    expect(await pane.skillMenuIds('beta')).toEqual(['toggle', 'delete'])
-    expect(await pane.skillMenuIds('ext-a:ext-a-one')).toEqual(['toggle'])
-    expect(await pane.skillMenuIds(BUILTIN_SKILL)).toEqual(['toggle'])
+    expect(await envPane.skillMenuIds('beta')).toEqual(['toggle', 'delete'])
+    expect(await envPane.skillMenuIds('ext-a:ext-a-one')).toEqual(['toggle'])
+    expect(await builtinPane.skillMenuIds(BUILTIN_SKILL)).toEqual(['toggle'])
 
-    await pane.pickSkillMenu('ext-a:ext-a-one', 'toggle')
+    await envPane.pickSkillMenu('ext-a:ext-a-one', 'toggle')
     await until(
       async () =>
-        (await pane.rowsUnder('ext-a')).find((r) => r.name === 'ext-a:ext-a-one')?.off === true,
+        (await envPane.rowsUnder('ext-a')).find((r) => r.name === 'ext-a:ext-a-one')?.off === true,
       'ext-a:ext-a-one dimmed'
     )
     // 行变淡不只是样式：宿主那边真的关了
     expect((await listSkills()).find((s) => s.name === 'ext-a:ext-a-one')?.isEnabled).toBe(false)
     // 同组的另一行不受牵连
-    expect((await pane.rowsUnder('ext-a')).find((r) => r.name === 'ext-a:ext-a-two')?.off).toBe(
+    expect((await envPane.rowsUnder('ext-a')).find((r) => r.name === 'ext-a:ext-a-two')?.off).toBe(
       false
     )
 
-    await pane.pickSkillMenu('ext-a:ext-a-one', 'toggle')
+    await envPane.pickSkillMenu('ext-a:ext-a-one', 'toggle')
     await until(
       async () =>
-        (await pane.rowsUnder('ext-a')).find((r) => r.name === 'ext-a:ext-a-one')?.off === false,
+        (await envPane.rowsUnder('ext-a')).find((r) => r.name === 'ext-a:ext-a-one')?.off === false,
       'ext-a:ext-a-one back on'
     )
     expect((await listSkills()).find((s) => s.name === 'ext-a:ext-a-one')?.isEnabled).toBe(true)
   })
 
   it('SK-6 目录开关关掉 → 组内每一行都变淡，即使它们自己的 isEnabled 仍为 true', async () => {
-    // 这正是渲染端 `off = !skill.isEnabled || !folder.isEnabled` 存在的理由：组关掉时
-    // 单个技能的 isEnabled **不被改写**，行上要看得出来，否则「我明明开着」是个谜
-    expect(await pane.folderMenuIds('ext-a')).toEqual(['toggle', 'open', 'remove'])
+    expect(await envPane.folderMenuIds('ext-a')).toEqual(['toggle', 'open-or-copy', 'remove'])
 
-    await pane.pickFolderMenu('ext-a', 'toggle')
+    await envPane.pickFolderMenu('ext-a', 'toggle')
     await until(
-      async () => (await pane.folders()).find((f) => f.dirName === 'ext-a')?.off === true,
+      async () => (await envPane.folders()).find((f) => f.dirName === 'ext-a')?.off === true,
       'ext-a folder dimmed'
     )
-    const rows = await pane.rowsUnder('ext-a')
+    const rows = await envPane.rowsUnder('ext-a')
     expect(rows).toHaveLength(2)
     expect(rows.every((r) => r.off)).toBe(true)
 
     const group = (await listGroups()).find((g) => g.dirName === 'ext-a')!
     expect(group.isEnabled).toBe(false)
-    // 每个技能自己那一级仍然是开着的 —— 变淡来自组这一级
     expect(group.skills.map((s) => s.isEnabled)).toEqual([true, true])
-    // 别的组不受影响
-    expect((await pane.flatRows()).every((r) => !r.off)).toBe(true)
+    expect((await envPane.flatRows()).every((r) => !r.off)).toBe(true)
 
-    await pane.pickFolderMenu('ext-a', 'toggle')
+    await envPane.pickFolderMenu('ext-a', 'toggle')
     await until(
-      async () => (await pane.rowsUnder('ext-a')).every((r) => !r.off),
+      async () => (await envPane.rowsUnder('ext-a')).every((r) => !r.off),
       'ext-a folder back on'
     )
   })
 
-  it('SK-7 默认目录的组开关在组头菜单里：切换后最后那批平铺行全部变淡', async () => {
-    // 默认目录没有文件夹行，它的开关只能收在组头 —— 少了这一项，那一摞就没有关法。内置技能同理
-    expect(await pane.groupMenuIds()).toEqual([
-      'add-folder',
-      'open-default',
-      'toggle-default',
-      'toggle-builtin',
-      'refresh'
+  it('SK-7 默认目录的组开关在运行环境头菜单里：切换后平铺行全部变淡', async () => {
+    expect(await envPane.envMenuIds()).toEqual([
+      'add-skill-dir',
+      'open-default-dir',
+      'toggle-default-skills',
+      'refresh-skills',
+      'details'
     ])
 
-    await pane.pickGroupMenu('toggle-default')
-    await until(async () => (await pane.flatRows()).every((r) => r.off), 'default skills dimmed')
-    const flat = await pane.flatRows()
+    await envPane.pickEnvMenu('toggle-default-skills')
+    await until(async () => (await envPane.flatRows()).every((r) => r.off), 'default skills dimmed')
+    const flat = await envPane.flatRows()
     expect(flat).toHaveLength(2)
-    // 目录那两组不受影响
-    expect((await pane.rowsUnder('ext-a')).every((r) => !r.off)).toBe(true)
+    expect((await envPane.rowsUnder('ext-a')).every((r) => !r.off)).toBe(true)
     expect((await listGroups()).find((g) => g.isDefault)?.isEnabled).toBe(false)
 
-    await pane.pickGroupMenu('toggle-default')
-    await until(async () => (await pane.flatRows()).every((r) => !r.off), 'default skills back on')
+    await envPane.pickEnvMenu('toggle-default-skills')
+    await until(
+      async () => (await envPane.flatRows()).every((r) => !r.off),
+      'default skills back on'
+    )
   })
 
-  it('SK-7b 内置技能的组开关也在组头菜单里：切换后每一行内置都变淡，默认目录那一摞不受牵连；再点一次复原', async () => {
+  it('SK-7b 内置技能组头菜单精简（含跳转运行环境入口）且整组开关不影响默认目录', async () => {
     const builtinEnabled = async (): Promise<boolean | undefined> =>
       (await listGroups()).find((g) => g.dirName === 'builtin')?.isEnabled
 
-    expect((await pane.builtinRows()).length).toBeGreaterThan(0)
+    expect(await builtinPane.groupMenuIds()).toEqual([
+      'toggle-builtin',
+      'manage-env-skills',
+      'refresh'
+    ])
+    expect((await builtinPane.builtinRows()).length).toBeGreaterThan(0)
     expect(await builtinEnabled()).toBe(true)
 
-    await pane.pickGroupMenu('toggle-builtin')
-    await until(async () => (await pane.builtinRows()).every((r) => r.off), 'builtin skills dimmed')
-    // 行变淡不只是样式：宿主那边整组真的关了
+    await builtinPane.pickGroupMenu('toggle-builtin')
+    await until(
+      async () => (await builtinPane.builtinRows()).every((r) => r.off),
+      'builtin skills dimmed'
+    )
     expect(await builtinEnabled()).toBe(false)
-    const flat = await pane.flatRows()
+    const flat = await envPane.flatRows()
     expect(flat).toHaveLength(2)
     expect(flat.every((r) => !r.off)).toBe(true)
 
-    await pane.pickGroupMenu('toggle-builtin')
+    await builtinPane.pickGroupMenu('toggle-builtin')
     await until(
-      async () => (await pane.builtinRows()).every((r) => !r.off),
+      async () => (await builtinPane.builtinRows()).every((r) => !r.off),
       'builtin skills back on'
     )
     expect(await builtinEnabled()).toBe(true)
@@ -423,45 +434,39 @@ describe('侧栏技能分组', () => {
   it('SK-8 添加外部目录两步走：桩选择器 → 取名框预填目录名 → 落地成一行文件夹（排在已有的之后）', async () => {
     extDirs['ext-c'] = seedExternalSkillDir(app, 'ext-c')
     await armDirPicker(extDirs['ext-c'])
-    await pane.pickGroupMenu('add-folder')
+    await envPane.pickEnvMenu('add-skill-dir')
 
-    const dialog = pane.skillDirDialog()
+    const dialog = envPane.skillDirDialog()
     await dialog.waitOpen()
-    // 框头上是已选好的绝对路径，输入框缺省填目录自己的名字（多数情况直接回车）
     expect(await dialog.path()).toBe(extDirs['ext-c'])
     expect(await dialog.name()).toBe('ext-c')
     await dialog.submit()
     await dialog.waitClosed()
 
     await until(
-      async () => (await pane.folders()).some((f) => f.dirName === 'ext-c'),
+      async () => (await envPane.folders()).some((f) => f.dirName === 'ext-c'),
       'ext-c folder listed'
     )
-    // 新目录排在已有外部目录之后（配置里的顺序就是展示顺序）
-    expect((await pane.folders()).map((f) => f.dirName)).toEqual(['ext-a', 'ext-b', 'ext-c'])
-    // 标识带目录前缀，行上只显示后半截
-    const rows = await pane.rowsUnder('ext-c')
+    expect((await envPane.folders()).map((f) => f.dirName)).toEqual(['ext-a', 'ext-b', 'ext-c'])
+    const rows = await envPane.rowsUnder('ext-c')
     expect(rows.map((r) => r.name)).toEqual(['ext-c:ext-c-one', 'ext-c:ext-c-two'])
     expect(rows.map((r) => r.label)).toEqual(['ext-c-one', 'ext-c-two'])
   })
 
   it('SK-9 重名被拒：原因原样显示在框里，对话框停留不关', async () => {
-    // 目录名是组内技能标识的前缀、分组的键、承载项目 id 的一段 —— 重名会让两个目录互相顶掉
     const dupDir = seedExternalSkillDir(app, 'ext-dup')
     await armDirPicker(dupDir)
-    await pane.pickGroupMenu('add-folder')
+    await envPane.pickEnvMenu('add-skill-dir')
 
-    const dialog = pane.skillDirDialog()
+    const dialog = envPane.skillDirDialog()
     await dialog.waitOpen()
     await dialog.setName('ext-a')
     await dialog.submit()
 
-    // 原因来自主进程、没有本地化，原样显示
     await until(async () => (await dialog.error()) !== '', 'rejection reason shown')
     expect(await dialog.error()).toBe('Directory name "ext-a" already exists')
     expect(await dialog.isOpen()).toBe(true)
-    // 配置一个字没动
-    expect((await pane.folders()).map((f) => f.dirName)).toEqual(['ext-a', 'ext-b', 'ext-c'])
+    expect((await envPane.folders()).map((f) => f.dirName)).toEqual(['ext-a', 'ext-b', 'ext-c'])
 
     await dialog.cancel()
     await dialog.waitClosed()
@@ -474,32 +479,29 @@ describe('侧栏技能分组', () => {
     const alphaNote = await openNote('alpha')
     expect(await sessionIds()).toEqual(expect.arrayContaining([extNote.id, alphaNote.id]))
 
-    await pane.pickFolderMenu('ext-c', 'remove')
+    await envPane.pickFolderMenu('ext-c', 'remove')
     const confirm = confirmPane(app.main)
     await confirm.waitOpen()
     await confirm.confirm()
 
     await until(
-      async () => !(await pane.folders()).some((f) => f.dirName === 'ext-c'),
+      async () => !(await envPane.folders()).some((f) => f.dirName === 'ext-c'),
       'ext-c folder gone'
     )
-    // 级联按会话 id 断：目录都不在了，那些会话指向的文件已经与本应用无关
     await until(async () => !(await sessionIds()).includes(extNote.id), 'ext-c note session gone')
-    // 只清这一个载体 —— 默认目录那条笔记原封不动
     expect(await sessionIds()).toContain(alphaNote.id)
 
-    // 同名换个路径加回来：是**新的**承载会话，工作目录是新路径
     const moved = seedExternalSkillDir(app, 'ext-c-moved')
     extDirs['ext-c'] = moved
     await armDirPicker(moved)
-    await pane.pickGroupMenu('add-folder')
-    const dialog = pane.skillDirDialog()
+    await envPane.pickEnvMenu('add-skill-dir')
+    const dialog = envPane.skillDirDialog()
     await dialog.waitOpen()
     await dialog.setName('ext-c')
     await dialog.submit()
     await dialog.waitClosed()
     await until(
-      async () => (await pane.rowsUnder('ext-c')).length > 0,
+      async () => (await envPane.rowsUnder('ext-c')).length > 0,
       'ext-c re-added with its skills'
     )
 
@@ -510,52 +512,46 @@ describe('侧栏技能分组', () => {
   })
 
   it('SK-11 删除技能只对默认目录开放：删完离开那条笔记，跨过防抖窗口后文件没被写回', async () => {
-    await pane.openSkill('beta')
-    expect(await pane.activeRow()).toBe('beta')
+    await envPane.openSkill('beta')
+    expect(await envPane.activeRow()).toBe('beta')
     const betaDir = join(skillsDir, 'beta')
     expect(existsSync(betaDir)).toBe(true)
 
-    await pane.pickSkillMenu('beta', 'delete')
+    await envPane.pickSkillMenu('beta', 'delete')
     const confirm = confirmPane(app.main)
     await confirm.waitOpen()
     await confirm.confirm()
 
     await until(() => !existsSync(betaDir), 'beta skill directory removed')
-    await until(async () => !(await pane.rows()).some((r) => r.name === 'beta'), 'beta row gone')
-    // 删掉的正是主区开着的那份笔记 —— 留着接着打字，自动保存会把它写回来
-    expect(await pane.activeRow()).toBe(null)
+    await until(async () => !(await envPane.rows()).some((r) => r.name === 'beta'), 'beta row gone')
+    expect(await envPane.activeRow()).toBe(null)
     await sleep(700)
     expect(existsSync(betaDir)).toBe(false)
   })
 
   it('SK-12 笔记里改 name：行标签跟着变（不必手动刷新），再点这一行仍是同一条笔记', async () => {
-    await pane.openSkill('alpha')
+    await envPane.openSkill('alpha')
     const before = await openNote('alpha')
     await note.waitCard()
     await note.commitField('name', 'alpha-renamed')
 
-    // 经宿主落盘 → skillService.noteFileWritten → 合并窗口后 skill.changed → 自动重扫
     await until(
-      async () => (await pane.flatRows()).some((r) => r.name === 'alpha-renamed'),
+      async () => (await envPane.flatRows()).some((r) => r.name === 'alpha-renamed'),
       'row label follows the rename'
     )
-    const row = (await pane.flatRows()).find((r) => r.name === 'alpha-renamed')!
+    const row = (await envPane.flatRows()).find((r) => r.name === 'alpha-renamed')!
     expect(row.label).toBe('alpha-renamed')
 
-    // 身份是**磁盘目录名**（frontmatter 的 name 只是显示与标识）：改名不换文件、更不换会话。
-    // 按 name 切路径的写法会拼出 `alpha-renamed/SKILL.md` —— 那个文件根本不存在，点开毫无反应
     const after = await openNote('alpha-renamed')
     expect(after.id).toBe(before.id)
     expect(after.notebookPath).toBe('alpha/SKILL.md')
     expect(existsSync(join(skillsDir, 'alpha', 'SKILL.md'))).toBe(true)
-    await pane.openSkill('alpha-renamed')
-    expect(await pane.activeRow()).toBe('alpha-renamed')
+    await envPane.openSkill('alpha-renamed')
+    expect(await envPane.activeRow()).toBe('alpha-renamed')
   })
 
   it('SK-13 切界面语言：内置那条笔记的 notebookPath 与会话 id 都不变，工作目录与正文换到 zh 那一版', async () => {
-    // 与智能体那组刻意相反：档案按语言分**文件后缀**（work.zh.md），于是切语言 = 另一条会话；
-    // 技能按语言分**目录**，目录名各语言相同 —— notebookPath 不变，会话跟着走
-    await pane.openSkill(BUILTIN_SKILL)
+    await builtinPane.openSkill(BUILTIN_SKILL)
     const enNote = await openNote(BUILTIN_SKILL)
     const enFile = join(enNote.workingDirectory, 'drawing', 'SKILL.md')
     await note.waitBody(bodyMarkerOf(enFile))
@@ -570,18 +566,14 @@ describe('侧栏技能分组', () => {
     const zhFile = join(zhNote.workingDirectory, 'drawing', 'SKILL.md')
     expect(existsSync(zhFile)).toBe(true)
 
-    // 换个笔记再回来（笔记本按 sessionId + path 缓存，而这两样都没变）——
-    // 用户那一侧就是「回头再看一眼」
-    await pane.openSkill('alpha-renamed')
-    await pane.openSkill(BUILTIN_SKILL)
+    await envPane.openSkill('alpha-renamed')
+    await builtinPane.openSkill(BUILTIN_SKILL)
     await note.waitBody(bodyMarkerOf(zhFile))
     expect(await note.bodyText()).not.toContain(bodyMarkerOf(enFile))
-    // 仍然只读
     expect(await note.hasInputCard()).toBe(false)
   })
 
   it('SK-14 三类承载项目都不进项目列表，技能笔记也不进侧栏会话列表', async () => {
-    // 先把外部目录那一类载体也开出来，三类齐了再断
     const extNote = await openNote('ext-a:ext-a-one')
     expect(extNote.projectId).toBe(skillExternalProjectId('ext-a'))
 
@@ -596,13 +588,11 @@ describe('侧栏技能分组', () => {
     )
     for (const id of carriers) expect(projectIds, id).not.toContain(id)
 
-    // 会话本身在（session.list 看得见）—— 隐身是列表层的过滤
     const notes = (
       await Promise.all(carriers.map((id) => registryNoteSessions(app.main, id)))
     ).flat()
     expect(notes.length).toBeGreaterThan(0)
 
-    // 先让一条普通会话上屏作对照，免得「列表为空」让否定断言空转
     await app.main.eval(`window.api.session.create({ title: 'sk14-visible-session' })`)
     const sidebar = sidebarPane(app.main)
     await until(
@@ -614,102 +604,88 @@ describe('侧栏技能分组', () => {
   })
 
   it('SK-16 空的外部目录照样有一行：否则加错一个目录就再也移不掉（移除只长在文件夹行的菜单上）', async () => {
-    // 造一个一个技能都没有的目录，走 UI 那两步加进来
     const empty = join(app.home, 'external-skills', 'ext-empty')
     mkdirSync(empty, { recursive: true })
     await armDirPicker(empty)
-    await pane.pickGroupMenu('add-folder')
-    const dialog = pane.skillDirDialog()
+    await envPane.pickEnvMenu('add-skill-dir')
+    const dialog = envPane.skillDirDialog()
     await dialog.waitOpen()
     await dialog.submit()
     await dialog.waitClosed()
 
-    // 行在（空目录不是「不存在」），展开之后组内确实一条技能都没有
     await until(
-      async () => (await pane.folders()).some((f) => f.dirName === 'ext-empty'),
+      async () => (await envPane.folders()).some((f) => f.dirName === 'ext-empty'),
       'empty external folder listed'
     )
-    await pane.toggleFolder('ext-empty')
-    expect(await pane.rowsUnder('ext-empty')).toEqual([])
+    await envPane.toggleFolder('ext-empty')
+    expect(await envPane.rowsUnder('ext-empty')).toEqual([])
 
-    // 有行才有菜单，有菜单才移得掉 —— 这就是这条用例的全部理由
-    expect(await pane.folderMenuIds('ext-empty')).toContain('remove')
-    await pane.pickFolderMenu('ext-empty', 'remove')
+    expect(await envPane.folderMenuIds('ext-empty')).toContain('remove')
+    await envPane.pickFolderMenu('ext-empty', 'remove')
     const confirm = confirmPane(app.main)
     await confirm.waitOpen()
     await confirm.confirm()
     await until(
-      async () => !(await pane.folders()).some((f) => f.dirName === 'ext-empty'),
+      async () => !(await envPane.folders()).some((f) => f.dirName === 'ext-empty'),
       'empty external folder removed'
     )
   })
 
-  it('SK-15 组头「刷新」兜住绕过宿主的直接写盘', async () => {
-    // 经宿主落盘的写入会广播 skill.changed；外部编辑器 / 这里的 writeFileSync 不会，
-    // 组头那一项就是为它准备的（同智能体那组）
+  it('SK-15 运行环境菜单「刷新」兜住绕过宿主的直接写盘', async () => {
     seedSkillIn(skillsDir, 'sk15-direct', { description: 'written straight to disk' })
-    expect((await pane.flatRows()).some((r) => r.name === 'sk15-direct')).toBe(false)
+    expect((await envPane.flatRows()).some((r) => r.name === 'sk15-direct')).toBe(false)
 
-    await pane.refresh()
+    await envPane.refresh()
     await until(
-      async () => (await pane.flatRows()).some((r) => r.name === 'sk15-direct'),
+      async () => (await envPane.flatRows()).some((r) => r.name === 'sk15-direct'),
       'directly written skill listed after refresh'
     )
-    expect((await pane.flatRows()).find((r) => r.name === 'sk15-direct')?.indented).toBe(false)
+    expect((await envPane.flatRows()).find((r) => r.name === 'sk15-direct')?.indented).toBe(false)
   })
 
-  it('SK-17 共用目录（~/.claude/skills、~/.agents/skills）：排在内置之后、外部之前，路径写法、缺省关着、不带锁、菜单里没有移除；链接条目不列', async () => {
+  it('SK-17 共用目录（~/.claude/skills、~/.agents/skills）：排在外部之前，路径写法、缺省关着、菜单里没有移除；链接条目不列', async () => {
     const claudeDir = join(app.home, '.claude', 'skills')
     const agentsDir = join(app.home, '.agents', 'skills')
     seedSkillIn(claudeDir, 'cc-one', { description: 'claude shared skill' })
     seedSkillIn(agentsDir, 'ag-one', { description: 'agents shared skill' })
-    // `npx skills add -g` 的符号链接模式：真目录在 ~/.agents/skills，别的工具目录里放链接 ——
-    // 那一份只该在 agents 下出现一次
     if (process.platform !== 'win32') {
       symlinkSync(join(agentsDir, 'ag-one'), join(claudeDir, 'ag-one'))
     }
 
-    // 直接写盘不广播 skill.changed：走组头「刷新」
-    await pane.refresh()
+    await envPane.refresh()
     await until(async () => {
-      const names = (await pane.folders()).map((f) => f.dirName)
+      const names = (await envPane.folders()).map((f) => f.dirName)
       return names.includes('claude') && names.includes('agents')
     }, 'shared skill folders listed after refresh')
 
-    const folders = await pane.folders()
+    const folders = await envPane.folders()
     const order = folders.map((f) => f.dirName)
-    // 共用（claude、agents）→ 外部目录（按配置顺序）；内置不画文件夹行
     expect(order.slice(0, 2)).toEqual(['claude', 'agents'])
     const externals = ['ext-a', 'ext-b', 'ext-c']
     for (const ext of externals) {
       expect(order.indexOf(ext), ext).toBeGreaterThan(order.indexOf('agents'))
     }
-    // 默认目录那一摞仍平铺在最后
-    const flat = (await pane.flatRows()).map((r) => r.name)
+    const flat = (await envPane.flatRows()).map((r) => r.name)
     expect(flat.length).toBeGreaterThan(0)
-    expect((await pane.rows()).map((r) => r.name).slice(-flat.length)).toEqual(flat)
+    expect((await envPane.rows()).map((r) => r.name).slice(-flat.length)).toEqual(flat)
 
     const claude = folders.find((f) => f.dirName === 'claude')!
     const agents = folders.find((f) => f.dirName === 'agents')!
     expect(claude.label).toBe('~/.claude/skills')
     expect(agents.label).toBe('~/.agents/skills')
-    // 缺省关着（那两个目录是别的工具的：列出来是让它们找得到，开不开由用户定）
     expect(claude.off).toBe(true)
     expect(agents.off).toBe(true)
 
-    expect((await pane.rowsUnder('claude')).map((r) => r.name)).toEqual(['claude:cc-one'])
-    const agentRows = await pane.rowsUnder('agents')
+    expect((await envPane.rowsUnder('claude')).map((r) => r.name)).toEqual(['claude:cc-one'])
+    const agentRows = await envPane.rowsUnder('agents')
     expect(agentRows.map((r) => r.name)).toEqual(['agents:ag-one'])
     expect(agentRows.map((r) => r.label)).toEqual(['ag-one'])
-    // 组关着 → 组内的行也变淡
     expect(agentRows.every((r) => r.off)).toBe(true)
 
-    // 宿主固定列出的目录没有「移除」（同内置）
-    const menu = await pane.folderMenuIds('agents')
-    expect(menu).toEqual(['toggle', 'open'])
+    const menu = await envPane.folderMenuIds('agents')
+    expect(menu).toEqual(['toggle', 'open-or-copy'])
     expect(menu).not.toContain('remove')
 
-    // IPC 对账：宿主那边就是共用组
     const shared = await app.main.eval<
       Array<{ dirName: string; dirPath: string; isShared: boolean; label?: string }>
     >(
@@ -726,21 +702,19 @@ describe('侧栏技能分组', () => {
   it('SK-18 从菜单打开 agents：只有它亮起来、配置记 enabledDirs；点里面的技能开可编辑的笔记（载体 __skills:agents__）', async () => {
     const agentsDir = join(app.home, '.agents', 'skills')
 
-    await pane.pickFolderMenu('agents', 'toggle')
+    await envPane.pickFolderMenu('agents', 'toggle')
     await until(
-      async () => (await pane.folders()).find((f) => f.dirName === 'agents')?.off === false,
+      async () => (await envPane.folders()).find((f) => f.dirName === 'agents')?.off === false,
       'agents folder enabled'
     )
-    expect((await pane.rowsUnder('agents')).every((r) => !r.off)).toBe(true)
-    // claude 那一组不受牵连
-    expect((await pane.folders()).find((f) => f.dirName === 'claude')?.off).toBe(true)
-    // 共用目录记的是「打开了」—— opt-in，删掉配置就回到关着
+    expect((await envPane.rowsUnder('agents')).every((r) => !r.off)).toBe(true)
+    expect((await envPane.folders()).find((f) => f.dirName === 'claude')?.off).toBe(true)
     const config = JSON.parse(readFileSync(join(skillsDir, '.config.json'), 'utf8'))
     expect(config.enabledDirs).toEqual(['agents'])
     expect(config.disabledDirs).not.toContain('agents')
 
-    await pane.openSkill('agents:ag-one')
-    expect(await pane.activeRow()).toBe('agents:ag-one')
+    await envPane.openSkill('agents:ag-one')
+    expect(await envPane.activeRow()).toBe('agents:ag-one')
 
     const opened = await openNote('agents:ag-one')
     expect(opened.projectId).toBe('__skills:agents__')
@@ -750,21 +724,19 @@ describe('侧栏技能分组', () => {
 
     await note.waitCard()
     await note.waitBody(bodyMarkerOf(join(agentsDir, 'ag-one', 'SKILL.md')))
-    // 可编辑：有悬浮输入卡、编辑器可编辑（只读的只有内置那份）
     expect(await note.hasInputCard()).toBe(true)
     expect(await note.editorEditable()).toBe(true)
   })
 
   it('SK-19 把 ~/.agents/skills 当外部目录再加一次：取名框里显示拒绝原因、不关，目录清单不变', async () => {
     const agentsDir = join(app.home, '.agents', 'skills')
-    const before = (await pane.folders()).map((f) => f.dirName)
+    const before = (await envPane.folders()).map((f) => f.dirName)
 
     await armDirPicker(agentsDir)
-    await pane.pickGroupMenu('add-folder')
-    const dialog = pane.skillDirDialog()
+    await envPane.pickEnvMenu('add-skill-dir')
+    const dialog = envPane.skillDirDialog()
     await dialog.waitOpen()
     expect(await dialog.path()).toBe(agentsDir)
-    // 预填的是目录自己的名字（`skills`，不是保留名）—— 拒绝来自「它已在列」这一道
     expect(await dialog.name()).toBe('skills')
     await dialog.submit()
 
@@ -773,7 +745,7 @@ describe('侧栏技能分组', () => {
       '~/.agents/skills is a shared skills directory that ShuviX lists by itself'
     )
     expect(await dialog.isOpen()).toBe(true)
-    expect((await pane.folders()).map((f) => f.dirName)).toEqual(before)
+    expect((await envPane.folders()).map((f) => f.dirName)).toEqual(before)
     const external = await app.main.eval<Array<{ name: string; path: string }>>(
       `window.api.skill.listExternalDirs()`
     )

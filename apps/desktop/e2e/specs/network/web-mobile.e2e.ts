@@ -181,7 +181,7 @@ const USAGE = { prompt: 90, completion: 10 }
 const WIDGET_ID = 'mob-widget'
 const BOT = 'mobbot'
 /** 手机资料库顶层的五行导航行（两张卡片：智能体 / 技能 / 知识库，安全策略 / Hooks）；跟踪项在收件箱里，这里没有 */
-const REGISTRY_GROUPS = ['agents', 'skills', 'knowledge', 'policies', 'hooks']
+const REGISTRY_GROUPS = ['agents', 'skills', 'environments', 'knowledge', 'policies', 'hooks']
 /** 桌面布局的资料库：同样五组，是就地展开的树 */
 const DESKTOP_REGISTRY_GROUPS = ['agents', 'policies', 'hooks', 'skills', 'knowledge']
 /** 会话页顶层「聊天」那一行的组 key（app-shell 的 TEMP_GROUP_KEY） */
@@ -1451,7 +1451,7 @@ describe('phone layout: the shell', () => {
     expect(parseFloat(row.titleMinWidth)).toBeCloseTo(5 * parseFloat(row.titleFontSize), 1)
 
     await mobile().tap({ settingsBack: true })
-    await until(async () => (await mobile().settingsTabs()).length === 14, 'the list again')
+    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list again')
     expect(await mobile().settingsHeader()).toBeNull()
     expect(await mobile().tabBarShown()).toBe(true)
     // 返回手势同样退回分区列表
@@ -1461,13 +1461,13 @@ describe('phone layout: the shell', () => {
       'the General section again'
     )
     await page().eval(`(history.back(), true)`)
-    await until(async () => (await mobile().settingsTabs()).length === 14, 'the list by gesture')
+    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list by gesture')
 
     await mobile().tap({ settingsTab: 'monitor' })
     await until(async () => (await mobile().settingsHeader()) === en.settings.tabMonitor, 'Monitor')
     expect(en.settings.tabMonitor).toBe('Monitor')
     await mobile().tap({ settingsBack: true })
-    await until(async () => (await mobile().settingsTabs()).length === 14, 'the list again')
+    await until(async () => (await mobile().settingsTabs()).length === 13, 'the list again')
     await mobile().tap({ tab: 'sessions' })
     await until(async () => (await mobile().activeTab()) === 'sessions', 'the sessions tab')
   })
@@ -2442,7 +2442,7 @@ describe('phone layout: the shell', () => {
     let flipped: ProviderRow | undefined
 
     const sectionList = (): Promise<unknown> =>
-      until(async () => (await pane.settingsTabs()).length === 14, 'the settings section list')
+      until(async () => (await pane.settingsTabs()).length === 13, 'the settings section list')
     const subList = (
       what: string,
       id?: string
@@ -3220,7 +3220,7 @@ describe('phone layout: the shell', () => {
         'the General section'
       )
       await mobile().tap({ settingsBack: true })
-      await until(async () => (await mobile().settingsTabs()).length === 14, 'the settings list')
+      await until(async () => (await mobile().settingsTabs()).length === 13, 'the settings list')
     }
 
     /** 从设置列表推入标签页列表，等清单到货 */
@@ -3427,7 +3427,7 @@ describe('phone layout: the shell', () => {
       expect(await pane.activeTab()).toBe('settings')
       expect(await pane.tabBarShown()).toBe(true)
       expect(await pane.browserCoversTabBar()).toBe(false)
-      expect((await pane.settingsTabs()).length).toBe(14)
+      expect((await pane.settingsTabs()).length).toBe(13)
 
       // 在第二层重载：壳重新挂上，那几页不在；退到还带着上一次加载的记号的那一条也不打开
       await pane.tap({ settingsTab: 'browser' })
