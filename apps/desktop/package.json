@@ -113,6 +113,8 @@
     "rehype-highlight": "^7.0.2",
     "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
+    "remark-cjk-friendly": "^2.3.6",
+    "remark-cjk-friendly-gfm-strikethrough": "^2.3.5",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "socks": "^2.8.7",

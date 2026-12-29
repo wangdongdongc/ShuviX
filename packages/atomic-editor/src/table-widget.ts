@@ -17,7 +17,8 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import { isolateHistory, redo, undo } from '@codemirror/commands';
-import { markdownLanguage } from '@codemirror/lang-markdown';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { cjkFriendlyMarkdownSyntax } from './cjk-emphasis';
 import type { SyntaxNode } from '@lezer/common';
 import { normalizeLinkUrl } from './inline-preview';
 import { treeGrowthEffect, treeProgressPlugin } from './tree-progress';
@@ -215,9 +216,13 @@ type CellToken =
   | { type: 'wikiLink'; target: string; label: string | null }
   | { type: 'code'; fence: string; text: string };
 
-// The editor's GFM parser (tables, strikethrough, autolinks…). Parsing a
-// cell string with this exact grammar is what keeps cells and prose in sync.
-const CELL_PARSER = markdownLanguage.parser;
+// The editor's GFM parser (tables, strikethrough, autolinks… + CJK-friendly
+// emphasis/strikethrough). Parsing a cell string with this exact grammar is
+// what keeps cells and prose in sync.
+const CELL_PARSER = markdown({
+  base: markdownLanguage,
+  extensions: [cjkFriendlyMarkdownSyntax],
+}).language.parser;
 
 // Private-use sentinels wrapping a wiki-link index. A wiki span is replaced
 // with `\uE000<index>\uE001` BEFORE lezer parses, so the grammar treats it

@@ -47,6 +47,7 @@ import { mermaidBlocks } from './mermaid-blocks';
 import { svgBlocks } from './svg-blocks';
 import type { FigureExportConfig, FigureExportHandler } from './figure-export';
 import { mathBlocks, mathMarkdownSyntax } from './math-blocks';
+import { cjkFriendlyMarkdownSyntax } from './cjk-emphasis';
 import { commentBlocks } from './comment-blocks';
 import { inlinePreview } from './inline-preview';
 import { listEditing } from './list-editing';
@@ -352,7 +353,11 @@ export function AtomicCodeMirrorEditor({
           markdown({
             base: markdownLanguage,
             codeLanguages: [...codeLanguages],
-            extensions: [{ remove: ['SetextHeading'] }, mathMarkdownSyntax],
+            extensions: [
+              { remove: ['SetextHeading'] },
+              mathMarkdownSyntax,
+              cjkFriendlyMarkdownSyntax,
+            ],
           }),
           // Extend closeBrackets to markdown's symmetric delimiters.
           markdownLanguage.data.of({

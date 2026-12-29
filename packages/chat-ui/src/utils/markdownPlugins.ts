@@ -14,6 +14,8 @@
  * （见下），而「被测的就是生产那一份数组」是这条边界唯一可信的钉法。
  */
 import remarkGfm from 'remark-gfm'
+import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
+import remarkCjkFriendlyGfmStrikethrough from 'remark-cjk-friendly-gfm-strikethrough/parseOnly'
 import remarkMath from 'remark-math'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeRaw from 'rehype-raw'
@@ -36,8 +38,20 @@ export function rehypeHighlightShared(): typeof highlightTransform {
   return highlightTransform
 }
 
-/** TeX 公式：remark-math 分词 → 单 `$` 按 Pandoc 规则复核（见 remarkMathDollarGuard） */
-export const markdownRemarkPlugins = [remarkGfm, remarkMath, remarkMathDollarGuard]
+/**
+ * 对话流 markdown 的 remark 插件链：
+ * - `remarkGfm` — GFM 表格、删除线、任务列表、裸链接
+ * - `remarkCjkFriendly` / `remarkCjkFriendlyGfmStrikethrough`（必须排在 `remarkGfm` 之后）—
+ *   按 markdown-cjk-friendly 规范放宽 CJK 字符与全角标点相邻时的 `*`/`_`/`~~` 开合判定
+ * - `remarkMath` + `remarkMathDollarGuard` — TeX 公式分词，单 `$` 按 Pandoc 规则复核
+ */
+export const markdownRemarkPlugins = [
+  remarkGfm,
+  remarkCjkFriendly,
+  remarkCjkFriendlyGfmStrikethrough,
+  remarkMath,
+  remarkMathDollarGuard
+]
 
 /**
  * 顺序就是安全边界，四个插件的排法都是被这一条定死的：

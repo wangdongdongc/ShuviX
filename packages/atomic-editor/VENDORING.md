@@ -99,6 +99,16 @@ Keep this list current — it's what makes future merges predictable.
   `src/styles/inline-preview.css` adds `.cm-atomic-ordered-marker` and `text-indent: 0` on
   list markers.
 
+- `src/cjk-emphasis.ts` — **ShuviX-added file** (not upstream): `@lezer/markdown` extension
+  (`cjkFriendlyMarkdownSyntax`) applying the `markdown-cjk-friendly` delimiter flanking rules to
+  emphasis (`*`/`**`/`_`/`__`) and GFM strikethrough (`~~`) so CJK punctuation adjacent to CJK
+  text (e.g. `在**……（UID \`10235\`）**的容器中`) renders as bold/italic/strikethrough instead of
+  falling back to literal markers, matching the chat renderer's `remark-cjk-friendly` pipeline.
+  Pure lezer, zero extra dependencies, upstreamable. Wiring in upstream files:
+  `src/AtomicCodeMirrorEditor.tsx` passes `cjkFriendlyMarkdownSyntax` to `markdown({ extensions })`,
+  `src/table-widget.ts` configures `CELL_PARSER` with it so table cells stay in sync with prose,
+  and `src/index.ts` exports it.
+
 Prefer **isolating changes in new files** over editing upstream files in place — new files never
 conflict on pull. Edit core files only when unavoidable, and note them above.
 

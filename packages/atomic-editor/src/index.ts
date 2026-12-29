@@ -34,6 +34,7 @@ export type {
 } from './figure-export';
 export { mathBlocks, mathMarkdownSyntax, renderMath, scanMathSpans } from './math-blocks';
 export type { MathResult, MathSpan } from './math-blocks';
+export { cjkFriendlyMarkdownSyntax } from './cjk-emphasis';
 export { commentBlocks } from './comment-blocks';
 export { tables, tableContextMenu, tableWikiLinks } from './table-widget';
 export type {
