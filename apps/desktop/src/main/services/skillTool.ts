@@ -77,6 +77,7 @@ async function scanSkillFiles(
 export interface SkillToolOptions {
   initialSkills?: Skill[]
   execClient?: ExecClient
+  envId?: string
 }
 
 export class SkillTool extends SharedSkillTool {
@@ -89,7 +90,7 @@ export class SkillTool extends SharedSkillTool {
         ...(opts?.initialSkills ? { initialSkills: opts.initialSkills } : {}),
         refreshModelInvocable: (p) =>
           typeof skillService.findModelInvocableAsync === 'function'
-            ? skillService.findModelInvocableAsync(p, opts?.execClient)
+            ? skillService.findModelInvocableAsync(p, opts?.execClient, opts?.envId)
             : Promise.resolve(skillService.findModelInvocable(p)),
         scanSkillFiles: (basePath, source) => scanSkillFiles(basePath, source, opts?.execClient)
       },
@@ -103,25 +104,26 @@ export class SkillTool extends SharedSkillTool {
 export async function createSkillTool(
   shelf: SkillShelf,
   projectPath?: string,
-  execClient?: ExecClient
+  execClient?: ExecClient,
+  envId?: string
 ): Promise<SkillTool> {
   // 兼容单测中只 mock 同步 findModelInvocable / findAll 的 skillService 替身
   const hasAsync =
     typeof skillService.findModelInvocableAsync === 'function' &&
     typeof skillService.findAllAsync === 'function'
   if (!hasAsync) {
-    return new SkillTool(shelf, projectPath, { execClient })
+    return new SkillTool(shelf, projectPath, { execClient, envId })
   }
   let initialSkills: Skill[]
   if (shelf === 'enabled') {
-    initialSkills = await skillService.findModelInvocableAsync(projectPath, execClient)
+    initialSkills = await skillService.findModelInvocableAsync(projectPath, execClient, envId)
   } else {
     const wanted = new Set(shelf.known)
-    initialSkills = (await skillService.findAllAsync(projectPath, execClient)).filter((s) =>
+    initialSkills = (await skillService.findAllAsync(projectPath, execClient, envId)).filter((s) =>
       wanted.has(s.name)
     )
   }
-  return new SkillTool(shelf, projectPath, { initialSkills, execClient })
+  return new SkillTool(shelf, projectPath, { initialSkills, execClient, envId })
 }
 
 // 不再 hidden：档案 `shuvix-tools` 写 `skill` 才带技能工具（2026-10-28），agent md 属性卡的工具选择器

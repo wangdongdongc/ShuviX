@@ -27,6 +27,21 @@ describe('experimentalFeatures', () => {
     expect(Object.keys(EXPERIMENTAL_FEATURES)).not.toContain('codemode')
   })
 
+  it('CT-01 EXPERIMENTAL_FEATURES 不包含 runtimeEnvironments，且保留既有实验项', () => {
+    const keys = Object.keys(EXPERIMENTAL_FEATURES)
+    expect(keys).not.toContain('runtimeEnvironments')
+    for (const expected of [
+      'voice',
+      'triggers',
+      'tracking',
+      'goal',
+      'cacheWarming',
+      'telegramBots'
+    ]) {
+      expect(keys).toContain(expected)
+    }
+  })
+
   it('EXP-2 plan 与 mcp:plan → undefined；四台内置 server 也都不是', () => {
     expect(experimentalFeatureOfMcp('plan')).toBeUndefined()
     expect(experimentalFeatureOfMcp('mcp:plan')).toBeUndefined()

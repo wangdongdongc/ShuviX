@@ -1263,22 +1263,35 @@ declare global {
     }
     skill: {
       /** 打开 / 复用一个技能的 SKILL.md 笔记本（一份文件至多一条会话）；内置那份只读 */
-      openNote: (params: { name: string; title?: string }) => Promise<SessionInfo>
+      openNote: (params: { name: string; title?: string; envId?: string }) => Promise<SessionInfo>
       list: () => Promise<Skill[]>
       listGrouped: () => Promise<SkillGroup[]>
+      /** 仅获取控制面内置技能分组 */
+      listBuiltin: () => Promise<SkillGroup[]>
+      /** 获取指定运行环境的自定义技能快照 */
+      listByEnv: (params?: {
+        envId?: string
+      }) => Promise<import('../main/types/skill').EnvSkillsResult>
       update: (params: SkillUpdateParams) => Promise<{ success: boolean }>
-      deleteDefault: (name: string) => Promise<{ success: boolean }>
+      deleteDefault: (
+        arg: string | { name: string; envId?: string }
+      ) => Promise<{ success: boolean }>
       parseMarkdown: (
         text: string
       ) => Promise<{ name: string; description: string; content: string } | null>
-      getDefaultDir: () => Promise<string>
-      listExternalDirs: () => Promise<SkillDir[]>
+      getDefaultDir: (envId?: string) => Promise<string>
+      listExternalDirs: (envId?: string) => Promise<SkillDir[]>
       pickExternalDir: () => Promise<{ success: boolean; path?: string; reason?: string }>
-      addExternalDir: (dir: SkillDir) => Promise<{ success: boolean; reason?: string }>
-      removeExternalDir: (name: string) => Promise<{ success: boolean }>
+      addExternalDir: (
+        dir: SkillDir & { envId?: string }
+      ) => Promise<{ success: boolean; reason?: string }>
+      removeExternalDir: (
+        arg: string | { name: string; envId?: string }
+      ) => Promise<{ success: boolean }>
       setGroupEnabled: (params: {
         dirName: string
         isEnabled: boolean
+        envId?: string
       }) => Promise<{ success: boolean }>
     }
     update: {

@@ -1412,7 +1412,6 @@ describe('phone layout: the shell', () => {
       'network',
       'voice',
       'triggers',
-      'runtimeEnvironments',
       'telegramBots',
       'monitor',
       'archived',
@@ -1423,14 +1422,12 @@ describe('phone layout: the shell', () => {
       general: null,
       voice: en.experimental.tag,
       triggers: en.experimental.tag,
-      runtimeEnvironments: en.experimental.tag,
       telegramBots: en.experimental.tag,
       monitor: null
     })
     expect(list.filter((t) => t.experimental).map((t) => t.id)).toEqual([
       'voice',
       'triggers',
-      'runtimeEnvironments',
       'telegramBots'
     ])
     expect(list.find((t) => t.id === 'general')?.label).toBe(en.settings.tabGeneral)

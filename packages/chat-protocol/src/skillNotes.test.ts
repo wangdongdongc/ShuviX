@@ -15,8 +15,10 @@ import { describe, expect, it } from 'vitest'
 import {
   SKILL_BUILTIN_PROJECT_ID,
   SKILL_DEFAULT_PROJECT_ID,
+  isEnvSkillProjectId,
   isReadOnlySkillProjectId,
   isSkillProjectId,
+  skillDefaultProjectId,
   skillExternalProjectId,
   skillNotebookPath
 } from './skillNotes'
@@ -137,9 +139,75 @@ describe('外部目录名 ↔ 承载 id', () => {
     // 拼法若换成「去掉尾巴」或「按下划线切」，这几对就会塌成同一个 id —— 两个外部目录
     // 于是共用一行承载项目，移除其一会把另一个的笔记会话一并级联删掉
     const names = ['a', 'a_', 'a__', '_', '__', 'a:b', 'ab', 'A']
-    const ids = names.map(skillExternalProjectId)
+    const ids = names.map((name) => skillExternalProjectId(name))
     expect(new Set(ids).size).toBe(names.length)
     expect(skillExternalProjectId('a__')).not.toBe(skillExternalProjectId('a'))
     expect(skillExternalProjectId('_')).not.toBe(skillExternalProjectId(''))
+  })
+})
+
+describe('多运行环境技能承载项目 id（CT-02..05）', () => {
+  it('CT-02 skillDefaultProjectId 默认/空/host 回 __skills__，非默认环境按 envId 隔离并 trim', () => {
+    expect(skillDefaultProjectId()).toBe('__skills__')
+    expect(skillDefaultProjectId(undefined)).toBe('__skills__')
+    expect(skillDefaultProjectId('')).toBe('__skills__')
+    expect(skillDefaultProjectId('   ')).toBe('__skills__')
+    expect(skillDefaultProjectId('host')).toBe('__skills__')
+    expect(skillDefaultProjectId(' host ')).toBe('__skills__')
+    expect(skillDefaultProjectId('uk-1')).toBe('__skills:uk-1:default__')
+    expect(skillDefaultProjectId(' uk-1 ')).toBe('__skills:uk-1:default__')
+  })
+
+  it('CT-03 skillExternalProjectId 默认/host 沿用 __skills:<dir>__，非默认环境按 envId 隔离', () => {
+    expect(skillExternalProjectId('ext')).toBe('__skills:ext__')
+    expect(skillExternalProjectId('ext', undefined)).toBe('__skills:ext__')
+    expect(skillExternalProjectId('ext', 'host')).toBe('__skills:ext__')
+    expect(skillExternalProjectId('claude', '  ')).toBe('__skills:claude__')
+    expect(skillExternalProjectId('ext', 'uk-1')).toBe('__skills:uk-1:ext__')
+    expect(skillExternalProjectId('agents', 'uk-1')).toBe('__skills:uk-1:agents__')
+  })
+
+  it('CT-04 isEnvSkillProjectId 精确匹配指定非默认环境载体，拒绝前缀碰撞与非法输入', () => {
+    expect(isEnvSkillProjectId('__skills:uk-1:default__', 'uk-1')).toBe(true)
+    expect(isEnvSkillProjectId('__skills:uk-1:ext__', 'uk-1')).toBe(true)
+    expect(isEnvSkillProjectId('__skills:uk-1:claude__', 'uk-1')).toBe(true)
+
+    expect(isEnvSkillProjectId('__skills:uk-10:default__', 'uk-1')).toBe(false)
+    expect(isEnvSkillProjectId('__skills:uk-1:__', 'uk-1')).toBe(false)
+    expect(isEnvSkillProjectId('__skills__', 'uk-1')).toBe(false)
+    expect(isEnvSkillProjectId('__skills_builtin__', 'uk-1')).toBe(false)
+    expect(isEnvSkillProjectId('__skills:ext__', 'uk-1')).toBe(false)
+    expect(isEnvSkillProjectId('__skills:host:default__', 'host')).toBe(false)
+    expect(isEnvSkillProjectId('__skills:uk-1:default__', '')).toBe(false)
+    expect(isEnvSkillProjectId(null, 'uk-1')).toBe(false)
+    expect(isEnvSkillProjectId(undefined, 'uk-1')).toBe(false)
+  })
+
+  it('CT-05 isSkillProjectId 与 isReadOnlySkillProjectId 覆盖非默认环境载体', () => {
+    const validIds = [
+      SKILL_DEFAULT_PROJECT_ID,
+      SKILL_BUILTIN_PROJECT_ID,
+      skillExternalProjectId('ext'),
+      skillDefaultProjectId('uk-1'),
+      skillExternalProjectId('ext', 'uk-1'),
+      skillExternalProjectId('claude', 'uk-1')
+    ]
+    for (const id of validIds) {
+      expect(isSkillProjectId(id), label(id)).toBe(true)
+    }
+    for (const bad of ['__skills:__', '', null, undefined, 'proj-123']) {
+      expect(isSkillProjectId(bad), label(bad)).toBe(false)
+    }
+
+    expect(isReadOnlySkillProjectId(SKILL_BUILTIN_PROJECT_ID)).toBe(true)
+    for (const id of [
+      SKILL_DEFAULT_PROJECT_ID,
+      skillExternalProjectId('ext'),
+      skillDefaultProjectId('uk-1'),
+      skillExternalProjectId('ext', 'uk-1'),
+      skillExternalProjectId('claude', 'uk-1')
+    ]) {
+      expect(isReadOnlySkillProjectId(id), label(id)).toBe(false)
+    }
   })
 })

@@ -94,7 +94,6 @@ vi.mock('../McpSettings', () => ({ McpSettings: () => null }))
 vi.mock('../NetworkAccessSettings', () => ({ NetworkAccessSettings: () => null }))
 vi.mock('../ToolSettings', () => ({ ToolSettings: () => null }))
 vi.mock('../TelegramBotsSettings', () => ({ TelegramBotsSettings: () => null }))
-vi.mock('../RuntimeEnvSettings', () => ({ RuntimeEnvSettings: () => null }))
 vi.mock('../VoiceSettings', () => ({ VoiceSettings: () => null }))
 vi.mock('../TriggerSettings', () => ({ TriggerSettings: () => null }))
 
@@ -118,7 +117,6 @@ const FIXED_TABS = [
   'network',
   'voice',
   'triggers',
-  'runtimeEnvironments',
   'telegramBots',
   'monitor',
   'archived',
@@ -131,7 +129,6 @@ const FIXED_GROUPS = [
   'capabilities',
   'capabilities',
   'capabilities',
-  'experimental',
   'experimental',
   'experimental',
   'experimental',
@@ -248,7 +245,6 @@ describe('SettingsPanel stacked: the tabs handed to the container', () => {
     ).toEqual([
       ['voice', 'voice'],
       ['triggers', 'triggers'],
-      ['runtimeEnvironments', 'runtimeEnvironments'],
       ['telegramBots', 'telegramBots']
     ])
   })
@@ -684,5 +680,25 @@ describe('SettingsPanel: monitor sub-tab hash routing & About onViewLog', () => 
     expect(monitorProps().active).toBe(false)
     await render({ active: true })
     expect(monitorProps().active).toBe(true)
+  })
+})
+
+describe('SP-R1 SettingsPanel: runtimeEnvironments tab removed', () => {
+  it('SP-R1 contains no runtimeEnvironments tab or experimental tag in desktop or stacked mode, and legacy #settings/runtimeEnvironments falls back safely', async () => {
+    // 桌面模式
+    await render()
+    expect(tabs().some((t) => t.id === 'runtimeEnvironments')).toBe(false)
+    expect(tabs().some((t) => t.experimental === 'runtimeEnvironments')).toBe(false)
+
+    // 历史 hash #settings/runtimeEnvironments 安全回落（不激活 runtimeEnvironments）
+    window.location.hash = '#settings/runtimeEnvironments'
+    await render()
+    expect(last().activeTab).not.toBe('runtimeEnvironments')
+    expect(last().activeTab).toBe('general')
+
+    // 手机叠放模式下历史 hash 回落至列表页且不进入无效 tab
+    await render({ stacked: true })
+    expect(tabs().some((t) => t.id === 'runtimeEnvironments')).toBe(false)
+    expect(stacked().showList).toBe(true)
   })
 })

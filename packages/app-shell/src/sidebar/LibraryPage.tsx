@@ -15,7 +15,13 @@ import { createPortal } from 'react-dom'
 import { AlertTriangle, ChevronRight, CircleEllipsis, Lock, Plus } from 'lucide-react'
 
 /** 资料库各组的 key（`drill.scope` 用它认是哪一组；知识库某个库的那一页是 `knowledge:<库的路径>`） */
-export type LibraryGroupKey = 'agents' | 'skills' | 'knowledge' | 'policies' | 'hooks'
+export type LibraryGroupKey =
+  | 'agents'
+  | 'skills'
+  | 'environments'
+  | 'knowledge'
+  | 'policies'
+  | 'hooks'
 
 /** 知识库某个库的那一页的 key 前缀 */
 export const LIBRARY_KNOWLEDGE_BASE_PREFIX = 'knowledge:'

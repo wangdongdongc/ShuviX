@@ -20,5 +20,8 @@ describe('sidebarViewStore without window', () => {
     expect(useSidebarViewStore.getState().view).toBe('sessions')
     expect(() => useSidebarViewStore.getState().setView('inbox')).not.toThrow()
     expect(useSidebarViewStore.getState().view).toBe('inbox')
+    expect(useSidebarViewStore.getState().libraryTab).toBe('config')
+    expect(() => useSidebarViewStore.getState().setLibraryTab('environments')).not.toThrow()
+    expect(useSidebarViewStore.getState().libraryTab).toBe('environments')
   })
 })

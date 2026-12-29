@@ -29,8 +29,10 @@ const state = vi.hoisted(() => {
     .slice(2)}`
   return {
     handlers: new Map<string, Handler>(),
-    dropExternalSkillCarrier: vi.fn(async (_dirName: string) => {}),
-    openSkillNote: vi.fn(),
+    dropExternalSkillCarrier: vi.fn(async (_dirName: string, _envId?: string) => {}),
+    openSkillNote: vi.fn(async (_name: string, _title?: string, _envId?: string) => ({
+      id: 'note-1'
+    })),
     dirs: {
       root,
       builtin: `${root}/builtin`,
@@ -65,6 +67,7 @@ import { registerSkillHandlers } from '../skillHandlers'
 import { attachIpcAdapter } from '../ipcAdapter'
 import { listDefinitions } from '../registry'
 import { dialog } from 'electron'
+import { skillService } from '../../services/skillService'
 import { netCtx } from '../../frontend/network/__tests__/support/fakeNetworkConnection'
 
 const DIRS = state.dirs
@@ -95,6 +98,7 @@ beforeEach(() => {
     mkdirSync(dir, { recursive: true })
   }
   state.dropExternalSkillCarrier.mockClear()
+  state.openSkillNote.mockClear()
 })
 
 afterAll(() => {
@@ -124,7 +128,7 @@ describe('skill:removeExternalDir —— 承载项目的级联', () => {
     ).resolves.toEqual({ success: true })
 
     await expect(invoke('skill:removeExternalDir', ' ext ')).resolves.toEqual({ success: true })
-    expect(state.dropExternalSkillCarrier.mock.calls).toEqual([['ext']])
+    expect(state.dropExternalSkillCarrier.mock.calls).toEqual([['ext', undefined]])
     expect(JSON.parse(readConfig()).dirs).toEqual([])
   })
 
@@ -141,7 +145,7 @@ describe('skill:removeExternalDir —— 承载项目的级联', () => {
     )
 
     await expect(invoke('skill:removeExternalDir', 'claude')).resolves.toEqual({ success: true })
-    expect(state.dropExternalSkillCarrier.mock.calls).toEqual([['claude']])
+    expect(state.dropExternalSkillCarrier.mock.calls).toEqual([['claude', undefined]])
     expect(JSON.parse(readConfig()).dirs).toEqual([])
 
     // 再移一次：此时 claude 是共用目录的组键，不再删任何东西
@@ -203,5 +207,120 @@ describe('skill:pickExternalDir —— 网络客户端', () => {
       reason: 'unavailable'
     })
     expect(vi.mocked(dialog.showOpenDialog)).not.toHaveBeenCalled()
+  })
+})
+
+describe('IPC-01 skillHandlers 全通道多环境透传与兼容', () => {
+  it('IPC-01 listBuiltin / listByEnv / getDefaultDir / listExternalDirs / update / setGroupEnabled / addExternalDir / openNote / deleteDefault / removeExternalDir 完整透传', async () => {
+    const findBuiltinSpy = vi.spyOn(skillService, 'findBuiltinGrouped').mockReturnValueOnce([
+      {
+        dirName: 'builtin',
+        dirPath: DIRS.builtin,
+        isDefault: false,
+        isShared: false,
+        isEnabled: true,
+        skills: []
+      }
+    ])
+    const listByEnvSpy = vi.spyOn(skillService, 'listByEnvAsync').mockResolvedValueOnce({
+      envId: 'uk-1',
+      state: 'offline',
+      groups: []
+    })
+    const getDefaultDirSpy = vi
+      .spyOn(skillService, 'getDefaultSkillsDirAsync')
+      .mockResolvedValueOnce('/home/guest/.shuvix/skills')
+    const listExternalDirsSpy = vi
+      .spyOn(skillService, 'listExternalDirs')
+      .mockReturnValueOnce([{ name: 'team', path: '/opt/team' }])
+    const updateSpy = vi.spyOn(skillService, 'updateAsync').mockResolvedValueOnce(undefined)
+    const setGroupSpy = vi.spyOn(skillService, 'setGroupEnabled').mockReturnValueOnce(undefined)
+    const addExtSpy = vi.spyOn(skillService, 'addExternalDirAsync').mockResolvedValueOnce(undefined)
+    const deleteDefSpy = vi
+      .spyOn(skillService, 'deleteDefaultSkillAsync')
+      .mockResolvedValue(undefined)
+    const removeExtSpy = vi.spyOn(skillService, 'removeExternalDir')
+
+    try {
+      await expect(invoke('skill:listBuiltin')).resolves.toHaveLength(1)
+      expect(findBuiltinSpy).toHaveBeenCalledTimes(1)
+
+      await expect(invoke('skill:listByEnv', { envId: 'uk-1' })).resolves.toEqual({
+        envId: 'uk-1',
+        state: 'offline',
+        groups: []
+      })
+      expect(listByEnvSpy).toHaveBeenCalledWith('uk-1')
+
+      await expect(invoke('skill:getDefaultDir', 'uk-1')).resolves.toBe(
+        '/home/guest/.shuvix/skills'
+      )
+      expect(getDefaultDirSpy).toHaveBeenCalledWith('uk-1')
+
+      await expect(invoke('skill:listExternalDirs', 'uk-1')).resolves.toEqual([
+        { name: 'team', path: '/opt/team' }
+      ])
+      expect(listExternalDirsSpy).toHaveBeenCalledWith('uk-1')
+
+      await expect(
+        invoke('skill:update', { name: 'deploy', isEnabled: false, envId: 'uk-1' })
+      ).resolves.toEqual({ success: true })
+      expect(updateSpy).toHaveBeenCalledWith({
+        name: 'deploy',
+        isEnabled: false,
+        envId: 'uk-1'
+      })
+
+      await expect(
+        invoke('skill:setGroupEnabled', { dirName: 'claude', isEnabled: true, envId: 'uk-1' })
+      ).resolves.toEqual({ success: true })
+      expect(setGroupSpy).toHaveBeenCalledWith('claude', true, 'uk-1')
+
+      await expect(
+        invoke('skill:addExternalDir', { name: 'team', path: '/opt/team', envId: 'uk-1' })
+      ).resolves.toEqual({ success: true })
+      expect(addExtSpy).toHaveBeenCalledWith({ name: 'team', path: '/opt/team' }, 'uk-1')
+
+      await expect(
+        invoke('skill:openNote', { name: 'deploy', title: 'Deploy', envId: 'uk-1' })
+      ).resolves.toEqual({ id: 'note-1' })
+      expect(state.openSkillNote).toHaveBeenCalledWith('deploy', 'Deploy', 'uk-1')
+
+      // deleteDefault 兼容 string 与 { name, envId }
+      await expect(invoke('skill:deleteDefault', 'legacy-skill')).resolves.toEqual({
+        success: true
+      })
+      await expect(
+        invoke('skill:deleteDefault', { name: 'vm-skill', envId: 'uk-1' })
+      ).resolves.toEqual({ success: true })
+      expect(deleteDefSpy.mock.calls).toEqual([
+        ['legacy-skill', undefined],
+        ['vm-skill', 'uk-1']
+      ])
+
+      // removeExternalDir 兼容 { name, envId }，仅在 removeExternalDir 返回 true 时调 dropExternalSkillCarrier
+      removeExtSpy.mockReturnValueOnce(false)
+      await expect(
+        invoke('skill:removeExternalDir', { name: 'missing', envId: 'uk-1' })
+      ).resolves.toEqual({ success: true })
+      expect(state.dropExternalSkillCarrier).not.toHaveBeenCalled()
+
+      removeExtSpy.mockReturnValueOnce(true)
+      await expect(
+        invoke('skill:removeExternalDir', { name: ' team ', envId: 'uk-1' })
+      ).resolves.toEqual({ success: true })
+      expect(removeExtSpy).toHaveBeenLastCalledWith(' team ', 'uk-1')
+      expect(state.dropExternalSkillCarrier).toHaveBeenCalledWith('team', 'uk-1')
+    } finally {
+      findBuiltinSpy.mockRestore()
+      listByEnvSpy.mockRestore()
+      getDefaultDirSpy.mockRestore()
+      listExternalDirsSpy.mockRestore()
+      updateSpy.mockRestore()
+      setGroupSpy.mockRestore()
+      addExtSpy.mockRestore()
+      deleteDefSpy.mockRestore()
+      removeExtSpy.mockRestore()
+    }
   })
 })

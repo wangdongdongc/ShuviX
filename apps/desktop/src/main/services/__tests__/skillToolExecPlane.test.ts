@@ -57,6 +57,7 @@ vi.mock('../../logger', () => ({
 vi.mock('../toolRegistry', () => ({ registerBuiltinTool: () => {} }))
 
 import { createSkillTool } from '../skillTool'
+import { skillService } from '../skillService'
 
 const encoder = new TextEncoder()
 
@@ -262,5 +263,63 @@ describe('SK-TOOL: SkillTool 执行面加载与伴随文件采样', () => {
     expect(text).toContain('Flaky body stays intact')
     expect(text).not.toContain('<skill_files>')
     expect(text).not.toContain('file list is sampled')
+  })
+
+  it('ST-01 createSkillTool 按 envId 透传 findModelInvocableAsync / findAllAsync（enabled 与 { known }），builtin 采样走控制面 fs、环境技能采样走 execClient', async () => {
+    const drawingDir = join(BUILTIN_SKILLS_DIR, 'drawing')
+    mkdirSync(drawingDir, { recursive: true })
+    writeFileSync(
+      join(drawingDir, 'SKILL.md'),
+      '---\nname: drawing\ndescription: Draw\n---\nBuiltin draw body',
+      'utf8'
+    )
+    writeFileSync(join(drawingDir, 'palette.md'), '# Palette', 'utf8')
+
+    const env = makeFakeExecSkillEnv('/home/guest')
+    const vmSkillDir = '/home/guest/.shuvix/skills/vm-tool'
+    env.skills.set(
+      `${vmSkillDir}/SKILL.md`,
+      '---\nname: vm-tool\ndescription: VM tool\n---\nRun inside uk-1'
+    )
+    env.companionFiles.set(vmSkillDir, ['SKILL.md', 'bin/run.sh'])
+
+    const modelSpy = vi.spyOn(skillService, 'findModelInvocableAsync')
+    const allSpy = vi.spyOn(skillService, 'findAllAsync')
+    try {
+      // 1. shelf='enabled' 透传 envId='uk-1'
+      const enabledTool = await createSkillTool('enabled', '/workspace/app', env.client, 'uk-1')
+      expect(modelSpy).toHaveBeenCalledWith('/workspace/app', env.client, 'uk-1')
+      expect(enabledTool.skillNames).toEqual(['builtin:drawing', 'vm-tool'])
+
+      // 环境技能伴随文件走 execClient
+      env.listFilesSpy.mockClear()
+      const vmRes = await executeTool(enabledTool, 'st-01-vm', { name: 'vm-tool' })
+      expect(vmRes.isError).toBeFalsy()
+      expect(resultText(vmRes)).toContain(`${vmSkillDir}/bin/run.sh`)
+      expect(env.listFilesSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: vmSkillDir }),
+        undefined
+      )
+
+      // 内置技能伴随文件走控制面 fs，不碰 execClient
+      env.listFilesSpy.mockClear()
+      const builtinRes = await executeTool(enabledTool, 'st-01-bi', { name: 'builtin:drawing' })
+      expect(builtinRes.isError).toBeFalsy()
+      expect(resultText(builtinRes)).toContain(resolve(join(drawingDir, 'palette.md')))
+      expect(env.listFilesSpy).not.toHaveBeenCalled()
+
+      // 2. shelf={ known } 透传 envId='uk-1' 给 findAllAsync
+      const lockedTool = await createSkillTool(
+        { known: ['vm-tool'] },
+        '/workspace/app',
+        env.client,
+        'uk-1'
+      )
+      expect(allSpy).toHaveBeenCalledWith('/workspace/app', env.client, 'uk-1')
+      expect(lockedTool.skillNames).toEqual(['vm-tool'])
+    } finally {
+      modelSpy.mockRestore()
+      allSpy.mockRestore()
+    }
   })
 })

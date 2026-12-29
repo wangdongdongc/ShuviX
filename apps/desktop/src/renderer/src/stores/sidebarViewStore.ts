@@ -8,11 +8,11 @@ import { toSidebarView, type SidebarView } from '@shuvix/app-shell'
 const STORAGE_KEY = 'shuvix.sidebarView'
 const LIBRARY_TAB_STORAGE_KEY = 'shuvix.libraryTab'
 
-/** 桌面侧栏「资料库」视图内的二级子标签：配置（注册表五组）、文件（文件时间线）或小组件 */
-export type SidebarLibraryTab = 'config' | 'files' | 'widgets'
+/** 桌面侧栏「资料库」视图内的二级子标签：配置（注册表五组）、环境（运行环境与自定义技能）、文件（文件时间线）或小组件 */
+export type SidebarLibraryTab = 'config' | 'environments' | 'files' | 'widgets'
 
 function toLibraryTab(value: unknown): SidebarLibraryTab {
-  return value === 'files' || value === 'widgets' ? value : 'config'
+  return value === 'environments' || value === 'files' || value === 'widgets' ? value : 'config'
 }
 
 function readStored(): SidebarView {

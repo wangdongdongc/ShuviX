@@ -385,6 +385,8 @@ export const CHANNEL_ACCESS: Readonly<Record<string, ChannelAccess>> = {
   'skill:openNote': 'admin', // SKILL.md 的编辑器（内置那份只读，同一条通道）
   'skill:list': 'read',
   'skill:listGrouped': 'read',
+  'skill:listBuiltin': 'read',
+  'skill:listByEnv': 'read',
   'skill:update': 'admin',
   'skill:deleteDefault': 'admin',
   'skill:parseMarkdown': 'read',

@@ -309,12 +309,20 @@ export function createRegistryHandlers(ctx: MobileHostContext): RegistryHandlers
     skill: {
       list: () => ctx.userRegistries.skills.findAll(),
       listGrouped: () => ctx.userRegistries.skills.findAllGrouped(),
+      listBuiltin: () =>
+        ctx.userRegistries.skills.findAllGrouped().filter((g) => g.dirName === 'builtin'),
+      listByEnv: (params) => ({
+        envId: params?.envId ?? 'host',
+        state: 'ready' as const,
+        groups: ctx.userRegistries.skills.findAllGrouped().filter((g) => g.dirName !== 'builtin')
+      }),
       update: async (params) => {
         ctx.userRegistries.skills.update(params)
         await ctx.userRegistries.flush()
         return { success: true }
       },
-      deleteDefault: async (name) => {
+      deleteDefault: async (params) => {
+        const name = typeof params === 'string' ? params : params.name
         ctx.userRegistries.skills.deleteDefaultSkill(name)
         await ctx.userRegistries.flush()
         return { success: true }

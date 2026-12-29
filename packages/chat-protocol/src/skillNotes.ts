@@ -25,12 +25,28 @@ export const SKILL_DEFAULT_PROJECT_ID = '__skills__'
  */
 export const SKILL_BUILTIN_PROJECT_ID = '__skills_builtin__'
 
-/** 外部技能目录的承载项目 id 前缀（后接目录名 + `__`） */
+/** 外部技能目录的承载项目 id 前缀（后接目录名 + `__`，非默认环境为 `<envId>:<dirName>__`） */
 const SKILL_EXTERNAL_PREFIX = '__skills:'
 
-/** 某个外部技能目录的承载项目 id（目录名是用户取的、在配置里唯一） */
-export function skillExternalProjectId(dirName: string): string {
-  return `${SKILL_EXTERNAL_PREFIX}${dirName}__`
+/** 默认技能目录（`~/.shuvix/skills/`）的承载项目 id：默认环境沿用固定 id，其余环境按 `envId` 隔离 */
+export function skillDefaultProjectId(envId?: string): string {
+  const trimmed = envId?.trim()
+  if (!trimmed || trimmed === 'host') return SKILL_DEFAULT_PROJECT_ID
+  return `${SKILL_EXTERNAL_PREFIX}${trimmed}:default__`
+}
+
+/** 某个外部 / 共用技能目录的承载项目 id（默认环境沿用 `__skills:<dirName>__`，其余环境按 `envId` 隔离） */
+export function skillExternalProjectId(dirName: string, envId?: string): string {
+  const trimmed = envId?.trim()
+  if (!trimmed || trimmed === 'host') return `${SKILL_EXTERNAL_PREFIX}${dirName}__`
+  return `${SKILL_EXTERNAL_PREFIX}${trimmed}:${dirName}__`
+}
+
+/** 判断某个承载项目是否属于指定非默认运行环境（用于删除运行环境时级联清理技能笔记） */
+export function isEnvSkillProjectId(id: string | null | undefined, envId: string): boolean {
+  if (!id || !envId || envId === 'host') return false
+  const prefix = `${SKILL_EXTERNAL_PREFIX}${envId}:`
+  return id.startsWith(prefix) && id.endsWith('__') && id.length > prefix.length + 2
 }
 
 /** 这个项目是不是技能的某个承载项目（固定两个 + 任意个外部目录） */

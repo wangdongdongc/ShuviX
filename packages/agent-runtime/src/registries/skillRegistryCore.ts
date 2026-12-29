@@ -220,7 +220,25 @@ export class SkillRegistryCore {
 
   private writeConfig(config: SkillConfig): void {
     const configPath = this.deps.fs.join(this.skillsDir, '.config.json')
-    this.deps.fs.writeText(configPath, JSON.stringify(config, null, 2))
+    // 保留文件上可能存在的额外顶层字段（例如宿主写入的 per-env `environments` 配置），避免写回时擦除
+    let extra: Record<string, unknown> = {}
+    try {
+      const existingText = this.deps.fs.readText(configPath)
+      if (existingText !== null) {
+        const parsed = JSON.parse(existingText)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const rest = { ...(parsed as Record<string, unknown>) }
+          delete rest.disabled
+          delete rest.disabledDirs
+          delete rest.enabledDirs
+          delete rest.dirs
+          extra = rest
+        }
+      }
+    } catch {
+      // ignore invalid existing config when rewriting
+    }
+    this.deps.fs.writeText(configPath, JSON.stringify({ ...extra, ...config }, null, 2))
     this.deps.onChanged?.()
   }
 

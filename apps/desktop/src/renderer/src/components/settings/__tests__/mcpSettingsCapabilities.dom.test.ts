@@ -79,7 +79,6 @@ vi.mock('../AboutSettings', () => ({ AboutSettings: () => null }))
 vi.mock('../NetworkAccessSettings', () => ({ NetworkAccessSettings: () => null }))
 vi.mock('../ToolSettings', () => ({ ToolSettings: () => null }))
 vi.mock('../TelegramBotsSettings', () => ({ TelegramBotsSettings: () => null }))
-vi.mock('../RuntimeEnvSettings', () => ({ RuntimeEnvSettings: () => null }))
 vi.mock('../VoiceSettings', () => ({ VoiceSettings: () => null }))
 vi.mock('../TriggerSettings', () => ({ TriggerSettings: () => null }))
 vi.mock('../RemoteResourcesSettings', () => ({

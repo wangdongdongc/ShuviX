@@ -21,8 +21,9 @@ const { ROOT, CONFIG_ROOT, DEFAULT_SKILLS_DIR, BUILTIN_SKILLS_DIR, DATA_DIR, sta
       DATA_DIR: path.join(root, 'data'),
       state: {
         externalMode: true,
-        sessions: new Map<string, { workingDirectory: string }>(),
-        execClient: null as ExecClient | null
+        sessions: new Map<string, { workingDirectory: string; envId?: string }>(),
+        execClient: null as ExecClient | null,
+        envClients: new Map<string, ExecClient>()
       },
       mockPublish: vi.fn()
     }
@@ -75,6 +76,16 @@ vi.mock('../../utils/appEventBus', () => ({
 vi.mock('../sessionService', () => ({
   sessionService: {
     getById: (id: string) => state.sessions.get(id)
+  }
+}))
+
+vi.mock('../sessionExecEnv', () => ({
+  sessionRuntimeEnvId: (sessionId: string) => state.sessions.get(sessionId)?.envId ?? 'host',
+  resolveSessionExecEnv: async (sessionId: string) => {
+    const envId = state.sessions.get(sessionId)?.envId ?? 'host'
+    const client = envId !== 'host' ? state.envClients.get(envId) : state.execClient
+    if (!client) throw new Error(`execClient not configured for ${envId}`)
+    return { envId, client }
   }
 }))
 
@@ -160,6 +171,7 @@ beforeEach(() => {
   mkdirSync(BUILTIN_SKILLS_DIR, { recursive: true })
   mkdirSync(DATA_DIR, { recursive: true })
   state.sessions.clear()
+  state.envClients.clear()
   state.externalMode = true
   state.execClient = null
   mockPublish.mockClear()
@@ -267,5 +279,76 @@ describe('SK-NB-02 & SK-NB-04: previewSessionFile / writeSessionFile 路由与�
       expect(mockPublish).toHaveBeenCalledWith({ type: 'skill.changed' })
     })
     noteSpy.mockRestore()
+  })
+
+  it('FP-01 非默认环境 uk-1 技能笔记 previewSessionFile 与 writeSessionFile 路由至 uk-1 ExecClient，不写宿主机 fs 且带 envId 调 noteFileWritten', async () => {
+    state.externalMode = false
+    const ukExec = makeMockExecClient()
+    state.envClients.set('uk-1', ukExec.client)
+
+    const ukDir = '/home/guest/.shuvix/skills'
+    const ukFile = `${ukDir}/deploy/SKILL.md`
+    ukExec.files.set(ukFile, encoder.encode('---\nname: deploy\n---\nFROM UK-1'))
+    state.sessions.set('sess-uk-skill', { workingDirectory: ukDir, envId: 'uk-1' })
+
+    const noteSpy = vi.spyOn(skillService, 'noteFileWritten')
+    try {
+      const preview = await previewSessionFile('sess-uk-skill', 'deploy/SKILL.md')
+      expect(preview).toMatchObject({
+        kind: 'text',
+        path: ukFile,
+        content: '---\nname: deploy\n---\nFROM UK-1'
+      })
+      expect(ukExec.statSpy).toHaveBeenCalledWith(ukFile, true)
+
+      const updated = '---\nname: deploy\n---\nSAVED TO UK-1\n'
+      const writeRes = await writeSessionFile('sess-uk-skill', 'deploy/SKILL.md', updated)
+      expect(writeRes).toEqual({ ok: true })
+      expect(ukExec.writeBytesSpy).toHaveBeenCalledWith(ukFile, expect.any(Uint8Array), {
+        createDirs: true,
+        atomic: true
+      })
+      expect(decoder.decode(ukExec.files.get(ukFile)!)).toBe(updated)
+      expect(noteSpy).toHaveBeenCalledWith(ukFile, 'uk-1')
+    } finally {
+      noteSpy.mockRestore()
+    }
+  })
+
+  it('FP-02 【回归 DEF-3】非默认环境路径与宿主机控制面 CONFIG_ROOT 同前缀时仍路由到 uk-1 ExecClient 而非宿主机控制面 fs', async () => {
+    // 即使 externalMode = true 且路径位于宿主机 CONFIG_ROOT 下（例如 guest home 与宿主机相同），
+    // 非默认环境拥有独立文件系统命名空间，绝不能落回宿主机控制面 fs
+    state.externalMode = true
+    const ukExec = makeMockExecClient()
+    state.envClients.set('uk-1', ukExec.client)
+
+    // 宿主机控制面本地放一份不同内容，验证完全不读不写宿主机本地文件
+    const sharedPrefixFile = join(DEFAULT_SKILLS_DIR, 'foo', 'SKILL.md')
+    mkdirSync(join(DEFAULT_SKILLS_DIR, 'foo'), { recursive: true })
+    writeFileSync(sharedPrefixFile, 'HOST CONTROL PLANE CONTENT', 'utf8')
+
+    ukExec.files.set(sharedPrefixFile, encoder.encode('GUEST UK-1 CONTENT'))
+    state.sessions.set('sess-uk-collision', {
+      workingDirectory: DEFAULT_SKILLS_DIR,
+      envId: 'uk-1'
+    })
+
+    const preview = await previewSessionFile('sess-uk-collision', 'foo/SKILL.md')
+    expect(preview).toMatchObject({
+      kind: 'text',
+      path: sharedPrefixFile,
+      content: 'GUEST UK-1 CONTENT'
+    })
+    expect(ukExec.statSpy).toHaveBeenCalledWith(sharedPrefixFile, true)
+
+    const writeRes = await writeSessionFile('sess-uk-collision', 'foo/SKILL.md', 'GUEST UPDATED')
+    expect(writeRes).toEqual({ ok: true })
+    expect(ukExec.writeBytesSpy).toHaveBeenCalledWith(sharedPrefixFile, expect.any(Uint8Array), {
+      createDirs: true,
+      atomic: true
+    })
+    expect(decoder.decode(ukExec.files.get(sharedPrefixFile)!)).toBe('GUEST UPDATED')
+    // 宿主机本地文件完好无损
+    expect(readFileSync(sharedPrefixFile, 'utf8')).toBe('HOST CONTROL PLANE CONTENT')
   })
 })

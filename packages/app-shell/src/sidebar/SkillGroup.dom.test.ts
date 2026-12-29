@@ -1180,3 +1180,215 @@ describe('SkillGroup drill mode (the phone library)', () => {
     expect(adapter.list).not.toHaveBeenCalled()
   })
 })
+
+describe('SkillGroup —— builtinOnly 模式与并发保护（SG-01..06）', () => {
+  async function mountWithProps(
+    props: {
+      adapter: Adapter
+      builtinOnly?: boolean
+      onManageEnvSkills?: () => void
+      drill?: LibraryDrill
+    },
+    expand = true
+  ): Promise<void> {
+    type ProviderProps = ComponentProps<typeof ContextMenuProvider>
+    const providerProps: Omit<ProviderProps, 'children'> = {
+      render: async (items: ContextMenuItem[]) => {
+        menus.push(items)
+        return pick !== null && items.some((it) => it.id === pick) ? pick : null
+      }
+    }
+    await act(async () => {
+      root.render(
+        createElement(
+          ContextMenuProvider,
+          providerProps as ProviderProps,
+          createElement(SkillGroup, props)
+        )
+      )
+    })
+    if (expand && !props.drill) {
+      const toggle = container.querySelector('[data-group="skills"] button') as HTMLButtonElement
+      await act(async () => {
+        toggle.click()
+      })
+    }
+    await flush()
+  }
+
+  const emitEvent = (type: string): void => {
+    act(() => {
+      for (const fn of appEvents.get(type) ?? []) fn()
+    })
+  }
+
+  it('SG-01 builtinOnly=true 标题为 builtinSkillsGroup，严格只渲染内置技能行（带锁），不出现默认/共用/外部目录行', async () => {
+    const adapter = makeAdapter([
+      twoBuiltins(),
+      claudeFolder(),
+      agentsFolder(),
+      extFolder(),
+      defaultFolder()
+    ])
+    await mountWithProps({ adapter, builtinOnly: true })
+
+    expect(el(GROUP).textContent).toContain(en.sidebar.builtinSkillsGroup)
+    expect(drawOrder()).toEqual(['builtin:drawing', 'builtin:widget'])
+    expect(container.querySelectorAll('[data-skill-folder]')).toHaveLength(0)
+    expect(iconCell('builtin:drawing')?.querySelector('.lucide-lock')).not.toBeNull()
+    expect(iconCell('builtin:widget')?.querySelector('.lucide-lock')).not.toBeNull()
+  })
+
+  it('SG-02 builtinOnly=true 组头菜单只有内置开关 + manage-env-skills（可选）+ 刷新，不含添加/打开/默认开关', async () => {
+    const onManageEnvSkills = vi.fn()
+    const adapter = makeAdapter([twoBuiltins(), defaultFolder()])
+    await mountWithProps({ adapter, builtinOnly: true, onManageEnvSkills })
+
+    const itemsWithCb = await menuOf(GROUP)
+    expect(ids(itemsWithCb)).toEqual([
+      'toggle-builtin',
+      'separator',
+      'manage-env-skills',
+      'separator',
+      'refresh'
+    ])
+    expect(labelOf(itemsWithCb, 'manage-env-skills')).toBe(en.sidebar.manageEnvSkills)
+    expect(ids(itemsWithCb)).not.toContain('add-folder')
+    expect(ids(itemsWithCb)).not.toContain('open-default')
+    expect(ids(itemsWithCb)).not.toContain('toggle-default')
+
+    pick = 'manage-env-skills'
+    await menuOf(GROUP)
+    expect(onManageEnvSkills).toHaveBeenCalledTimes(1)
+
+    // 未传 onManageEnvSkills 时不渲染该项
+    pick = null
+    await mountWithProps({ adapter, builtinOnly: true }, false)
+    const itemsWithoutCb = await menuOf(GROUP)
+    expect(ids(itemsWithoutCb)).toEqual(['toggle-builtin', 'separator', 'refresh'])
+  })
+
+  it('SG-03 builtinOnly=true 保留单条/整组开关与只读打开，单条菜单无删除项，整组禁用带 data-skill-off', async () => {
+    const item = skill('builtin:drawing', 'drawing')
+    const adapter = makeAdapter([builtinFolder({ skills: [item], isEnabled: false })])
+    await mountWithProps({ adapter, builtinOnly: true })
+
+    expect(el(rowSel('builtin:drawing')).hasAttribute('data-skill-off')).toBe(true)
+
+    await act(async () => {
+      el(rowSel('builtin:drawing')).click()
+    })
+    expect(adapter.open).toHaveBeenCalledWith(item)
+
+    const rowMenu = await menuOf(rowSel('builtin:drawing'))
+    expect(ids(rowMenu)).toEqual(['toggle'])
+    expect(ids(rowMenu)).not.toContain('delete')
+
+    pick = 'toggle'
+    await menuOf(rowSel('builtin:drawing'))
+    expect(adapter.setSkillEnabled).toHaveBeenCalledWith(item, false)
+
+    pick = 'toggle-builtin'
+    await menuOf(GROUP)
+    expect(adapter.setFolderEnabled).toHaveBeenCalledWith(
+      expect.objectContaining({ dirName: 'builtin', isBuiltin: true }),
+      true
+    )
+  })
+
+  it('SG-04 builtinOnly=true + 手机 drill（scope=null 仅内置标题与计数；scope="skills" 仅内置节、顶栏菜单含 manage-env-skills）', async () => {
+    const menuSlot = document.createElement('div')
+    document.body.appendChild(menuSlot)
+    const onManageEnvSkills = vi.fn()
+    const onOpen = vi.fn()
+    const adapter = makeAdapter([twoBuiltins(), claudeFolder(), extFolder(), defaultFolder()])
+
+    try {
+      await mountWithProps({
+        adapter,
+        builtinOnly: true,
+        onManageEnvSkills,
+        drill: { scope: null, onOpen, menuSlot }
+      })
+      const nav = el('[data-group-nav="skills"]')
+      expect(nav.textContent).toContain(en.sidebar.builtinSkillsGroup)
+      expect(nav.querySelector('[data-group-count]')?.textContent).toBe('2')
+
+      await mountWithProps({
+        adapter,
+        builtinOnly: true,
+        onManageEnvSkills,
+        drill: { scope: 'skills', onOpen, menuSlot }
+      })
+      const sections = [...container.querySelectorAll('[data-library-section]')].map((s) =>
+        s.getAttribute('data-library-section')
+      )
+      expect(sections).toEqual(['dir:builtin'])
+      expect(drawOrder()).toEqual(['builtin:drawing', 'builtin:widget'])
+
+      const menuBtn = menuSlot.querySelector('[data-library-menu]') as HTMLButtonElement
+      expect(menuBtn).not.toBeNull()
+      pick = 'manage-env-skills'
+      await act(async () => {
+        menuBtn.click()
+      })
+      await flush()
+      expect(ids(menus.at(-1)!)).toContain('manage-env-skills')
+      expect(onManageEnvSkills).toHaveBeenCalledTimes(1)
+    } finally {
+      menuSlot.remove()
+    }
+  })
+
+  it('SG-05 缺省/非 builtinOnly 向后兼容：展示完整目录树且组头菜单不含 manage-env-skills', async () => {
+    const adapter = makeAdapter([twoBuiltins(), claudeFolder(), extFolder(), defaultFolder()])
+    await mountWithProps({ adapter, onManageEnvSkills: vi.fn() })
+
+    expect(el(GROUP).textContent).toContain(en.sidebar.skillsGroup)
+    expect(container.querySelector(folderSel('claude'))).not.toBeNull()
+    expect(container.querySelector(folderSel('my-ext'))).not.toBeNull()
+    expect(container.querySelector(rowSel('mine'))).not.toBeNull()
+    expect(ids(await menuOf(GROUP))).not.toContain('manage-env-skills')
+  })
+
+  it('SG-06 并发扫描 stale-guard（慢请求 A 不覆盖快请求 B）与未展开时不因 skill.changed 扫描', async () => {
+    let resolveSlow!: (v: SkillGroupFolder[]) => void
+    let resolveFast!: (v: SkillGroupFolder[]) => void
+    const slowP = new Promise<SkillGroupFolder[]>((r) => {
+      resolveSlow = r
+    })
+    const fastP = new Promise<SkillGroupFolder[]>((r) => {
+      resolveFast = r
+    })
+
+    const adapter = makeAdapter([])
+    adapter.list.mockReturnValueOnce(slowP).mockReturnValueOnce(fastP)
+
+    // 未展开前收到 skill.changed 绝不触发扫描
+    await mountWithProps({ adapter, builtinOnly: true }, false)
+    emitEvent('skill.changed')
+    await flush()
+    expect(adapter.list).not.toHaveBeenCalled()
+
+    // 首次展开 → 触发慢请求 A
+    const toggle = container.querySelector('[data-group="skills"] button') as HTMLButtonElement
+    await act(async () => {
+      toggle.click()
+    })
+    expect(adapter.list).toHaveBeenCalledTimes(1)
+
+    // 紧接着触发 skill.changed → 发起快请求 B
+    emitEvent('skill.changed')
+    expect(adapter.list).toHaveBeenCalledTimes(2)
+
+    // 快请求 B 先返回
+    resolveFast([builtinFolder({ skills: [skill('builtin:fresh', 'fresh')] })])
+    await flush()
+    expect(drawOrder()).toEqual(['builtin:fresh'])
+
+    // 慢请求 A 后返回 → 被 stale-guard 丢弃，不能覆盖 B
+    resolveSlow([builtinFolder({ skills: [skill('builtin:stale', 'stale')] })])
+    await flush()
+    expect(drawOrder()).toEqual(['builtin:fresh'])
+  })
+})

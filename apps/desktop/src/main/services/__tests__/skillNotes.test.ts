@@ -28,8 +28,10 @@ import {
   SKILL_BUILTIN_PROJECT_ID,
   SKILL_DEFAULT_PROJECT_ID,
   isReadOnlySkillProjectId,
+  skillDefaultProjectId,
   skillExternalProjectId
 } from '@shuvix/chat-protocol/skillNotes'
+import type { ExecClient } from '@shuvix/exec-client'
 import type { Project, Session, Skill, SkillDir } from '../../types'
 
 /**
@@ -37,7 +39,17 @@ import type { Project, Session, Skill, SkillDir } from '../../types'
  * `builtinLang` 可变：内置目录随界面语言换一版（`skills/<lang>/`），SKN-13 靠改它来模拟切语言。
  */
 const tmp = vi.hoisted(() => {
-  const state = { base: '', builtinLang: 'en' }
+  const state = {
+    base: '',
+    builtinLang: 'en',
+    envs: new Map<string, { id: string; kind: string }>(),
+    envClients: new Map<string, ExecClient>(),
+    envSkills: new Map<string, Skill[]>(),
+    envDefaultDir: new Map<string, string>(),
+    envExternalDirs: new Map<string, SkillDir[]>(),
+    envSharedDirs: new Map<string, SkillDir[]>(),
+    driverEnsureClient: vi.fn()
+  }
   return {
     state,
     defaultDir: (): string => `${state.base}/skills`,
@@ -59,21 +71,47 @@ vi.mock('../../utils/paths', () => ({
 vi.mock('../projectService', () => ({
   projectService: { getById: vi.fn(), ensureProject: vi.fn(), delete: vi.fn() }
 }))
+vi.mock('../../dao/projectDao', () => ({
+  projectDao: { findAll: vi.fn(() => []) }
+}))
 vi.mock('../../dao/sessionDao', () => ({
   sessionDao: { findByProjectAndNotebookPath: vi.fn(), findByProjectId: vi.fn() }
 }))
 vi.mock('../sessionService', () => ({
   sessionService: { create: vi.fn(), delete: vi.fn() }
 }))
+vi.mock('../runtimeEnv', () => ({
+  runtimeEnvStore: { get: (id: string) => tmp.state.envs.get(id) }
+}))
+vi.mock('../runtimeEnv/driver', () => ({
+  runtimeDriverRegistry: {
+    get: () => ({
+      getClient: (id: string) => tmp.state.envClients.get(id),
+      ensureClient: (env: unknown) => tmp.state.driverEnsureClient(env)
+    })
+  }
+}))
 vi.mock('../skillService', () => ({
-  skillService: { findByName: vi.fn(), listExternalDirs: vi.fn(), listSharedDirs: vi.fn(() => []) }
+  skillService: {
+    findByName: vi.fn(),
+    findByNameAsync: vi.fn(),
+    getDefaultSkillsDirAsync: vi.fn(),
+    listExternalDirs: vi.fn(),
+    listSharedDirs: vi.fn(() => [])
+  }
 }))
 
+import { projectDao } from '../../dao/projectDao'
 import { sessionDao } from '../../dao/sessionDao'
 import { sessionService } from '../sessionService'
 import { skillService } from '../skillService'
 import { projectService } from '../projectService'
-import { dropExternalSkillCarrier, openSkillNote, syncSkillBuiltinProject } from '../skillNotes'
+import {
+  dropEnvSkillCarriers,
+  dropExternalSkillCarrier,
+  openSkillNote,
+  syncSkillBuiltinProject
+} from '../skillNotes'
 
 /** 内存表（单线程 + 同步 SQLite 的等价物）—— dao 替身背后就是它 */
 interface NoteRow {
@@ -177,12 +215,20 @@ beforeEach(() => {
   registry.dirs = []
   registry.shared = []
   tmp.state.builtinLang = 'en'
+  tmp.state.envs.clear()
+  tmp.state.envClients.clear()
+  tmp.state.envSkills.clear()
+  tmp.state.envDefaultDir.clear()
+  tmp.state.envExternalDirs.clear()
+  tmp.state.envSharedDirs.clear()
+  tmp.state.driverEnsureClient.mockClear()
   tmp.state.base = join(
     tmpdir(),
     `shuvix-skill-notes-${process.pid}-${Math.random().toString(36).slice(2)}`
   )
   mkdirSync(tmp.state.base, { recursive: true })
 
+  vi.mocked(projectDao.findAll).mockImplementation(() => [...db.projects.values()])
   vi.mocked(projectService.getById).mockImplementation((id: string) => db.projects.get(id))
   vi.mocked(projectService.ensureProject).mockImplementation(
     async (params: { id: string; name?: string; path?: string }): Promise<Project> => {
@@ -242,8 +288,30 @@ beforeEach(() => {
   vi.mocked(skillService.findByName).mockImplementation(
     (name: string) => registry.skills.find((s) => s.name === name) ?? null
   )
-  vi.mocked(skillService.listExternalDirs).mockImplementation(() => registry.dirs)
-  vi.mocked(skillService.listSharedDirs).mockImplementation(() => registry.shared)
+  vi.mocked(skillService.findByNameAsync).mockImplementation(
+    async (name: string, _projectPath?: string, _client?: unknown, envId?: string) => {
+      if (envId && envId !== 'host') {
+        const envList = tmp.state.envSkills.get(envId) ?? []
+        const inEnv = envList.find((s) => s.name === name)
+        if (inEnv) return inEnv
+        // 内置技能跨环境共享
+        return registry.skills.find((s) => s.source === 'builtin' && s.name === name) ?? null
+      }
+      return skillService.findByName(name)
+    }
+  )
+  vi.mocked(skillService.getDefaultSkillsDirAsync).mockImplementation(async (envId?: string) => {
+    if (envId && envId !== 'host') {
+      return tmp.state.envDefaultDir.get(envId) ?? '/home/guest/.shuvix/skills'
+    }
+    return tmp.defaultDir()
+  })
+  vi.mocked(skillService.listExternalDirs).mockImplementation((envId?: string) =>
+    envId && envId !== 'host' ? (tmp.state.envExternalDirs.get(envId) ?? []) : registry.dirs
+  )
+  vi.mocked(skillService.listSharedDirs).mockImplementation((envId?: string) =>
+    envId && envId !== 'host' ? (tmp.state.envSharedDirs.get(envId) ?? []) : registry.shared
+  )
 })
 
 afterEach(() => {
@@ -582,5 +650,212 @@ describe('syncSkillBuiltinProject —— 内置目录随界面语言换一版', 
     expect(row.path).not.toBe(enDir)
     expect(row.name).toBe('Builtin Skills')
     expect(db.projects.size).toBe(1)
+  })
+})
+
+describe('多运行环境技能笔记本载体与级联清理（SN-01..05）', () => {
+  const makeStatClient = (
+    existingFiles: Set<string>,
+    isClosed = false
+  ): { client: ExecClient; stat: ReturnType<typeof vi.fn> } => {
+    const stat = vi.fn(async (filePath: string) => ({
+      exists: existingFiles.has(filePath),
+      is_file: existingFiles.has(filePath),
+      is_dir: false
+    }))
+    return {
+      client: { isClosed, stat } as unknown as ExecClient,
+      stat
+    }
+  }
+
+  it('SN-01 openSkillNote(name, title, "uk-1") 为默认/共用/外部技能建专属载体、经 uk-1 ExecClient.stat 校验并传 runtimeEnvId', async () => {
+    tmp.state.envs.set('uk-1', { id: 'uk-1', kind: 'unkernel' })
+    tmp.state.envDefaultDir.set('uk-1', '/home/guest/.shuvix/skills')
+    tmp.state.envSharedDirs.set('uk-1', [{ name: 'claude', path: '/home/guest/.claude/skills' }])
+    tmp.state.envExternalDirs.set('uk-1', [{ name: 'ext', path: '/opt/ext-skills' }])
+    tmp.state.envSkills.set('uk-1', [
+      {
+        name: 'deploy',
+        description: 'Deploy',
+        content: 'Body',
+        basePath: '/home/guest/.shuvix/skills/deploy',
+        isEnabled: true,
+        source: 'default'
+      },
+      {
+        name: 'claude:review',
+        description: 'Review',
+        content: 'Body',
+        basePath: '/home/guest/.claude/skills/review',
+        isEnabled: true,
+        source: 'shared',
+        dirName: 'claude'
+      },
+      {
+        name: 'ext:lint',
+        description: 'Lint',
+        content: 'Body',
+        basePath: '/opt/ext-skills/lint-dir',
+        isEnabled: true,
+        source: 'external',
+        dirName: 'ext'
+      }
+    ])
+
+    const { client, stat } = makeStatClient(
+      new Set([
+        '/home/guest/.shuvix/skills/deploy/SKILL.md',
+        '/home/guest/.claude/skills/review/SKILL.md',
+        '/opt/ext-skills/lint-dir/SKILL.md'
+      ])
+    )
+    tmp.state.envClients.set('uk-1', client)
+
+    const sDef = await openSkillNote('deploy', 'Deploy Title', 'uk-1')
+    expect(sDef.projectId).toBe('__skills:uk-1:default__')
+    expect(sDef.workingDirectory).toBe('/home/guest/.shuvix/skills')
+    expect(stat).toHaveBeenCalledWith('/home/guest/.shuvix/skills/deploy/SKILL.md')
+    expect(sessionService.create).toHaveBeenCalledWith({
+      projectId: '__skills:uk-1:default__',
+      notebookPath: 'deploy/SKILL.md',
+      title: 'Deploy Title',
+      runtimeEnvId: 'uk-1'
+    })
+
+    const sShared = await openSkillNote('claude:review', undefined, 'uk-1')
+    expect(sShared.projectId).toBe('__skills:uk-1:claude__')
+    expect(stat).toHaveBeenCalledWith('/home/guest/.claude/skills/review/SKILL.md')
+    expect(sessionService.create).toHaveBeenCalledWith({
+      projectId: '__skills:uk-1:claude__',
+      notebookPath: 'review/SKILL.md',
+      title: 'review',
+      runtimeEnvId: 'uk-1'
+    })
+
+    const sExt = await openSkillNote('ext:lint', undefined, 'uk-1')
+    expect(sExt.projectId).toBe('__skills:uk-1:ext__')
+    expect(stat).toHaveBeenCalledWith('/opt/ext-skills/lint-dir/SKILL.md')
+    expect(sessionService.create).toHaveBeenCalledWith({
+      projectId: '__skills:uk-1:ext__',
+      notebookPath: 'lint-dir/SKILL.md',
+      title: 'lint-dir',
+      runtimeEnvId: 'uk-1'
+    })
+  })
+
+  it('SN-02 host 与 uk-1 同名默认技能 deploy 产生独立会话且互不覆盖，同环境二次打开复用会话', async () => {
+    putSkill(tmp.defaultDir(), 'deploy', { source: 'default', name: 'deploy' })
+
+    tmp.state.envs.set('uk-1', { id: 'uk-1', kind: 'unkernel' })
+    tmp.state.envDefaultDir.set('uk-1', '/home/guest/.shuvix/skills')
+    tmp.state.envSkills.set('uk-1', [
+      {
+        name: 'deploy',
+        description: '',
+        content: '',
+        basePath: '/home/guest/.shuvix/skills/deploy',
+        isEnabled: true,
+        source: 'default'
+      }
+    ])
+    const { client } = makeStatClient(new Set(['/home/guest/.shuvix/skills/deploy/SKILL.md']))
+    tmp.state.envClients.set('uk-1', client)
+
+    const hostFirst = await openSkillNote('deploy', undefined, 'host')
+    const ukFirst = await openSkillNote('deploy', undefined, 'uk-1')
+    expect(hostFirst.id).not.toBe(ukFirst.id)
+    expect(hostFirst.projectId).toBe(SKILL_DEFAULT_PROJECT_ID)
+    expect(ukFirst.projectId).toBe(skillDefaultProjectId('uk-1'))
+
+    const hostSecond = await openSkillNote('deploy', undefined, 'host')
+    const ukSecond = await openSkillNote('deploy', undefined, 'uk-1')
+    expect(hostSecond.id).toBe(hostFirst.id)
+    expect(ukSecond.id).toBe(ukFirst.id)
+    expect(sessionService.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('SN-03 openSkillNote("builtin:drawing", "Drawing", "uk-1") 走 SKILL_BUILTIN_PROJECT_ID 与控制面本地 fs，不传 runtimeEnvId 且不调 ExecClient', async () => {
+    putSkill(tmp.builtinDir(), 'drawing', {
+      source: 'builtin',
+      name: 'builtin:drawing',
+      dirName: 'builtin'
+    })
+    tmp.state.envs.set('uk-1', { id: 'uk-1', kind: 'unkernel' })
+    const { client, stat } = makeStatClient(new Set())
+    tmp.state.envClients.set('uk-1', client)
+
+    const note = await openSkillNote('builtin:drawing', 'Drawing', 'uk-1')
+    expect(note.projectId).toBe(SKILL_BUILTIN_PROJECT_ID)
+    expect(note.workingDirectory).toBe(tmp.builtinDir())
+    expect(stat).not.toHaveBeenCalled()
+    expect(sessionService.create).toHaveBeenCalledWith({
+      projectId: SKILL_BUILTIN_PROJECT_ID,
+      notebookPath: 'drawing/SKILL.md',
+      title: 'Drawing'
+    })
+  })
+
+  it('SN-04 离线非默认环境 openSkillNote 清晰报错且不冷启', async () => {
+    tmp.state.envs.set('uk-1', { id: 'uk-1', kind: 'unkernel' })
+    tmp.state.envDefaultDir.set('uk-1', '/home/guest/.shuvix/skills')
+    tmp.state.envSkills.set('uk-1', [
+      {
+        name: 'deploy',
+        description: '',
+        content: '',
+        basePath: '/home/guest/.shuvix/skills/deploy',
+        isEnabled: true,
+        source: 'default'
+      }
+    ])
+
+    await expect(openSkillNote('deploy', undefined, 'uk-1')).rejects.toThrow(/not running/i)
+    expect(tmp.state.driverEnsureClient).not.toHaveBeenCalled()
+    expect(sessionService.create).not.toHaveBeenCalled()
+  })
+
+  it('SN-05 dropExternalSkillCarrier(dirName, envId) 与 dropEnvSkillCarriers(envId) 精确级联清理，传 host 为空操作', async () => {
+    const uk1Def = skillDefaultProjectId('uk-1')
+    const uk1Ext = skillExternalProjectId('ext', 'uk-1')
+    const uk1Claude = skillExternalProjectId('claude', 'uk-1')
+    const uk10Def = skillDefaultProjectId('uk-10')
+    const hostExt = skillExternalProjectId('ext', 'host')
+
+    for (const id of [
+      SKILL_DEFAULT_PROJECT_ID,
+      SKILL_BUILTIN_PROJECT_ID,
+      hostExt,
+      uk1Def,
+      uk1Ext,
+      uk1Claude,
+      uk10Def,
+      'proj-normal'
+    ]) {
+      putCarrier(id)
+      putNote(id, 'a/SKILL.md')
+    }
+
+    // 1. dropExternalSkillCarrier 仅删 uk-1 的 ext
+    await dropExternalSkillCarrier('ext', 'uk-1')
+    expect(db.projects.has(uk1Ext)).toBe(false)
+    expect(db.projects.has(hostExt)).toBe(true)
+    expect(db.projects.has(uk1Def)).toBe(true)
+    expect(db.projects.has(uk1Claude)).toBe(true)
+
+    // 2. dropEnvSkillCarriers('host') 为空操作
+    vi.mocked(projectService.delete).mockClear()
+    await dropEnvSkillCarriers('host')
+    expect(projectService.delete).not.toHaveBeenCalled()
+
+    // 3. dropEnvSkillCarriers('uk-1') 仅删 uk-1 剩余载体，不影响 host / builtin / uk-10 / 普通项目
+    await dropEnvSkillCarriers('uk-1')
+    expect(db.projects.has(uk1Def)).toBe(false)
+    expect(db.projects.has(uk1Claude)).toBe(false)
+    expect(db.projects.has(SKILL_DEFAULT_PROJECT_ID)).toBe(true)
+    expect(db.projects.has(SKILL_BUILTIN_PROJECT_ID)).toBe(true)
+    expect(db.projects.has(hostExt)).toBe(true)
+    expect(db.projects.has(uk10Def)).toBe(true)
+    expect(db.projects.has('proj-normal')).toBe(true)
   })
 })

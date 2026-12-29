@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next'
 import { ArrowUpCircle } from 'lucide-react'
 import { forkRefusalKey, getChatApi, useChatStore, useSessionFork } from '@shuvix/chat-ui'
 import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
-import { isSkillProjectId } from '@shuvix/chat-protocol/skillNotes'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import {
   Sidebar as SharedSidebar,
@@ -45,7 +44,7 @@ import { ProjectEditDialog } from './ProjectEditDialog'
 import { newAgentTemplate } from './agentTemplate'
 import { newHookTemplate } from './hookTemplate'
 import { newPolicyTemplate } from './policyTemplate'
-import { SkillDirDialog } from './SkillDirDialog'
+import { RuntimeEnvPanel } from './RuntimeEnvPanel'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { fileNameOf, uniqueName } from '../common/registryFiles'
 import {
@@ -107,16 +106,18 @@ export interface SidebarProps {
 
 const LIBRARY_TABS: readonly { key: SidebarLibraryTab; labelKey: string }[] = [
   { key: 'config', labelKey: 'library.configTab' },
+  { key: 'environments', labelKey: 'library.environmentsTab' },
   { key: 'files', labelKey: 'library.tab' },
   { key: 'widgets', labelKey: 'panel.widget' }
 ]
 
 /**
- * 桌面侧栏「资料库」视图 —— 顶部极简下划线二级 Tab（配置 / 文件 / 小组件），避免与顶栏胶囊撞车：
- *   - 配置（config）：智能体 / 安全策略 / Hooks / 技能 / 知识库；
+ * 桌面侧栏「资料库」视图 —— 顶部极简下划线二级 Tab（配置 / 环境 / 文件 / 小组件），避免与顶栏胶囊撞车：
+ *   - 配置（config）：纯控制面资产（智能体 / 安全策略 / Hooks / 内置技能 / 知识库）；
+ *   - 环境（environments）：运行环境管理与各环境自定义技能（RuntimeEnvPanel）；
  *   - 文件（files）：全局文件时间线（LibraryTimeline）；
  *   - 小组件（widgets）：小组件列表（WidgetPanel，点击统一在独立窗口打开）。
- * 三个子面板均首次切到才挂载，之后保活并用 display:none 切换，保留各自的滚动与展开态。
+ * 四个子面板均首次切到才挂载，之后保活并用 display:none 切换，保留各自的滚动与展开态。
  */
 function SidebarLibraryPane({
   active,
@@ -197,6 +198,18 @@ function SidebarLibraryPane({
             }}
           >
             {library}
+          </div>
+        )}
+        {mountedTabs.has('environments') && (
+          <div
+            data-sidebar-library-environments=""
+            className="h-full"
+            style={libraryTab === 'environments' ? undefined : { display: 'none' }}
+          >
+            <RuntimeEnvPanel
+              active={active && libraryTab === 'environments'}
+              onSelectSession={onSelectSession}
+            />
           </div>
         )}
         {mountedTabs.has('files') && (
@@ -287,6 +300,7 @@ export function Sidebar({
   // 侧栏的四种视图（会话 / 收件箱 / 日历 / 资料库）：只有桌面整条侧栏有；手机的会话页自己画切换
   const view = useSidebarViewStore((st) => st.view)
   const setView = useSidebarViewStore((st) => st.setView)
+  const setLibraryTab = useSidebarViewStore((st) => st.setLibraryTab)
   const { waiting, unread } = useInboxSections()
   const storeSetActiveSessionId = useChatStore((s) => s.setActiveSessionId)
   const onOpenSessionRef = useRef(onOpenSession)
@@ -346,12 +360,6 @@ export function Sidebar({
   const [confirmingHookDelete, setConfirmingHookDelete] = useState<
     { name: string; displayName: string; fileName: string } | { fileName: string } | null
   >(null)
-  /** 待确认删除的技能（整个子目录）或待移除的外部技能目录 */
-  const [confirmingSkill, setConfirmingSkill] = useState<
-    { kind: 'skill'; name: string } | { kind: 'dir'; dirName: string } | null
-  >(null)
-  /** 已选好目录、正在给它取名（添加外部技能目录的第二步） */
-  const [namingSkillDir, setNamingSkillDir] = useState<string | null>(null)
 
   // 在指定项目下新建会话（文件夹流程用）
   const handleNewChat = async (projectId: string | null): Promise<void> => {
@@ -747,18 +755,15 @@ export function Sidebar({
   }
 
   /**
-   * 技能分组能力注入 —— 清单按**展示顺序**重排：内置置顶 → 共用目录（~/.claude/skills、
-   * ~/.agents/skills）→ 用户添加的外部目录 → 默认目录
-   * （分组组件按 `isDefault` 决定「画不画那行文件夹」，默认目录的技能平铺在最后）。项目级技能
-   * 刻意不列：它随当前会话的项目变，而这一组是全局的，混在一起就看不出「当前生不生效」。
-   * 点一行开的是那个技能 `SKILL.md` 的笔记本（main 侧按技能标识找文件、去重会话）；
-   * 开关 / 增删目录 / 删除技能落回 window.api.skill.*，写完由 `skill.changed` 让本组重扫。
-   * 引用必须稳定（useMemo）：分组以 adapter 为扫描依赖。
+   * 内置技能分组能力注入（纯控制面，只列应用内置技能；执行面的自定义/共用/外部技能
+   * 全部收拢在「资料库 → 环境」各运行环境内管理）。
    */
   const skillGroupAdapter = useMemo<SkillGroupAdapter>(
     () => ({
       list: async () => {
-        const groups = await window.api.skill.listGrouped()
+        const groups = window.api.skill.listBuiltin
+          ? await window.api.skill.listBuiltin()
+          : (await window.api.skill.listGrouped()).filter((g) => g.dirName === 'builtin')
         const toFolder = (g: (typeof groups)[number]): SkillGroupFolder => ({
           dirName: g.dirName,
           dirPath: g.dirPath,
@@ -769,32 +774,22 @@ export function Sidebar({
           isEnabled: g.isEnabled,
           skills: g.skills.map((skill) => ({
             name: skill.name,
-            // 外部技能的标识带目录前缀，行上只显示技能自己的名字
             displayName: skill.name.includes(':')
               ? skill.name.slice(skill.name.indexOf(':') + 1)
               : skill.name,
-            // 磁盘目录名取自 basePath —— 技能的 name 来自 SKILL.md 的 frontmatter，两者不一定相等
             dirEntry: skill.basePath.split(/[\\/]/).filter(Boolean).pop() ?? skill.name,
             description: skill.description,
             isEnabled: skill.isEnabled
           }))
         })
-        const builtin = groups.filter((g) => g.dirName === 'builtin').map(toFolder)
-        const shared = groups.filter((g) => g.isShared).map(toFolder)
-        const external = groups
-          .filter(
-            (g) => !g.isDefault && !g.isShared && g.dirName !== 'builtin' && g.dirName !== 'project'
-          )
-          .map(toFolder)
-        const def = groups.filter((g) => g.isDefault).map(toFolder)
-        return [...builtin, ...shared, ...external, ...def]
+        return groups.filter((g) => g.dirName === 'builtin').map(toFolder)
       },
       open: async (skill) => {
         let session: { id: string }
         try {
           session = await window.api.skill.openNote({ name: skill.name, title: skill.displayName })
         } catch {
-          return // 技能目录已不在（清单过期）—— skill.changed / 聚焦重扫会把这一行拿掉
+          return
         }
         useChatStore.getState().setSessions(await getChatApi().session.list())
         setActiveSessionId(session.id)
@@ -803,36 +798,13 @@ export function Sidebar({
         window.api.skill.update({ name: skill.name, isEnabled }),
       setFolderEnabled: (folder, isEnabled) =>
         window.api.skill.setGroupEnabled({ dirName: folder.dirName, isEnabled }),
-      addFolder: async () => {
-        // 两步：先让 OS 选目录，再给它取名（名字会成为组内技能标识的前缀，不能重名）
-        const picked = await window.api.skill.pickExternalDir()
-        if (picked.success && picked.path) setNamingSkillDir(picked.path)
-      },
-      removeFolder: (folder) => setConfirmingSkill({ kind: 'dir', dirName: folder.dirName }),
-      deleteSkill: (skill) => setConfirmingSkill({ kind: 'skill', name: skill.name }),
+      addFolder: () => undefined,
+      removeFolder: () => undefined,
+      deleteSkill: () => undefined,
       openFolder: (folder) => window.api.app.openFolder(folder.dirPath)
     }),
     [setActiveSessionId]
   )
-
-  /**
-   * 确认删除技能 / 移除外部目录。删掉的正是主区开着的那份笔记时顺手离开它 —— 留着接着打字，
-   * 自动保存会把刚删掉的文件写回来（移除目录时 main 侧会把那一组笔记会话一并清掉）。
-   */
-  const handleSkillConfirm = async (
-    target: { kind: 'skill'; name: string } | { kind: 'dir'; dirName: string }
-  ): Promise<void> => {
-    setConfirmingSkill(null)
-    if (target.kind === 'skill') await window.api.skill.deleteDefault(target.name)
-    else await window.api.skill.removeExternalDir(target.dirName)
-    const { sessions, activeSessionId } = useChatStore.getState()
-    const active = sessions.find((s) => s.id === activeSessionId)
-    if (isSkillProjectId(active?.projectId)) {
-      useChatStore.getState().setSessions(await getChatApi().session.list())
-      const stillThere = (await getChatApi().session.list()).some((s) => s.id === activeSessionId)
-      if (!stillThere || target.kind === 'skill') setActiveSessionId(null)
-    }
-  }
 
   /**
    * 知识库分组能力注入 —— 清单（只读），打开一条即打开 / 复用绑定它的笔记本会话（main 侧去重），
@@ -891,13 +863,21 @@ export function Sidebar({
     }
   }, [libraryScope])
 
-  // 资料库各组（桌面是侧栏的「资料库」视图，手机是底部的资料库标签）。跟踪项不在这里：它在收件箱里
+  // 资料库各组（桌面是侧栏的「资料库 → 配置」子标签，手机是底部的资料库标签）。跟踪项不在这里：它在收件箱里
+  const handleManageEnvSkills = useCallback(() => {
+    setLibraryTab('environments')
+  }, [setLibraryTab])
+
   const groups = (
     <>
       <AgentGroup adapter={agentGroupAdapter} />
       <PolicyGroup adapter={policyGroupAdapter} />
       <HookGroup adapter={hookGroupAdapter} />
-      <SkillGroup adapter={skillGroupAdapter} />
+      <SkillGroup
+        adapter={skillGroupAdapter}
+        builtinOnly
+        onManageEnvSkills={handleManageEnvSkills}
+      />
       <KnowledgeGroup adapter={knowledgeAdapter} />
     </>
   )
@@ -946,31 +926,6 @@ export function Sidebar({
           cancelText={t('common.cancel')}
           onConfirm={() => void handleBotSessionsDelete(confirmingBotSessionsDelete)}
           onCancel={() => setConfirmingBotSessionsDelete(null)}
-        />
-      )}
-      {confirmingSkill && (
-        <ConfirmDialog
-          title={
-            confirmingSkill.kind === 'skill'
-              ? t('settings.skillDeleteConfirm', { name: confirmingSkill.name })
-              : t('settings.skillDirRemoveConfirm', { name: confirmingSkill.dirName })
-          }
-          confirmText={
-            confirmingSkill.kind === 'skill' ? t('common.delete') : t('settings.skillDirRemove')
-          }
-          cancelText={t('common.cancel')}
-          onConfirm={() => void handleSkillConfirm(confirmingSkill)}
-          onCancel={() => setConfirmingSkill(null)}
-        />
-      )}
-      {namingSkillDir && (
-        <SkillDirDialog
-          path={namingSkillDir}
-          onSubmit={async (name) => {
-            const r = await window.api.skill.addExternalDir({ name, path: namingSkillDir })
-            return r.success ? null : (r.reason ?? 'Failed to add directory')
-          }}
-          onClose={() => setNamingSkillDir(null)}
         />
       )}
       {confirmingAgentDelete && (
@@ -1038,7 +993,13 @@ export function Sidebar({
           <>
             <div data-library-card="" className={top ? 'sb-card' : undefined}>
               <AgentGroup adapter={agentGroupAdapter} drill={libraryDrill} />
-              <SkillGroup adapter={skillGroupAdapter} drill={libraryDrill} />
+              <SkillGroup
+                adapter={skillGroupAdapter}
+                drill={libraryDrill}
+                builtinOnly
+                onManageEnvSkills={() => libraryDrill.onOpen('environments', t('runtimeEnv.title'))}
+              />
+              <RuntimeEnvPanel drill={libraryDrill} onSelectSession={handleSelectSession} />
               <KnowledgeGroup adapter={knowledgeAdapter} drill={libraryDrill} />
             </div>
             <div

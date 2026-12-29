@@ -540,12 +540,18 @@ export class SessionService {
       workProject = path ? ref : undefined
       workingDirectory = path
     }
-    // 运行环境 ID（实验性）：Chrome 标签页与笔记本会话固定走宿主机；
-    // 显式指定 runtimeEnvId 时优先采用（传 'host' 表示强制本机，覆盖非本机默认项）；
-    // 未指定时子会话继承父会话，其余按全局默认运行环境固化
+    // 运行环境 ID：Chrome 标签页固定走宿主机；普通笔记本不继承全局默认运行环境，仅在显式指定非默认
+    // envId（例如运行环境自定义技能笔记）时保留；显式指定 runtimeEnvId 时优先采用（传 'host' 表示强制本机）；
+    // 其余未指定时子会话继承父会话，根会话按全局默认运行环境固化
     let runtimeEnvId: string | undefined
-    if (chromeTab || notebookPath) {
+    if (chromeTab) {
       runtimeEnvId = undefined
+    } else if (notebookPath) {
+      const explicit = params?.runtimeEnvId?.trim()
+      runtimeEnvId =
+        explicit && explicit !== HOST_ENVIRONMENT_ID && runtimeEnvStore.get(explicit)
+          ? explicit
+          : undefined
     } else if (params?.runtimeEnvId !== undefined) {
       const explicit = params.runtimeEnvId.trim()
       runtimeEnvId =

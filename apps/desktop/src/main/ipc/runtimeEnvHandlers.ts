@@ -13,6 +13,8 @@ import { runtimeDriverRegistry } from '../services/runtimeEnv/driver'
 import '../services/runtimeEnv/remoteDriver'
 import '../services/runtimeEnv/unkernelManager'
 import { settingsService } from '../services/settingsService'
+import { skillService } from '../services/skillService'
+import { dropEnvSkillCarriers } from '../services/skillNotes'
 
 export interface RuntimeEnvListResponse {
   environments: RuntimeEnvironment[]
@@ -116,6 +118,8 @@ export function registerRuntimeEnvHandlers(): void {
       await runtimeDriverRegistry.get(existing.kind)?.stop(id)
     }
     runtimeEnvStore.delete(id)
+    skillService.removeEnvConfig(id)
+    await dropEnvSkillCarriers(id)
     if (settingsService.get(DEFAULT_RUNTIME_ENV_SETTING_KEY) === id) {
       await settingsService.set(DEFAULT_RUNTIME_ENV_SETTING_KEY, HOST_ENVIRONMENT_ID)
     }

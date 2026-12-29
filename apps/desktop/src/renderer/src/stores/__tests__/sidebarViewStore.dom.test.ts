@@ -139,3 +139,53 @@ describe('sidebarViewStore: setView', () => {
     expect(second.getState().view).toBe('calendar')
   })
 })
+
+describe('SV-01 sidebarViewStore: libraryTab persistence & fallback', () => {
+  const LIB_KEY = 'shuvix.libraryTab'
+
+  it('defaults to config when empty and reads all 4 valid tabs', async () => {
+    const empty = await load()
+    expect(empty.getState().libraryTab).toBe('config')
+
+    for (const tab of ['config', 'environments', 'files', 'widgets'] as const) {
+      window.localStorage.setItem(LIB_KEY, tab)
+      const store = await load()
+      expect(store.getState().libraryTab).toBe(tab)
+    }
+  })
+
+  it('persists setLibraryTab for all 4 values and survives reload', async () => {
+    const store = await load()
+    for (const tab of ['environments', 'files', 'widgets', 'config'] as const) {
+      store.getState().setLibraryTab(tab)
+      expect(store.getState().libraryTab).toBe(tab)
+      expect(window.localStorage.getItem(LIB_KEY)).toBe(tab)
+    }
+
+    store.getState().setLibraryTab('environments')
+    const reloaded = await load()
+    expect(reloaded.getState().libraryTab).toBe('environments')
+  })
+
+  it('falls back to config on invalid stored values and tolerates storage read/write throws', async () => {
+    for (const bad of ['unknown', 'ENVIRONMENTS', '', 'null']) {
+      window.localStorage.setItem(LIB_KEY, bad)
+      const store = await load()
+      expect(store.getState().libraryTab).toBe('config')
+    }
+
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('denied')
+    })
+    const storeOnReadErr = await load()
+    expect(storeOnReadErr.getState().libraryTab).toBe('config')
+
+    vi.restoreAllMocks()
+    const store = await load()
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    expect(() => store.getState().setLibraryTab('environments')).not.toThrow()
+    expect(store.getState().libraryTab).toBe('environments')
+  })
+})

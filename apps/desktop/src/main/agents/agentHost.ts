@@ -99,7 +99,8 @@ import { sessionRecords } from '../services/sessionRecords'
 import {
   expectedRemoteWorkspaceCwd,
   isSessionRemoteExecEnv,
-  resolveSessionExecEnv
+  resolveSessionExecEnv,
+  sessionRuntimeEnvId
 } from '../services/sessionExecEnv'
 import type { ExecClient } from '@shuvix/exec-client'
 import { projectDao } from '../dao/projectDao'
@@ -138,19 +139,21 @@ const log = createLogger('AgentHost')
  */
 async function resolveSkillExecTarget(
   sessionId: string
-): Promise<{ projectPath?: string; execClient?: ExecClient }> {
+): Promise<{ projectPath?: string; execClient?: ExecClient; envId: string }> {
   const projectPath = sessionProject(sessionId)?.path
+  const envId = sessionRuntimeEnvId(sessionId)
   if (!isSessionRemoteExecEnv(sessionId)) {
-    return { projectPath }
+    return { projectPath, envId }
   }
   try {
     const env = await resolveSessionExecEnv(sessionId)
     return {
       projectPath: env.workspaceMode === 'mounted' ? (env.remoteCwd ?? projectPath) : projectPath,
-      execClient: env.client
+      execClient: env.client,
+      envId: env.envId
     }
   } catch {
-    return { projectPath }
+    return { projectPath, envId }
   }
 }
 
@@ -434,7 +437,12 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
       let skillTool: Awaited<ReturnType<typeof createSkillTool>> | undefined
       if (req.names.includes(SKILL_TOOL)) {
         const target = await resolveSkillExecTarget(req.rootSessionId)
-        skillTool = await createSkillTool('enabled', target.projectPath, target.execClient)
+        skillTool = await createSkillTool(
+          'enabled',
+          target.projectPath,
+          target.execClient,
+          target.envId
+        )
       }
       const skills = skillTool?.hasSkills ? skillTool.skillNames : []
 
@@ -558,7 +566,8 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
         rebuiltSkillTool = await createSkillTool(
           { known: lock.skills },
           target.projectPath,
-          target.execClient
+          target.execClient,
+          target.envId
         )
       }
       return {

@@ -51,6 +51,8 @@ const rec = vi.hoisted(() => ({
   groups: new Map<string, unknown[]>(),
   /** 各分组替身每次渲染收到的 `drill` */
   groupDrills: new Map<string, unknown[]>(),
+  /** 各分组替身每次渲染收到的完整 props */
+  groupProps: new Map<string, Array<Record<string, unknown>>>(),
   /** 各分组替身挂上了几次（重挂 = 扫到的清单丢了） */
   groupMounts: new Map<string, number>(),
   confirms: [] as Array<Record<string, unknown>>,
@@ -75,10 +77,12 @@ const rec = vi.hoisted(() => ({
   calendarPanel: [] as Array<Record<string, unknown>>,
   libraryTimeline: [] as Array<Record<string, unknown>>,
   widgetPanel: [] as Array<Record<string, unknown>>,
+  runtimeEnvPanel: [] as Array<Record<string, unknown>>,
   inboxMounts: 0,
   calendarMounts: 0,
   timelineMounts: 0,
   widgetMounts: 0,
+  runtimeEnvMounts: 0,
   widgetRunningIds: [] as string[],
   /** useInboxSections 的替身交回的三节，与每次调用收到的参数 */
   sections: { waiting: [] as unknown[], unread: [] as unknown[], running: [] as unknown[] },
@@ -98,11 +102,13 @@ const rec = vi.hoisted(() => ({
 vi.mock('@shuvix/app-shell', async () => {
   const { createElement: h, Fragment, useEffect } = await import('react')
   const projectsStub = { projects: [], archivedProjects: [] }
-  const group = (name: string) => (props: { adapter: unknown; drill?: unknown }) => {
+  const group = (name: string) => (props: Record<string, unknown>) => {
     if (!rec.groups.has(name)) rec.groups.set(name, [])
     rec.groups.get(name)!.push(props.adapter)
     if (!rec.groupDrills.has(name)) rec.groupDrills.set(name, [])
     rec.groupDrills.get(name)!.push(props.drill)
+    if (!rec.groupProps.has(name)) rec.groupProps.set(name, [])
+    rec.groupProps.get(name)!.push(props)
     useEffect(() => {
       rec.groupMounts.set(name, (rec.groupMounts.get(name) ?? 0) + 1)
     }, [])
@@ -254,7 +260,21 @@ vi.mock('../ProjectEditDialog', () => ({
     return null
   }
 }))
-vi.mock('../SkillDirDialog', () => ({ SkillDirDialog: () => null }))
+vi.mock('../RuntimeEnvPanel', async () => {
+  const { createElement: h, useEffect } = await import('react')
+  return {
+    RuntimeEnvPanel: (props: Props) => {
+      rec.runtimeEnvPanel.push(props)
+      useEffect(() => {
+        rec.runtimeEnvMounts++
+      }, [])
+      return h('div', {
+        'data-stub-runtime-env-panel': '',
+        'data-active': props.active ? 'true' : 'false'
+      })
+    }
+  }
+})
 vi.mock('../../common/ConfirmDialog', () => ({
   ConfirmDialog: (props: Props) => {
     rec.confirms.push(props)
@@ -285,7 +305,11 @@ const api = {
     openDirectoryDialog: vi.fn<() => Promise<string | null>>(),
     revealPath: vi.fn<() => Promise<{ success: boolean }>>()
   },
-  pinChat: { focus: vi.fn() }
+  pinChat: { focus: vi.fn() },
+  skill: {
+    listBuiltin: vi.fn<() => Promise<unknown[]>>(),
+    listGrouped: vi.fn<() => Promise<unknown[]>>()
+  }
 }
 
 /** getChatApi() 那份的可数版本（每个用例重建） */
@@ -346,6 +370,7 @@ beforeEach(() => {
   rec.shared.length = 0
   rec.groups.clear()
   rec.groupDrills.clear()
+  rec.groupProps.clear()
   rec.groupMounts.clear()
   rec.confirms.length = 0
   rec.projectDialogs.length = 0
@@ -357,10 +382,12 @@ beforeEach(() => {
   rec.calendarPanel.length = 0
   rec.libraryTimeline.length = 0
   rec.widgetPanel.length = 0
+  rec.runtimeEnvPanel.length = 0
   rec.inboxMounts = 0
   rec.calendarMounts = 0
   rec.timelineMounts = 0
   rec.widgetMounts = 0
+  rec.runtimeEnvMounts = 0
   rec.widgetRunningIds = []
   rec.sections = { waiting: [], unread: [], running: [] }
   rec.sectionsArgs.length = 0
@@ -1270,5 +1297,142 @@ describe('desktop Sidebar: library sub-tabs (config / files)', () => {
     expect(
       container.querySelector<HTMLElement>('[data-sidebar-library-widgets]')?.style.display
     ).toBe('none')
+  })
+})
+
+describe('SB-01..03 desktop Sidebar: environments sub-tab, builtin SkillGroup & mobile libraryDrill', () => {
+  it('SB-01 资料库 4 个二级子 Tab 顺序为 config/environments/files/widgets，environments 懒挂载且切走保活并切换 active', () => {
+    rec.view = 'library'
+    render()
+
+    const tabOrder = [...container.querySelectorAll<HTMLButtonElement>('[data-library-tab]')].map(
+      (b) => b.getAttribute('data-library-tab')
+    )
+    expect(tabOrder).toEqual(['config', 'environments', 'files', 'widgets'])
+    expect(rec.runtimeEnvMounts).toBe(0)
+    expect(container.querySelector('[data-sidebar-library-environments]')).toBeNull()
+
+    const envTab = container.querySelector<HTMLButtonElement>('[data-library-tab="environments"]')!
+    act(() => envTab.click())
+    expect(rec.setLibraryTab.mock.calls).toEqual([['environments']])
+    rec.libraryTab = 'environments'
+    render()
+
+    expect(rec.runtimeEnvMounts).toBe(1)
+    expect(rec.runtimeEnvPanel.at(-1)!.active).toBe(true)
+    expect(
+      container.querySelector<HTMLElement>('[data-sidebar-library-environments]')?.style.display
+    ).toBe('')
+
+    // 切回 config → RuntimeEnvPanel 保持挂载不重挂，active=false
+    rec.libraryTab = 'config'
+    render()
+    expect(rec.runtimeEnvMounts).toBe(1)
+    expect(rec.runtimeEnvPanel.at(-1)!.active).toBe(false)
+    expect(
+      container.querySelector<HTMLElement>('[data-sidebar-library-environments]')?.style.display
+    ).toBe('none')
+
+    // 离开 library 视图即使 libraryTab 停在 environments → active=false
+    rec.libraryTab = 'environments'
+    rec.view = 'sessions'
+    render()
+    expect(rec.runtimeEnvPanel.at(-1)!.active).toBe(false)
+  })
+
+  it('SB-02 config Tab 中 SkillGroup 收到 builtinOnly=true 与 onManageEnvSkills，list() 优先调 listBuiltin 缺省回落 listGrouped 过滤 builtin', async () => {
+    rec.view = 'library'
+    rec.libraryTab = 'config'
+    render()
+
+    const skillProps = rec.groupProps.get('Skill')?.at(-1)
+    expect(skillProps?.builtinOnly).toBe(true)
+    expect(typeof skillProps?.onManageEnvSkills).toBe('function')
+
+    // 点击「管理运行环境中的技能…」→ 切换到 environments Tab
+    act(() => (skillProps!.onManageEnvSkills as () => void)())
+    expect(rec.setLibraryTab).toHaveBeenCalledWith('environments')
+
+    const adapter = skillProps!.adapter as { list: () => Promise<Array<{ dirName: string }>> }
+
+    // 1. 有 listBuiltin 时优先调用 listBuiltin
+    api.skill.listBuiltin.mockReset().mockResolvedValue([
+      {
+        dirName: 'builtin',
+        dirPath: '/res/skills',
+        isDefault: false,
+        isShared: false,
+        isEnabled: true,
+        skills: [
+          {
+            name: 'builtin:drawing',
+            description: 'Draw',
+            basePath: '/res/skills/drawing',
+            isEnabled: true
+          }
+        ]
+      }
+    ])
+    api.skill.listGrouped.mockReset()
+    const builtinFolders = await adapter.list()
+    expect(api.skill.listBuiltin).toHaveBeenCalledTimes(1)
+    expect(api.skill.listGrouped).not.toHaveBeenCalled()
+    expect(builtinFolders.map((f) => f.dirName)).toEqual(['builtin'])
+
+    // 2. 缺省 listBuiltin 时回落 listGrouped 并过滤仅留 builtin
+    const savedListBuiltin = api.skill.listBuiltin
+    ;(api.skill as { listBuiltin?: unknown }).listBuiltin = undefined
+    api.skill.listGrouped.mockResolvedValue([
+      {
+        dirName: 'builtin',
+        dirPath: '/res/skills',
+        isDefault: false,
+        isShared: false,
+        isEnabled: true,
+        skills: []
+      },
+      {
+        dirName: 'default',
+        dirPath: '/u/.shuvix/skills',
+        isDefault: true,
+        isShared: false,
+        isEnabled: true,
+        skills: []
+      }
+    ])
+    try {
+      const fallbackFolders = await adapter.list()
+      expect(api.skill.listGrouped).toHaveBeenCalledTimes(1)
+      expect(fallbackFolders.map((f) => f.dirName)).toEqual(['builtin'])
+    } finally {
+      api.skill.listBuiltin = savedListBuiltin
+    }
+  })
+
+  it('SB-03 手机 mode="library" + libraryDrill 顶层卡片含 RuntimeEnvPanel（同 drill），onManageEnvSkills 钻入 environments 且不重挂，选会话同步写 store 与 onOpenSession', () => {
+    const onOpen = vi.fn()
+    const onOpenSession = vi.fn()
+    const topDrill = { scope: null, onOpen }
+    render({ mode: 'library', libraryDrill: topDrill, onOpenSession })
+
+    // RuntimeEnvPanel 挂载在第一张卡片并拿到同一个 drill
+    expect(rec.runtimeEnvMounts).toBe(1)
+    expect(rec.runtimeEnvPanel.at(-1)!.drill).toBe(topDrill)
+
+    const skillProps = rec.groupProps.get('Skill')?.at(-1)
+    expect(skillProps?.builtinOnly).toBe(true)
+    act(() => (skillProps!.onManageEnvSkills as () => void)())
+    expect(onOpen).toHaveBeenCalledWith('environments', en.runtimeEnv.title)
+
+    // 钻入 scope='environments' → RuntimeEnvPanel 不重挂，drill 更新
+    const envDrill = { scope: 'environments', onOpen }
+    render({ mode: 'library', libraryDrill: envDrill, onOpenSession })
+    expect(rec.runtimeEnvMounts).toBe(1)
+    expect(rec.runtimeEnvPanel.at(-1)!.drill).toBe(envDrill)
+
+    // RuntimeEnvPanel 选中会话 → 同步写 chatStore 并通知 onOpenSession
+    act(() => (rec.runtimeEnvPanel.at(-1)!.onSelectSession as (id: string) => void)('sess-uk-1'))
+    expect(rec.storeSet).toHaveBeenCalledWith('sess-uk-1')
+    expect(onOpenSession).toHaveBeenCalledWith('sess-uk-1')
   })
 })

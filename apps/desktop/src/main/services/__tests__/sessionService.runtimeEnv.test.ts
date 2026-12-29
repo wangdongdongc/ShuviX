@@ -221,16 +221,33 @@ describe('SessionService.create 运行环境绑定', () => {
     expect('runtimeEnvId' in session.settings).toBe(false)
   })
 
-  it('ENV-S08 笔记本会话（notebookPath）即使显式传 unikernel ID 也固定本机', () => {
+  it('ENV-S08 普通笔记本会话（未显式传 runtimeEnvId）不继承全局默认 unikernel，保持本机', () => {
     setDefaultEnv('env-alpine')
 
     const session = sessionService.create({
-      notebookPath: '/tmp/note.md',
-      runtimeEnvId: 'env-alpine'
+      notebookPath: '/tmp/note.md'
     })
     expect(session.settings.notebookPath).toBe('/tmp/note.md')
     expect(session.settings.runtimeEnvId).toBeUndefined()
     expect('runtimeEnvId' in session.settings).toBe(false)
+  })
+
+  it('SN-06 【回归 DEF-2】非默认环境技能笔记显式传 runtimeEnvId 予以保留；普通笔记本未传则仍保持 undefined', () => {
+    setDefaultEnv('env-alpine')
+
+    const skillNote = sessionService.create({
+      projectId: '__skills:env-alpine:default__',
+      notebookPath: 'deploy/SKILL.md',
+      runtimeEnvId: 'env-alpine'
+    })
+    expect(skillNote.settings.runtimeEnvId).toBe('env-alpine')
+
+    const plainNote = sessionService.create({
+      projectId: 'p1',
+      notebookPath: '/tmp/plain.md'
+    })
+    expect(plainNote.settings.runtimeEnvId).toBeUndefined()
+    expect('runtimeEnvId' in plainNote.settings).toBe(false)
   })
 
   it('ENV-S09 Chrome 标签页会话（chromeTab）即使显式传 unikernel ID 也固定本机', () => {

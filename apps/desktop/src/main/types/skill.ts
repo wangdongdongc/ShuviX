@@ -55,10 +55,21 @@ export interface SkillGroup {
   skills: Skill[]
 }
 
+/** skill:listByEnv 返回的单个运行环境技能快照 */
+export interface EnvSkillsResult {
+  envId: string
+  state: 'ready' | 'offline' | 'error'
+  defaultDir?: string
+  groups: SkillGroup[]
+  error?: string
+}
+
 /** IPC: 更新 Skill 参数 */
 export interface SkillUpdateParams {
   name: string
   description?: string
   content?: string
   isEnabled?: boolean
+  /** 所属运行环境 ID（缺省为默认环境 `'host'`；内置技能忽略） */
+  envId?: string
 }

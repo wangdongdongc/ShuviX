@@ -790,3 +790,41 @@ describe('SPD-CA-01 系统提示词段落差异查询（agent:systemPromptDiff�
     expect(CHROME_PANEL_CHANNEL_PATHS).not.toContain('agent.systemPromptDiff')
   })
 })
+
+describe('CT-06 技能分层与多运行环境通道契约', () => {
+  it('CT-06 API_TABLE.skill 新旧成员 arity、CHANNEL_ACCESS / scope 与 DESKTOP_ONLY_CHANNELS 完整对齐', () => {
+    expect(API_TABLE.skill.listBuiltin).toEqual({
+      kind: 'invoke',
+      channel: 'skill:listBuiltin',
+      args: 0
+    })
+    expect(API_TABLE.skill.listByEnv).toEqual({
+      kind: 'invoke',
+      channel: 'skill:listByEnv',
+      args: 1
+    })
+    expect(API_TABLE.skill.getDefaultDir).toEqual({
+      kind: 'invoke',
+      channel: 'skill:getDefaultDir',
+      args: 1
+    })
+    expect(API_TABLE.skill.listExternalDirs).toEqual({
+      kind: 'invoke',
+      channel: 'skill:listExternalDirs',
+      args: 1
+    })
+
+    for (const channel of ['skill:listBuiltin', 'skill:listByEnv']) {
+      expect(REQUEST_CHANNELS.has(channel), channel).toBe(true)
+      expect(CHANNEL_ACCESS[channel], channel).toBe('read')
+      expect(channelAccessOf(channel), channel).toBe('read')
+      expect(channelScopeOf(channel), channel).toBe('extensions')
+      expect(channelCallFactsOf(channel, []), channel).toEqual({
+        scope: 'extensions',
+        access: 'read'
+      })
+    }
+
+    expect(Object.hasOwn(DESKTOP_ONLY_CHANNELS, 'skill:pickExternalDir')).toBe(true)
+  })
+})

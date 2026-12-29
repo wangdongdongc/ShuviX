@@ -107,9 +107,18 @@ export interface SkillGroupProps {
   adapter: SkillGroupAdapter
   /** 两层导航（手机布局的资料库，见 LibraryPage）：顶层画一行导航行，轮到自己时只画这一组的那一页 */
   drill?: LibraryDrill
+  /** 仅展示控制面内置技能（「内置技能」分组，不显示外部/执行面目录管理菜单） */
+  builtinOnly?: boolean
+  /** `builtinOnly` 模式下组头菜单的快捷跳转：打开运行环境页管理自定义技能 */
+  onManageEnvSkills?: () => void
 }
 
-export function SkillGroup({ adapter, drill }: SkillGroupProps): React.JSX.Element | null {
+export function SkillGroup({
+  adapter,
+  drill,
+  builtinOnly = false,
+  onManageEnvSkills
+}: SkillGroupProps): React.JSX.Element | null {
   const { t } = useTranslation()
   const { dim } = useFocusDim()
   const showContextMenu = useContextMenu()
@@ -197,38 +206,60 @@ export function SkillGroup({ adapter, drill }: SkillGroupProps): React.JSX.Eleme
   const openGroupMenu = (e: React.MouseEvent): void => {
     const def = scanned?.find((f) => f.isDefault)
     const builtin = scanned?.find((f) => f.isBuiltin)
-    const items: ContextMenuItem[] = [
-      { id: 'add-folder', label: t('settings.skillDirAdd') },
-      { id: 'open-default', label: t('settings.skillOpenDir') },
-      ...(def
-        ? [
-            {
-              id: 'toggle-default',
-              label: def.isEnabled
-                ? t('settings.skillDefaultDisable')
-                : t('settings.skillDefaultEnable')
-            }
-          ]
-        : []),
-      ...(builtin
-        ? [
-            {
-              id: 'toggle-builtin',
-              label: builtin.isEnabled
-                ? t('settings.skillBuiltinDisable')
-                : t('settings.skillBuiltinEnable')
-            }
-          ]
-        : []),
-      { type: 'separator' as const },
-      { id: 'refresh', label: t('panel.filesRefresh') }
-    ]
+    const items: ContextMenuItem[] = builtinOnly
+      ? [
+          ...(builtin
+            ? [
+                {
+                  id: 'toggle-builtin',
+                  label: builtin.isEnabled
+                    ? t('settings.skillBuiltinDisable')
+                    : t('settings.skillBuiltinEnable')
+                }
+              ]
+            : []),
+          ...(onManageEnvSkills
+            ? [
+                ...(builtin ? [{ type: 'separator' as const }] : []),
+                { id: 'manage-env-skills', label: t('sidebar.manageEnvSkills') }
+              ]
+            : []),
+          { type: 'separator' as const },
+          { id: 'refresh', label: t('panel.filesRefresh') }
+        ]
+      : [
+          { id: 'add-folder', label: t('settings.skillDirAdd') },
+          { id: 'open-default', label: t('settings.skillOpenDir') },
+          ...(def
+            ? [
+                {
+                  id: 'toggle-default',
+                  label: def.isEnabled
+                    ? t('settings.skillDefaultDisable')
+                    : t('settings.skillDefaultEnable')
+                }
+              ]
+            : []),
+          ...(builtin
+            ? [
+                {
+                  id: 'toggle-builtin',
+                  label: builtin.isEnabled
+                    ? t('settings.skillBuiltinDisable')
+                    : t('settings.skillBuiltinEnable')
+                }
+              ]
+            : []),
+          { type: 'separator' as const },
+          { id: 'refresh', label: t('panel.filesRefresh') }
+        ]
     void showContextMenu(e, items, (action) => {
       if (action === 'add-folder') void adapter.addFolder()
       if (action === 'open-default' && def) void adapter.openFolder(def)
       if (action === 'toggle-default' && def) void adapter.setFolderEnabled(def, !def.isEnabled)
       if (action === 'toggle-builtin' && builtin)
         void adapter.setFolderEnabled(builtin, !builtin.isEnabled)
+      if (action === 'manage-env-skills') onManageEnvSkills?.()
       if (action === 'refresh') void scan()
     })
   }
@@ -331,9 +362,11 @@ export function SkillGroup({ adapter, drill }: SkillGroupProps): React.JSX.Eleme
     )
   }
 
+  const groupLabel = builtinOnly ? t('sidebar.builtinSkillsGroup') : t('sidebar.skillsGroup')
+
   if (drill) {
-    const label = t('sidebar.skillsGroup')
-    const folders = scanned ?? []
+    const label = groupLabel
+    const folders = builtinOnly ? (scanned ?? []).filter((f) => f.isBuiltin) : (scanned ?? [])
     const total = folders.reduce((n, folder) => n + folder.skills.length, 0)
     if (drill.scope === null) {
       return (
@@ -428,9 +461,11 @@ export function SkillGroup({ adapter, drill }: SkillGroupProps): React.JSX.Eleme
     )
   }
 
+  const displayed = builtinOnly && scanned !== null ? scanned.filter((f) => f.isBuiltin) : scanned
+
   return (
     <SessionGroup
-      label={t('sidebar.skillsGroup')}
+      label={groupLabel}
       variant="skills"
       collapsed={collapsed}
       onToggle={toggle}
@@ -438,63 +473,65 @@ export function SkillGroup({ adapter, drill }: SkillGroupProps): React.JSX.Eleme
       dim={dim && !isNoteActive}
       onMenu={openGroupMenu}
     >
-      {scanned !== null &&
+      {displayed !== null &&
         // 空态 = 连一个可画的目录行都没有，且平铺的那两组也没有技能（外部目录哪怕是空的也占一行）
-        (scanned.every((f) => (f.isDefault || f.isBuiltin) && f.skills.length === 0) ? (
+        (displayed.every((f) => (f.isDefault || f.isBuiltin) && f.skills.length === 0) ? (
           <div className="sb-hint">{t('settings.skillEmpty')}</div>
         ) : (
           <>
             {/* 内置技能：不画文件夹行，平铺在最前面 */}
-            {scanned
+            {displayed
               .filter((f) => f.isBuiltin)
               .flatMap((folder) => folder.skills.map((skill) => skillRow(folder, skill)))}
             {/* 目录（共用 → 外部），顺序由宿主给 */}
-            {scanned
-              // 空目录也画行：移除入口只长在文件夹行的菜单上，把空目录藏起来就等于
-              // 「加错了一个目录，从此只能手改 .config.json」。一个技能都没有的目录展开是空的，
-              // 那正是它的实情
-              .filter((f) => !f.isDefault && !f.isBuiltin)
-              .map((folder) => {
-                const open = openDirs.has(folder.dirName)
-                return (
-                  <div key={folder.dirName}>
-                    <div
-                      data-skill-folder={folder.dirName}
-                      {...(folder.isEnabled ? {} : { 'data-skill-off': '' })}
-                      onClick={() => toggleDir(folder.dirName)}
-                      onContextMenu={(e) => openFolderMenu(folder, e)}
-                      title={folder.dirPath}
-                      className={rowClass(false, false)}
-                    >
-                      <span
-                        className={`sb-icon text-text-tertiary ${folder.isEnabled ? '' : 'opacity-40'}`}
+            {!builtinOnly &&
+              displayed
+                // 空目录也画行：移除入口只长在文件夹行的菜单上，把空目录藏起来就等于
+                // 「加错了一个目录，从此只能手改 .config.json」。一个技能都没有的目录展开是空的，
+                // 那正是它的实情
+                .filter((f) => !f.isDefault && !f.isBuiltin)
+                .map((folder) => {
+                  const open = openDirs.has(folder.dirName)
+                  return (
+                    <div key={folder.dirName}>
+                      <div
+                        data-skill-folder={folder.dirName}
+                        {...(folder.isEnabled ? {} : { 'data-skill-off': '' })}
+                        onClick={() => toggleDir(folder.dirName)}
+                        onContextMenu={(e) => openFolderMenu(folder, e)}
+                        title={folder.dirPath}
+                        className={rowClass(false, false)}
                       >
-                        {open ? (
-                          <FolderOpen className="sb-icon" />
-                        ) : (
-                          <FolderClosed className="sb-icon" />
-                        )}
-                      </span>
-                      <span
-                        className={`flex-1 min-w-0 truncate group-hover:pr-5 ${folder.isEnabled ? '' : 'line-through opacity-60'}`}
-                      >
-                        {folder.label ?? folder.dirName}
-                      </span>
-                      <RowMenuButton
-                        className="absolute right-1.5 opacity-0 group-hover:opacity-100"
-                        onOpen={(e) => openFolderMenu(folder, e)}
-                      />
+                        <span
+                          className={`sb-icon text-text-tertiary ${folder.isEnabled ? '' : 'opacity-40'}`}
+                        >
+                          {open ? (
+                            <FolderOpen className="sb-icon" />
+                          ) : (
+                            <FolderClosed className="sb-icon" />
+                          )}
+                        </span>
+                        <span
+                          className={`flex-1 min-w-0 truncate group-hover:pr-5 ${folder.isEnabled ? '' : 'line-through opacity-60'}`}
+                        >
+                          {folder.label ?? folder.dirName}
+                        </span>
+                        <RowMenuButton
+                          className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+                          onOpen={(e) => openFolderMenu(folder, e)}
+                        />
+                      </div>
+                      <AnimatedCollapse open={open}>
+                        <div>{folder.skills.map((skill) => skillRow(folder, skill))}</div>
+                      </AnimatedCollapse>
                     </div>
-                    <AnimatedCollapse open={open}>
-                      <div>{folder.skills.map((skill) => skillRow(folder, skill))}</div>
-                    </AnimatedCollapse>
-                  </div>
-                )
-              })}
+                  )
+                })}
             {/* 默认目录：不画文件夹行，技能平铺在最后（同智能体那组的用户档案） */}
-            {scanned
-              .filter((f) => f.isDefault)
-              .flatMap((folder) => folder.skills.map((skill) => skillRow(folder, skill)))}
+            {!builtinOnly &&
+              displayed
+                .filter((f) => f.isDefault)
+                .flatMap((folder) => folder.skills.map((skill) => skillRow(folder, skill)))}
           </>
         ))}
     </SessionGroup>

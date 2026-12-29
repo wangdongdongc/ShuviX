@@ -11,7 +11,8 @@
  */
 
 import { chmod, rename, stat, unlink, writeFile } from 'fs/promises'
-import { basename, dirname, isAbsolute, join } from 'path'
+import { basename, dirname, isAbsolute, join, posix as posixPath } from 'path'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { previewFile } from '@shuvix/agent-runtime'
 import { sessionService } from './sessionService'
 import { observeRegistryWrite } from './registryNotes'
@@ -22,8 +23,12 @@ import {
   controlPlaneFileSystemPort,
   isControlPlanePath
 } from '../utils/toolUtils/controlPlaneFsPort'
-import { nodeFileSystemPort } from '../utils/toolUtils/nodeFileSystemPort'
+import {
+  createDesktopExecFileSystemPort,
+  nodeFileSystemPort
+} from '../utils/toolUtils/nodeFileSystemPort'
 import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
+import { resolveSessionExecEnv, sessionRuntimeEnvId } from './sessionExecEnv'
 import type { FileReadResult } from '@shuvix/chat-protocol/types/filePreview'
 import { recordNoteLinks } from './fileLibrary'
 
@@ -47,16 +52,34 @@ export function resolveSessionFilePath(sessionId: string, path: string): string 
  * 曾经按调用方分档（本地渲染进程放行、WebUI 的 HTTP 路由保留判定），WebUI 下线后
  * 只剩本地一种调用方，分档随之取消。
  */
+function resolveEnvFilePath(path: string, workingDirectory: string, isNonHostEnv: boolean): string {
+  if (isNonHostEnv && (workingDirectory.startsWith('/') || path.startsWith('/'))) {
+    if (posixPath.isAbsolute(path)) return posixPath.normalize(path)
+    return workingDirectory ? posixPath.resolve(workingDirectory, path) : path
+  }
+  return resolveReadPath(path, workingDirectory)
+}
+
 export async function previewSessionFile(sessionId: string, path: string): Promise<FileReadResult> {
   const session = sessionService.getById(sessionId)
   const workingDirectory = session?.workingDirectory
+  const envId = sessionRuntimeEnvId(sessionId)
+  const isNonHostEnv = envId !== HOST_ENVIRONMENT_ID
   // 会话只用来解相对路径：预览窗口借的会话可能已经删了（例如从 md 窗口点开的图，md 窗口一关
   // 它的内存会话就没了），而它交来的永远是绝对路径 —— 那就照读
-  if (!workingDirectory && !isAbsolute(path)) {
+  const pathIsAbs = isNonHostEnv ? posixPath.isAbsolute(path) || isAbsolute(path) : isAbsolute(path)
+  if (!workingDirectory && !pathIsAbs) {
     return { kind: 'not-allowed', path, reason: 'No active workspace for this session' }
   }
 
-  const absolutePath = resolveReadPath(path, workingDirectory ?? '')
+  const absolutePath = resolveEnvFilePath(path, workingDirectory ?? '', isNonHostEnv)
+  // 非默认运行环境拥有独立文件系统命名空间，绝不套用宿主机控制面路径判定
+  if (isNonHostEnv) {
+    const envPort = createDesktopExecFileSystemPort(
+      async () => (await resolveSessionExecEnv(sessionId)).client
+    )
+    return previewFile(envPort, absolutePath)
+  }
   const port =
     isExternalDefaultExecd() && isControlPlanePath(absolutePath)
       ? controlPlaneFileSystemPort
@@ -84,16 +107,21 @@ export async function writeSessionFile(
   const workingDirectory = session?.workingDirectory
   if (!workingDirectory) return { ok: false, error: 'No active workspace for this session' }
 
-  const absolutePath = resolveReadPath(path, workingDirectory)
+  const envId = sessionRuntimeEnvId(sessionId)
+  const isNonHostEnv = envId !== HOST_ENVIRONMENT_ID
+  const absolutePath = resolveEnvFilePath(path, workingDirectory, isNonHostEnv)
   const config = resolveProjectConfig(sessionId)
   if (!isPathWriteAllowed(config, absolutePath)) {
     return { ok: false, error: 'Path is not writable (outside workspace)' }
   }
 
-  // 外部默认执行环境下的执行面文件（工作区 md、执行面技能 SKILL.md 等）：直接经 shuvix-execd 原子写入
-  if (isExternalDefaultExecd() && !isControlPlanePath(absolutePath)) {
+  // 非默认运行环境拥有独立文件系统命名空间（绝不套用宿主机控制面路径判定）；
+  // 外部默认执行环境下的执行面文件同样经对应 shuvix-execd 原子写入
+  if (isNonHostEnv || (isExternalDefaultExecd() && !isControlPlanePath(absolutePath))) {
     try {
-      const client = await getDefaultExecClient()
+      const client = isNonHostEnv
+        ? (await resolveSessionExecEnv(sessionId)).client
+        : await getDefaultExecClient()
       await client.writeBytes(absolutePath, encoder.encode(content), {
         createDirs: true,
         atomic: true
@@ -103,7 +131,7 @@ export async function writeSessionFile(
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     } finally {
-      skillService.noteFileWritten(absolutePath)
+      skillService.noteFileWritten(absolutePath, envId)
     }
   }
 
