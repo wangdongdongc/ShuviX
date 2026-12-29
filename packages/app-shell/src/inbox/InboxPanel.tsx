@@ -404,7 +404,7 @@ export function InboxPanel({
     return (
       <Fragment key={root.id}>
         {head}
-        <div data-inbox-children={root.id} className="flex flex-col">
+        <div data-inbox-children={root.id} className="flex flex-col gap-1">
           {family.waiting.map((item) => (
             <Fragment key={item.session.id}>{renderWaiting(item, true)}</Fragment>
           ))}
@@ -446,7 +446,7 @@ export function InboxPanel({
           <span className="min-w-0 truncate">{t('inbox.sessionsSection')}</span>
           {markAll}
         </h2>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           {ranked.map(({ family, name }) => (
             <Fragment key={family.root.id}>{renderFamily(family, name)}</Fragment>
           ))}

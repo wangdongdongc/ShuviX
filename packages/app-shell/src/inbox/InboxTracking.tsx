@@ -210,7 +210,7 @@ export function InboxTrackingSection({
         </button>
       }
       title={<span data-tracking-title="">{item.title}</span>}
-      titleClassName="text-text-primary/90"
+      titleClassName="font-medium text-text-primary/90"
       preview={item.latest ? <span data-tracking-latest="">{item.latest}</span> : null}
       hoverMeta={
         <span className="pr-0.5 text-[11px] tabular-nums text-text-tertiary">{date(item)}</span>
@@ -226,7 +226,7 @@ export function InboxTrackingSection({
   return (
     <section data-inbox-section="tracking" aria-label={t('inbox.trackingSection')}>
       {heading}
-      <div className="flex flex-col gap-1">{live.map(liveRow)}</div>
+      <div className="flex flex-col gap-1.5">{live.map(liveRow)}</div>
       {confirmingDelete && adapter.remove && (
         <ConfirmDialog
           title={t('sidebar.trackingConfirmDeleteTitle')}

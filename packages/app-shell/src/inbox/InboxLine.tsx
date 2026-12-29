@@ -52,7 +52,7 @@ const LINE_SLOT = 'flex h-[34px] shrink-0 items-center'
 export function InboxLine({
   leading,
   title,
-  titleClassName = 'text-text-primary',
+  titleClassName = 'font-medium text-text-primary',
   preview,
   below,
   meta,
@@ -75,9 +75,11 @@ export function InboxLine({
       aria-current={selected ? 'true' : undefined}
       data-selected={selected ? '' : undefined}
       onContextMenu={onContextMenu}
-      className={`group relative flex items-start gap-2.5 rounded-[8px] pr-2 transition-[opacity,background-color] duration-200 ${
-        selected ? 'bg-bg-active/80' : 'hover:bg-bg-hover/60 active:bg-bg-active/50'
-      } ${dim && !selected ? 'opacity-30 group-hover/inbox:opacity-100 group-focus-within/inbox:opacity-100' : ''} ${indent ? 'pl-[30px]' : 'pl-2'}`}
+      className={`group relative flex items-start gap-2.5 rounded-[10px] pr-2.5 transition-[opacity,background-color] duration-200 ${
+        selected
+          ? 'bg-bg-active/80'
+          : 'bg-bg-tertiary/35 hover:bg-bg-hover/60 active:bg-bg-active/50'
+      } ${dim && !selected ? 'opacity-30 group-hover/inbox:opacity-100 group-focus-within/inbox:opacity-100' : ''} ${indent ? 'pl-[30px]' : 'pl-2.5'}`}
     >
       {/* 行首、行尾与上层那一行对齐：上层是 8px 内边距 + 18px 行高，中线在 17px */}
       <span data-inbox-line-slot="" className={LINE_SLOT}>
@@ -113,7 +115,9 @@ export function InboxLine({
           {hasPreview && (
             <span
               data-inbox-line-preview=""
-              className="mt-0.5 min-w-0 truncate text-[11.5px] leading-4 text-text-tertiary"
+              className={`mt-0.5 min-w-0 truncate text-[11.5px] font-normal leading-4 ${
+                selected ? 'text-text-secondary/80' : 'text-text-tertiary/85'
+              }`}
             >
               {preview}
             </span>
@@ -127,7 +131,7 @@ export function InboxLine({
         )}
       </div>
       {hoverMeta && (
-        <span className="absolute right-2 top-[5px] flex items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+        <span className="absolute right-2.5 top-[5px] flex items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
           {hoverMeta}
         </span>
       )}

@@ -36,6 +36,13 @@
  *   IT-A1..8  只列在跟 / 等待中的；没有归档开关、没有恢复；只剩已归档的就没有这一节（空页）；行菜单没有恢复；
  *             归档最后一项后是空页但「已归档 · 撤销」还在，撤销写回原状态
  *
+ * 摘要去 Markdown、原始命令代码展示与视觉层级回归（ID-01..05 / IV-01..04）
+ *
+ *   ID-01..05  未读/已读摘录去 Markdown 含脱敏占位符；空摘录回退与收起；收起询问去 Markdown 与审批回退命令 code；
+ *              choice/form 问题剥离归空兜底
+ *   IV-01..04  未读/已读标题与指示点层级；已读标题与摘要视觉层级分离；条目表面分隔与选中态切换；
+ *              混合场景既有 data-* / aria-* 锚点与悬停按钮 aria-label 完整性
+ *
  * `@shuvix/chat-ui` 整份换成替身（同 projectSessionGroupsRunning）；后台任务的口径用 chat-ui 的真函数
  * （taskRunKind / selectBgRunKinds，按相对路径取源码）。selectBgRunKinds 按 tasks 的引用记忆，每个用例写一份新的。
  * 缺省的替身没有 `agent.pendingInputs`（询问表取不到），挂着询问的会话画成普通的一行；用例要卡片时给 `store.api`
@@ -53,7 +60,9 @@ import en from '@shuvix/chat-protocol/i18n/locales/en.json'
 import type { TaskInfo, TaskSubject } from '@shuvix/chat-protocol/types/task'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
 import type {
+  AskInputRequest,
   ChoiceInputRequest,
+  FormInputRequest,
   InputRequest,
   InputResponse
 } from '@shuvix/chat-protocol/types/inputRequest'
@@ -2389,5 +2398,473 @@ describe('INP-PL reply excerpt loading placeholder', () => {
     dOk.resolve(textReply('OK', 'After unmount'))
     dErr.reject(new Error('After unmount'))
     await flush()
+  })
+})
+
+// ─── 摘要去 Markdown、原始命令代码与空摘录收起（ID-01..05） ──────────────────────
+
+describe('ID reply excerpts and collapsed ask summaries', () => {
+  interface Deferred<T> {
+    promise: Promise<T>
+    resolve: (value: T) => void
+  }
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((res) => {
+      resolve = res
+    })
+    return { promise, resolve }
+  }
+
+  const assistantText = (
+    id: string,
+    sid: string,
+    content: string,
+    metadata: AssistantMessage['metadata'] = null
+  ): AssistantMessage => ({
+    id,
+    sessionId: sid,
+    role: 'assistant',
+    type: 'message',
+    content,
+    model: 'm',
+    createdAt: 0,
+    blocks: content ? [{ type: 'text', text: content }] : [],
+    metadata
+  })
+
+  const askRequest = (
+    id: string,
+    command: string,
+    description?: string,
+    createdAt = 0
+  ): AskInputRequest => ({
+    id,
+    kind: 'ask',
+    toolName: 'bash',
+    command,
+    description,
+    createdAt
+  })
+
+  const formRequest = (id: string, question: string, createdAt = 0): FormInputRequest => ({
+    id,
+    kind: 'form',
+    toolName: 'ask',
+    question,
+    fields: [{ key: 'token', label: 'Token', type: 'text' }],
+    createdAt
+  })
+
+  const choiceWith = (id: string, question: string, createdAt = 0): ChoiceInputRequest => ({
+    ...choice(id, createdAt),
+    question
+  })
+
+  const previewOf = (row: HTMLElement): HTMLElement | null =>
+    row.querySelector<HTMLElement>('[data-inbox-line-preview]')
+
+  it('ID-01 renders Markdown-stripped single-line excerpt with intact redaction placeholder on unread and read rows', async () => {
+    const md = [
+      '## **部署**完成',
+      '- 查看 [发布日志](https://example.com/log)',
+      '- 凭证 `{{REDACTED_API_KEY_k3v7x2mq}}`'
+    ].join('\n')
+    store.sessions = [session('U'), session('R')]
+    store.unreadState = {
+      unread: { U: unreadAt(200) },
+      read: { R: readAt(100, 150) }
+    }
+    store.api.message.list = async (id: string) => [assistantText(`a-${id}`, id, md)]
+    await mountPage()
+
+    const expected = '部署完成 查看 发布日志 凭证 {{REDACTED_API_KEY_k3v7x2mq}}'
+    expect(previewOf(mustUnread('U'))?.textContent).toBe(expected)
+    expect(previewOf(mustUnread('R'))?.textContent).toBe(expected)
+  })
+
+  it('ID-02 falls back to earlier non-empty assistant message when trailing message is fence-only, image-only, or compaction summary', async () => {
+    store.sessions = [session('S1'), session('S2'), session('S3')]
+    store.unreadState = {
+      unread: { S1: unreadAt(300), S2: unreadAt(200) },
+      read: { S3: readAt(100, 150) }
+    }
+    store.api.message.list = async (id: string) => {
+      if (id === 'S1') {
+        return [
+          assistantText('a1', id, '**早期有效回复**'),
+          assistantText('a2', id, '```ts\nconst x = 1\n```')
+        ]
+      }
+      if (id === 'S2') {
+        return [
+          assistantText('a1', id, '> 引用中的 _正文_'),
+          assistantText('a2', id, '![preview](chart.png)')
+        ]
+      }
+      return [
+        assistantText('a1', id, '检查 `my_file.py` 完成'),
+        assistantText('a2', id, '这是一段压缩摘要', { isCompactionSummary: true })
+      ]
+    }
+    await mountPage()
+
+    expect(previewOf(mustUnread('S1'))?.textContent).toBe('早期有效回复')
+    expect(previewOf(mustUnread('S2'))?.textContent).toBe('引用中的 正文')
+    expect(previewOf(mustUnread('S3'))?.textContent).toBe('检查 my_file.py 完成')
+  })
+
+  it.each<[string, AssistantMessage[]]>([
+    [
+      'all messages strip to empty',
+      [
+        assistantText('a1', 'S', '```js\nconsole.log(1)\n```'),
+        assistantText('a2', 'S', '![](a.png)'),
+        assistantText('a3', 'S', '---')
+      ]
+    ],
+    [
+      'all messages are compaction summaries',
+      [
+        assistantText('a1', 'S', '摘要一', { isCompactionSummary: true }),
+        assistantText('a2', 'S', '摘要二', { isCompactionSummary: true })
+      ]
+    ]
+  ])('ID-02 hides preview and collapses to 1 line when %s', async (_label, messages) => {
+    const d = deferred<ChatMessage[]>()
+    store.sessions = [session('S')]
+    store.unreadState = { unread: { S: unreadAt(200) }, read: {} }
+    store.api.message.list = vi.fn(() => d.promise)
+    await mountPage()
+
+    expect(mustUnread('S').querySelector('[data-inbox-preview-loading]')).not.toBeNull()
+
+    d.resolve(messages)
+    await flush()
+
+    const row = mustUnread('S')
+    expect(row.querySelector('[data-inbox-preview-loading]')).toBeNull()
+    expect(previewOf(row)).toBeNull()
+    expect(row.querySelector('[data-inbox-line-open]')?.children).toHaveLength(1)
+  })
+
+  it('ID-03 collapsed ask rows strip Markdown without rendering <code> for choice, form, and described ask', async () => {
+    store.sessions = [
+      session('ANCHOR', { lastActiveAt: 900 }),
+      session('C', { lastActiveAt: 300 }),
+      session('F', { lastActiveAt: 200 }),
+      session('A', { lastActiveAt: 100 })
+    ]
+    store.pending = { ANCHOR: 1, C: 1, F: 1, A: 1 }
+    store.api.agent.pendingInputs = async () => ({
+      ANCHOR: [choice('q0')],
+      C: [choiceWith('qc', '## 请选择 **部署环境**（[文档](https://example.com)）')],
+      F: [formRequest('qf', '填写 `API_TOKEN` 与 _说明_')],
+      A: [askRequest('qa', 'rm -rf dist', '清理 **构建目录** `dist`')]
+    })
+    await mountPage()
+
+    const rowC = container.querySelector<HTMLElement>('[data-inbox-ask-session="C"]')!
+    const rowF = container.querySelector<HTMLElement>('[data-inbox-ask-session="F"]')!
+    const rowA = container.querySelector<HTMLElement>('[data-inbox-ask-session="A"]')!
+
+    expect(previewOf(rowC)?.textContent).toBe('请选择 部署环境（文档）')
+    expect(previewOf(rowC)?.querySelector('code')).toBeNull()
+
+    expect(previewOf(rowF)?.textContent).toBe('填写 API_TOKEN 与 说明')
+    expect(previewOf(rowF)?.querySelector('code')).toBeNull()
+
+    expect(previewOf(rowA)?.textContent).toBe('清理 构建目录 dist')
+    expect(previewOf(rowA)?.querySelector('code')).toBeNull()
+  })
+
+  it('ID-04 collapsed ask without valid description falls back to verbatim command in monospace <code>', async () => {
+    const cmd = 'python my_file.py --glob "**/*.ts" | grep {{REDACTED_API_KEY_k3v7x2mq}}'
+    store.sessions = [
+      session('ANCHOR', { lastActiveAt: 900 }),
+      session('A1', { lastActiveAt: 300 }),
+      session('A2', { lastActiveAt: 200 }),
+      session('A3', { lastActiveAt: 100 })
+    ]
+    store.pending = { ANCHOR: 1, A1: 1, A2: 1, A3: 1 }
+    store.api.agent.pendingInputs = async () => ({
+      ANCHOR: [choice('q0')],
+      A1: [askRequest('qa1', cmd)],
+      A2: [askRequest('qa2', cmd, '   \n\t ')],
+      A3: [askRequest('qa3', cmd, '---')]
+    })
+    await mountPage()
+
+    for (const id of ['A1', 'A2', 'A3']) {
+      const row = container.querySelector<HTMLElement>(`[data-inbox-ask-session="${id}"]`)!
+      const code = row.querySelector<HTMLElement>('[data-inbox-line-preview] code')
+      expect(code, `${id} should render <code>`).not.toBeNull()
+      expect(has(code!, 'font-mono'), `${id} code font-mono`).toBe(true)
+      expect(code!.textContent, `${id} verbatim command`).toBe(cmd)
+    }
+  })
+
+  it('ID-05 collapsed choice and form fall back to raw question when Markdown strips to empty', async () => {
+    store.sessions = [
+      session('ANCHOR', { lastActiveAt: 900 }),
+      session('C', { lastActiveAt: 200 }),
+      session('F', { lastActiveAt: 100 })
+    ]
+    store.pending = { ANCHOR: 1, C: 1, F: 1 }
+    store.api.agent.pendingInputs = async () => ({
+      ANCHOR: [choice('q0')],
+      C: [choiceWith('qc', '---')],
+      F: [formRequest('qf', '---')]
+    })
+    await mountPage()
+
+    const rowC = container.querySelector<HTMLElement>('[data-inbox-ask-session="C"]')!
+    const rowF = container.querySelector<HTMLElement>('[data-inbox-ask-session="F"]')!
+    expect(previewOf(rowC)?.textContent).toBe('---')
+    expect(previewOf(rowF)?.textContent).toBe('---')
+  })
+})
+
+// ─── 视觉层级、条目分隔与既有锚点完整性回归（IV-01..04） ────────────────────────
+
+describe('IV visual hierarchy, item separation, and anchor integrity', () => {
+  const titleEl = (row: HTMLElement): HTMLElement =>
+    row.querySelector<HTMLElement>('[data-inbox-line-title]')!
+  const previewEl = (row: HTMLElement): HTMLElement =>
+    row.querySelector<HTMLElement>('[data-inbox-line-preview]')!
+
+  it('IV-01 distinguishes unread (normal/failed) vs read title weight, color, and leading indicator', async () => {
+    store.sessions = [session('U'), session('UF'), session('R')]
+    store.unreadState = {
+      unread: { U: unreadAt(300, false), UF: unreadAt(200, true) },
+      read: { R: readAt(100, 150) }
+    }
+    await mountPage()
+
+    // 未读普通：font-semibold + text-text-primary + 蓝点
+    const u = mustUnread('U')
+    expect(has(titleEl(u), 'font-semibold')).toBe(true)
+    expect(has(titleEl(u), 'text-text-primary')).toBe(true)
+    expect(leading(u).querySelector('.bg-accent')).not.toBeNull()
+    expect(leading(u).querySelector('[data-session-icon]')).toBeNull()
+
+    // 未读失败：font-semibold + text-text-primary + 红点
+    const uf = mustUnread('UF')
+    expect(has(titleEl(uf), 'font-semibold')).toBe(true)
+    expect(has(titleEl(uf), 'text-text-primary')).toBe(true)
+    expect(leading(uf).querySelector('.bg-error')).not.toBeNull()
+    expect(leading(uf).querySelector('[data-session-icon]')).toBeNull()
+
+    // 已读未选中：无 font-semibold，具 font-medium + text-text-primary/85 + 会话图标
+    const r = mustUnread('R')
+    expect(r.hasAttribute('data-inbox-read')).toBe(true)
+    expect(has(titleEl(r), 'font-semibold')).toBe(false)
+    expect(has(titleEl(r), 'font-medium')).toBe(true)
+    expect(has(titleEl(r), 'text-text-primary/85')).toBe(true)
+    expect(has(titleEl(r), 'text-text-primary')).toBe(false)
+    expect(leading(r).querySelector('[data-session-icon]')).not.toBeNull()
+    expect(leading(r).querySelector('.bg-accent')).toBeNull()
+    expect(leading(r).querySelector('.bg-error')).toBeNull()
+
+    // 已读选中：标题切为 text-text-primary，仍无 font-semibold、具 font-medium
+    act(() => setActive('R'))
+    await rerender()
+    const rSelected = mustUnread('R')
+    expect(has(titleEl(rSelected), 'font-semibold')).toBe(false)
+    expect(has(titleEl(rSelected), 'font-medium')).toBe(true)
+    expect(has(titleEl(rSelected), 'text-text-primary')).toBe(true)
+    expect(has(titleEl(rSelected), 'text-text-primary/85')).toBe(false)
+  })
+
+  it('IV-02 separates read row title and preview visual hierarchy in unselected and selected states', async () => {
+    store.sessions = [session('R')]
+    store.unreadState = { unread: {}, read: { R: readAt(100, 150) } }
+    store.api.message.list = async () => [
+      { id: 'm1', role: 'assistant', content: 'Summary line', blocks: [] }
+    ]
+    await mountPage()
+
+    // 未选中态
+    const r = mustUnread('R')
+    expect(has(titleEl(r), 'font-medium')).toBe(true)
+    expect(has(titleEl(r), 'text-[13px]')).toBe(true)
+    expect(has(titleEl(r), 'text-text-primary/85')).toBe(true)
+    expect(has(previewEl(r), 'font-normal')).toBe(true)
+    expect(has(previewEl(r), 'text-[11.5px]')).toBe(true)
+    expect(has(previewEl(r), 'text-text-tertiary/85')).toBe(true)
+    expect(has(previewEl(r), 'text-text-secondary/80')).toBe(false)
+
+    // 选中态
+    act(() => setActive('R'))
+    await rerender()
+    const rSel = mustUnread('R')
+    expect(has(titleEl(rSel), 'font-medium')).toBe(true)
+    expect(has(titleEl(rSel), 'text-[13px]')).toBe(true)
+    expect(has(titleEl(rSel), 'text-text-primary')).toBe(true)
+    expect(has(previewEl(rSel), 'font-normal')).toBe(true)
+    expect(has(previewEl(rSel), 'text-[11.5px]')).toBe(true)
+    expect(has(previewEl(rSel), 'text-text-secondary/80')).toBe(true)
+    expect(has(previewEl(rSel), 'text-text-tertiary/85')).toBe(false)
+  })
+
+  it('IV-03 applies gap-1.5 list spacing, card surfaces, and swaps selected classes on click', async () => {
+    store.sessions = [session('S1'), session('S2'), session('S3')]
+    store.unreadState = {
+      unread: { S1: unreadAt(200) },
+      read: { S2: readAt(100, 150) }
+    }
+    store.streaming = { S3: true }
+    store.activeSessionId = 'S1'
+    await mountPage()
+
+    const listContainer = container.querySelector<HTMLElement>(
+      '[data-inbox-section="sessions"] > div'
+    )!
+    expect(has(listContainer, 'gap-1.5')).toBe(true)
+
+    const s1 = mustUnread('S1')
+    const s2 = mustUnread('S2')
+    const s3 = mustRow('S3')
+
+    for (const row of [s1, s2, s3]) {
+      expect(has(row, 'rounded-[10px]')).toBe(true)
+    }
+    expect(has(s1, 'bg-bg-active/80')).toBe(true)
+    expect(has(s1, 'bg-bg-tertiary/35')).toBe(false)
+    expect(isSelected(s1)).toBe(true)
+
+    expect(has(s2, 'bg-bg-tertiary/35')).toBe(true)
+    expect(has(s2, 'bg-bg-active/80')).toBe(false)
+    expect(isSelected(s2)).toBe(false)
+
+    expect(has(s3, 'bg-bg-tertiary/35')).toBe(true)
+    expect(has(s3, 'bg-bg-active/80')).toBe(false)
+
+    // 点击 S2 切换会话 → 新旧行表面与选中属性互换
+    act(() => openButtonOf(s2).click())
+    await rerender()
+
+    const s1After = mustUnread('S1')
+    const s2After = mustUnread('S2')
+    expect(has(s1After, 'bg-bg-tertiary/35')).toBe(true)
+    expect(has(s1After, 'bg-bg-active/80')).toBe(false)
+    expect(s1After.hasAttribute('data-selected')).toBe(false)
+    expect(s1After.hasAttribute('aria-current')).toBe(false)
+
+    expect(has(s2After, 'bg-bg-active/80')).toBe(true)
+    expect(has(s2After, 'bg-bg-tertiary/35')).toBe(false)
+    expect(isSelected(s2After)).toBe(true)
+  })
+
+  it('IV-04 preserves data-* / aria-* anchors and hover action aria-labels across mixed inbox rows', async () => {
+    const tracking: InboxTrackingAdapter = {
+      list: async () => [
+        {
+          fileName: 'track.md',
+          title: 'Track item',
+          updatedAt: 100,
+          path: '/x/track.md',
+          status: 'active',
+          latest: 'Latest progress'
+        }
+      ],
+      open: () => {},
+      openFolder: () => {},
+      setStatus: async () => {}
+    }
+
+    // 混合场景 A：未读、已读（选中）、运行中、展开/收起询问、空闲父抬头、跟踪项
+    store.sessions = [
+      session('W0', { lastActiveAt: 900 }),
+      session('W1', { lastActiveAt: 800 }),
+      session('RUN', { lastActiveAt: 700 }),
+      session('P', { lastActiveAt: 600 }),
+      session('K', { parentId: 'P', lastActiveAt: 500 }),
+      session('U', { lastActiveAt: 400 }),
+      session('R', { lastActiveAt: 300 })
+    ]
+    store.pending = { W0: 1, W1: 1 }
+    store.streaming = { RUN: true, K: true }
+    store.unreadState = {
+      unread: { U: unreadAt(200) },
+      read: { R: readAt(100, 150) }
+    }
+    store.activeSessionId = 'R'
+    store.api.agent.pendingInputs = async () => ({
+      W0: [choice('q0')],
+      W1: [choice('q1')]
+    })
+    store.api.session.markRead = vi.fn(async () => {})
+    store.api.session.markUnread = vi.fn(async () => {})
+    store.api.message.list = async () => [
+      { id: 'm1', role: 'assistant', content: 'Reply preview', blocks: [] }
+    ]
+
+    await mountPage({ tracking })
+
+    const rowU = mustUnread('U')
+    const rowR = mustUnread('R')
+    const rowRun = mustRow('RUN')
+    const rowAsk = container.querySelector<HTMLElement>('[data-inbox-ask-session="W1"]')!
+    const rowHead = container.querySelector<HTMLElement>('[data-inbox-family-head="P"]')!
+    const rowTrack = container.querySelector<HTMLElement>('[data-tracking-item="track.md"]')!
+
+    for (const [name, row] of [
+      ['unread', rowU],
+      ['read', rowR],
+      ['running', rowRun],
+      ['collapsed ask', rowAsk],
+      ['idle family head', rowHead],
+      ['tracking item', rowTrack]
+    ] as const) {
+      expect(row.querySelector('[data-inbox-line-slot]'), `${name} slot`).not.toBeNull()
+      expect(row.querySelector('[data-inbox-line-open]'), `${name} open`).not.toBeNull()
+      expect(row.querySelector('[data-inbox-line-title]'), `${name} title`).not.toBeNull()
+    }
+
+    for (const [name, row] of [
+      ['unread', rowU],
+      ['read', rowR],
+      ['collapsed ask', rowAsk]
+    ] as const) {
+      expect(row.querySelector('[data-inbox-line-meta]'), `${name} meta`).not.toBeNull()
+    }
+
+    for (const [name, row] of [
+      ['unread', rowU],
+      ['read', rowR],
+      ['collapsed ask', rowAsk],
+      ['tracking item', rowTrack]
+    ] as const) {
+      expect(row.querySelector('[data-inbox-line-preview]'), `${name} preview`).not.toBeNull()
+    }
+
+    expect(isSelected(rowR)).toBe(true)
+    expect(rowU.querySelector('[data-inbox-mark-read="U"]')?.getAttribute('aria-label')).toBe(
+      en.inbox.markRead
+    )
+    expect(rowR.querySelector('[data-inbox-mark-unread="R"]')?.getAttribute('aria-label')).toBe(
+      en.sidebar.markUnread
+    )
+    expect(rowTrack.querySelector('[data-tracking-archive]')?.getAttribute('aria-label')).toBe(
+      en.inbox.trackingArchive
+    )
+
+    // 混合场景 B：无 pendingInputs 时的等待占位行锚点与选中态
+    store.api.agent = {}
+    store.sessions = [session('WP')]
+    store.pending = { WP: 1 }
+    store.streaming = {}
+    store.unreadState = { unread: {}, read: {} }
+    store.activeSessionId = 'WP'
+    await mountPage()
+
+    const rowWaiting = mustRow('WP')
+    expect(rowWaiting.getAttribute('data-inbox-kind')).toBe('waiting')
+    expect(rowWaiting.querySelector('[data-inbox-line-slot]')).not.toBeNull()
+    expect(rowWaiting.querySelector('[data-inbox-line-open]')).not.toBeNull()
+    expect(rowWaiting.querySelector('[data-inbox-line-title]')).not.toBeNull()
+    expect(rowWaiting.querySelector('[data-inbox-line-preview]')).not.toBeNull()
+    expect(isSelected(rowWaiting)).toBe(true)
   })
 })

@@ -1,31 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getChatApi, type ChatMessage, type Session } from '@shuvix/chat-ui'
+import { plainPreview } from '../common/plainPreview'
 
 /** 一屏会话列表里取摘要的上限：每条都是一次 `message.list`（整段对话的投影），不给无限条 */
 const PREVIEW_LIMIT = 30
 /** 摘要留多长（两行字用不了更多） */
 const PREVIEW_CHARS = 160
-
-/**
- * 一段回复压成一行纯文字：代码围栏整块去掉（摘要里放半截代码没有意义，没闭合的也算到末尾），图片去掉，
- * 链接只留字，markdown 的记号去掉，空白折成一个空格。
- *
- * 记号只在它是记号的位置去掉：`*` / `_` 成对包着字才算强调（`2*3` 留着；`_` 还得不在词中间，`my_file.py` 留着），
- * `#` / `>` 只认行首。
- */
-function plainPreview(raw: string): string {
-  return raw
-    .replace(/```[\s\S]*?(```|$)/g, ' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^[ \t]{0,3}(#{1,6}|>+)[ \t]*/gm, '')
-    .replace(/`+/g, '')
-    .replace(/(\*\*|\*)(?=\S)([^*\n]+?)(?<=\S)\1/g, '$2')
-    .replace(/(?<![\p{L}\p{N}])(__|_)(?=\S)([^_\n]+?)(?<=\S)\1(?![\p{L}\p{N}])/gu, '$2')
-    .replace(/\|/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
 
 /** 系统写的"用户消息"（后台完成通知、指令文件注入）和压缩摘要不是谁说的话，不拿来当摘要 */
 function spoken(m: ChatMessage): boolean {

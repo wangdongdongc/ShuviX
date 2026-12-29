@@ -17,11 +17,38 @@
  *   INR-3 inboxFamiliesOf 混排与归类顺序：独立未读/已读按 since 倒序混排；家庭跨类优先级 waiting > running > replies
  *   INR-4 父子会话归家（已读/未读子会话按 since 倒序挂在 family.unread，仅有已读子会话时也归家）
  *   INR-5 孤儿已读子会话自成一家；read 缺省不报错且 sections.read 为 []
+ *
+ * 摘录与询问摘要纯函数（`lastReplyText` / `requestSummaryOf`）：
+ *
+ *   IS-01 lastReplyText 正常路径与去 Markdown，忽略其后 user / system_notify
+ *   IS-02 lastReplyText 剥离后为空（空串/空白/闭合与未闭合围栏/图片/分隔线/表格分隔行）连续向前回退
+ *   IS-03 lastReplyText 跳过压缩摘要（metadata.isCompactionSummary === true）；全为压缩摘要返回 null
+ *   IS-04 lastReplyText 空数组/仅用户/全空/非字符串 content 均不抛错返回 null
+ *   IS-05 requestSummaryOf 处理 choice / form / ask（有 description 去 Markdown；缺或纯空白原样返回 command）
+ *   IS-06 requestSummaryOf 剥离归空兜底（ask 回退 command；choice / form 回退原始 question）
  */
 import { describe, expect, it } from 'vitest'
 import type { Session, SessionRunKind } from '@shuvix/chat-ui'
+import type {
+  AssistantMessage,
+  ChatMessage,
+  ErrorEventMessage,
+  UserTextMessage
+} from '@shuvix/chat-protocol/types/chatMessage'
+import type {
+  AskInputRequest,
+  ChoiceInputRequest,
+  FormInputRequest
+} from '@shuvix/chat-protocol/types/inputRequest'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
-import { inboxFamiliesOf, inboxSectionsOf, type InboxInput, type InboxSections } from './inboxItems'
+import {
+  inboxFamiliesOf,
+  inboxSectionsOf,
+  lastReplyText,
+  requestSummaryOf,
+  type InboxInput,
+  type InboxSections
+} from './inboxItems'
 
 function session(id: string, over: Partial<Session> = {}): Session {
   return {
@@ -449,5 +476,203 @@ describe('INR-5 orphan read child and omitted read map', () => {
       backgroundRunKinds: {}
     })
     expect(withoutRead.read).toEqual([])
+  })
+})
+
+// ─── 摘录与询问摘要（IS-01..06） ──────────────────────────────────────────────────
+
+const userMsg = (id: string, content: string): UserTextMessage => ({
+  id,
+  sessionId: 'S',
+  role: 'user',
+  type: 'text',
+  content,
+  model: '',
+  createdAt: 0,
+  metadata: null
+})
+
+const assistantMsg = (
+  id: string,
+  content: string,
+  metadata: AssistantMessage['metadata'] = null
+): AssistantMessage => ({
+  id,
+  sessionId: 'S',
+  role: 'assistant',
+  type: 'message',
+  content,
+  model: 'm',
+  createdAt: 0,
+  blocks: content ? [{ type: 'text', text: content }] : [],
+  metadata
+})
+
+const notifyMsg = (id: string, content: string): ErrorEventMessage => ({
+  id,
+  sessionId: 'S',
+  role: 'system_notify',
+  type: 'error_event',
+  content,
+  model: '',
+  createdAt: 0,
+  metadata: null
+})
+
+const askReq = (command: string, description?: string): AskInputRequest => ({
+  id: 'req-ask',
+  kind: 'ask',
+  toolName: 'bash',
+  command,
+  description,
+  createdAt: 0
+})
+
+const choiceReq = (question: string): ChoiceInputRequest => ({
+  id: 'req-choice',
+  kind: 'choice',
+  toolName: 'ask',
+  question,
+  options: [{ label: 'A', description: '' }],
+  createdAt: 0
+})
+
+const formReq = (question: string): FormInputRequest => ({
+  id: 'req-form',
+  kind: 'form',
+  toolName: 'ask',
+  question,
+  fields: [{ key: 'k', label: 'K', type: 'text' }],
+  createdAt: 0
+})
+
+describe('IS-01 lastReplyText normal path and Markdown stripping', () => {
+  it('IS-01 returns stripped single-line text of last assistant message and ignores trailing user/system_notify', () => {
+    const messages: ChatMessage[] = [
+      userMsg('u1', '请总结'),
+      assistantMsg('a1', '旧回复'),
+      assistantMsg(
+        'a2',
+        '## **已完成**\n- 查看 [报告](https://example.com)\n- 凭证 `{{REDACTED_API_KEY_k3v7x2mq}}`'
+      ),
+      userMsg('u2', '用户追问'),
+      notifyMsg('n1', 'system error notice')
+    ]
+    expect(lastReplyText(messages)).toBe('已完成 查看 报告 凭证 {{REDACTED_API_KEY_k3v7x2mq}}')
+  })
+})
+
+describe('IS-02 lastReplyText falls back past empty-after-strip assistant messages', () => {
+  it.each<[string, string]>([
+    ['empty string', ''],
+    ['whitespace only', '  \n\t  '],
+    ['closed code fence only', '```ts\nconst x = 1\n```'],
+    ['unclosed code fence only', '```ts\nconst x = 1'],
+    ['image only', '![diagram](a.png)'],
+    ['horizontal rule only', '---'],
+    ['table separator only', '| --- | :---: |']
+  ])('IS-02 falls back past %s to earlier assistant message', (_label, emptyLike) => {
+    const messages: ChatMessage[] = [
+      assistantMsg('a1', '**有效** 的早期回复'),
+      assistantMsg('a2', emptyLike)
+    ]
+    expect(lastReplyText(messages)).toBe('有效 的早期回复')
+  })
+
+  it('IS-02 continuously skips multiple empty-after-strip assistant messages', () => {
+    const messages: ChatMessage[] = [
+      assistantMsg('a1', '> 最初有效回复'),
+      assistantMsg('a2', '---'),
+      assistantMsg('a3', '![](pic.png)'),
+      assistantMsg('a4', '```sh\necho 1\n```'),
+      assistantMsg('a5', '   ')
+    ]
+    expect(lastReplyText(messages)).toBe('最初有效回复')
+  })
+})
+
+describe('IS-03 lastReplyText skips compaction summaries', () => {
+  it('IS-03 skips trailing compaction summary and returns earlier assistant reply', () => {
+    const messages: ChatMessage[] = [
+      assistantMsg('a1', '**真实回复**'),
+      assistantMsg('a2', '这是压缩摘要内容', { isCompactionSummary: true })
+    ]
+    expect(lastReplyText(messages)).toBe('真实回复')
+  })
+
+  it('IS-03 returns null when every assistant message is a compaction summary', () => {
+    const messages: ChatMessage[] = [
+      assistantMsg('a1', '摘要一', { isCompactionSummary: true }),
+      assistantMsg('a2', '摘要二', { isCompactionSummary: true })
+    ]
+    expect(lastReplyText(messages)).toBeNull()
+  })
+})
+
+describe('IS-04 lastReplyText empty and malformed fallbacks', () => {
+  it('IS-04 returns null for empty array, user-only, or all empty-after-strip assistant messages', () => {
+    expect(lastReplyText([])).toBeNull()
+    expect(lastReplyText([userMsg('u1', 'hello'), notifyMsg('n1', 'err')])).toBeNull()
+    expect(
+      lastReplyText([
+        assistantMsg('a1', '```js\n1\n```'),
+        assistantMsg('a2', '![](a.png)'),
+        assistantMsg('a3', '---')
+      ])
+    ).toBeNull()
+  })
+
+  it('IS-04 does not throw when assistant content is non-string and returns null or falls back', () => {
+    const malformedUndefined = {
+      ...assistantMsg('a-undef', ''),
+      content: undefined
+    } as unknown as ChatMessage
+    const malformedNull = {
+      ...assistantMsg('a-null', ''),
+      content: null
+    } as unknown as ChatMessage
+    const malformedNum = {
+      ...assistantMsg('a-num', ''),
+      content: 42
+    } as unknown as ChatMessage
+
+    expect(lastReplyText([malformedUndefined, malformedNull, malformedNum])).toBeNull()
+    expect(lastReplyText([assistantMsg('a1', '**正常文本**'), malformedNull])).toBe('正常文本')
+  })
+})
+
+describe('IS-05 requestSummaryOf across InputRequest kinds', () => {
+  it('IS-05 strips Markdown from choice and form questions', () => {
+    expect(requestSummaryOf(choiceReq('请选择 **方案 A** 或 [方案 B](https://example.com)'))).toBe(
+      '请选择 方案 A 或 方案 B'
+    )
+    expect(requestSummaryOf(formReq('请填写 `API_KEY`（_必填_）'))).toBe('请填写 API_KEY（必填）')
+  })
+
+  it('IS-05 strips Markdown from ask description when present and non-empty', () => {
+    expect(requestSummaryOf(askReq('rm -rf dist', '清理 **构建目录** 中的 `dist`'))).toBe(
+      '清理 构建目录 中的 dist'
+    )
+  })
+
+  it('IS-05 returns raw command verbatim when ask description is missing or whitespace-only', () => {
+    const cmd = 'python my_file.py --glob "**/*.ts" | grep {{REDACTED_KEY_abcd1234}}'
+    expect(requestSummaryOf(askReq(cmd))).toBe(cmd)
+    expect(requestSummaryOf(askReq(cmd, '   \n\t '))).toBe(cmd)
+  })
+})
+
+describe('IS-06 requestSummaryOf fallback when Markdown strips to empty', () => {
+  it('IS-06 ask with empty-after-strip description falls back to raw command', () => {
+    const cmd = 'cat my_file.py | grep "**foo**"'
+    expect(requestSummaryOf(askReq(cmd, '---'))).toBe(cmd)
+    expect(requestSummaryOf(askReq(cmd, '![](a.png)'))).toBe(cmd)
+  })
+
+  it('IS-06 choice and form with empty-after-strip question fall back to raw question', () => {
+    expect(requestSummaryOf(choiceReq('---'))).toBe('---')
+    expect(requestSummaryOf(choiceReq('![](a.png)'))).toBe('![](a.png)')
+    expect(requestSummaryOf(formReq('---'))).toBe('---')
+    expect(requestSummaryOf(formReq('```sh\n```'))).toBe('```sh\n```')
   })
 })

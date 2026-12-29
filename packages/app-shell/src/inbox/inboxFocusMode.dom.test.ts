@@ -10,6 +10,7 @@
  *   INF-07 空态（无 tracking 或仅有 archived 跟踪项）淡化与恢复
  *   INF-08 同一挂载实例内的动态切换时序（会话 ↔ 跟踪项 ↔ 子询问归零 ↔ 关闭专注模式 ↔ 清空当前会话）
  *   INF-09 淡化下点击交互不阻塞，以及 activeSessionId 变更后面板内焦点归还（blur）
+ *   IV-05  已读带摘录行在专注模式下的未选中/选中淡化、表面/层级样式与点击交互不回归
  *
  * mock 沿用 inboxPanel.dom.test.ts 的 `@shuvix/chat-ui` 替身，并将 `focusMode` 暴露为可变字段。
  * 文件是 `.ts`，一律 createElement。
@@ -759,5 +760,72 @@ describe('INF-09 interactions stay unblocked while dimmed and focus blurs on act
     setActive('RUN')
     await mountPanel(props)
     expect(panel.contains(document.activeElement)).toBe(false)
+  })
+})
+
+// ─── IV-05 已读带摘录行专注模式淡化与点击交互回归 ────────────────────────────────
+
+describe('IV-05 read row with reply excerpt in focus mode', () => {
+  it('IV-05 dims unselected read row with stripped excerpt, keeps click interactive, and brightens when selected', async () => {
+    const onSelectSession = vi.fn((id: string) => {
+      setActive(id)
+    })
+    store.focusMode = true
+    store.activeSessionId = 'other'
+    store.sessions = [session('RD'), session('RD2'), session('other')]
+    store.unreadState = {
+      unread: {},
+      read: { RD: readAt(200), RD2: readAt(100) }
+    }
+    store.api.message.list = async (id: string) => [
+      {
+        id: `m-${id}`,
+        sessionId: id,
+        role: 'assistant',
+        type: 'message',
+        content: `## **已完成** 任务 ${id}`,
+        model: 'm',
+        createdAt: 0,
+        blocks: [{ type: 'text', text: `## **已完成** 任务 ${id}` }],
+        metadata: null
+      }
+    ]
+
+    const props: InboxPanelProps = { onSelectSession }
+    await mountPanel(props)
+
+    // 未选中态：已读带摘录行淡化且去 Markdown 预览可见，具备未选中表面与层级样式
+    const rd = mustEl('[data-inbox-unread="RD"][data-inbox-read]')
+    const rdTitle = rd.querySelector<HTMLElement>('[data-inbox-line-title]')!
+    const rdPreview = rd.querySelector<HTMLElement>('[data-inbox-line-preview]')!
+    expectNotSelected(rd, 'RD unselected')
+    expectDimmed(rd, 'RD unselected')
+    expect(rd.classList.contains('bg-bg-tertiary/35')).toBe(true)
+    expect(rdTitle.classList.contains('font-medium')).toBe(true)
+    expect(rdTitle.classList.contains('text-text-primary/85')).toBe(true)
+    expect(rdPreview.textContent).toBe('已完成 任务 RD')
+    expect(rdPreview.classList.contains('text-text-tertiary/85')).toBe(true)
+
+    // 淡化下点击仍可触发选中回调，不阻塞交互
+    const openBtn = rd.querySelector<HTMLButtonElement>('[data-inbox-line-open]')!
+    act(() => openBtn.click())
+    expect(onSelectSession).toHaveBeenCalledExactlyOnceWith('RD')
+
+    // 选中态：RD 豁免淡化、切换选中表面与文本层级；另一条已读带摘录行 RD2 保持淡化
+    await mountPanel(props)
+    const rdSelected = mustEl('[data-inbox-unread="RD"][data-inbox-read]')
+    const rdSelectedTitle = rdSelected.querySelector<HTMLElement>('[data-inbox-line-title]')!
+    const rdSelectedPreview = rdSelected.querySelector<HTMLElement>('[data-inbox-line-preview]')!
+    expectSelected(rdSelected, 'RD selected')
+    expectBright(rdSelected, 'RD selected')
+    expect(rdSelected.classList.contains('bg-bg-active/80')).toBe(true)
+    expect(rdSelectedTitle.classList.contains('text-text-primary')).toBe(true)
+    expect(rdSelectedPreview.textContent).toBe('已完成 任务 RD')
+    expect(rdSelectedPreview.classList.contains('text-text-secondary/80')).toBe(true)
+
+    const rd2 = mustEl('[data-inbox-unread="RD2"][data-inbox-read]')
+    expectNotSelected(rd2, 'RD2')
+    expectDimmed(rd2, 'RD2')
+    expect(rd2.querySelector('[data-inbox-line-preview]')?.textContent).toBe('已完成 任务 RD2')
   })
 })

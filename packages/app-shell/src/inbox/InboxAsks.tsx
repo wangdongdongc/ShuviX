@@ -37,6 +37,7 @@ import {
   type InboxAsk,
   type InboxFamily
 } from './inboxItems'
+import { plainPreview } from '../common/plainPreview'
 import { FullAccessShield, GlyphCell, InboxLine } from './InboxLine'
 
 /** 焦点在可编辑元素里时 J / K 是打字 */
@@ -243,14 +244,18 @@ function AskGlyph({ request }: { request: InputRequest }): React.JSX.Element {
 
 /** 收起时那一句：选择题是问题；审批是工具写的说明，没有说明就是命令本身 */
 function AskSummary({ request }: { request: InputRequest }): React.JSX.Element {
-  const description = request.kind === 'ask' ? request.description?.trim() : request.question
-  return description ? (
-    <RedactedText text={description} />
-  ) : (
-    <code className="font-mono text-[12px]">
-      <RedactedText text={request.kind === 'ask' ? request.command : ''} />
-    </code>
-  )
+  if (request.kind === 'ask') {
+    const description = request.description ? plainPreview(request.description) : ''
+    return description ? (
+      <RedactedText text={description} />
+    ) : (
+      <code className="font-mono text-[12px]">
+        <RedactedText text={request.command} />
+      </code>
+    )
+  }
+  const question = plainPreview(request.question)
+  return <RedactedText text={question || request.question} />
 }
 
 export interface InboxAskRowProps {

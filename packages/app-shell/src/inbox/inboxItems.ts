@@ -14,6 +14,7 @@ import type { Session, SessionRunKind } from '@shuvix/chat-ui'
 import type { ChatMessage } from '@shuvix/chat-protocol/types/chatMessage'
 import type { InputRequest } from '@shuvix/chat-protocol/types/inputRequest'
 import type { SessionUnread } from '@shuvix/chat-protocol/sessionUnread'
+import { plainPreview } from '../common/plainPreview'
 
 export interface InboxItem {
   session: Session
@@ -261,8 +262,11 @@ export function askContextOf(messages: ChatMessage[], toolCallId: string): strin
 
 /** 收起时那一行的一句话：选择题 / 表单是问题本身；审批是工具写的说明，没有就是命令 / 路径 */
 export function requestSummaryOf(request: InputRequest): string {
-  if (request.kind === 'ask') return request.description?.trim() || request.command
-  return request.question
+  if (request.kind === 'ask') {
+    const desc = request.description ? plainPreview(request.description) : ''
+    return desc || request.command
+  }
+  return plainPreview(request.question) || request.question
 }
 
 /** 等了几分钟（向下取整，不小于 0） */
@@ -270,11 +274,15 @@ export function waitedMinutes(createdAt: number, now: number): number {
   return Math.max(0, Math.floor((now - createdAt) / 60_000))
 }
 
-/** 一条会话最后那张有字的助手卡片的正文（收件箱「新回复」那一行的摘录）；没有 → null */
+/** 一条会话最后那张压完还有字的助手卡片的纯文本摘录（收件箱「新回复」那一行的摘录）；没有 → null */
 export function lastReplyText(messages: ChatMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
-    if (m.role === 'assistant' && m.content.trim()) return m.content.trim()
+    if (m.role !== 'assistant' || typeof m.content !== 'string') continue
+    const meta = m.metadata as { isCompactionSummary?: boolean } | undefined
+    if (meta?.isCompactionSummary) continue
+    const text = plainPreview(m.content)
+    if (text) return text
   }
   return null
 }

@@ -145,7 +145,7 @@ export function InboxUnreadRow({
           isRead
             ? selected
               ? 'font-medium text-text-primary'
-              : 'text-text-secondary group-hover:text-text-primary'
+              : 'font-medium text-text-primary/85 group-hover:text-text-primary'
             : 'font-semibold text-text-primary'
         }
         preview={preview}
