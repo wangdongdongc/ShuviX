@@ -1,16 +1,7 @@
 import { getSessionChannelApi, getHostApi } from '@shuvix/chat-ui'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  FolderOpen,
-  PanelBottom,
-  PanelLeft,
-  PictureInPicture2,
-  Pin,
-  PinOff,
-  SlidersHorizontal,
-  X
-} from 'lucide-react'
+import { PanelBottom, PanelLeft, PictureInPicture2, Pin, PinOff, X } from 'lucide-react'
 import { useChatStore } from '@shuvix/chat-ui'
 import { useSidebarStore } from '../../stores/sidebarStore'
 import { useBottomPanelStore } from '../../stores/bottomPanelStore'
@@ -27,7 +18,9 @@ import {
   SessionPanel,
   SessionToolbar,
   StatusBanner,
-  useSessionPanelReveal
+  useSessionPanelReveal,
+  useSessionPanelTool,
+  type SessionPanelTool
 } from '@shuvix/app-shell'
 import { EmptySessionHint } from './WelcomeView'
 import { BotBindingChip } from './BotBindingChip'
@@ -44,6 +37,13 @@ import {
   type NativeRailSpec
 } from '../../mobile/nativeRailBridge'
 import { VerticalRail, VerticalRailAction, VerticalRailCapsule } from '../../mobile/VerticalRail'
+import { SessionRailCapsule } from '../../mobile/SessionRailCapsule'
+import {
+  sessionRailActionKindOfId,
+  toNativeSessionRailGroup,
+  useSessionRailItems,
+  type SessionRailActionKind
+} from '../../mobile/sessionRailActions'
 import { useSessionPanelStore } from '../../stores/sessionPanelStore'
 
 /**
@@ -88,8 +88,8 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   // 顶栏保持极简只留标题；展开竖屏（topTrailingOnlyStatusBar）则把按钮簇前置到左上角避让右上状态环。
   const useDesktopVerticalRail = verticalBarEdge !== 'none' && pinnedMode !== 'floating'
   const leadingHeaderActions = topTrailingOnlyStatusBar && !useDesktopVerticalRail
-  const sessionPanelActiveTool = useSessionPanelStore((s) =>
-    activeSessionId ? (s.openBySession[activeSessionId] ?? null) : null
+  const sessionPanelActiveTool = useSessionPanelTool(
+    useDesktopVerticalRail ? activeSessionId : null
   )
 
   // agent 监控轮询订阅（全局引用计数）：会话视图常驻，驱动横幅上的 profile 标记。
@@ -302,15 +302,36 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
     />
   )
 
-  const toggleFilesPanel = useCallback((): void => {
-    if (!activeSessionId) return
-    const store = useSessionPanelStore.getState()
-    if (sessionPanelActiveTool) {
-      store.close(activeSessionId)
-    } else {
-      store.show(activeSessionId, 'files')
-    }
-  }, [activeSessionId, sessionPanelActiveTool])
+  const toggleSessionPanelTool = useCallback(
+    (tool: SessionPanelTool): void => {
+      if (!activeSessionId) return
+      const store = useSessionPanelStore.getState()
+      if (sessionPanelActiveTool === tool) {
+        store.close(activeSessionId)
+      } else {
+        store.show(activeSessionId, tool)
+      }
+    },
+    [activeSessionId, sessionPanelActiveTool]
+  )
+
+  const sessionRailItems = useSessionRailItems({
+    sessionId: activeSessionId,
+    enabled: useDesktopVerticalRail,
+    includeTools: pinnedMode !== 'placeholder',
+    activeTool: sessionPanelActiveTool
+  })
+
+  const handleSessionRailAction = useCallback(
+    (kind: SessionRailActionKind): void => {
+      if (!activeSessionId || !sessionRailItems.some((item) => item.kind === kind)) return
+      if (kind === 'config') setShowSessionConfig(true)
+      else toggleSessionPanelTool(kind)
+    },
+    [activeSessionId, sessionRailItems, toggleSessionPanelTool]
+  )
+
+  const nativeSessionGroup = toNativeSessionRailGroup(sessionRailItems, 'desktop-session')
 
   const nativeDesktopRailSpec: NativeRailSpec | null = useDesktopVerticalRail
     ? {
@@ -334,31 +355,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
               }
             ]
           },
-          ...(activeSessionId
-            ? [
-                {
-                  id: 'desktop-session',
-                  zone: 'bottom' as const,
-                  items: [
-                    ...(pinnedMode !== 'placeholder'
-                      ? [
-                          {
-                            id: 'desktop-files',
-                            symbol: 'folder',
-                            active: sessionPanelActiveTool !== null,
-                            accessibilityLabel: t('mobile.files')
-                          }
-                        ]
-                      : []),
-                    {
-                      id: 'desktop-config',
-                      symbol: 'slider.horizontal.3',
-                      accessibilityLabel: t('sessionConfig.title')
-                    }
-                  ]
-                }
-              ]
-            : [])
+          ...(nativeSessionGroup ? [nativeSessionGroup] : [])
         ]
       }
     : null
@@ -366,8 +363,10 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
   useNativeVerticalRail(10, nativeDesktopRailSpec, ({ id }) => {
     if (id === 'desktop-sidebar') toggleSidebar()
     else if (id === 'desktop-terminal') toggleBottomPanel()
-    else if (id === 'desktop-files') toggleFilesPanel()
-    else if (id === 'desktop-config' && activeSessionId) setShowSessionConfig(true)
+    else {
+      const kind = sessionRailActionKindOfId(id)
+      if (kind) handleSessionRailAction(kind)
+    }
   })
 
   useSuppressNativeVerticalRail(showSessionConfig)
@@ -404,29 +403,7 @@ export function ChatView({ pinnedMode }: ChatViewProps = {}): React.JSX.Element 
             <PanelBottom size={19} aria-hidden="true" />
           </VerticalRailAction>
         </VerticalRailCapsule>
-        {activeSessionId && (
-          <VerticalRailCapsule>
-            {pinnedMode !== 'placeholder' && (
-              <VerticalRailAction
-                onClick={toggleFilesPanel}
-                active={sessionPanelActiveTool !== null}
-                aria-label={t('mobile.files')}
-                title={t('mobile.files')}
-                label={t('mobile.files')}
-              >
-                <FolderOpen size={19} aria-hidden="true" />
-              </VerticalRailAction>
-            )}
-            <VerticalRailAction
-              onClick={() => setShowSessionConfig(true)}
-              aria-label={t('sessionConfig.title')}
-              title={t('sessionConfig.title')}
-              label={t('mobile.details')}
-            >
-              <SlidersHorizontal size={18} aria-hidden="true" />
-            </VerticalRailAction>
-          </VerticalRailCapsule>
-        )}
+        <SessionRailCapsule items={sessionRailItems} onAction={handleSessionRailAction} />
       </VerticalRail>
     </div>
   )

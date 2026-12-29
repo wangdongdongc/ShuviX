@@ -81,12 +81,14 @@ import {
   useSuppressNativeVerticalRail,
   type NativeRailSpec
 } from './nativeRailBridge'
+import { VerticalRail, VerticalRailCircleButton } from './VerticalRail'
+import { SessionRailCapsule } from './SessionRailCapsule'
 import {
-  VerticalRail,
-  VerticalRailAction,
-  VerticalRailCapsule,
-  VerticalRailCircleButton
-} from './VerticalRail'
+  sessionRailActionKindOfId,
+  toNativeSessionRailGroup,
+  useSessionRailItems,
+  type SessionRailActionKind
+} from './sessionRailActions'
 
 export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.Element {
   const { t } = useTranslation()
@@ -244,6 +246,22 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
     if (action === 'details') pushDetail('index')
   }
 
+  const sessionRailItems = useSessionRailItems({
+    sessionId: activeSessionId,
+    enabled: isVerticalRail
+  })
+
+  const handleSessionRailAction = useCallback(
+    (kind: SessionRailActionKind): void => {
+      if (!activeSessionId || !sessionRailItems.some((item) => item.kind === kind)) return
+      if (kind === 'config') pushDetail('index')
+      else pushPanel(kind, true)
+    },
+    [activeSessionId, sessionRailItems, pushDetail, pushPanel]
+  )
+
+  const nativeSessionGroup = toNativeSessionRailGroup(sessionRailItems, 'chat-actions')
+
   const nativeChatRailSpec: NativeRailSpec | null = isVerticalRail
     ? {
         visible: true,
@@ -264,42 +282,17 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
               }
             ]
           },
-          {
-            id: 'chat-actions',
-            zone: 'bottom',
-            items: [
-              {
-                id: 'chat-details',
-                symbol: 'info.circle',
-                disabled: !activeSessionId,
-                dot: asks > 0 ? 'warning' : replying ? 'accent' : undefined,
-                accessibilityLabel: t('mobile.details')
-              },
-              {
-                id: 'chat-menu',
-                symbol: 'ellipsis',
-                disabled: !activeSessionId,
-                accessibilityLabel: t('mobile.moreActions')
-              }
-            ]
-          }
+          ...(nativeSessionGroup ? [nativeSessionGroup] : [])
         ]
       }
     : null
 
-  useNativeVerticalRail(20, nativeChatRailSpec, ({ id, rect }) => {
+  useNativeVerticalRail(20, nativeChatRailSpec, ({ id }) => {
     if (id === 'chat-back') {
       onBack()
-    } else if (id === 'chat-details' && activeSessionId) {
-      pushDetail('index')
-    } else if (id === 'chat-menu' && activeSessionId) {
-      setMenuAnchor({
-        right:
-          verticalBarEdge === 'leading'
-            ? Math.min(window.innerWidth - 12, rect.right + 220)
-            : rect.left - 8,
-        bottom: rect.top
-      })
+    } else {
+      const kind = sessionRailActionKindOfId(id)
+      if (kind) handleSessionRailAction(kind)
     }
   })
 
@@ -516,7 +509,11 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
           }`}
         >
           {chatBody}
-          <VerticalRail edge={verticalBarEdge} roleName="chat">
+          <VerticalRail
+            edge={verticalBarEdge}
+            roleName="chat"
+            hidden={detail !== null || panel.length > 0}
+          >
             <VerticalRailCircleButton
               data-mobile-back=""
               onClick={onBack}
@@ -529,47 +526,7 @@ export function MobileChatView({ onBack }: { onBack: () => void }): React.JSX.El
             >
               <ChevronLeft size={24} aria-hidden="true" />
             </VerticalRailCircleButton>
-            <VerticalRailCapsule>
-              <VerticalRailAction
-                data-mobile-chat-title=""
-                onClick={() => activeSessionId && pushDetail('index')}
-                disabled={!activeSessionId}
-                aria-label={t('mobile.details')}
-                title={title || t('mobile.details')}
-                label={t('mobile.details')}
-              >
-                <span className="relative inline-flex items-center justify-center">
-                  <Info size={19} aria-hidden="true" />
-                  {(asks > 0 || replying) && (
-                    <span
-                      className={`absolute -top-0.5 -right-1 h-2 w-2 rounded-full ${
-                        asks > 0 ? 'bg-warning' : 'bg-accent animate-pulse'
-                      }`}
-                    />
-                  )}
-                </span>
-              </VerticalRailAction>
-              <VerticalRailAction
-                data-mobile-chat-menu=""
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect()
-                  setMenuAnchor({
-                    right:
-                      verticalBarEdge === 'leading'
-                        ? Math.min(window.innerWidth - 12, rect.right + 220)
-                        : rect.left - 8,
-                    bottom: rect.top
-                  })
-                }}
-                aria-haspopup="menu"
-                aria-expanded={menuAnchor !== null}
-                aria-label={t('mobile.moreActions')}
-                disabled={!activeSessionId}
-                label={t('mobile.moreActions')}
-              >
-                <CircleEllipsis size={20} aria-hidden="true" />
-              </VerticalRailAction>
-            </VerticalRailCapsule>
+            <SessionRailCapsule items={sessionRailItems} onAction={handleSessionRailAction} />
           </VerticalRail>
         </div>
       ) : (

@@ -105,6 +105,12 @@ vi.mock('@shuvix/chat-ui', async () => {
     selectStreamingSessions: (s: ChatState) => s.streaming,
     selectSessionForkable: (s: ChatState, id: string | null) => !!id && s.forkable[id] === true,
     useBgTasks: (id: string | null) => rec.tasks[id ?? ''] ?? [],
+    useBgTaskCount: (id: string | null) => (id ? (rec.tasks[id]?.length ?? 0) : 0),
+    useBgTaskRunningCount: (id: string | null) =>
+      id
+        ? (rec.tasks[id]?.filter((t) => t.status === 'running' || t.status === 'waiting-input')
+            .length ?? 0)
+        : 0,
     useBgTaskStore: { getState: () => ({ tasks: rec.bgTasks }) },
     useSessionFork: () => ({
       available: rec.canFork,
@@ -149,6 +155,7 @@ vi.mock('@shuvix/app-shell', async () => {
         h('button', { type: 'button', onClick: onConfirm as () => void })
       ),
     useInboxSections: () => rec.sections,
+    useSessionArtifactCount: () => 0,
     useSessionExport:
       () =>
       (...args: unknown[]) =>

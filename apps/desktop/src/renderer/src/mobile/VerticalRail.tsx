@@ -119,6 +119,7 @@ export interface VerticalRailActionProps extends Omit<
   'className'
 > {
   active?: boolean
+  badge?: number
   /** 仅作无障碍 aria-label / tooltip，不在图标下方渲染文字 */
   label?: string
   className?: string
@@ -127,6 +128,7 @@ export interface VerticalRailActionProps extends Omit<
 /** 胶囊内的单个纯图标圆形操作项（无文字标签） */
 export function VerticalRailAction({
   active = false,
+  badge,
   label,
   className = '',
   children,
@@ -140,13 +142,21 @@ export function VerticalRailAction({
       aria-label={ariaLabel ?? label}
       title={title ?? label}
       {...rest}
-      className={`flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 active:scale-95 disabled:opacity-40 ${
+      className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 active:scale-95 disabled:opacity-40 ${
         active
           ? 'bg-accent/15 text-accent shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-accent)_22%,transparent)]'
           : 'text-text-secondary hover:text-text-primary active:bg-bg-hover/60'
       } ${className}`}
     >
       {children}
+      {typeof badge === 'number' && badge > 0 && (
+        <span
+          data-rail-badge=""
+          className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-white shadow-sm"
+        >
+          {badge > 99 ? '99+' : badge}
+        </span>
+      )}
     </button>
   )
 }
