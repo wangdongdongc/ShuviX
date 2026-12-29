@@ -59,6 +59,9 @@ services:
       - SHUVIX_RUNNER_SUDO=0
     volumes:
       - ./workspace:/workspace
+      # Skills often include executable CLI scripts, so they belong to the execution plane.
+      # Mounting ./config/skills keeps user skills accessible to both bash/CLI execution and the sidebar.
+      - ./config/skills:/home/shuvix/.shuvix/skills
       - execd-bin:/run/shuvix-bin:ro
     networks:
       - shuvix-internal

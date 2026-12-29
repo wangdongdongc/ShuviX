@@ -106,6 +106,8 @@ if [ "$CURRENT_UID" = "0" ]; then
   export HOME="/home/shuvix"
 
   chown "${PUID}:${PGID}" /home/shuvix 2>/dev/null || true
+  mkdir -p /home/shuvix/.shuvix/skills 2>/dev/null || true
+  chown "${PUID}:${PGID}" /home/shuvix/.shuvix /home/shuvix/.shuvix/skills 2>/dev/null || true
 
   if is_yes "$SHUVIX_CHOWN_WORKSPACE"; then
     find "$SHUVIX_WORKSPACE_DIR" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown "${PUID}:${PGID}" {} + 2>/dev/null || \

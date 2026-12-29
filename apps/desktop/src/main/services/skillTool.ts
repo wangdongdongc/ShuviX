@@ -1,44 +1,127 @@
 /**
  * 桌面 Skill 工具 —— 复用 `@shuvix/agent-runtime` 的 `SharedSkillTool`（与 iOS 单一真源），
- * 只注入桌面 `skillService` 与 ripgrep 文件采样。
+ * 只注入桌面 `skillService` 与文件采样：
+ * - 内置技能（`source === 'builtin'`）位于控制面随包目录，走控制面本机 `node:fs/promises` 采样；
+ * - 用户 / 共用 / 外部 / 项目级技能位于执行面，经 `shuvix-execd`（`rgFiles`）采样，返回执行面真实路径。
  */
-import { resolve } from 'path'
-import { SharedSkillTool, type SkillShelf } from '@shuvix/agent-runtime'
+import { readdir } from 'node:fs/promises'
+import { join, posix as posixPath, resolve } from 'node:path'
+import { SharedSkillTool, type SkillShelf, type SkillSource } from '@shuvix/agent-runtime'
+import type { ExecClient } from '@shuvix/exec-client'
+import { isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
 import { rgFiles } from '../utils/toolUtils/ripgrep'
 import { skillService } from './skillService'
 import { t } from '../i18n'
 import { registerBuiltinTool } from './toolRegistry'
+import type { Skill } from '../types'
 
 export type { SkillShelf }
 
-async function scanSkillFiles(basePath: string): Promise<string[]> {
-  const limit = 10
+const MAX_SAMPLED_FILES = 10
+
+/** 控制面随包内置技能目录的轻量递归采样（绝不把控制面路径发给外部执行容器） */
+async function scanControlPlaneSkillFiles(basePath: string): Promise<string[]> {
   const result: string[] = []
+  async function walk(dir: string): Promise<void> {
+    if (result.length >= MAX_SAMPLED_FILES) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (result.length >= MAX_SAMPLED_FILES) return
+      if (entry.name === '.git') continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(full)
+      } else if (entry.isFile()) {
+        if (entry.name === 'SKILL.md') continue
+        result.push(resolve(full))
+      }
+    }
+  }
+  await walk(basePath)
+  return result
+}
+
+async function scanSkillFiles(
+  basePath: string,
+  source: SkillSource,
+  execClient?: ExecClient
+): Promise<string[]> {
+  if (source === 'builtin') {
+    return await scanControlPlaneSkillFiles(basePath)
+  }
+  const result: string[] = []
+  const remote = Boolean(execClient) || isExternalDefaultExecd()
   try {
-    for await (const file of rgFiles({ cwd: basePath, hidden: true })) {
+    for await (const file of rgFiles({
+      cwd: basePath,
+      hidden: true,
+      ...(execClient ? { client: execClient } : {}),
+      ...(remote ? { isRemote: true } : {})
+    })) {
       if (file.includes('SKILL.md')) continue
-      result.push(resolve(basePath, file))
-      if (result.length >= limit) break
+      result.push(remote ? posixPath.resolve(basePath, file) : resolve(basePath, file))
+      if (result.length >= MAX_SAMPLED_FILES) break
     }
   } catch {
-    // ignore — rg may fail on missing directories
+    // ignore — directory may be missing or unreadable
   }
   return result
 }
 
+export interface SkillToolOptions {
+  initialSkills?: Skill[]
+  execClient?: ExecClient
+}
+
 export class SkillTool extends SharedSkillTool {
-  constructor(shelf: SkillShelf, projectPath?: string) {
+  constructor(shelf: SkillShelf, projectPath?: string, opts?: SkillToolOptions) {
     super(
       {
         label: t('tool.skillLabel'),
         findModelInvocable: (p) => skillService.findModelInvocable(p),
         findAll: (p) => skillService.findAll(p),
-        scanSkillFiles
+        ...(opts?.initialSkills ? { initialSkills: opts.initialSkills } : {}),
+        refreshModelInvocable: (p) =>
+          typeof skillService.findModelInvocableAsync === 'function'
+            ? skillService.findModelInvocableAsync(p, opts?.execClient)
+            : Promise.resolve(skillService.findModelInvocable(p)),
+        scanSkillFiles: (basePath, source) => scanSkillFiles(basePath, source, opts?.execClient)
       },
       shelf,
       projectPath
     )
   }
+}
+
+/** 异步构造桌面 SkillTool：在外部执行环境 / 远端会话下先经 shuvix-execd 扫描技能，再同步挂载货架 */
+export async function createSkillTool(
+  shelf: SkillShelf,
+  projectPath?: string,
+  execClient?: ExecClient
+): Promise<SkillTool> {
+  // 兼容单测中只 mock 同步 findModelInvocable / findAll 的 skillService 替身
+  const hasAsync =
+    typeof skillService.findModelInvocableAsync === 'function' &&
+    typeof skillService.findAllAsync === 'function'
+  if (!hasAsync) {
+    return new SkillTool(shelf, projectPath, { execClient })
+  }
+  let initialSkills: Skill[]
+  if (shelf === 'enabled') {
+    initialSkills = await skillService.findModelInvocableAsync(projectPath, execClient)
+  } else {
+    const wanted = new Set(shelf.known)
+    initialSkills = (await skillService.findAllAsync(projectPath, execClient)).filter((s) =>
+      wanted.has(s.name)
+    )
+  }
+  return new SkillTool(shelf, projectPath, { initialSkills, execClient })
 }
 
 // 不再 hidden：档案 `shuvix-tools` 写 `skill` 才带技能工具（2026-10-28），agent md 属性卡的工具选择器

@@ -13,6 +13,7 @@ import { bool, num, obj, opt, str, type Schema } from '@earendil-works/pi-schema
 import {
   BaseTool,
   callOwnerOf,
+  spilledDiagnostic,
   type ToolCallScope,
   type UnconfinedReason
 } from '@shuvix/agent-runtime'
@@ -308,12 +309,24 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
     if (run.reason === 'abort') throw new Error(TOOL_ABORTED)
 
     // 折叠进度输出（仅匹配进度类命令时生效）
-    let text = collapseProgressOutput(run.output, params.command)
+    let text = run.spilled ? run.output : collapseProgressOutput(run.output, params.command)
     const exitCode = run.reason === 'timeout' ? 124 : (run.info.exitCode ?? 1)
     if (run.reason === 'timeout') {
       text += `\n\n[Command timed out (${timeout}s)]`
     } else if (exitCode !== 0) {
       text += `\n\n[Exit code: ${exitCode}]`
+    }
+
+    if (run.spilled) {
+      return {
+        content: [{ type: 'text' as const, text }],
+        details: {
+          ...this.details({ exitCode, cwd: effectiveCwd, sandbox }),
+          truncated: true,
+          persisted: true
+        },
+        diagnostics: [spilledDiagnostic(run.spilled.bytes, run.spilled.locator)]
+      }
     }
 
     // 输出长度的截断/落盘统一由 wrapToolOutput 在构建工具时处理
@@ -372,8 +385,21 @@ export class ShellCommandTool extends BaseTool<ShellCommandParamsSchema> {
     // 预热窗口内就退出了（打错命令 / 缺依赖）→ 按前台形态回话，不留后台条目
     if (started.kind === 'settled') {
       const exitCode = started.info.exitCode ?? 1
-      let text = collapseProgressOutput(started.output, params.command)
+      let text = started.spilled
+        ? started.output
+        : collapseProgressOutput(started.output, params.command)
       if (exitCode !== 0) text += `\n\n[Exit code: ${exitCode}]`
+      if (started.spilled) {
+        return {
+          content: [{ type: 'text' as const, text }],
+          details: {
+            ...this.details({ exitCode, cwd, sandbox }),
+            truncated: true,
+            persisted: true
+          },
+          diagnostics: [spilledDiagnostic(started.spilled.bytes, started.spilled.locator)]
+        }
+      }
       return {
         content: [{ type: 'text' as const, text }],
         details: this.details({ exitCode, cwd, sandbox })

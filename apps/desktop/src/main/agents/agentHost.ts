@@ -85,7 +85,7 @@ import {
 import { recordRead } from '../utils/toolUtils/fileTime'
 import { untilAborted } from '../utils/untilAborted'
 import { extensionPromptEntries } from '../services/extensionDiscovery'
-import { SkillTool } from '../services/skillTool'
+import { createSkillTool } from '../services/skillTool'
 import { skillService } from '../services/skillService'
 import { mcpService } from '../services/mcpService'
 import {
@@ -101,6 +101,7 @@ import {
   isSessionRemoteExecEnv,
   resolveSessionExecEnv
 } from '../services/sessionExecEnv'
+import type { ExecClient } from '@shuvix/exec-client'
 import { projectDao } from '../dao/projectDao'
 import {
   resolveInstructionContent,
@@ -130,6 +131,29 @@ const log = createLogger('AgentHost')
  * bot 会话不是项目的成员，项目提示词与项目名照样跟着它选的项目来。先看 projectId，没有才读 `workProject`：
  * 重建工具时不读会话配置（锁赢），而工作项目建会话时定死、之后不变，读它不违背这一条
  */
+/**
+ * 解析会话装配 SkillTool 时使用的项目路径与执行面 ExecClient：
+ * - 非本机运行环境（双容器、宿主机独立 execd、会话级 remote/unkernel）尽量使用会话自己的 ExecClient；
+ * - 挂载型远端环境（如 unkernel）下项目路径映射为容器/VM 内的 `remoteCwd`。
+ */
+async function resolveSkillExecTarget(
+  sessionId: string
+): Promise<{ projectPath?: string; execClient?: ExecClient }> {
+  const projectPath = sessionProject(sessionId)?.path
+  if (!isSessionRemoteExecEnv(sessionId)) {
+    return { projectPath }
+  }
+  try {
+    const env = await resolveSessionExecEnv(sessionId)
+    return {
+      projectPath: env.workspaceMode === 'mounted' ? (env.remoteCwd ?? projectPath) : projectPath,
+      execClient: env.client
+    }
+  } catch {
+    return { projectPath }
+  }
+}
+
 function sessionProject(
   sessionId: string
 ): Pick<Project, 'name' | 'path' | 'systemPrompt' | 'settings'> | undefined {
@@ -407,9 +431,11 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
       // 一视同仁；与 Claude Code / Codex 同一用法，2026-10-28）；带根会话项目的 projectPath（项目级
       // skills 可见）。只有这一次真有 skill 可给时才挂：空手的工具只是噪音。记进锁 / 记录的是真上架的
       // 那几个（重开时按它重建同一个货架，侧栏之后的开关不影响这个 agent）
-      const skillTool = req.names.includes(SKILL_TOOL)
-        ? new SkillTool('enabled', sessionProject(req.rootSessionId)?.path)
-        : undefined
+      let skillTool: Awaited<ReturnType<typeof createSkillTool>> | undefined
+      if (req.names.includes(SKILL_TOOL)) {
+        const target = await resolveSkillExecTarget(req.rootSessionId)
+        skillTool = await createSkillTool('enabled', target.projectPath, target.execClient)
+      }
       const skills = skillTool?.hasSkills ? skillTool.skillNames : []
 
       // MCP：并发连（实例按根会话：派生 agent 与根 agent 共用一份）；连上的按名单序排
@@ -526,15 +552,20 @@ export function createDesktopToolHost(deps: DesktopToolHostDeps): ToolHost {
         names: lock.toolNames,
         canSpawn: spawned.canSpawn
       })
+      let rebuiltSkillTool: Awaited<ReturnType<typeof createSkillTool>> | undefined
+      if (lock.skills.length > 0) {
+        const target = await resolveSkillExecTarget(sessionId)
+        rebuiltSkillTool = await createSkillTool(
+          { known: lock.skills },
+          target.projectPath,
+          target.execClient
+        )
+      }
       return {
         ...(offersAgent ? { agent: wrap(dispatchTool(ctx)) } : {}),
         // 锁赢（与 MCP 同一条规则）：锁记着的技能停用了也照样在架（要生效就销毁 agent），磁盘上没了的
         // 才掉出索引；锁里有技能工具就一直挂着（货架空了照实说「没有」）—— 重开不改工具表
-        ...(lock.skills.length > 0
-          ? {
-              skill: wrap(new SkillTool({ known: lock.skills }, sessionProject(sessionId)?.path))
-            }
-          : {}),
+        ...(rebuiltSkillTool ? { skill: wrap(rebuiltSkillTool) } : {}),
         // 按声明快照建，不连服务器：第一次调用时经同一条「用到才连」的路原地连上
         mcp: Object.entries(lock.mcp).map(([server, declarations]) => {
           const description = mcpNamespaceDescription(server)

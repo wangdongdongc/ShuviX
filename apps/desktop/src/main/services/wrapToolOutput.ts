@@ -38,7 +38,9 @@ import type {
 import { withToolAnswers } from '@shuvix/chat-protocol/types/toolAnswer'
 import { withToolReview } from '@shuvix/chat-protocol/types/toolReview'
 import { createLogger } from '../logger'
+import { getDefaultExecClient } from '../utils/execd/defaultExecClient'
 import { desktopSpillSink } from '../utils/toolUtils/processToolOutput'
+import type { ExecClient } from '@shuvix/exec-client'
 import { clearRestoredCategories, setRestoredCategories } from './redaction/restoredCalls'
 import { shellParser } from './shellParserService'
 import { TOOL_ABORTED } from './toolContext'
@@ -108,6 +110,18 @@ export type WrappableTool = AnyTool
 
 const log = createLogger('Redaction')
 
+async function execClientForSpill(sessionId: string): Promise<ExecClient> {
+  try {
+    const mod = await import('./sessionExecEnv')
+    if (typeof mod.resolveSessionExecEnv === 'function') {
+      return (await mod.resolveSessionExecEnv(sessionId)).client
+    }
+  } catch {
+    // 轻量工具单测未初始化 sessionRecords/SQLite 时回落到默认 ExecClient
+  }
+  return await getDefaultExecClient()
+}
+
 /**
  * 包装一个 durable 工具：内核（截断 / 落盘走 diagnostics / outputLimits …，见 wrapDurableOutput）
  * 之上叠 L1 全工具门与「已审查」标记。
@@ -131,7 +145,7 @@ export function wrapDurableTool(tool: WrappableTool, opts: WrapDurableToolOption
     maxBytes: opts.maxBytes,
     maxLines: opts.maxLines,
     spill: opts.spill,
-    sink: desktopSpillSink(sessionId)
+    sink: desktopSpillSink(sessionId, () => execClientForSpill(sessionId))
   })
 
   const gatedExecute: ToolRegistration['execute'] = async (rawArgs, api, context) => {

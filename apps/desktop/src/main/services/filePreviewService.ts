@@ -18,9 +18,16 @@ import { observeRegistryWrite } from './registryNotes'
 import { skillService } from './skillService'
 import { isPathWriteAllowed, resolveProjectConfig } from './toolContext'
 import { resolveReadPath } from '../utils/toolUtils/pathUtils'
+import {
+  controlPlaneFileSystemPort,
+  isControlPlanePath
+} from '../utils/toolUtils/controlPlaneFsPort'
 import { nodeFileSystemPort } from '../utils/toolUtils/nodeFileSystemPort'
+import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
 import type { FileReadResult } from '@shuvix/chat-protocol/types/filePreview'
 import { recordNoteLinks } from './fileLibrary'
+
+const encoder = new TextEncoder()
 
 /**
  * 一条会话里的文件路径 → 绝对路径（相对路径按会话的工作目录解析）—— 与预览 / 回写自己的解析同一个口径，
@@ -50,10 +57,14 @@ export async function previewSessionFile(sessionId: string, path: string): Promi
   }
 
   const absolutePath = resolveReadPath(path, workingDirectory ?? '')
+  const port =
+    isExternalDefaultExecd() && isControlPlanePath(absolutePath)
+      ? controlPlaneFileSystemPort
+      : nodeFileSystemPort
 
   // 桌面 port 操作绝对路径；结果里的 path 也用绝对路径 —— 渲染端媒体/PDF 拼
   // shuvix-preview://...&path=<abs> 交给 customProtocols 流式播放（需要绝对路径）。
-  return previewFile(nodeFileSystemPort, absolutePath)
+  return previewFile(port, absolutePath)
 }
 
 /**
@@ -77,6 +88,23 @@ export async function writeSessionFile(
   const config = resolveProjectConfig(sessionId)
   if (!isPathWriteAllowed(config, absolutePath)) {
     return { ok: false, error: 'Path is not writable (outside workspace)' }
+  }
+
+  // 外部默认执行环境下的执行面文件（工作区 md、执行面技能 SKILL.md 等）：直接经 shuvix-execd 原子写入
+  if (isExternalDefaultExecd() && !isControlPlanePath(absolutePath)) {
+    try {
+      const client = await getDefaultExecClient()
+      await client.writeBytes(absolutePath, encoder.encode(content), {
+        createDirs: true,
+        atomic: true
+      })
+      void recordNoteLinks(absolutePath, content).catch(() => undefined)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      skillService.noteFileWritten(absolutePath)
+    }
   }
 
   // 原子写：同目录临时文件 + rename。直接 writeFile 是「先截断后写」，并发读取方

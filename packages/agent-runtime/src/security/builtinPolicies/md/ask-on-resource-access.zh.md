@@ -22,7 +22,7 @@ shuvix-policy-rules:
     prompt: 这次写入会修改本会话可写范围之外的 ShuviX 内部资源。允许之前请确认目标和改动。
 ---
 
-**它做什么**：ShuviX 托管的内部资源（`shuvix://knowledge/…`、`shuvix://artifact/…`、`shuvix://bot/…`、`shuvix://daily/…`、`shuvix://tracking/…` 以及系统注册表）统一通过逻辑 `shuvix://` URI 访问，而不是本地物理路径。
+**它做什么**：ShuviX 托管的内部资源（`shuvix://knowledge/…`、`shuvix://artifact/…`、`shuvix://tool-result/…`、`shuvix://bot/…`、`shuvix://daily/…`、`shuvix://tracking/…` 以及系统注册表）统一通过逻辑 `shuvix://` URI 访问，而不是本地物理路径。
 
 智能体可以自由读取归属本会话或已为本会话启用的资源（如本会话的 artifacts、已勾选的知识库、绑定的 bot 档案），并写入本会话资源权限表（`vars.aclResourceWrite`）中允许的资源。访问其他内部资源前**先问你**。
 

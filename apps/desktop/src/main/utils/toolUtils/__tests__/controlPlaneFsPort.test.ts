@@ -7,11 +7,13 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const roots = vi.hoisted(() => ({
-  base: ''
+  base: '',
+  externalExecd: false
 }))
 
 vi.mock('../../paths', () => ({
   getShuvixConfigRoot: () => join(roots.base, 'config'),
+  getDefaultSkillsDir: () => join(roots.base, 'config', 'skills'),
   getDataDir: () => join(roots.base, 'data'),
   getBuiltinKnowledgeDir: () => join(roots.base, 'builtin', 'knowledge'),
   getBuiltinAgentsDir: () => join(roots.base, 'builtin', 'agents'),
@@ -20,10 +22,15 @@ vi.mock('../../paths', () => ({
   getBuiltinHooksDir: () => join(roots.base, 'builtin', 'hooks')
 }))
 
+vi.mock('../../execd/defaultExecClient', () => ({
+  isExternalDefaultExecd: () => roots.externalExecd
+}))
+
 import { controlPlaneFileSystemPort, isControlPlanePath } from '../controlPlaneFsPort'
 
 beforeEach(() => {
   roots.base = mkdtempSync(join(tmpdir(), 'shuvix-cp-fs-'))
+  roots.externalExecd = false
 })
 
 afterEach(() => {
@@ -51,6 +58,30 @@ describe('controlPlaneFsPort（D-01）', () => {
     expect(isControlPlanePath(`${configDir}-evil/secret.md`)).toBe(false)
     expect(isControlPlanePath(join(configDir, '..', 'workspace', 'a.txt'))).toBe(false)
     expect(isControlPlanePath('/workspace/project/src/index.ts')).toBe(false)
+  })
+
+  it('SK-NB-03: 外部 execd 模式下默认技能目录（~/.shuvix/skills）返回 false，控制面配置/data/builtin 返回 true，前缀碰撞返回 false', () => {
+    const configDir = join(roots.base, 'config')
+    const defaultSkillsDir = join(configDir, 'skills')
+    const dataDir = join(roots.base, 'data')
+    const builtinSkills = join(roots.base, 'builtin', 'skills')
+
+    // 本机模式下默认技能目录在 config 根内 → true
+    roots.externalExecd = false
+    expect(isControlPlanePath(join(defaultSkillsDir, 'demo', 'SKILL.md'))).toBe(true)
+
+    // 外部 execd 模式下默认技能目录归属执行面 → false（即使与控制面同 $HOME）
+    roots.externalExecd = true
+    expect(isControlPlanePath(defaultSkillsDir)).toBe(false)
+    expect(isControlPlanePath(join(defaultSkillsDir, 'demo', 'SKILL.md'))).toBe(false)
+
+    // 但同前缀兄弟目录（config/skills-other）仍在 config 根内 → true；而工作区与外部前缀碰撞 → false
+    expect(isControlPlanePath(join(configDir, 'skills-other', 'note.md'))).toBe(true)
+    expect(isControlPlanePath(join(configDir, 'agents', 'work.md'))).toBe(true)
+    expect(isControlPlanePath(join(dataDir, 'shuvix.db'))).toBe(true)
+    expect(isControlPlanePath(join(builtinSkills, 'drawing', 'SKILL.md'))).toBe(true)
+    expect(isControlPlanePath(`${configDir}-evil/a.md`)).toBe(false)
+    expect(isControlPlanePath('/workspace/proj/.claude/skills/x/SKILL.md')).toBe(false)
   })
 
   it('controlPlaneFileSystemPort 支持 stat / writeFile / readFile / readTextLines / readBytes / readdir / readLink / rename / remove', async () => {

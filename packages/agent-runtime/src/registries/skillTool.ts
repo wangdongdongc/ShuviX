@@ -10,7 +10,7 @@ import { obj, str, type Schema } from '@earendil-works/pi-schema'
 import type { SkillToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import { BaseTool } from '../tools/baseTool'
 import type { ToolResult } from '../tools/toolResult'
-import type { SkillEntry } from './skillRegistryCore'
+import type { SkillEntry, SkillSource } from './skillRegistryCore'
 
 const makeSkillParams = (hint: string): Schema<{ name: string }> =>
   obj({
@@ -25,7 +25,11 @@ export interface SkillToolHost {
   readonly label: string
   findModelInvocable: (projectPath?: string) => SkillEntry[]
   findAll: (projectPath?: string) => SkillEntry[]
-  scanSkillFiles?: (basePath: string) => Promise<string[]>
+  /** 可选：异步预取好的技能列表（外部执行环境经 shuvix-execd 异步扫描后直接注入） */
+  initialSkills?: SkillEntry[]
+  /** 可选：执行期按需异步刷新模型可调用技能列表（缺省回落同步 findModelInvocable） */
+  refreshModelInvocable?: (projectPath?: string) => Promise<SkillEntry[]>
+  scanSkillFiles?: (basePath: string, source: SkillSource) => Promise<string[]>
 }
 
 export class SharedSkillTool extends BaseTool<SkillParams> {
@@ -52,7 +56,9 @@ export class SharedSkillTool extends BaseTool<SkillParams> {
     this.label = host.label
     this.projectPath = projectPath
 
-    if (shelf === 'enabled') {
+    if (host.initialSkills) {
+      this.skills = [...host.initialSkills]
+    } else if (shelf === 'enabled') {
       this.skills = host.findModelInvocable(projectPath)
     } else {
       const wanted = new Set(shelf.known)
@@ -102,8 +108,10 @@ export class SharedSkillTool extends BaseTool<SkillParams> {
 
     let skill = this.skills.find((s) => s.name === skillName) ?? null
     if (!skill) {
-      skill =
-        this.host.findModelInvocable(this.projectPath).find((s) => s.name === skillName) ?? null
+      const refreshed = this.host.refreshModelInvocable
+        ? await this.host.refreshModelInvocable(this.projectPath).catch(() => [])
+        : this.host.findModelInvocable(this.projectPath)
+      skill = refreshed.find((s) => s.name === skillName) ?? null
       if (skill) this.skills = [...this.skills, skill]
     }
     if (!skill) {
@@ -119,7 +127,7 @@ export class SharedSkillTool extends BaseTool<SkillParams> {
     }
 
     const files = this.host.scanSkillFiles
-      ? await this.host.scanSkillFiles(skill.basePath).catch(() => [])
+      ? await this.host.scanSkillFiles(skill.basePath, skill.source).catch(() => [])
       : []
     const filesXml =
       files.length > 0

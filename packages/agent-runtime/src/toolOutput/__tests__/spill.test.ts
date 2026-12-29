@@ -15,6 +15,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   processToolOutput,
+  spilledDiagnostic,
   spillLocatorOf,
   truncationDiagnostic,
   type SpillSink,
@@ -288,5 +289,18 @@ describe('SPL 说明交回、不进正文（locatorInText: false —— pi-durab
     expect(spillLocatorOf({ severity: spilled.severity, message: spilled.message })).toBeUndefined()
     expect(spillLocatorOf(undefined)).toBeUndefined()
     expect(spillLocatorOf(null)).toBeUndefined()
+  })
+
+  it('TR-SPILL-04 spilledDiagnostic 与 spillLocatorOf 往返一致', () => {
+    const locator = 'shuvix://tool-result/t1.log'
+    const diag = spilledDiagnostic(200_000, locator)
+    expect(diag.severity).toBe('info')
+    expect(diag.code).toBe('spilled')
+    expect(diag.message).toContain(locator)
+    expect(spillLocatorOf(diag)).toBe(locator)
+
+    // 含特殊字符的 URI 也能精确还原
+    const specialLocator = 'shuvix://tool-result/sess%201/call_a;b.log'
+    expect(spillLocatorOf(spilledDiagnostic(65_536, specialLocator))).toBe(specialLocator)
   })
 })

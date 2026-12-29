@@ -14,6 +14,7 @@ export const SHUVIX_RESOURCE_SCHEME = 'shuvix://'
 export const RESOURCE_URI_KINDS = [
   'knowledge',
   'artifact',
+  'tool-result',
   'file',
   'bot',
   'daily',
@@ -34,6 +35,7 @@ const SINGLE_ENTRY_REGISTRY_KINDS = new Set<ResourceUriKind>(['bot', 'agent', 'p
 const ROOT_LISTABLE_KINDS = new Set<ResourceUriKind>([
   'knowledge',
   'artifact',
+  'tool-result',
   'bot',
   'daily',
   'tracking',
@@ -190,16 +192,16 @@ export function parseResourceUri(raw: string): ParsedResourceUri | null {
     }
   }
 
-  if (kind === 'artifact') {
+  if (kind === 'artifact' || kind === 'tool-result') {
     if (segments.length > 2) return null
     const target = segments[0]
     const relPath = segments[1]
     const uri = relPath
-      ? `${SHUVIX_RESOURCE_SCHEME}artifact/${encodeSegment(target)}/${encodeSegment(relPath)}`
-      : `${SHUVIX_RESOURCE_SCHEME}artifact/${encodeSegment(target)}`
+      ? `${SHUVIX_RESOURCE_SCHEME}${kind}/${encodeSegment(target)}/${encodeSegment(relPath)}`
+      : `${SHUVIX_RESOURCE_SCHEME}${kind}/${encodeSegment(target)}`
     return {
       uri,
-      kind: 'artifact',
+      kind,
       target,
       ...(relPath ? { relPath } : {}),
       ...(trailingSlash ? { trailingSlash: true } : {})
@@ -243,6 +245,19 @@ export function artifactResourceUri(name: string, sessionId?: string): string {
   return sessionId
     ? `${SHUVIX_RESOURCE_SCHEME}artifact/${encodeSegment(sessionId.normalize('NFC'))}/${n}`
     : `${SHUVIX_RESOURCE_SCHEME}artifact/${n}`
+}
+
+/** 构造执行面工具大结果资源 URI（省略 sessionId 时表示当前会话；省略 name 表示目录） */
+export function toolResultResourceUri(name?: string, sessionId?: string): string {
+  if (!name) {
+    return sessionId
+      ? `${SHUVIX_RESOURCE_SCHEME}tool-result/${encodeSegment(sessionId.normalize('NFC'))}`
+      : `${SHUVIX_RESOURCE_SCHEME}tool-result`
+  }
+  const n = encodeSegment(name.normalize('NFC'))
+  return sessionId
+    ? `${SHUVIX_RESOURCE_SCHEME}tool-result/${encodeSegment(sessionId.normalize('NFC'))}/${n}`
+    : `${SHUVIX_RESOURCE_SCHEME}tool-result/${n}`
 }
 
 /** 构造 bot 资源 URI */

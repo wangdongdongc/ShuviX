@@ -21,6 +21,7 @@ pub struct HelloResult {
     pub shell: String,
     pub home_dir: String,
     pub temp_dir: String,
+    pub tool_results_dir: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
     pub pid: u32,
@@ -72,6 +73,7 @@ pub fn handle_hello(
     let shell = default_shell();
     let home_dir = home_directory();
     let temp_dir = env::temp_dir().to_string_lossy().into_owned();
+    let tool_results_dir = tool_results_directory().to_string_lossy().into_owned();
     let workspace_root = env::var("SHUVIX_WORKSPACE_DIR")
         .ok()
         .map(|s| s.trim().to_string())
@@ -104,6 +106,7 @@ pub fn handle_hello(
             shell,
             home_dir,
             temp_dir,
+            tool_results_dir,
             workspace_root,
             pid: std::process::id(),
             uid,
@@ -146,4 +149,20 @@ pub fn home_directory() -> String {
     {
         env::var("HOME").unwrap_or_else(|_| "/".to_string())
     }
+}
+
+/// Execution-plane root directory for `shuvix://tool-result/...` files.
+/// Honors `SHUVIX_TOOL_RESULTS_DIR` when set to an absolute path; otherwise defaults to
+/// `<temp_dir>/shuvix-tool-results`.
+pub fn tool_results_directory() -> std::path::PathBuf {
+    if let Ok(raw) = env::var("SHUVIX_TOOL_RESULTS_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed);
+            if p.is_absolute() {
+                return p;
+            }
+        }
+    }
+    env::temp_dir().join("shuvix-tool-results")
 }

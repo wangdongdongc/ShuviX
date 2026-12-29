@@ -12,7 +12,7 @@ import {
   type SysInfo
 } from '@shuvix/exec-client'
 import { createLogger } from '../../logger'
-import { buildSpawnEnv } from '../paths'
+import { buildSpawnEnv, getToolResultsBase } from '../paths'
 import { resolveHostExecdPath } from './execdBinary'
 import { createChildStdioDuplex } from './nodeTransports'
 
@@ -49,9 +49,16 @@ class LocalExecManager {
   private async spawnAndConnect(gen: number): Promise<ExecClient> {
     const binPath = resolveHostExecdPath()
     const psk = generateExecdPskHex()
+    let toolResultsEnv: Record<string, string> | undefined
+    try {
+      const base = getToolResultsBase()
+      if (base) toolResultsEnv = { SHUVIX_TOOL_RESULTS_DIR: base }
+    } catch {
+      // unit tests with partial electron/paths mock fall back to execd default temp dir
+    }
     const child = spawn(binPath, ['--stdio', '--psk-stdin-line'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: buildSpawnEnv(),
+      env: buildSpawnEnv(toolResultsEnv),
       windowsHide: true
     })
     if (process.env.VITEST) {

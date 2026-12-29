@@ -1,9 +1,9 @@
+use crate::fs_ops::resolve_execd_path;
 use crate::protocol::{CreditGate, Frame, SepError, StreamRegistry};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -138,9 +138,13 @@ impl ExecManager {
         // Mode A: log_path provided -> OS writes directly to file (zero-copy, matching bgTaskService)
         // Mode B: stream_output -> single OS pipe (stdout+stderr merged) streamed over SEP STREAM_DATA
         let mut pipe_reader: Option<Box<dyn Read + Send>> = None;
+        let resolved_log_path = match params.log_path.as_deref() {
+            Some(raw) => Some(resolve_execd_path(raw)?),
+            None => None,
+        };
 
-        if let Some(ref log_path) = params.log_path {
-            if let Some(parent) = Path::new(log_path).parent() {
+        if let Some(ref log_path) = resolved_log_path {
+            if let Some(parent) = log_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent).map_err(SepError::from_io)?;
                 }
@@ -186,7 +190,7 @@ impl ExecManager {
         );
 
         let manager = Arc::clone(self);
-        let log_path_for_wait = params.log_path.clone();
+        let log_path_for_wait = resolved_log_path;
         let max_output = params.max_output_bytes;
 
         if let Some(mut reader) = pipe_reader {
@@ -345,7 +349,7 @@ fn stream_child_output(
 fn wait_and_notify(
     mut child: Child,
     proc_id: u32,
-    log_path: Option<String>,
+    log_path: Option<std::path::PathBuf>,
     manager: Arc<ExecManager>,
     tx: SyncSender<Frame>,
 ) {

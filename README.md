@@ -68,9 +68,11 @@ can serve as ShuviX's default execution environment as long as it runs the stand
 `shuvix-execd` binary (published per architecture on GitHub Releases, zero glibc dependency):
 
 1. **TCP over a private network (e.g. Docker Compose internal network)**:
+
    ```sh
    shuvix-execd --listen tcp://0.0.0.0:7767 --psk-env SHUVIX_EXECD_PSK
    ```
+
    Control plane env:
    - `SHUVIX_DEFAULT_EXECD_URL=tcp://<runner-host>:7767`
    - `SHUVIX_DEFAULT_EXECD_PSK=<64-hex-chars>` (or `SHUVIX_DEFAULT_EXECD_PSK_FILE=<path>`)
@@ -92,10 +94,25 @@ can serve as ShuviX's default execution environment as long as it runs the stand
 
 ### Mounts and environment variables
 
-- `/config` (`SHUVIX_CONFIG_DIR`): replaces `~/.shuvix` — stores agents, skills, policies,
-  hooks, bots, knowledge bases, file library, artifacts, and widgets (control plane).
-- `/data` (`SHUVIX_DATA_DIR`): replaces `~/.config/shuvix` — stores `shuvix.db`, session
-  transcripts, tool logs, and control-plane internal files.
+- `/config` (`SHUVIX_CONFIG_DIR`): replaces `~/.shuvix` on the control plane — stores agents,
+  policies, hooks, bots, knowledge bases, file library, artifacts, widgets, and skill toggle
+  config (`skills/.config.json`).
+- `/data` (`SHUVIX_DATA_DIR`): replaces `~/.config/shuvix` on the control plane — stores
+  `shuvix.db`, session transcripts, and control-plane internal metadata.
+- **Execution-plane resources** (read and executed inside `shuvix-execd`, never duplicated on
+  the control plane):
+  - **Workspace instruction files** (`AGENTS.md` / `CLAUDE.md`): read from the execution
+    environment's working directory via `shuvix-execd`.
+  - **Skills** (`~/.shuvix/skills`, `~/.claude/skills`, `~/.agents/skills`, and
+    `<project>/.claude/skills`): scanned and edited via `shuvix-execd` so companion CLI
+    scripts run directly in the execution environment. In `docker/docker-compose.yml`,
+    `./config/skills` is mounted at `/home/shuvix/.shuvix/skills` in `shuvix-runner`
+    (override with `SHUVIX_DEFAULT_EXECD_SKILLS_DIR` if needed); built-in prompt-only skills
+    stay bundled with the control plane.
+  - **Tool results & command logs** (`shuvix://tool-result/...`): large tool outputs and
+    shell logs stay inside the execution environment (`SHUVIX_TOOL_RESULTS_DIR`, defaulting
+    to `<temp_dir>/shuvix-tool-results`) and are resolved in place by `shuvix-execd` without
+    copying full outputs back to the control plane.
 - `SHUVIX_DEFAULT_EXECD_URL` (**required in container mode**): `tcp://host:port` or
   `unix:///path/to/execd.sock` pointing to your `shuvix-execd` execution environment.
 - `SHUVIX_DEFAULT_EXECD_PSK` / `SHUVIX_DEFAULT_EXECD_PSK_FILE` (**required by default**):

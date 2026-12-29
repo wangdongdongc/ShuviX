@@ -1,4 +1,5 @@
 use crate::protocol::{CreditGate, Frame, SepError};
+use crate::sys_ops::tool_results_directory;
 use globset::{GlobBuilder, GlobSetBuilder};
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
@@ -163,8 +164,109 @@ pub struct StatResult {
     pub nlink: Option<u64>,
 }
 
+const SHUVIX_SCHEME: &str = "shuvix://";
+
+fn is_shuvix_uri(raw: &str) -> bool {
+    raw.len() >= SHUVIX_SCHEME.len()
+        && raw.is_char_boundary(SHUVIX_SCHEME.len())
+        && raw[..SHUVIX_SCHEME.len()].eq_ignore_ascii_case(SHUVIX_SCHEME)
+}
+
+fn percent_decode_segment(raw: &str) -> Result<String, SepError> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(SepError::new("EINVAL", "invalid percent-encoding in shuvix:// URI"));
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            match (hi, lo) {
+                (Some(h), Some(l)) => {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                }
+                _ => {
+                    return Err(SepError::new("EINVAL", "invalid percent-encoding in shuvix:// URI"));
+                }
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| SepError::new("EINVAL", "non-UTF-8 percent-encoding in shuvix:// URI"))
+}
+
+/// Resolve an incoming SEP path parameter.
+///
+/// - Regular filesystem paths are returned verbatim.
+/// - `shuvix://tool-result[/<sessionId>[/<relPath...>]]` URIs are mapped directly to the
+///   execution-plane `tool_results_directory()`, strictly rejecting traversal or malformed segments.
+/// - Any other `shuvix://` URI is rejected with `EINVAL`.
+pub fn resolve_execd_path(raw: &str) -> Result<PathBuf, SepError> {
+    let trimmed = raw.trim();
+    if !is_shuvix_uri(trimmed) {
+        return Ok(PathBuf::from(raw));
+    }
+    if trimmed.contains('?') || trimmed.contains('#') || trimmed.contains('\\') || trimmed.contains('\0') {
+        return Err(SepError::new("EINVAL", format!("invalid shuvix:// URI: {raw}")));
+    }
+    let rest = &trimmed[SHUVIX_SCHEME.len()..];
+    if rest.is_empty() {
+        return Err(SepError::new("EINVAL", format!("invalid shuvix:// URI: {raw}")));
+    }
+    let (kind, tail) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx + 1..]),
+        None => (rest, ""),
+    };
+    if !kind.eq_ignore_ascii_case("tool-result") {
+        return Err(SepError::new(
+            "EINVAL",
+            format!("unsupported shuvix:// resource kind in execd: {raw}"),
+        ));
+    }
+
+    let root = tool_results_directory();
+    let trimmed_tail = tail.trim_end_matches('/');
+    if trimmed_tail.is_empty() {
+        return Ok(root);
+    }
+
+    let mut resolved = root;
+    let mut seg_count = 0usize;
+    for raw_seg in trimmed_tail.split('/') {
+        if raw_seg.is_empty() {
+            return Err(SepError::new("EINVAL", format!("invalid shuvix:// URI: {raw}")));
+        }
+        seg_count += 1;
+        if seg_count > 2 {
+            return Err(SepError::new(
+                "EINVAL",
+                format!("shuvix://tool-result URI allows at most 2 segments: {raw}"),
+            ));
+        }
+        let seg = percent_decode_segment(raw_seg)?;
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.contains('/')
+            || seg.contains('\\')
+            || seg.contains('\0')
+        {
+            return Err(SepError::new("EINVAL", format!("invalid shuvix:// URI segment: {raw}")));
+        }
+        resolved.push(seg);
+    }
+    Ok(resolved)
+}
+
 pub fn handle_stat(params: StatParams) -> Result<StatResult, SepError> {
-    let path = Path::new(&params.path);
+    let path_buf = resolve_execd_path(&params.path)?;
+    let path = path_buf.as_path();
     let meta = if params.follow_symlinks {
         fs::metadata(path)
     } else {
@@ -236,8 +338,12 @@ pub struct ReadLinkResult {
 }
 
 pub fn handle_read_link(params: ReadLinkParams) -> Result<ReadLinkResult, SepError> {
-    let cleaned = strip_trailing_noop(&params.path);
-    let path = Path::new(&cleaned);
+    let path_buf = if is_shuvix_uri(params.path.trim()) {
+        resolve_execd_path(&params.path)?
+    } else {
+        PathBuf::from(strip_trailing_noop(&params.path))
+    };
+    let path = path_buf.as_path();
     let lmeta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) => {
@@ -288,7 +394,8 @@ pub struct RealpathResult {
 }
 
 pub fn handle_realpath(params: RealpathParams) -> Result<RealpathResult, SepError> {
-    let path = Path::new(&params.path);
+    let path_buf = resolve_execd_path(&params.path)?;
+    let path = path_buf.as_path();
     let resolved = if params.loose {
         realpath_loose(path)
     } else {
@@ -320,7 +427,8 @@ pub fn handle_read_bytes(
     params: ReadBytesParams,
     max_frame_bytes: usize,
 ) -> Result<(ReadBytesResult, Vec<u8>), SepError> {
-    let mut file = File::open(&params.path).map_err(SepError::from_io)?;
+    let path_buf = resolve_execd_path(&params.path)?;
+    let mut file = File::open(&path_buf).map_err(SepError::from_io)?;
     let meta = file.metadata().map_err(SepError::from_io)?;
     if meta.is_dir() {
         return Err(SepError::new("EISDIR", format!("{} is a directory", params.path)));
@@ -389,7 +497,14 @@ pub fn handle_read_stream(
     credit: &CreditGate,
     cancel: &AtomicBool,
 ) {
-    let mut file = match File::open(&params.path) {
+    let path_buf = match resolve_execd_path(&params.path) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = tx.send(Frame::stream_end_err(stream_id, &e));
+            return;
+        }
+    };
+    let mut file = match File::open(&path_buf) {
         Ok(f) => f,
         Err(e) => {
             let _ = tx.send(Frame::stream_end_err(stream_id, &SepError::from_io(e)));
@@ -500,7 +615,8 @@ pub struct WriteBytesResult {
 }
 
 pub fn handle_write_bytes(params: WriteBytesParams, body: &[u8]) -> Result<WriteBytesResult, SepError> {
-    let target = Path::new(&params.path);
+    let target_buf = resolve_execd_path(&params.path)?;
+    let target = target_buf.as_path();
     if params.create_dirs {
         if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
@@ -601,8 +717,9 @@ pub struct ReaddirResult {
 }
 
 pub fn handle_readdir(params: ReaddirParams) -> Result<ReaddirResult, SepError> {
+    let path_buf = resolve_execd_path(&params.path)?;
     let mut entries = Vec::new();
-    for entry_res in fs::read_dir(&params.path).map_err(SepError::from_io)? {
+    for entry_res in fs::read_dir(&path_buf).map_err(SepError::from_io)? {
         let entry = entry_res.map_err(SepError::from_io)?;
         let ft = entry.file_type().map_err(SepError::from_io)?;
         let is_symlink = ft.is_symlink();
@@ -691,8 +808,10 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 pub fn handle_rename(params: RenameParams) -> Result<OkResult, SepError> {
-    let from = Path::new(&params.from);
-    let to = Path::new(&params.to);
+    let from_buf = resolve_execd_path(&params.from)?;
+    let to_buf = resolve_execd_path(&params.to)?;
+    let from = from_buf.as_path();
+    let to = to_buf.as_path();
 
     if fs::symlink_metadata(from).is_err() {
         return Err(SepError::new("ENOENT", format!("Path not found: {}", params.from)));
@@ -748,7 +867,8 @@ pub struct RemoveParams {
 }
 
 pub fn handle_remove(params: RemoveParams) -> Result<OkResult, SepError> {
-    let path = Path::new(&params.path);
+    let path_buf = resolve_execd_path(&params.path)?;
+    let path = path_buf.as_path();
     let meta = fs::symlink_metadata(path).map_err(SepError::from_io)?;
     let is_real_dir = meta.is_dir() && !meta.file_type().is_symlink();
     if let Some(expect_dir) = params.dir_only {
@@ -783,7 +903,8 @@ pub struct MkdirParams {
 }
 
 pub fn handle_mkdir(params: MkdirParams) -> Result<OkResult, SepError> {
-    let path = Path::new(&params.path);
+    let path_buf = resolve_execd_path(&params.path)?;
+    let path = path_buf.as_path();
     if params.recursive {
         fs::create_dir_all(path).map_err(SepError::from_io)?;
     } else {
@@ -813,7 +934,8 @@ pub struct SetAttrParams {
 }
 
 pub fn handle_setattr(params: SetAttrParams) -> Result<OkResult, SepError> {
-    let path = Path::new(&params.path);
+    let path_buf = resolve_execd_path(&params.path)?;
+    let path = path_buf.as_path();
     if let Some(size) = params.size {
         let f = OpenOptions::new()
             .write(true)
@@ -842,11 +964,15 @@ pub fn handle_setattr(params: SetAttrParams) -> Result<OkResult, SepError> {
                 tv_usec: usecs.clamp(0, 999_999),
             }
         };
-        if let Ok(cpath) = std::ffi::CString::new(params.path.as_str()) {
-            let times = [to_tv(atime), to_tv(mtime)];
-            let rc = unsafe { libc::utimes(cpath.as_ptr(), times.as_ptr()) };
-            if rc != 0 {
-                return Err(SepError::from_io(io::Error::last_os_error()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            if let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+                let times = [to_tv(atime), to_tv(mtime)];
+                let rc = unsafe { libc::utimes(cpath.as_ptr(), times.as_ptr()) };
+                if rc != 0 {
+                    return Err(SepError::from_io(io::Error::last_os_error()));
+                }
             }
         }
     }
@@ -862,6 +988,12 @@ pub struct SymlinkParams {
 }
 
 pub fn handle_symlink(params: SymlinkParams) -> Result<OkResult, SepError> {
+    if is_shuvix_uri(params.path.trim()) || is_shuvix_uri(params.target.trim()) {
+        return Err(SepError::new(
+            "EINVAL",
+            "symlink is not supported for shuvix:// resource URIs",
+        ));
+    }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&params.target, &params.path).map_err(SepError::from_io)?;
@@ -912,7 +1044,8 @@ pub fn handle_list_files(
     params: ListFilesParams,
     cancel: &AtomicBool,
 ) -> Result<ListFilesResult, SepError> {
-    let cwd = Path::new(&params.cwd);
+    let cwd_buf = resolve_execd_path(&params.cwd)?;
+    let cwd = cwd_buf.as_path();
     let meta = fs::metadata(cwd).map_err(SepError::from_io)?;
     if !meta.is_dir() {
         return Err(SepError::new("ENOTDIR", format!("{} is not a directory", params.cwd)));
@@ -1077,7 +1210,9 @@ pub fn handle_grep(params: GrepParams, cancel: &AtomicBool) -> Result<GrepResult
         .line_number(true)
         .build();
 
-    let cwd = Path::new(&params.cwd);
+    let cwd_buf = resolve_execd_path(&params.cwd)?;
+    let cwd = cwd_buf.as_path();
+    let cwd_is_uri = is_shuvix_uri(params.cwd.trim());
     let mut matches: Vec<GrepMatch> = Vec::new();
     let mut truncated = false;
     let limit = params.max_matches.max(1);
@@ -1203,15 +1338,45 @@ pub fn handle_grep(params: GrepParams, cancel: &AtomicBool) -> Result<GrepResult
     };
 
     let walk_root: PathBuf = if let Some(target) = &params.target {
+        if cwd_is_uri {
+            let target_path = Path::new(target);
+            if target_path.is_absolute()
+                || target_path
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+            {
+                return Err(SepError::new(
+                    "EINVAL",
+                    format!("invalid target path for shuvix:// grep: {target}"),
+                ));
+            }
+        }
         let full = cwd.join(target);
-        let meta = fs::metadata(&full)
-            .map_err(|_| SepError::new("ENOENT", format!("Path not found: {}", full.display())))?;
+        let meta = fs::metadata(&full).map_err(|_| {
+            let label = if cwd_is_uri {
+                format!("{}/{target}", params.cwd.trim_end_matches('/'))
+            } else {
+                full.display().to_string()
+            };
+            SepError::new("ENOENT", format!("Path not found: {label}"))
+        })?;
         if !meta.is_dir() {
             search_one(&full, target.replace('\\', "/"), &mut matches, &mut truncated)?;
             return Ok(GrepResult { matches, truncated });
         }
         full
     } else {
+        let meta = fs::metadata(cwd).map_err(|_| {
+            SepError::new("ENOENT", format!("Path not found: {}", params.cwd))
+        })?;
+        if !meta.is_dir() {
+            let display_name = cwd
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| params.cwd.clone());
+            search_one(cwd, display_name, &mut matches, &mut truncated)?;
+            return Ok(GrepResult { matches, truncated });
+        }
         cwd.to_path_buf()
     };
 

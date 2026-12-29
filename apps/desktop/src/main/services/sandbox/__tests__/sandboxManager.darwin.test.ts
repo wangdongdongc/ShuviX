@@ -334,7 +334,7 @@ describe.skipIf(process.platform !== 'darwin')('sandbox manager + bgTaskService 
       expect(await until(() => getBgTask(toolCallId)?.status !== 'running', 10_000)).toBe(true)
       expect(getBgTask(toolCallId)?.status).toBe('killed')
       expect(await until(() => !isAlive(pid) && !isAlive(inner), 5000)).toBe(true)
-      expect(readBgTaskLog({ toolCallId }).text).not.toContain('[sandbox]')
+      expect((await readBgTaskLog({ toolCallId })).text).not.toContain('[sandbox]')
     } finally {
       for (const p of [pid, inner]) {
         try {
@@ -384,7 +384,7 @@ describe.skipIf(process.platform !== 'darwin')('sandbox manager + bgTaskService 
       expect(getBgTask(toolCallId)?.status).toBe('killed')
       // 整个进程组都停了（sh exec 成的 sleep 也在组里）
       expect(await until(() => !isAlive(pid) && !isAlive(inner), 5000)).toBe(true)
-      expect(readBgTaskLog({ toolCallId }).text).not.toContain('[sandbox]')
+      expect((await readBgTaskLog({ toolCallId })).text).not.toContain('[sandbox]')
 
       // 智能体自己停的不回头通知它
       await new Promise((r) => setTimeout(r, 500))

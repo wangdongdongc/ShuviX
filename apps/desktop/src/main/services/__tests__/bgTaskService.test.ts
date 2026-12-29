@@ -95,7 +95,7 @@ describe('后台任务：输出落盘 + 退出码透传', () => {
     expect(info?.status).toBe('exited')
     expect(info?.exitCode).toBe(0)
 
-    const chunk = readBgTaskLog({ toolCallId })
+    const chunk = await readBgTaskLog({ toolCallId })
     expect(chunk.text).toContain(MARKER)
     expect(chunk.text).toContain('DONE')
   }, 20_000)

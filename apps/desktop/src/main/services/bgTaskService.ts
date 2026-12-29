@@ -40,28 +40,22 @@
  *     需要真人参与的命令就不该跑在这里：把命令交给用户，让他在自己的终端里执行。
  */
 
-import {
-  openSync,
-  closeSync,
-  createWriteStream,
-  readSync,
-  statSync,
-  existsSync,
-  rmSync,
-  appendFileSync
-} from 'node:fs'
-import { join } from 'node:path'
+import { openSync, closeSync, readSync, statSync, existsSync, rmSync } from 'node:fs'
+import { toolResultResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import type { TaskInfo } from '@shuvix/agent-runtime'
 import type { ExecClient, ExecProcessHandle } from '@shuvix/exec-client'
 import { sanitizeBinaryOutput, shellInvocation, type ShellKind } from '../utils/toolUtils/shell'
-import { getLocalExecClient } from '../utils/execd/localExecDriver'
-import { buildSpawnEnv, getToolResultsDir } from '../utils/paths'
+import { getDefaultExecClient } from '../utils/execd/defaultExecClient'
+import { buildSpawnEnv } from '../utils/paths'
 import { taskLogFileName } from '../utils/toolUtils/processToolOutput'
 import { recordInvocation } from './commandInvocation'
 import { createLogger } from '../logger'
 import { taskRegistry, toBgTaskInfo, setTaskNotifier, type TaskNotifier } from './taskRegistry'
 import type { SandboxPlan } from './sandbox'
 import type { BgTaskInfo, BgTaskLogChunk, BgTaskStatus } from '@shuvix/chat-protocol/types/bgTask'
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8')
 
 export type { BgTaskInfo, BgTaskLogChunk, BgTaskStatus }
 
@@ -93,11 +87,21 @@ const LOG_KILL_BYTES = 1024 * 1024 * 1024
 const NOTIFY_TAIL_BYTES = 4096
 /** 退出通知里回显的日志行数上限 —— 通知会打断智能体当前思路，必须短 */
 const NOTIFY_TAIL_LINES = 20
+/**
+ * 同步命令内联回传上限（与 processToolOutput DEFAULT_MAX_BYTES 同值）：
+ * 超过此字节数时**不整份拷回控制面**，直接把全文留在执行面 `shuvix://tool-result/<taskId>.log`，
+ * 仅按字节范围拉取首尾预览窗口返回给模型（零拷贝大结果）。
+ */
+const INLINE_LOG_MAX_BYTES = 50 * 1024
+/** 零拷贝大结果的首/尾各拉取字节数（合起来 ≤ 9KB，确保不再被 wrapDurableOutput 二次落盘） */
+const ZERO_COPY_HEAD_BYTES = 4 * 1024
+const ZERO_COPY_TAIL_BYTES = 4 * 1024
+const ZERO_COPY_HALF_LINES = 80
 
 // ─── 进程簿记 ────────────────────────────────────────
 
 /**
- * 本服务只持有枢纽表达不了的那一半：子进程句柄、日志路径、升级定时器。
+ * 本服务只持有枢纽表达不了的那一半：子进程句柄、执行面日志 URI、升级定时器。
  * 状态、通知开关、等待者全在枢纽里，**不在这里留第二份**。
  */
 interface BgProc {
@@ -105,7 +109,18 @@ interface BgProc {
   /** 异步形态（调用方会放手）—— 后台并发上限只卡这一类 */
   background: boolean
   handle: ExecProcessHandle | null
-  logPath: string
+  /** 执行该任务的 ExecClient（读日志 / fstat / 删除均经它直达执行面） */
+  execClient: ExecClient | null
+  /** 面向模型的逻辑资源 URI：`shuvix://tool-result/<taskId>.log` */
+  logUri: string
+  /** 面向 shuvix-execd 的规范 URI：`shuvix://tool-result/<sessionId>/<taskId>.log` */
+  execdLogUri: string
+  /** 退出事件带回的日志字节数（未退出或未知为 null） */
+  logBytes: number | null
+  /** 退出前异步抓取的日志尾部，供同步 formatNotice 使用 */
+  exitTail: string
+  /** spawn 失败且无法写入执行面日志时的兜底文本 */
+  spawnFailureText?: string
   /** 已请求停止 —— 退出时据此把状态记为 killed 而非 exited */
   stopRequested: boolean
   /** SIGINT → SIGKILL 的升级定时器 */
@@ -118,11 +133,12 @@ interface BgProc {
 const procs = new Map<string, BgProc>()
 
 let fstatTimer: NodeJS.Timeout | null = null
+let checkingLogSizes = false
 
 /**
  * 一次命令的结局。
  *
- * `settled` = 这次调用等到了结果（含被超时/中止杀掉的），`output` 是日志全文；
+ * `settled` = 这次调用等到了结果（含被超时/中止杀掉的），`output` 是日志全文或零拷贝首尾预览；
  * `background` = 它还活着，本次调用不再等。两者是**同一条路径的两种等待策略**，
  * 不是两种命令。
  */
@@ -133,6 +149,8 @@ export type CommandOutcome =
       output: string
       /** 'finished' 自己跑完的；'timeout' 到点被杀；'abort' 用户点了停止生成 */
       reason: 'finished' | 'timeout' | 'abort'
+      /** 大结果零拷贝留在执行面时给出逻辑定位符与总字节数 */
+      spilled?: { locator: string; bytes: number }
     }
   | { kind: 'background'; info: BgTaskInfo; logBytes: number }
 
@@ -218,14 +236,48 @@ export function getBgTask(toolCallId: string): BgTaskInfo | undefined {
 
 /**
  * 按字节范围读日志。面板轮询与启动回执共用。
- * 文件被外部删除时返回空而不抛（用户可能手动清了 tool_results）。
+ * - 本机 / 远端 shuvix-execd 任务：经 `ExecClient.readBytes` 直读执行面 `shuvix://tool-result/...`；
+ * - ssh 远端镜像任务：回落读控制面本机镜像文件。
+ * 文件被外部删除时返回空而不抛。
  */
-export function readBgTaskLog(params: {
+export async function readBgTaskLog(params: {
   toolCallId: string
   fromByte?: number
   maxBytes?: number
-}): BgTaskLogChunk {
-  const logPath = procs.get(params.toolCallId)?.logPath ?? remoteLogPathOf(params.toolCallId)
+}): Promise<BgTaskLogChunk> {
+  const proc = procs.get(params.toolCallId)
+  if (proc) {
+    const client = proc.execClient
+    if (!client) {
+      return { exists: false, text: '', fromByte: 0, nextByte: 0, size: 0 }
+    }
+    try {
+      const st = await client.stat(proc.execdLogUri)
+      if (!st.exists) {
+        return { exists: false, text: '', fromByte: 0, nextByte: 0, size: 0 }
+      }
+      const size = st.size ?? 0
+      const maxBytes = params.maxBytes ?? 200 * 1024
+      const from =
+        params.fromByte === undefined || params.fromByte > size
+          ? Math.max(0, size - maxBytes)
+          : Math.max(0, params.fromByte)
+      const end = Math.min(size, from + maxBytes)
+      if (end <= from) return { exists: true, text: '', fromByte: from, nextByte: from, size }
+      const bytes = await readRangeViaExec(client, proc.execdLogUri, from, end - from)
+      return {
+        exists: true,
+        text: sanitizeBinaryOutput(decoder.decode(bytes)),
+        fromByte: from,
+        nextByte: from + bytes.byteLength,
+        size
+      }
+    } catch {
+      return { exists: false, text: '', fromByte: 0, nextByte: 0, size: 0 }
+    }
+  }
+
+  const logPath = remoteLogPathOf(params.toolCallId)
   if (!logPath || !existsSync(logPath)) {
     return { exists: false, text: '', fromByte: 0, nextByte: 0, size: 0 }
   }
@@ -263,7 +315,7 @@ function remoteLogPathOf(toolCallId: string): string | undefined {
   return task?.subject.kind === 'bash' && task.subject.host ? task.subject.logPath : undefined
 }
 
-/** 同步读取文件的 [start, end) 区间 */
+/** 同步读取本机文件的 [start, end) 区间（仅用于 SSH 本机镜像日志） */
 function readRange(path: string, start: number, end: number): Buffer {
   const fd = openSync(path, 'r')
   try {
@@ -281,32 +333,87 @@ function readRange(path: string, start: number, end: number): Buffer {
   }
 }
 
-/** 读日志尾部若干字节（丢弃可能被切断的首行） */
-function readTail(logPath: string, maxBytes: number): string {
-  if (!existsSync(logPath)) return ''
-  let size = 0
-  try {
-    size = statSync(logPath).size
-  } catch {
-    return ''
+/** 经 ExecClient 按字节区间读取执行面日志（自动循环处理大区间的单帧上限） */
+async function readRangeViaExec(
+  client: ExecClient,
+  execdUri: string,
+  offset: number,
+  length: number
+): Promise<Uint8Array> {
+  if (length <= 0) return new Uint8Array(0)
+  const chunks: Uint8Array[] = []
+  let collected = 0
+  let cursor = offset
+  while (collected < length) {
+    const res = await client.readBytes(execdUri, cursor, length - collected)
+    if (res.data.byteLength === 0) break
+    chunks.push(res.data)
+    collected += res.data.byteLength
+    cursor += res.data.byteLength
+    if (res.eof) break
   }
-  if (size === 0) return ''
-  const start = Math.max(0, size - maxBytes)
-  const text = sanitizeBinaryOutput(readRange(logPath, start, size).toString('utf-8'))
-  // 从中间切进去的话首行多半是半截，丢掉
-  return start > 0 ? text.slice(text.indexOf('\n') + 1) : text
+  if (chunks.length === 0) return new Uint8Array(0)
+  if (chunks.length === 1) return chunks[0]
+  const out = new Uint8Array(collected)
+  let pos = 0
+  for (const c of chunks) {
+    out.set(c, pos)
+    pos += c.byteLength
+  }
+  return out
 }
 
-/** 读整个日志（预热窗口内退出时用；此时文件必然很小） */
-function readWhole(logPath: string): string {
-  if (!existsSync(logPath)) return ''
+/** 经 ExecClient 读日志尾部若干字节（丢弃可能被切断的首行） */
+async function readTailViaExec(
+  client: ExecClient | null,
+  execdUri: string,
+  maxBytes: number
+): Promise<string> {
+  if (!client) return ''
   try {
-    const size = statSync(logPath).size
+    const st = await client.stat(execdUri)
+    const size = st.exists ? (st.size ?? 0) : 0
     if (size === 0) return ''
-    return sanitizeBinaryOutput(readRange(logPath, 0, size).toString('utf-8'))
+    const start = Math.max(0, size - maxBytes)
+    const bytes = await readRangeViaExec(client, execdUri, start, size - start)
+    const text = sanitizeBinaryOutput(decoder.decode(bytes))
+    if (start > 0) {
+      const nl = text.indexOf('\n')
+      return nl >= 0 ? text.slice(nl + 1) : text
+    }
+    return text
   } catch {
     return ''
   }
+}
+
+/** 经 ExecClient 零拷贝构造超大日志的首尾预览（只拉首尾各 4KB，整文件留在执行面） */
+async function readZeroCopyPreviewViaExec(
+  client: ExecClient,
+  execdUri: string,
+  totalBytes: number
+): Promise<string> {
+  const headBytes = await readRangeViaExec(client, execdUri, 0, ZERO_COPY_HEAD_BYTES)
+  const tailStart = Math.max(ZERO_COPY_HEAD_BYTES, totalBytes - ZERO_COPY_TAIL_BYTES)
+  const tailBytes = await readRangeViaExec(
+    client,
+    execdUri,
+    tailStart,
+    Math.max(0, totalBytes - tailStart)
+  )
+
+  let headText = sanitizeBinaryOutput(decoder.decode(headBytes))
+  const headLastNl = headText.lastIndexOf('\n')
+  if (headLastNl > 0) headText = headText.slice(0, headLastNl)
+  const headLines = headText.split('\n').slice(0, ZERO_COPY_HALF_LINES)
+
+  let tailText = sanitizeBinaryOutput(decoder.decode(tailBytes))
+  const tailFirstNl = tailText.indexOf('\n')
+  if (tailStart > 0 && tailFirstNl >= 0) tailText = tailText.slice(tailFirstNl + 1)
+  const tailLines = tailText.split('\n').slice(-ZERO_COPY_HALF_LINES)
+
+  const omittedBytes = Math.max(0, totalBytes - headBytes.byteLength - tailBytes.byteLength)
+  return [...headLines, `\n... [${omittedBytes} bytes omitted] ...\n`, ...tailLines].join('\n')
 }
 
 // ─── 退出通知文案 ────────────────────────────────────
@@ -358,7 +465,9 @@ function formatExitNotice(task: TaskInfo, tail: string): string {
  */
 export async function runCommand(params: RunCommandParams): Promise<CommandOutcome> {
   const { sessionId, toolCallId, command, description, cwd, extraEnv, background } = params
-  const logPath = join(getToolResultsDir(sessionId), taskLogFileName(toolCallId))
+  const logFileName = taskLogFileName(toolCallId)
+  const logUri = toolResultResourceUri(logFileName)
+  const execdLogUri = toolResultResourceUri(logFileName, sessionId)
   const isRemote = Boolean(params.isRemote && params.execClient)
   const remoteShell = params.execClient?.info?.shell?.trim() || '/bin/sh'
   const base = isRemote
@@ -399,7 +508,11 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
     sessionId,
     background,
     handle: null,
-    logPath,
+    execClient: params.execClient ?? null,
+    logUri,
+    execdLogUri,
+    logBytes: null,
+    exitTail: '',
     stopRequested: false,
     escalateTimer: null,
     sandbox: isRemote ? undefined : params.sandbox
@@ -417,7 +530,7 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
       command,
       cwd,
       pid: -1,
-      logPath,
+      logPath: logUri,
       exitCode: null,
       signal: null,
       logCapped: false
@@ -425,7 +538,7 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
     // 异步形态：预热窗口内退出的不该进面板（完整输出已当场回话），而转异步那一刻
     // 枢纽会无条件宣告，所以这里不设阈值；同步形态：跑够阈值才值得占一行
     announceAfter: background ? Number.POSITIVE_INFINITY : ANNOUNCE_SYNC_MS,
-    formatNotice: (task) => formatExitNotice(task, readTail(logPath, NOTIFY_TAIL_BYTES)),
+    formatNotice: (task) => formatExitNotice(task, proc.exitTail),
     stop: (force) => killProc(toolCallId, force)
   })
 
@@ -435,20 +548,21 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
     let handle: ExecProcessHandle | null = null
     let spawnErr: Error | null = null
     try {
-      const client = params.execClient ?? (await getLocalExecClient())
+      const client = params.execClient ?? (await getDefaultExecClient())
+      proc.execClient = client
       if (proc.stopRequested) {
-        finishTask(toolCallId, null, 'SIGTERM')
+        await finishTask(toolCallId, null, 'SIGTERM')
         return
       }
+      // 无论本机还是远端执行环境，统一通过 `log_path: shuvix://tool-result/<sid>/<taskId>.log`
+      // 由 shuvix-execd 在执行面原地解析并直写文件，零字节回拷控制面。
       handle = await client.execSpawn({
         argv: [invocation.file, ...invocation.args],
         cwd,
         env: spawnEnv,
         clear_env: !isRemote,
         merge_stderr: true,
-        ...(isRemote
-          ? { stream_output: true, max_output_bytes: LOG_KILL_BYTES }
-          : { log_path: logPath }),
+        log_path: execdLogUri,
         kill_on_disconnect: true
       })
     } catch (err) {
@@ -458,12 +572,19 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
     if (spawnErr || !handle) {
       const msg = spawnErr?.message ?? 'spawn failed'
       log.error(`spawn failed ${toolCallId}: ${msg}`)
-      try {
-        appendFileSync(logPath, `[spawn failed] ${msg}\n`)
-      } catch {
-        /* 忽略 */
+      const failLine = `[spawn failed] ${msg}\n`
+      proc.spawnFailureText = failLine
+      if (proc.execClient) {
+        try {
+          await proc.execClient.writeBytes(execdLogUri, encoder.encode(failLine), {
+            append: true,
+            createDirs: true
+          })
+        } catch {
+          /* 忽略 */
+        }
       }
-      finishTask(toolCallId, -1, null)
+      await finishTask(toolCallId, -1, null)
       return
     }
 
@@ -478,24 +599,9 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
       void handle.kill('SIGKILL', true).catch(() => undefined)
     }
 
-    const streamDone: Promise<void> =
-      isRemote && handle.output
-        ? (async () => {
-            const ws = createWriteStream(logPath, { flags: 'w' })
-            try {
-              for await (const chunk of handle.output!) {
-                ws.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
-              }
-            } catch {
-              // stream aborted/closed on exit
-            } finally {
-              await new Promise<void>((resolve) => ws.end(() => resolve()))
-            }
-          })()
-        : Promise.resolve()
-
-    const [ev] = await Promise.all([handle.waitExit(), streamDone])
-    finishTask(toolCallId, ev.exit_code, (ev.signal as NodeJS.Signals | null) ?? null)
+    const ev = await handle.waitExit()
+    proc.logBytes = ev.log_bytes ?? null
+    await finishTask(toolCallId, ev.exit_code, (ev.signal as NodeJS.Signals | null) ?? null)
   })()
 
   const timeoutMs = params.timeoutMs
@@ -516,15 +622,55 @@ export async function runCommand(params: RunCommandParams): Promise<CommandOutco
 
   if (outcome.kind === 'detached') {
     let logBytes = 0
-    try {
-      logBytes = statSync(logPath).size
-    } catch {
-      /* 忽略 */
+    if (proc.execClient) {
+      try {
+        const st = await proc.execClient.stat(execdLogUri)
+        if (st.exists) logBytes = st.size ?? 0
+      } catch {
+        /* 忽略 */
+      }
     }
     return { kind: 'background', info, logBytes }
   }
 
-  const output = readWhole(logPath)
+  let size = proc.logBytes
+  if (size === null && proc.execClient) {
+    try {
+      const st = await proc.execClient.stat(execdLogUri)
+      size = st.exists ? (st.size ?? 0) : 0
+    } catch {
+      size = 0
+    }
+  }
+  const totalBytes = size ?? 0
+
+  if (totalBytes > INLINE_LOG_MAX_BYTES && proc.execClient) {
+    // 零拷贝大结果：全文留在执行面 shuvix://tool-result/<taskId>.log，只拉首尾预览窗回控制面
+    const preview = await readZeroCopyPreviewViaExec(proc.execClient, execdLogUri, totalBytes)
+    log.info(
+      `settled ${toolCallId} (zero-copy spill ${totalBytes}B) reason=${outcome.reason} exit=${info.exitCode}`
+    )
+    return {
+      kind: 'settled',
+      info,
+      output: preview,
+      spilled: { locator: logUri, bytes: totalBytes },
+      reason: outcome.reason
+    }
+  }
+
+  let output = ''
+  if (totalBytes > 0 && proc.execClient) {
+    try {
+      const bytes = await readRangeViaExec(proc.execClient, execdLogUri, 0, totalBytes)
+      output = sanitizeBinaryOutput(decoder.decode(bytes))
+    } catch {
+      output = proc.spawnFailureText ?? ''
+    }
+  } else if (proc.spawnFailureText) {
+    output = proc.spawnFailureText
+  }
+
   // 没进过面板的任务连日志一起销掉 —— 它在界面上从不存在，留着只是垃圾；
   // 进过面板的留着，那一行还要能展开看输出（用户点「移除」或「清空」时才收）
   if (!isAnnounced(toolCallId)) dismissBgTask(toolCallId)
@@ -545,18 +691,31 @@ const SANDBOX_TAIL_BYTES = 16 * 1024
  * 套了沙箱的命令失败时，判断是不是沙箱拦的，是就把说明追加进日志（见 sandbox/classify.ts）。
  * 用户主动停掉的不追究。任何异常都只记日志：这一步不能把一次正常的退出变成别的东西。
  */
-function annotateSandboxDenial(proc: BgProc, code: number | null): void {
-  if (!proc.sandbox || proc.stopRequested) return
+async function annotateSandboxDenial(proc: BgProc, code: number | null): Promise<void> {
+  if (!proc.sandbox || proc.stopRequested || !proc.execClient) return
   try {
-    const note = proc.sandbox.explain(readTail(proc.logPath, SANDBOX_TAIL_BYTES), code)
-    if (note) appendFileSync(proc.logPath, `\n${note}\n`)
+    const tail = await readTailViaExec(proc.execClient, proc.execdLogUri, SANDBOX_TAIL_BYTES)
+    const note = proc.sandbox.explain(tail, code)
+    if (note) {
+      const appended = `\n${note}\n`
+      const bytes = encoder.encode(appended)
+      await proc.execClient.writeBytes(proc.execdLogUri, bytes, {
+        append: true,
+        createDirs: true
+      })
+      if (proc.logBytes !== null) proc.logBytes += bytes.byteLength
+    }
   } catch (err) {
     log.warn(`sandbox denial annotation failed: ${(err as Error).message}`)
   }
 }
 
 /** 进程退出：把结果交回枢纽（解挂等待者，没人等的话由枢纽发通知） */
-function finishTask(toolCallId: string, code: number | null, signal: NodeJS.Signals | null): void {
+async function finishTask(
+  toolCallId: string,
+  code: number | null,
+  signal: NodeJS.Signals | null
+): Promise<void> {
   const proc = procs.get(toolCallId)
   if (!proc) return
   if (proc.escalateTimer) {
@@ -565,8 +724,9 @@ function finishTask(toolCallId: string, code: number | null, signal: NodeJS.Sign
   }
   const status = proc.stopRequested ? 'killed' : code === 0 ? 'done' : 'error'
   log.info(`exit ${toolCallId} status=${status} code=${code} signal=${signal}`)
-  // 在 settle 之前：前台结果（readWhole）与后台退出通知（readTail）都在之后读日志
-  annotateSandboxDenial(proc, code)
+  // 在 settle 之前：前台结果与后台退出通知都在之后读日志
+  await annotateSandboxDenial(proc, code)
+  proc.exitTail = await readTailViaExec(proc.execClient, proc.execdLogUri, NOTIFY_TAIL_BYTES)
   taskRegistry.settle(toolCallId, { status, subject: { exitCode: code, signal } })
   maybeStopFstatTimer()
 }
@@ -644,12 +804,8 @@ function forget(toolCallId: string, opts: { removeLog?: boolean } = {}): void {
   if (!proc) return
   if (proc.escalateTimer) clearTimeout(proc.escalateTimer)
   procs.delete(toolCallId)
-  if (opts.removeLog) {
-    try {
-      rmSync(proc.logPath, { force: true })
-    } catch {
-      /* 忽略 */
-    }
+  if (opts.removeLog && proc.execClient) {
+    void proc.execClient.remove(proc.execdLogUri).catch(() => undefined)
   }
 }
 
@@ -705,29 +861,41 @@ export function killAllBgTasks(): void {
 // ─── 日志体检 ────────────────────────────────────────
 
 /**
- * 输出不经 Node，字节数只能事后量。每 30s 对 running 任务 fstat 一次：
+ * 输出不经 Node，字节数只能事后量。每 30s 对 running 任务经 ExecClient stat 一次：
  * 超告警阈值标记 logCapped（面板提示 + 计入退出通知），超硬上限直接停止。
  */
 function checkLogSizes(): void {
-  for (const [toolCallId, proc] of procs.entries()) {
-    const task = taskRegistry.get(toolCallId)
-    if (!task || task.endedAt !== null || task.subject.kind !== 'bash') continue
-    let size = 0
+  if (checkingLogSizes) return
+  checkingLogSizes = true
+  void (async () => {
     try {
-      size = statSync(proc.logPath).size
-    } catch {
-      continue
+      for (const [toolCallId, proc] of [...procs.entries()]) {
+        const task = taskRegistry.get(toolCallId)
+        if (!task || task.endedAt !== null || task.subject.kind !== 'bash') continue
+        const client = proc.execClient
+        if (!client) continue
+        let size = 0
+        try {
+          const st = await client.stat(proc.execdLogUri)
+          if (!st.exists) continue
+          size = st.size ?? 0
+        } catch {
+          continue
+        }
+        if (!task.subject.logCapped && size >= LOG_WARN_BYTES) {
+          taskRegistry.update(toolCallId, { subject: { logCapped: true } })
+          log.warn(`log exceeds warn threshold ${toolCallId} size=${size}`)
+        }
+        if (size >= LOG_KILL_BYTES) {
+          log.error(`log exceeds hard cap, stopping ${toolCallId} size=${size}`)
+          // 按「用户停的」记 —— 智能体没停过它，这条结束必须通知到它
+          stopBgTask(toolCallId, true)
+        }
+      }
+    } finally {
+      checkingLogSizes = false
     }
-    if (!task.subject.logCapped && size >= LOG_WARN_BYTES) {
-      taskRegistry.update(toolCallId, { subject: { logCapped: true } })
-      log.warn(`log exceeds warn threshold ${toolCallId} size=${size}`)
-    }
-    if (size >= LOG_KILL_BYTES) {
-      log.error(`log exceeds hard cap, stopping ${toolCallId} size=${size}`)
-      // 按「用户停的」记 —— 智能体没停过它，这条结束必须通知到它
-      stopBgTask(toolCallId, true)
-    }
-  }
+  })()
 }
 
 function ensureFstatTimer(): void {

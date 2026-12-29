@@ -143,9 +143,9 @@ const TRUNCATED_LEAD = 'Output truncated: '
 const SPILL_SAVED_TO = '; full output saved to '
 const SPILL_READ_HINT = '. Use the read tool (not bash) to view it.'
 
-/** 落盘诊断的整句：表头（行数 / 大小，不含分号）、固定连接语、locator（任意文字）、固定尾句 */
+/** 落盘诊断的整句：表头（可选行数 / 大小，不含分号）、固定连接语、locator（任意文字）、固定尾句 */
 const SPILL_MESSAGE_RE = new RegExp(
-  `^${escapeRegExp(TRUNCATED_LEAD)}\\d+ lines / [^;]*${escapeRegExp(SPILL_SAVED_TO)}([\\s\\S]*)${escapeRegExp(SPILL_READ_HINT)}$`
+  `^${escapeRegExp(TRUNCATED_LEAD)}(?:\\d+ lines / )?[^;]*${escapeRegExp(SPILL_SAVED_TO)}([\\s\\S]*)${escapeRegExp(SPILL_READ_HINT)}$`
 )
 
 function escapeRegExp(text: string): string {
@@ -162,6 +162,18 @@ export function spillLocatorOf(diagnostic: unknown): string | undefined {
   const { code, message } = diagnostic as { code?: unknown; message?: unknown }
   if (code !== SPILLED_CODE || typeof message !== 'string') return undefined
   return SPILL_MESSAGE_RE.exec(message)?.[1]
+}
+
+/**
+ * 零拷贝执行面落盘诊断（已知总字节数与 `shuvix://tool-result/...` 定位符，不在控制面整读统计行数）。
+ * 与 `truncationDiagnostic` / `spillLocatorOf` 共用同一模板。
+ */
+export function spilledDiagnostic(sizeBytes: number, locator: string): ToolDiagnostic {
+  return {
+    severity: 'info',
+    code: SPILLED_CODE,
+    message: `${TRUNCATED_LEAD}${formatSize(sizeBytes)}${SPILL_SAVED_TO}${locator}${SPILL_READ_HINT}`
+  }
 }
 
 /**

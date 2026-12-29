@@ -1,22 +1,14 @@
 /**
- * DPO —— 桌面这一层给共享内核注入的那个落盘口（fs 写 `<userData>/tool_results/<会话>/<调用>.txt`），
- * 以及**要不要注入**这个开关（`spill`）。内核是 agent-runtime 的 `processToolOutput`；下面的
- * `processToolOutput` 辅助按 `spill` 决定给不给它这个落盘口（P1-13 之前它是本模块导出的桌面包装）。
- *
- * 分界只有一条，但它决定模型看到的是指路还是死路：落盘之后正文里写的是「全文在这个路径，用 read
- * 取」—— 手里没有 read 的 agent 取不回来，于是宿主可以按 agent 关掉落盘，让它至少拿到截断上限
- * 那么多正文。`spill: false` 必须**连目录都不建**：`getToolResultsDir` 一被调用就会 mkdir，
- * 目录不存在本身就是「那个口没被碰过」的证据。
- *
- * 不 mock fs（要验的正是「文件里到底是什么」），只按 tools/__tests__/read.test.ts 的惯例把
- * electron 的 `app.getPath` 指到一个临时 userData；每个用例用各自的会话 id，末尾整体删掉。
+ * DPO / TR-SPILL —— 桌面落盘口（`desktopSpillSink`）：经执行面 `ExecClient` 写入
+ * `shuvix://tool-result/<sessionId>/<fileName>.txt`，返回模型可用的逻辑资源定位符
+ * `shuvix://tool-result/<fileName>.txt`，不在控制面本地目录沉淀文件。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
+import type { ExecClient } from '@shuvix/exec-client'
 
-/** 假 userData —— 落盘走真实的 utils/paths.ts（getToolResultsDir） */
 const USER_DATA_DIR = join(tmpdir(), `shuvix-dpo-test-${Date.now()}`)
 
 vi.mock('electron', () => ({
@@ -36,7 +28,27 @@ import {
 } from '@shuvix/agent-runtime'
 import { desktopSpillSink, spillFileName, taskLogFileName } from '../processToolOutput'
 
-/** 内核 + 本层的落盘口；`spill: false` 不给落盘口（只在内存里截断），缺省给 */
+interface FakeExecStore {
+  files: Map<string, Uint8Array>
+  writeBytes: ReturnType<typeof vi.fn>
+  getExecClient: () => Promise<ExecClient>
+}
+
+function createFakeExecStore(opts: { failWrite?: Error } = {}): FakeExecStore {
+  const files = new Map<string, Uint8Array>()
+  const writeBytes = vi.fn(async (path: string, data: Uint8Array) => {
+    if (opts.failWrite) throw opts.failWrite
+    files.set(path, new Uint8Array(data))
+    return { bytes_written: data.byteLength, mtime_ms: Date.now() }
+  })
+  const client = { writeBytes } as unknown as ExecClient
+  return {
+    files,
+    writeBytes,
+    getExecClient: vi.fn(async () => client)
+  }
+}
+
 function processToolOutput(opts: {
   sessionId: string
   toolCallId: string
@@ -45,6 +57,7 @@ function processToolOutput(opts: {
   maxLines?: number
   maxBytes?: number
   spill?: boolean
+  getExecClient?: () => Promise<ExecClient>
 }): Promise<ProcessToolOutputResult> {
   return sharedProcessToolOutput({
     toolCallId: opts.toolCallId,
@@ -52,20 +65,19 @@ function processToolOutput(opts: {
     strategy: opts.strategy,
     maxLines: opts.maxLines,
     maxBytes: opts.maxBytes,
-    sink: opts.spill === false ? undefined : desktopSpillSink(opts.sessionId)
+    sink: opts.spill === false ? undefined : desktopSpillSink(opts.sessionId, opts.getExecClient)
   })
 }
 
 const byteLen = (s: string): number => new TextEncoder().encode(s).length
+const decoder = new TextDecoder('utf-8')
 const resultsDir = (sessionId: string): string => join(USER_DATA_DIR, 'tool_results', sessionId)
 
-/** 3000 行、掺中文与 emoji（落盘要逐字，编码不能在路上被改写） */
 const EMOJI = String.fromCodePoint(0x1f600)
 const BIG = Array.from(
   { length: 3000 },
   (_, i) => `行${String(i).padStart(4, '0')} ${EMOJI} payload-${i}`
 ).join('\n')
-/** 150 行 × 约 100 字节 —— 缺省上限内，只有调用方自带上限时才超 */
 const MID = Array.from({ length: 150 }, (_, i) =>
   `m${String(i).padStart(3, '0')}`.padEnd(100, 'w')
 ).join('\n')
@@ -73,59 +85,75 @@ const MID = Array.from({ length: 150 }, (_, i) =>
 const header = (full: string): string =>
   `[Output truncated: ${full.split('\n').length} lines / ${formatSize(byteLen(full))}]`
 
-/** 表头 / 指路之后的正文（最后一个空行之后的全部） */
 const bodyOf = (text: string): string => text.slice(text.indexOf('\n\n') + 2)
 
 afterAll(() => rmSync(USER_DATA_DIR, { recursive: true, force: true }))
 
-describe('DPO 缺省就落盘', () => {
-  it('DPO-1 不传 spill → 文件里逐字是全文，正文里写的是那个绝对路径 + 用 Read 取', async () => {
+describe('TR-SPILL-01 / DPO 缺省落盘到执行面', () => {
+  it('TR-SPILL-01: 超限文本经注入的 getExecClient 写入执行面 URI，返回逻辑定位符且控制面本地无新增文件', async () => {
     const sid = 'dpo-1'
+    const store = createFakeExecStore()
     const r = await processToolOutput({
       sessionId: sid,
       toolCallId: 'call_dpo1',
       fullText: BIG,
-      strategy: 'middle'
+      strategy: 'middle',
+      getExecClient: store.getExecClient
     })
 
-    const file = join(resultsDir(sid), 'call_dpo1.txt')
-    expect(existsSync(file)).toBe(true)
-    expect(readFileSync(file, 'utf-8')).toBe(BIG)
+    expect(store.writeBytes).toHaveBeenCalledTimes(1)
+    expect(store.writeBytes).toHaveBeenCalledWith(
+      'shuvix://tool-result/dpo-1/call_dpo1.txt',
+      expect.any(Uint8Array),
+      { createDirs: true }
+    )
+    const written = store.files.get('shuvix://tool-result/dpo-1/call_dpo1.txt')
+    expect(written).toBeDefined()
+    expect(decoder.decode(written!)).toBe(BIG)
+
     expect(r.persisted).toBe(true)
     expect(r.truncated).toBe(true)
-    expect(r.text).toContain(`[Full output saved to: ${file}]`)
+    expect(r.locator).toBe('shuvix://tool-result/call_dpo1.txt')
+    expect(r.text).toContain('[Full output saved to: shuvix://tool-result/call_dpo1.txt]')
+    expect(r.text).not.toContain(USER_DATA_DIR)
     expect(r.text).toMatch(/Read tool/i)
+    // 控制面本地 tool_results 目录无任何新增文件
+    expect(existsSync(join(USER_DATA_DIR, 'tool_results'))).toBe(false)
   })
 
   it('DPO-2 spill: true 与不传 spill 同义', async () => {
     const sid = 'dpo-2'
+    const store = createFakeExecStore()
     const r = await processToolOutput({
       sessionId: sid,
       toolCallId: 'call_dpo2',
       fullText: BIG,
       strategy: 'middle',
-      spill: true
+      spill: true,
+      getExecClient: store.getExecClient
     })
 
-    const file = join(resultsDir(sid), 'call_dpo2.txt')
-    expect(readFileSync(file, 'utf-8')).toBe(BIG)
+    expect(decoder.decode(store.files.get('shuvix://tool-result/dpo-2/call_dpo2.txt')!)).toBe(BIG)
     expect(r.persisted).toBe(true)
-    expect(r.text).toContain(`[Full output saved to: ${file}]`)
+    expect(r.text).toContain('[Full output saved to: shuvix://tool-result/call_dpo2.txt]')
+    expect(existsSync(resultsDir(sid))).toBe(false)
   })
 })
 
 describe('DPO spill: false —— 只在内存里截断', () => {
-  it('DPO-3 超限：不建目录、不指路，正文恰是 truncateMiddle 的结果', async () => {
+  it('DPO-3 超限：不触发执行面写、不指路，正文恰是 truncateMiddle 的结果', async () => {
     const sid = 'dpo-3'
+    const store = createFakeExecStore()
     const r = await processToolOutput({
       sessionId: sid,
       toolCallId: 'call_dpo3',
       fullText: BIG,
       strategy: 'middle',
-      spill: false
+      spill: false,
+      getExecClient: store.getExecClient
     })
 
-    // getToolResultsDir 一被调用就会建目录 —— 目录不存在即证明那个口没被碰过
+    expect(store.writeBytes).not.toHaveBeenCalled()
     expect(existsSync(resultsDir(sid))).toBe(false)
     expect(r.truncated).toBe(true)
     expect(r.persisted).toBe(false)
@@ -137,35 +165,39 @@ describe('DPO spill: false —— 只在内存里截断', () => {
     expect(r.text).not.toContain('IMPORTANT')
   })
 
-  it('DPO-4 未超限：文本原样，同样不建目录', async () => {
+  it('DPO-4 未超限：文本原样，同样不写', async () => {
     const sid = 'dpo-4'
+    const store = createFakeExecStore()
     const r = await processToolOutput({
       sessionId: sid,
       toolCallId: 'call_dpo4',
       fullText: MID,
       strategy: 'middle',
-      spill: false
+      spill: false,
+      getExecClient: store.getExecClient
     })
 
     expect(r.text).toBe(MID)
     expect(r.truncated).toBe(false)
     expect(r.persisted).toBe(false)
-    expect(existsSync(resultsDir(sid))).toBe(false)
+    expect(store.writeBytes).not.toHaveBeenCalled()
   })
 
-  it('DPO-5 spill: true 但未超限 → 也不建目录（没超限根本走不到落盘那一步）', async () => {
+  it('DPO-5 spill: true 但未超限 → 不调 execClient', async () => {
     const sid = 'dpo-5'
+    const store = createFakeExecStore()
     const r = await processToolOutput({
       sessionId: sid,
       toolCallId: 'call_dpo5',
       fullText: MID,
       strategy: 'middle',
-      spill: true
+      spill: true,
+      getExecClient: store.getExecClient
     })
 
     expect(r.text).toBe(MID)
     expect(r.truncated).toBe(false)
-    expect(existsSync(resultsDir(sid))).toBe(false)
+    expect(store.writeBytes).not.toHaveBeenCalled()
   })
 
   it('DPO-8 strategy keep-start / keep-end 照常生效', async () => {
@@ -195,7 +227,6 @@ describe('DPO spill: false —— 只在内存里截断', () => {
 
 describe('DPO 工具自带的上限', () => {
   it('DPO-6 maxLines / maxBytes 在两种模式下都生效', async () => {
-    // 缺省上限下这段根本不算超限
     expect(
       (
         await processToolOutput({
@@ -218,9 +249,9 @@ describe('DPO 工具自带的上限', () => {
       spill: false
     })
     expect(memory.truncated).toBe(true)
-    expect(existsSync(resultsDir('dpo-6a'))).toBe(false)
     expect(byteLen(bodyOf(memory.text))).toBeLessThanOrEqual(4096)
 
+    const store = createFakeExecStore()
     const spilled = await processToolOutput({
       sessionId: 'dpo-6b',
       toolCallId: 'call_dpo6b',
@@ -228,29 +259,39 @@ describe('DPO 工具自带的上限', () => {
       strategy: 'middle',
       maxLines: 100,
       maxBytes: 4096,
-      spill: true
+      spill: true,
+      getExecClient: store.getExecClient
     })
     expect(spilled.persisted).toBe(true)
-    expect(readFileSync(join(resultsDir('dpo-6b'), 'call_dpo6b.txt'), 'utf-8')).toBe(MID)
-    // 预览再按 min(200, maxLines) / min(10240, maxBytes) 收一次
+    expect(decoder.decode(store.files.get('shuvix://tool-result/dpo-6b/call_dpo6b.txt')!)).toBe(MID)
     expect(byteLen(bodyOf(spilled.text))).toBeLessThanOrEqual(4096)
   })
 })
 
-describe('DPO 落盘失败', () => {
-  it('DPO-7 写不进去（会话目录位置上是个普通文件）→ 退回内存截断，不指路', async () => {
-    const sid = 'dpo-7'
-    mkdirSync(join(USER_DATA_DIR, 'tool_results'), { recursive: true })
-    writeFileSync(resultsDir(sid), 'not a directory', 'utf-8')
+describe('TR-SPILL-02: desktopSpillSink 异常与非法会话 id 降级', () => {
+  it.each(['', '../escape', 'a/b', 'a\\b', '..'])(
+    '非法 sessionId (%j) 直接返回 null 且不调 getExecClient',
+    async (badSid) => {
+      const store = createFakeExecStore()
+      const res = await desktopSpillSink(badSid, store.getExecClient).write('call_x', BIG)
+      expect(res).toBeNull()
+      expect(store.getExecClient).not.toHaveBeenCalled()
+      expect(store.writeBytes).not.toHaveBeenCalled()
+    }
+  )
 
+  it('client.writeBytes 抛错返回 null，processToolOutput 优雅降级为内存截断 (persisted: false)', async () => {
+    const store = createFakeExecStore({ failWrite: new Error('EIO: remote disk full') })
     const r = await processToolOutput({
-      sessionId: sid,
+      sessionId: 'dpo-7',
       toolCallId: 'call_dpo7',
       fullText: BIG,
       strategy: 'middle',
-      spill: true
+      spill: true,
+      getExecClient: store.getExecClient
     })
 
+    expect(store.writeBytes).toHaveBeenCalledTimes(1)
     expect(r.persisted).toBe(false)
     expect(r.truncated).toBe(true)
     expect(r.text).toBe(
@@ -260,17 +301,20 @@ describe('DPO 落盘失败', () => {
   })
 })
 
-describe('SFN spillFileName —— toolCallId 来自模型提供商，不能原样拼进路径', () => {
+describe('TR-SPILL-03: spillFileName 与 taskLogFileName 清洗与超长防撞名', () => {
   it('SFN-1 正常的 id 原样保留', () => {
     expect(spillFileName('call_abc-1')).toBe('call_abc-1.txt')
   })
 
-  it('SFN-2 带 .. 与 / 的 id 拼出来的路径仍在会话目录里', () => {
+  it('SFN-2 剥离 .. / | : 等非法字符，落点不越界', () => {
     const dir = resultsDir('sfn-2')
-    const full = resolve(join(dir, spillFileName('../../x')))
+    const sanitized = spillFileName('../../x|y:z')
+    const full = resolve(join(dir, sanitized))
     expect(full.startsWith(resolve(dir) + sep)).toBe(true)
-    expect(spillFileName('../../x')).not.toContain('/')
-    expect(spillFileName('../../x')).not.toContain('..')
+    expect(sanitized).not.toContain('/')
+    expect(sanitized).not.toContain('..')
+    expect(sanitized).not.toContain('|')
+    expect(sanitized).not.toContain(':')
   })
 
   it('SFN-3 分隔符换成下划线', () => {
@@ -282,59 +326,61 @@ describe('SFN spillFileName —— toolCallId 来自模型提供商，不能原�
     expect(name).toBe(`${'z'.repeat(128)}.txt`)
   })
 
-  it('SFN-5 空 id 有兜底名', () => {
+  it('SFN-5 空 id 回落安全默认名', () => {
     expect(spillFileName('')).toBe('tool-call.txt')
   })
-})
 
-describe('TLN taskLogFileName', () => {
   it('TLN-1 正常 id（含防撞 ~ 后缀）原样保留', () => {
     expect(taskLogFileName('call_fg')).toBe('call_fg.log')
     expect(taskLogFileName('call_1~a1b2c3')).toBe('call_1~a1b2c3.log')
   })
 
-  it('TLN-2 codemode 嵌套子调用 id（含 | 与 /c1）清洗为单层安全文件名', () => {
+  it('TLN-2 codemode 嵌套子调用 id（含 |、: 与 /c1）清洗为单层安全文件名', () => {
     const id =
-      'call_d396402de19f47fd9c12675d784a4126|ctc_0cc07b1d43f5aabd016b0a7cabb21087d2b5b1cbc85f640c71/c1'
+      'call_d396402de19f47fd9c12675d784a4126|ctc:0cc07b1d43f5aabd016b0a7cabb21087d2b5b1cbc85f640c71/c1'
     const name = taskLogFileName(id)
     expect(name).not.toContain('/')
     expect(name).not.toContain('|')
+    expect(name).not.toContain(':')
+    expect(name).not.toContain('..')
     expect(name.endsWith('_c1.log')).toBe(true)
-    const dir = resultsDir('tln-2')
-    expect(resolve(join(dir, name)).startsWith(resolve(dir) + sep)).toBe(true)
   })
 
-  it('TLN-3 超长嵌套 id 截断并附带短 hash，/c1 与 /c2 不撞名', () => {
+  it('TLN-3 超长 (>160 字符) id 截断并附带 16 位 sha256 短 hash 防撞名', () => {
     const prefix = 'call_' + 'a'.repeat(180)
     const n1 = taskLogFileName(`${prefix}/c1`)
     const n2 = taskLogFileName(`${prefix}/c2`)
     expect(n1).not.toBe(n2)
+    expect(n1).toMatch(/^call_a{115}_[0-9a-f]{16}\.log$/)
+    expect(n2).toMatch(/^call_a{115}_[0-9a-f]{16}\.log$/)
     expect(n1.length).toBeLessThanOrEqual(160)
     expect(n2.length).toBeLessThanOrEqual(160)
   })
 
-  it('TLN-4 空 id 有兜底名', () => {
+  it('TLN-4 空 id 回落安全默认名', () => {
     expect(taskLogFileName('')).toBe('task.log')
   })
 })
 
-// DPO-S —— 桌面落盘口本身（durable 工具包装器经它落盘；「要不要落」的惰性判断在 agent-runtime 的
-// wrapDurableOutput 里，由那边的 WD-7 / WD-8 / WD-10 / WD-11 钉 —— 原先这里的 DPO-L1..L3 随判断一起搬走）。
 describe('DPO-S desktopSpillSink', () => {
-  it('DPO-S1 write → 交回 tool_results/<会话>/<id>.txt 的绝对路径，文件里逐字是全文（原 DPO-L4 的落盘一半）', async () => {
+  it('DPO-S1 write → 经 execClient 写入并返回逻辑 URI shuvix://tool-result/<id>.txt', async () => {
     const sid = 'dpo-s1'
-    const res = await desktopSpillSink(sid).write('tc', BIG)
-    expect(res).toEqual({ locator: join(resultsDir(sid), 'tc.txt') })
-    expect(readFileSync(res!.locator, 'utf-8')).toBe(BIG)
+    const store = createFakeExecStore()
+    const res = await desktopSpillSink(sid, store.getExecClient).write('tc', BIG)
+    expect(res).toEqual({ locator: 'shuvix://tool-result/tc.txt' })
+    expect(decoder.decode(store.files.get('shuvix://tool-result/dpo-s1/tc.txt')!)).toBe(BIG)
   })
 
-  it('DPO-S2 只造不写不建目录；provider 给的 id 照 spillFileName 收拾，落点仍在会话目录里', async () => {
+  it('DPO-S2 只造不写不调 execClient；危险 id 经 spillFileName 清洗', async () => {
     const sid = 'dpo-s2'
-    const sink = desktopSpillSink(sid)
-    expect(existsSync(resultsDir(sid))).toBe(false)
+    const store = createFakeExecStore()
+    const sink = desktopSpillSink(sid, store.getExecClient)
+    expect(store.getExecClient).not.toHaveBeenCalled()
 
     const res = await sink.write('../../escape', 'x')
-    expect(resolve(res!.locator).startsWith(resolve(resultsDir(sid)) + sep)).toBe(true)
-    expect(res!.locator.endsWith(spillFileName('../../escape'))).toBe(true)
+    expect(res).toEqual({ locator: `shuvix://tool-result/${spillFileName('../../escape')}` })
+    expect(store.files.has(`shuvix://tool-result/${sid}/${spillFileName('../../escape')}`)).toBe(
+      true
+    )
   })
 })

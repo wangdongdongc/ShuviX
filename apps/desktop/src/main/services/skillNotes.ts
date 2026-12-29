@@ -13,8 +13,8 @@
  * notebookPath 是「技能目录名 + /SKILL.md」——一个技能是目录而不是单文件，伴随文件
  * （`references/…`）就在旁边，笔记本的工作目录正好是承载根，双链与内嵌图片按相对路径解析。
  */
-import { existsSync, statSync } from 'fs'
-import { basename, join } from 'path'
+import { existsSync, statSync } from 'node:fs'
+import { basename, join, posix as posixPath } from 'node:path'
 import {
   SKILL_BUILTIN_PROJECT_ID,
   SKILL_DEFAULT_PROJECT_ID,
@@ -22,6 +22,7 @@ import {
   skillExternalProjectId,
   skillNotebookPath
 } from '@shuvix/chat-protocol/skillNotes'
+import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
 import { projectService } from './projectService'
 import { sessionRecords } from './sessionRecords'
 import { sessionService } from './sessionService'
@@ -37,11 +38,15 @@ function carrierName(skill: Skill): string {
 }
 
 /** 这个技能的承载项目 id + 根目录（根决定 notebookPath 相对谁解析） */
-function carrierOf(skill: Skill): { id: string; root: string } | null {
+async function carrierOf(skill: Skill): Promise<{ id: string; root: string } | null> {
   if (skill.source === 'builtin')
     return { id: SKILL_BUILTIN_PROJECT_ID, root: getBuiltinSkillsDir() }
-  if (skill.source === 'default')
-    return { id: SKILL_DEFAULT_PROJECT_ID, root: getDefaultSkillsDir() }
+  if (skill.source === 'default') {
+    const root = isExternalDefaultExecd()
+      ? await skillService.getDefaultSkillsDirAsync()
+      : getDefaultSkillsDir()
+    return { id: SKILL_DEFAULT_PROJECT_ID, root }
+  }
   if (skill.source === 'external' && skill.dirName) {
     const dir = skillService.listExternalDirs().find((d) => d.name === skill.dirName)
     return dir ? { id: skillExternalProjectId(dir.name), root: dir.path } : null
@@ -84,15 +89,28 @@ async function ensureCarrier(id: string, name: string, root: string): Promise<Pr
  * SKILL.md 确实存在 —— 技能目录可能刚被删掉，清单是上一轮扫描的。
  */
 export async function openSkillNote(name: string, title?: string): Promise<SessionInfo> {
-  const skill = skillService.findByName(name)
+  const skill =
+    typeof skillService.findByNameAsync === 'function'
+      ? await skillService.findByNameAsync(name)
+      : skillService.findByName(name)
   if (!skill) throw new Error(`Skill "${name}" not found`)
-  const carrier = carrierOf(skill)
+  const carrier = await carrierOf(skill)
   if (!carrier) throw new Error(`Skill "${name}" has no notebook carrier`)
 
   const notebookPath = skillNotebookPath(skillDirName(skill))
-  const filePath = join(carrier.root, notebookPath)
-  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-    throw new Error(`Skill file not found: ${notebookPath}`)
+  const useExecd = skill.source !== 'builtin' && isExternalDefaultExecd()
+  if (useExecd) {
+    const filePath = posixPath.join(carrier.root, notebookPath)
+    const client = await getDefaultExecClient()
+    const st = await client.stat(filePath)
+    if (!st.exists || !st.is_file) {
+      throw new Error(`Skill file not found: ${notebookPath}`)
+    }
+  } else {
+    const filePath = join(carrier.root, notebookPath)
+    if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+      throw new Error(`Skill file not found: ${notebookPath}`)
+    }
   }
 
   const project = await ensureCarrier(carrier.id, carrierName(skill), carrier.root)

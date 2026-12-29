@@ -10,6 +10,7 @@ import {
   DEFAULT_EXECD_ISOLATED_ENV,
   DEFAULT_EXECD_PSK_ENV,
   DEFAULT_EXECD_PSK_FILE_ENV,
+  DEFAULT_EXECD_SKILLS_DIR_ENV,
   DEFAULT_EXECD_TEMP_DIR_ENV,
   DEFAULT_EXECD_TOKEN_ENV,
   DEFAULT_EXECD_URL_ENV,
@@ -307,5 +308,41 @@ describe('外部默认 shuvix-execd 配置解析与脱敏（B-01..B-05 / B-07）
     expect(json).not.toContain('authToken')
     expect(json).not.toContain(VALID_PSK_LOWER)
     expect(json).not.toContain('top-secret-auth-token')
+  })
+
+  it('SK-CFG-01: SHUVIX_DEFAULT_EXECD_SKILLS_DIR 解析（绝对 POSIX 归一去尾斜杠、相对/空白忽略）与脱敏投影不泄露 PSK/Token', () => {
+    const withSkillsDir = resolveDefaultExecdConfig({
+      [DEFAULT_EXECD_URL_ENV]: 'tcp://shuvix-runner:7767',
+      [DEFAULT_EXECD_PSK_ENV]: VALID_PSK_LOWER,
+      [DEFAULT_EXECD_TOKEN_ENV]: 'secret-token-xyz',
+      [DEFAULT_EXECD_SKILLS_DIR_ENV]: '  /opt/execd/skills///  '
+    })!
+    expect(withSkillsDir.skillsDir).toBe('/opt/execd/skills')
+
+    // 根目录 `/` 保留 `/`
+    expect(
+      resolveDefaultExecdConfig({
+        [DEFAULT_EXECD_URL_ENV]: 'tcp://shuvix-runner:7767',
+        [DEFAULT_EXECD_SKILLS_DIR_ENV]: '///'
+      })?.skillsDir
+    ).toBe('/')
+
+    // 相对路径与空白串忽略
+    for (const ignored of ['', '   ', 'relative/skills', './skills', '../skills']) {
+      expect(
+        resolveDefaultExecdConfig({
+          [DEFAULT_EXECD_URL_ENV]: 'tcp://shuvix-runner:7767',
+          [DEFAULT_EXECD_SKILLS_DIR_ENV]: ignored
+        })?.skillsDir,
+        `skillsDir=${JSON.stringify(ignored)}`
+      ).toBeUndefined()
+    }
+
+    // toPublicRemoteExecdConfig 不泄露 PSK / Token
+    const pub = toPublicRemoteExecdConfig(withSkillsDir)
+    expect('pskHex' in pub).toBe(false)
+    expect('authToken' in pub).toBe(false)
+    expect(JSON.stringify(pub)).not.toContain(VALID_PSK_LOWER)
+    expect(JSON.stringify(pub)).not.toContain('secret-token-xyz')
   })
 })

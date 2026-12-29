@@ -257,7 +257,7 @@ describe.skipIf(process.platform === 'win32')('bgTaskService × 沙箱计划 [po
       expect(explain).toHaveBeenCalledTimes(1)
       expect(explain).toHaveBeenCalledWith(expect.stringContaining('failing'), 1)
 
-      const text = readBgTaskLog({ toolCallId }).text
+      const text = (await readBgTaskLog({ toolCallId })).text
       expect(text).toContain('failing')
       expect(text.endsWith(`\n${NOTE}\n`)).toBe(true)
       expect(text.indexOf(NOTE)).toBeGreaterThan(text.indexOf('failing'))
@@ -300,7 +300,7 @@ describe.skipIf(process.platform === 'win32')('bgTaskService × 沙箱计划 [po
 
       expect(getBgTask(toolCallId)?.status).toBe('killed')
       expect(explain).not.toHaveBeenCalled()
-      const text = readBgTaskLog({ toolCallId }).text
+      const text = (await readBgTaskLog({ toolCallId })).text
       expect(text).toContain('up')
       expect(text).not.toContain(NOTE)
     }, 20_000)

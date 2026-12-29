@@ -9,24 +9,24 @@ import type { SkillUpdateParams, SkillDir } from '../types'
  */
 export function registerSkillHandlers(): void {
   /** 获取所有 Skill */
-  defineHandler('skill:list', () => {
-    return skillService.findAll()
+  defineHandler('skill:list', async () => {
+    return await skillService.findAllAsync()
   })
 
   /** 获取按目录分组的 Skill 列表 */
-  defineHandler('skill:listGrouped', () => {
-    return skillService.findAllGrouped()
+  defineHandler('skill:listGrouped', async () => {
+    return await skillService.findAllGroupedAsync()
   })
 
   /** 更新 Skill */
-  defineHandler('skill:update', (_ctx, params: SkillUpdateParams) => {
-    skillService.update(params)
+  defineHandler('skill:update', async (_ctx, params: SkillUpdateParams) => {
+    await skillService.updateAsync(params)
     return { success: true }
   })
 
   /** 删除默认目录中的 Skill（移除整个子目录） */
-  defineHandler('skill:deleteDefault', (_ctx, name: string) => {
-    skillService.deleteDefaultSkill(name)
+  defineHandler('skill:deleteDefault', async (_ctx, name: string) => {
+    await skillService.deleteDefaultSkillAsync(name)
     return { success: true }
   })
 
@@ -35,9 +35,9 @@ export function registerSkillHandlers(): void {
     return skillService.parseSkillMarkdown(text)
   })
 
-  /** 获取默认 skills 目录路径 */
-  defineHandler('skill:getDefaultDir', () => {
-    return skillService.getDefaultSkillsDir()
+  /** 获取默认 skills 目录路径（外部执行环境模式下为执行面路径） */
+  defineHandler('skill:getDefaultDir', async () => {
+    return await skillService.getDefaultSkillsDirAsync()
   })
 
   // ============ 目录管理 ============
@@ -62,9 +62,9 @@ export function registerSkillHandlers(): void {
   })
 
   /** 添加外部 skill 源目录 */
-  defineHandler('skill:addExternalDir', (_ctx, dir: SkillDir) => {
+  defineHandler('skill:addExternalDir', async (_ctx, dir: SkillDir) => {
     try {
-      skillService.addExternalDir(dir)
+      await skillService.addExternalDirAsync(dir)
       return { success: true }
     } catch (e: unknown) {
       return { success: false, reason: e instanceof Error ? e.message : String(e) }

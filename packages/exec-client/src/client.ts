@@ -22,6 +22,7 @@ export interface SysInfo {
   shell: string
   home_dir: string
   temp_dir: string
+  tool_results_dir?: string
   workspace_root?: string
   pid: number
   uid?: number

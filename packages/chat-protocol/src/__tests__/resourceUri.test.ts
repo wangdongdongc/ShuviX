@@ -6,6 +6,7 @@ import {
   isResourceUriKind,
   knowledgeResourceUri,
   artifactResourceUri,
+  toolResultResourceUri,
   botResourceUri,
   dailyResourceUri,
   trackingResourceUri,
@@ -115,8 +116,8 @@ describe('resourceUri', () => {
       })
     })
 
-    it('RESOURCE_URI_KINDS 与 isResourceUriKind 覆盖全部 9 种', () => {
-      expect(RESOURCE_URI_KINDS).toHaveLength(9)
+    it('RESOURCE_URI_KINDS 与 isResourceUriKind 覆盖全部 10 种', () => {
+      expect(RESOURCE_URI_KINDS).toHaveLength(10)
       for (const kind of RESOURCE_URI_KINDS) {
         expect(isResourceUriKind(kind)).toBe(true)
       }
@@ -127,8 +128,8 @@ describe('resourceUri', () => {
   describe('U-02: 列根目录意图与 trailingSlash', () => {
     const rootListable = RESOURCE_URI_KINDS.filter((k) => k !== 'file')
 
-    it('除 file 外的 8 种均接受 shuvix://<kind> 与 shuvix://<kind>/', () => {
-      expect(rootListable).toHaveLength(8)
+    it('除 file 外的 9 种均接受 shuvix://<kind> 与 shuvix://<kind>/', () => {
+      expect(rootListable).toHaveLength(9)
       for (const kind of rootListable) {
         expect(parseResourceUri(`shuvix://${kind}`)).toEqual({
           uri: `shuvix://${kind}`,
@@ -387,6 +388,137 @@ describe('resourceUri', () => {
         read: ['shuvix://knowledge/team', 'shuvix://artifact', 'shuvix://daily'],
         write: ['shuvix://artifact', 'shuvix://knowledge/team']
       })
+    })
+  })
+
+  describe('tool-result 资源 URI 契约', () => {
+    it('TR-URI-01: 0/1/2 段正常解析与大小写不敏感协议头/kind', () => {
+      expect(parseResourceUri('shuvix://tool-result')).toEqual({
+        uri: 'shuvix://tool-result',
+        kind: 'tool-result',
+        target: ''
+      })
+      expect(parseResourceUri('shuvix://tool-result/')).toEqual({
+        uri: 'shuvix://tool-result',
+        kind: 'tool-result',
+        target: '',
+        trailingSlash: true
+      })
+      expect(parseResourceUri('shuvix://tool-result/call-1.log')).toEqual({
+        uri: 'shuvix://tool-result/call-1.log',
+        kind: 'tool-result',
+        target: 'call-1.log'
+      })
+      expect(parseResourceUri('shuvix://tool-result/sess-1/call-1.log')).toEqual({
+        uri: 'shuvix://tool-result/sess-1/call-1.log',
+        kind: 'tool-result',
+        target: 'sess-1',
+        relPath: 'call-1.log'
+      })
+      expect(parseResourceUri('SHUVIX://TOOL-RESULT/sess-1/call-1.log')).toEqual({
+        uri: 'shuvix://tool-result/sess-1/call-1.log',
+        kind: 'tool-result',
+        target: 'sess-1',
+        relPath: 'call-1.log'
+      })
+    })
+
+    it('TR-URI-02: toolResultResourceUri 构造器往返一致（含空格/中文/特殊字符）', () => {
+      const root = toolResultResourceUri()
+      expect(root).toBe('shuvix://tool-result')
+      expect(parseResourceUri(root)).toEqual({
+        uri: 'shuvix://tool-result',
+        kind: 'tool-result',
+        target: ''
+      })
+
+      const onlyName = toolResultResourceUri('call-1.log')
+      expect(onlyName).toBe('shuvix://tool-result/call-1.log')
+      expect(parseResourceUri(onlyName)).toEqual({
+        uri: 'shuvix://tool-result/call-1.log',
+        kind: 'tool-result',
+        target: 'call-1.log'
+      })
+
+      const onlySid = toolResultResourceUri(undefined, 'sess-1')
+      expect(onlySid).toBe('shuvix://tool-result/sess-1')
+      expect(parseResourceUri(onlySid)).toEqual({
+        uri: 'shuvix://tool-result/sess-1',
+        kind: 'tool-result',
+        target: 'sess-1'
+      })
+
+      const both = toolResultResourceUri('call-1.log', 'sess-1')
+      expect(both).toBe('shuvix://tool-result/sess-1/call-1.log')
+      expect(parseResourceUri(both)).toEqual({
+        uri: 'shuvix://tool-result/sess-1/call-1.log',
+        kind: 'tool-result',
+        target: 'sess-1',
+        relPath: 'call-1.log'
+      })
+
+      const specialName = '日志 hello (1) + [a]!.log'
+      const specialSid = 'sess 空间'
+      const encoded = toolResultResourceUri(specialName, specialSid)
+      expect(encoded).toContain('%20')
+      expect(parseResourceUri(encoded)).toEqual({
+        uri: encoded,
+        kind: 'tool-result',
+        target: specialSid,
+        relPath: specialName
+      })
+    })
+
+    it.each([
+      'shuvix://tool-result/.',
+      'shuvix://tool-result/..',
+      'shuvix://tool-result/%2e%2e',
+      'shuvix://tool-result/%2e',
+      'shuvix://tool-result/a/../b',
+      'shuvix://tool-result/s1/..',
+      'shuvix://tool-result/a\\b.log',
+      'shuvix://tool-result/a%5cb.log',
+      'shuvix://tool-result/a%2fb.log',
+      'shuvix://tool-result/a\0b.log',
+      'shuvix://tool-result/a%00b.log',
+      'shuvix://tool-result/a.log?a=1',
+      'shuvix://tool-result/a.log#sec',
+      'shuvix://tool-result/s1//a.log',
+      'shuvix://tool-result/%ZZ.log',
+      'shuvix://tool-result/s1/sub/a.log'
+    ])('TR-URI-03: 路径穿越与非法语法拒绝: %s', (input) => {
+      expect(parseResourceUri(input)).toBeNull()
+    })
+
+    it('TR-URI-04: Unicode NFC 归一（解析与构造器）', () => {
+      const nfc = 'caf\u00e9.log'
+      const nfd = 'cafe\u0301.log'
+      expect(nfc).not.toBe(nfd)
+
+      const parsedNfc = parseResourceUri(`shuvix://tool-result/s1/${nfc}`)
+      const parsedNfd = parseResourceUri(`shuvix://tool-result/s1/${nfd}`)
+      const parsedEncodedNfd = parseResourceUri(
+        `shuvix://tool-result/s1/${encodeURIComponent(nfd)}`
+      )
+
+      expect(parsedNfc).not.toBeNull()
+      expect(parsedNfd).toEqual(parsedNfc)
+      expect(parsedEncodedNfd).toEqual(parsedNfc)
+
+      expect(toolResultResourceUri(nfd, 's1')).toBe(toolResultResourceUri(nfc, 's1'))
+      expect(toolResultResourceUri(nfd)).toBe(`shuvix://tool-result/${nfc}`)
+    })
+
+    it('TR-URI-05: matchesResourcePrefix 段边界匹配', () => {
+      expect(
+        matchesResourcePrefix('shuvix://tool-result/sess1', 'shuvix://tool-result/sess1')
+      ).toBe(true)
+      expect(
+        matchesResourcePrefix('shuvix://tool-result/sess1', 'shuvix://tool-result/sess1/a.log')
+      ).toBe(true)
+      expect(
+        matchesResourcePrefix('shuvix://tool-result/sess1', 'shuvix://tool-result/sess10/a.log')
+      ).toBe(false)
     })
   })
 })

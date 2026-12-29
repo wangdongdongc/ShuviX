@@ -17,8 +17,10 @@ import {
   getBuiltinPoliciesDir,
   getBuiltinSkillsDir,
   getDataDir,
+  getDefaultSkillsDir,
   getShuvixConfigRoot
 } from '../paths'
+import { isExternalDefaultExecd } from '../execd/defaultExecClient'
 
 function isInsideRoot(target: string, root: string): boolean {
   if (!root) return false
@@ -33,6 +35,18 @@ function isInsideRoot(target: string, root: string): boolean {
  */
 export function isControlPlanePath(absPath: string): boolean {
   if (!absPath) return false
+  // 外部默认执行环境模式下，用户技能目录（~/.shuvix/skills）归属执行面而非控制面：
+  // 即使控制面与执行面恰好共用相同 $HOME 路径，也不应把执行面技能 SKILL.md 误路由到控制面本地 fs。
+  if (isExternalDefaultExecd()) {
+    try {
+      const skillsDir = getDefaultSkillsDir()
+      if (skillsDir && isInsideRoot(absPath, skillsDir)) {
+        return false
+      }
+    } catch {
+      // ignore in unit tests with partial path mocks
+    }
+  }
   const roots: string[] = []
   for (const fn of [
     getShuvixConfigRoot,

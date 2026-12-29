@@ -273,6 +273,83 @@ describe('resourceSecurity', () => {
         }).effect
       ).toBe('allow')
     })
+
+    it('TR-SEC-02: tool-result 三语策略一致：本会话 owned=true → allow；跨会话 → ask；aclResourceRead 授权后 → allow 且不放行前缀粘连', () => {
+      for (const language of ['en', 'zh', 'ja'] as const) {
+        const evalWithLang = (
+          overrides: Parameters<typeof makeResourceRequest>[1],
+          vars: Record<string, PolicyVarValue> = {}
+        ): ReturnType<typeof evaluate> => {
+          const provider: SecurityHostProvider = {
+            host: 'desktop',
+            pathSep: '/',
+            getLanguage: () => language,
+            getVars: () => vars,
+            readBuiltinPolicyMd: INLINE_POLICY_MD
+          }
+          const rules = assembleRules(provider)
+          return evaluate(rules, makeResourceRequest('read', overrides), { vars })
+        }
+
+        // 本会话 tool-result 读 (owned: true) → allow
+        expect(
+          evalWithLang({
+            kind: 'tool-result',
+            uri: `shuvix://tool-result/${SID}/a.log`,
+            target: SID,
+            relPath: 'a.log',
+            readonly: true,
+            owned: true,
+            enabled: true
+          }).effect
+        ).toBe('allow')
+
+        // 跨会话读 (owned: false, enabled: false) → ask
+        expect(
+          evalWithLang({
+            kind: 'tool-result',
+            uri: 'shuvix://tool-result/other-sess/a.log',
+            target: 'other-sess',
+            relPath: 'a.log',
+            readonly: true,
+            owned: false,
+            enabled: false
+          }).effect
+        ).toBe('ask')
+
+        // 跨会话在 vars.aclResourceRead 授权 shuvix://tool-result/other-sess 后 → allow
+        expect(
+          evalWithLang(
+            {
+              kind: 'tool-result',
+              uri: 'shuvix://tool-result/other-sess/a.log',
+              target: 'other-sess',
+              relPath: 'a.log',
+              readonly: true,
+              owned: false,
+              enabled: false
+            },
+            { aclResourceRead: ['shuvix://tool-result/other-sess'] }
+          ).effect
+        ).toBe('allow')
+
+        // 前缀粘连 <otherSid>2 不放行 → ask
+        expect(
+          evalWithLang(
+            {
+              kind: 'tool-result',
+              uri: 'shuvix://tool-result/other-sess2/a.log',
+              target: 'other-sess2',
+              relPath: 'a.log',
+              readonly: true,
+              owned: false,
+              enabled: false
+            },
+            { aclResourceRead: ['shuvix://tool-result/other-sess'] }
+          ).effect
+        ).toBe('ask')
+      }
+    })
   })
 
   describe('S-04: ask-on-resource-access 写策略判定矩阵', () => {

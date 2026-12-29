@@ -13,9 +13,11 @@ import {
   dailyResourceUri,
   knowledgeResourceUri,
   registryResourceUri,
+  toolResultResourceUri,
   trackingResourceUri,
   type ParsedResourceUri
 } from '@shuvix/chat-protocol/resourceUri'
+import { SepError, type ExecClient } from '@shuvix/exec-client'
 import {
   builtinMdFileNames,
   ResourceError,
@@ -55,6 +57,8 @@ import {
   resourceRegistry,
   safeSubPath
 } from './resources'
+import { getDefaultExecClient } from '../utils/execd/defaultExecClient'
+import { readDecodedTextLines } from '../utils/toolUtils/nodeFileSystemPort'
 import { agentActorOf } from './toolAgent'
 
 let wired = false
@@ -511,6 +515,199 @@ function createArtifactProvider(): ResourceProvider {
       }
       const abs = safeSubPath(getSessionArtifactsDir(resolved.sessionId), resolved.name, uri.uri)
       await localDelete(abs)
+    }
+  }
+}
+
+// ─── Tool Result Provider（执行面只读资源，经 shuvix-execd 原地解析） ────
+
+let sessionExecEnvMod: Promise<typeof import('./sessionExecEnv')> | null = null
+function loadSessionExecEnv(): Promise<typeof import('./sessionExecEnv')> {
+  sessionExecEnvMod ??= import('./sessionExecEnv').catch((err: unknown) => {
+    sessionExecEnvMod = null
+    throw err
+  })
+  return sessionExecEnvMod
+}
+
+async function execClientForToolResult(sessionId: string): Promise<ExecClient> {
+  try {
+    const mod = await loadSessionExecEnv()
+    if (typeof mod.resolveSessionExecEnv === 'function') {
+      return (await mod.resolveSessionExecEnv(sessionId)).client
+    }
+  } catch {
+    // 单测未加载 sessionExecEnv / SQLite 时回落默认 ExecClient
+  }
+  return await getDefaultExecClient()
+}
+
+function resolveToolResultTarget(
+  uri: ParsedResourceUri,
+  currentSessionId: string
+): { sessionId: string; name?: string } | null {
+  if (!uri.target) {
+    return isSafeSessionId(currentSessionId) ? { sessionId: currentSessionId } : null
+  }
+  if (uri.relPath) {
+    if (!isSafeSessionId(uri.target)) return null
+    return { sessionId: uri.target, name: uri.relPath }
+  }
+  if (!isSafeSessionId(currentSessionId)) return null
+  return { sessionId: currentSessionId, name: uri.target }
+}
+
+function isSepNotFound(err: unknown): boolean {
+  if (err instanceof SepError) return err.code === 'ENOENT' || err.code === 'ENOTDIR'
+  return (err as { code?: unknown })?.code === 'ENOENT'
+}
+
+function createToolResultProvider(): ResourceProvider {
+  return {
+    kind: 'tool-result',
+
+    describe: async (uri, ctx): Promise<ResourceSecurityFacts | null> => {
+      const resolved = resolveToolResultTarget(uri, ctx.sessionId)
+      if (!resolved) return null
+      const owned = resolved.sessionId === ctx.sessionId
+      const canonicalUri = toolResultResourceUri(resolved.name, resolved.sessionId)
+      return {
+        kind: 'tool-result',
+        uri: canonicalUri,
+        target: resolved.sessionId,
+        ...(resolved.name ? { relPath: resolved.name } : {}),
+        readonly: true,
+        owned,
+        enabled: owned,
+        displayLabel: resolved.name
+          ? `tool result ${resolved.name}`
+          : `tool results (${resolved.sessionId})`
+      }
+    },
+
+    stat: async (uri, ctx): Promise<ResourceStat | null> => {
+      const resolved = resolveToolResultTarget(uri, ctx.sessionId)
+      if (!resolved) return null
+      const client = await execClientForToolResult(resolved.sessionId)
+      const execdUri = toolResultResourceUri(resolved.name, resolved.sessionId)
+      const st = await client.stat(execdUri)
+      if (!st.exists) {
+        if (!resolved.name) {
+          return { isDirectory: true, size: 0, version: '0', readonly: true }
+        }
+        return null
+      }
+      return {
+        isDirectory: Boolean(st.is_dir),
+        size: st.size ?? 0,
+        version: String(st.mtime_ms ?? 0),
+        readonly: true
+      }
+    },
+
+    readTextLines: async function* (uri, ctx) {
+      const resolved = resolveToolResultTarget(uri, ctx.sessionId)
+      if (!resolved?.name) {
+        throw new ResourceError(
+          'IS_DIRECTORY',
+          uri.uri,
+          `Tool result path is a directory: ${uri.uri}`
+        )
+      }
+      const client = await execClientForToolResult(resolved.sessionId)
+      const execdUri = toolResultResourceUri(resolved.name, resolved.sessionId)
+      try {
+        yield* readDecodedTextLines(execdUri, 'utf-8', false, () => client)
+      } catch (err) {
+        if (isSepNotFound(err)) {
+          throw new ResourceError('NOT_FOUND', uri.uri, `Tool result not found: ${uri.uri}`)
+        }
+        throw err
+      }
+    },
+
+    readBytes: async (uri, ctx) => {
+      const resolved = resolveToolResultTarget(uri, ctx.sessionId)
+      if (!resolved?.name) {
+        throw new ResourceError(
+          'IS_DIRECTORY',
+          uri.uri,
+          `Tool result path is a directory: ${uri.uri}`
+        )
+      }
+      const client = await execClientForToolResult(resolved.sessionId)
+      const execdUri = toolResultResourceUri(resolved.name, resolved.sessionId)
+      const chunks: Uint8Array[] = []
+      let total = 0
+      try {
+        for await (const chunk of client.readStream(execdUri)) {
+          chunks.push(chunk)
+          total += chunk.byteLength
+        }
+      } catch (err) {
+        if (isSepNotFound(err)) {
+          throw new ResourceError('NOT_FOUND', uri.uri, `Tool result not found: ${uri.uri}`)
+        }
+        throw err
+      }
+      const out = new Uint8Array(total)
+      let offset = 0
+      for (const c of chunks) {
+        out.set(c, offset)
+        offset += c.byteLength
+      }
+      return out
+    },
+
+    list: async (uri, ctx) => {
+      const resolved = resolveToolResultTarget(uri, ctx.sessionId)
+      if (!resolved) return []
+      if (resolved.name) {
+        throw new ResourceError('NOT_DIRECTORY', uri.uri, `Not a directory: ${uri.uri}`)
+      }
+      const client = await execClientForToolResult(resolved.sessionId)
+      const execdUri = toolResultResourceUri(undefined, resolved.sessionId)
+      try {
+        const entries = await client.readdir(execdUri)
+        return entries
+          .filter((e) => !e.name.startsWith('.') && !e.name.endsWith('.invocation.txt'))
+          .map((e) => ({ name: e.name, isDirectory: e.is_dir }))
+      } catch (err) {
+        if (isSepNotFound(err)) return []
+        throw err
+      }
+    },
+
+    grep: async (uri, opts, ctx) => {
+      const resolved = resolveToolResultTarget(uri, ctx.sessionId)
+      if (!resolved) return { matches: [], truncated: false }
+      const client = await execClientForToolResult(resolved.sessionId)
+      const dirUri = toolResultResourceUri(undefined, resolved.sessionId)
+      try {
+        const res = await client.grep({
+          cwd: dirUri,
+          ...(resolved.name ? { target: resolved.name } : {}),
+          pattern: opts.pattern,
+          ...(opts.include ? { include: opts.include } : {}),
+          max_matches: opts.limit
+        })
+        return {
+          matches: res.matches.map((m) => ({
+            uri:
+              resolved.sessionId === ctx.sessionId
+                ? toolResultResourceUri(m.file)
+                : toolResultResourceUri(m.file, resolved.sessionId),
+            line: m.line,
+            text: m.text
+          })),
+          truncated: res.truncated
+        }
+      } catch (err) {
+        if (isSepNotFound(err)) {
+          return { matches: [], truncated: false }
+        }
+        throw err
+      }
     }
   }
 }
@@ -1018,6 +1215,7 @@ export function ensureDesktopResourcesRegistered(): void {
   wired = true
   resourceRegistry.register(createKnowledgeProvider())
   resourceRegistry.register(createArtifactProvider())
+  resourceRegistry.register(createToolResultProvider())
   resourceRegistry.register(createFileLibraryProvider())
   resourceRegistry.register(createBotProvider())
   resourceRegistry.register(

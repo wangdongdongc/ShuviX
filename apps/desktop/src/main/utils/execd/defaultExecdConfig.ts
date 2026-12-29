@@ -19,6 +19,7 @@ export const DEFAULT_EXECD_PSK_FILE_ENV = 'SHUVIX_DEFAULT_EXECD_PSK_FILE'
 export const DEFAULT_EXECD_TOKEN_ENV = 'SHUVIX_DEFAULT_EXECD_TOKEN'
 export const DEFAULT_EXECD_ISOLATED_ENV = 'SHUVIX_DEFAULT_EXECD_ISOLATED'
 export const DEFAULT_EXECD_TEMP_DIR_ENV = 'SHUVIX_DEFAULT_EXECD_TEMP_DIR'
+export const DEFAULT_EXECD_SKILLS_DIR_ENV = 'SHUVIX_DEFAULT_EXECD_SKILLS_DIR'
 export const DEFAULT_EXECD_ALLOW_INSECURE_ENV = 'SHUVIX_DEFAULT_EXECD_ALLOW_INSECURE'
 export const WORKSPACE_DIR_ENV_KEY = 'SHUVIX_WORKSPACE_DIR'
 
@@ -32,6 +33,7 @@ export interface ResolvedDefaultExecdConfig {
   readonly isolated: boolean
   readonly workspaceRoot?: string
   readonly tempDir?: string
+  readonly skillsDir?: string
 }
 
 function envSaysYes(value: string | undefined): boolean {
@@ -110,7 +112,8 @@ export function resolveDefaultExecdConfig(
     authMode,
     isolated: envSaysYes(env[DEFAULT_EXECD_ISOLATED_ENV]),
     workspaceRoot: normalizeOptionalPosixPath(env[WORKSPACE_DIR_ENV_KEY]),
-    tempDir: normalizeOptionalPosixPath(env[DEFAULT_EXECD_TEMP_DIR_ENV])
+    tempDir: normalizeOptionalPosixPath(env[DEFAULT_EXECD_TEMP_DIR_ENV]),
+    skillsDir: normalizeOptionalPosixPath(env[DEFAULT_EXECD_SKILLS_DIR_ENV])
   }
 }
 

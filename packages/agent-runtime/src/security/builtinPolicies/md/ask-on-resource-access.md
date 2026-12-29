@@ -22,7 +22,7 @@ shuvix-policy-rules:
     prompt: This will modify a ShuviX internal resource outside this session's writable resources. Review the target and changes before allowing.
 ---
 
-**What it does**: Internal resources (`shuvix://knowledge/…`, `shuvix://artifact/…`, `shuvix://bot/…`, `shuvix://daily/…`, `shuvix://tracking/…`, and ShuviX registry entries) are addressed by logical `shuvix://` URIs rather than local filesystem paths.
+**What it does**: Internal resources (`shuvix://knowledge/…`, `shuvix://artifact/…`, `shuvix://tool-result/…`, `shuvix://bot/…`, `shuvix://daily/…`, `shuvix://tracking/…`, and ShuviX registry entries) are addressed by logical `shuvix://` URIs rather than local filesystem paths.
 
 An agent can read resources that belong to or are enabled for this session (such as this session's artifacts, enabled knowledge bases, or the bound bot profile), and write resources granted in this session's resource permission table (`vars.aclResourceWrite`). Accessing any other internal resource asks you first.
 

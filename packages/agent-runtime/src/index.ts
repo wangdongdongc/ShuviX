@@ -373,6 +373,7 @@ export {
 // 工具输出后处理共享内核（截断 + 经注入 SpillSink 落盘）
 export {
   processToolOutput,
+  spilledDiagnostic,
   spillLocatorOf,
   truncationDiagnostic,
   type SpillSink,

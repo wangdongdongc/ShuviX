@@ -15,6 +15,8 @@
 #
 # Note: Match PUID/PGID to your host user (`id -u` / `id -g`) so the control-plane
 # container can connect to the host Unix socket and read the mounted PSK file.
+# Because `shuvix-execd` runs directly on the host, host skills (~/.shuvix/skills,
+# ~/.claude/skills, ~/.agents/skills) and project skills are discovered automatically.
 
 services:
   shuvix:

@@ -44,11 +44,14 @@ import {
 import { projectService } from './projectService'
 import { settingsDao } from '../dao/settingsDao'
 import { t } from '../i18n'
+import { toolResultResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { getTempWorkspace, getToolResultsBase, tempWorkspaceOwnerOf } from '../utils/paths'
 import {
+  getDefaultExecClient,
   getRemoteTempWorkspaceBase,
   getRemoteTempWorkspacePath,
-  isExternalDefaultExecd
+  isExternalDefaultExecd,
+  peekDefaultExecSysInfo
 } from '../utils/execd/defaultExecClient'
 import { filterAvailableTools } from './toolAggregator'
 import { isFixedBuiltinMcpToolEntry } from './builtinMcp/names'
@@ -1299,7 +1302,7 @@ export class SessionService {
     if (sharedWorkspace && borrowedFrom && borrowedFrom !== id) {
       removeTempWorkspaceIfUnused(sharedWorkspace, borrowedFrom)
     }
-    // 清理工具大结果持久化目录
+    // 清理控制面内部辅助目录（commandInvocation / UI 截图）及执行面 tool-result 目录
     const toolResultsDir = join(getToolResultsBase(), id)
     if (existsSync(toolResultsDir)) {
       try {
@@ -1307,6 +1310,13 @@ export class SessionService {
       } catch {
         /* 忽略 */
       }
+    }
+    // 无论外部默认 execd 还是本机已启动的 execd（例如落到默认 temp_dir/shuvix-tool-results 时），
+    // 一并清理执行面 `shuvix://tool-result/<id>` 目录；未启动本机 execd 时不额外拉起进程。
+    if (useExternalDefault || peekDefaultExecSysInfo() !== null) {
+      void getDefaultExecClient()
+        .then((client) => client.remove(toolResultResourceUri(undefined, id), { recursive: true }))
+        .catch(() => undefined)
     }
     // 文件库：这条会话的产物与摆出来的图马上随目录删掉，留在那里的库文件先收进库，再删它的关联 ——
     // 文件留在库里、时间线上照常显示，只是不再归在这条会话下（docs/file-library-design.md §10）
