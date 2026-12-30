@@ -29,8 +29,13 @@ import {
   NETWORK_PREVIEW_PATH,
   NETWORK_SHOWN_IMAGE_PATH
 } from '../../../shared/networkRoutes'
-import { plainResponse as plain, sendFileResponse as sendFile } from '../../utils/httpFile'
+import {
+  plainResponse as plain,
+  sendExecFileResponse,
+  sendFileResponse as sendFile
+} from '../../utils/httpFile'
 import type { GateVerdict } from '@shuvix/agent-runtime'
+import type { ExecClient } from '@shuvix/exec-client'
 
 /**
  * 一条文件路由（`shown`：会话里摆给用户看的图，归 `sessions` scope，见 policyGate 的 requestFactsOf；
@@ -38,9 +43,26 @@ import type { GateVerdict } from '@shuvix/agent-runtime'
  */
 export type FileRoute = 'media' | 'preview' | 'download' | 'lib' | 'shown' | 'library'
 
+/**
+ * 流式路由的目标归属（结构化类型，避免 frontend → services 的运行时依赖）：
+ * `local` 走控制面 `node:fs`，`exec` 经 `getClient()` 拿执行面 ExecClient 走 `fs.read_stream`。
+ */
+export type PreviewRouteTarget =
+  | { kind: 'local'; absolutePath: string }
+  | {
+      kind: 'exec'
+      absolutePath: string
+      policyPath: string
+      getClient: () => Promise<ExecClient>
+    }
+
 export interface FileRouteDeps {
   /** 预览资源的路径解析（相对路径按会话的工作目录）；解析不了可以抛 */
   readonly resolvePreviewPath: (sessionId: string, path: string) => string
+  /** 带执行面分流的预览目标解析（提供时优先于 resolvePreviewPath，支持执行面流式透传） */
+  readonly resolvePreviewTarget?: (sessionId: string, path: string) => PreviewRouteTarget
+  /** 带执行面分流的绝对路径目标解析（media / download；可选 sessionId 指向非宿主执行环境） */
+  readonly resolveStreamTarget?: (absolutePath: string, sessionId?: string) => PreviewRouteTarget
   /** 沙箱库的字节：不在白名单 → undefined；读失败可以抛 */
   readonly readSandboxLib: (name: string) => Promise<Buffer | undefined>
   /**
@@ -77,6 +99,18 @@ function admitPath(
     deps.deniedText?.(verdict) ?? `${verdict.message ?? 'Refused by a security policy.'}\n`
   )
   return false
+}
+
+/** 按目标归属分派：local 走 node:fs 流式，exec 走 execClient fs.read_stream 透传 */
+async function sendTarget(
+  req: IncomingMessage,
+  res: ServerResponse,
+  target: PreviewRouteTarget,
+  extraHeaders?: Record<string, string>
+): Promise<void> {
+  if (target.kind === 'local') return sendFile(req, res, target.absolutePath, extraHeaders)
+  const client = await target.getClient()
+  return sendExecFileResponse(req, res, client, target.absolutePath, extraHeaders)
 }
 
 /** 路径（不含查询串）→ 文件路由；不是文件路由 → undefined */
@@ -127,20 +161,25 @@ export async function serveFileRoute(
   }
   try {
     switch (route) {
-      case 'media': {
-        const path = absolutePathParam(url)
-        if (path === undefined) return plain(res, 400, 'Bad request.')
-        if (!admitPath(res, deps, path, route)) return
-        return await sendFile(req, res, path)
-      }
+      case 'media':
       case 'download': {
         const path = absolutePathParam(url)
         if (path === undefined) return plain(res, 400, 'Bad request.')
-        if (!admitPath(res, deps, path, route)) return
-        return await sendFile(req, res, path, {
-          'Content-Disposition': attachmentDisposition(basename(path)),
-          'Cache-Control': 'no-store'
-        })
+        const sessionParam = url.searchParams.get('session') ?? undefined
+        const target = deps.resolveStreamTarget?.(path, sessionParam) ?? {
+          kind: 'local' as const,
+          absolutePath: path
+        }
+        const policyPath = target.kind === 'exec' ? target.policyPath : target.absolutePath
+        if (!admitPath(res, deps, policyPath, route)) return
+        const extra =
+          route === 'download'
+            ? {
+                'Content-Disposition': attachmentDisposition(basename(target.absolutePath)),
+                'Cache-Control': 'no-store'
+              }
+            : undefined
+        return await sendTarget(req, res, target, extra)
       }
       case 'preview': {
         const sessionId = url.searchParams.get('session')
@@ -148,14 +187,18 @@ export async function serveFileRoute(
         if (!sessionId || !rawPath || rawPath.includes('\0')) {
           return plain(res, 400, 'Bad request.')
         }
-        let path: string
+        let target: PreviewRouteTarget
         try {
-          path = deps.resolvePreviewPath(sessionId, rawPath)
+          target = deps.resolvePreviewTarget?.(sessionId, rawPath) ?? {
+            kind: 'local',
+            absolutePath: deps.resolvePreviewPath(sessionId, rawPath)
+          }
         } catch {
           return plain(res, 404, 'Not found.')
         }
-        if (!admitPath(res, deps, path, route)) return
-        return await sendFile(req, res, path)
+        const policyPath = target.kind === 'exec' ? target.policyPath : target.absolutePath
+        if (!admitPath(res, deps, policyPath, route)) return
+        return await sendTarget(req, res, target)
       }
       case 'shown': {
         const sessionId = url.searchParams.get('session')

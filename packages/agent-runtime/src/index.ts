@@ -138,6 +138,7 @@ export {
   classifyPreviewFile,
   isPreviewable,
   type PreviewClass,
+  type PreviewFileOptions,
   extOfPath,
   PREVIEW_TEXT_MAX_BYTES,
   PREVIEW_MARKDOWN_MAX_BYTES,

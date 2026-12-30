@@ -11,30 +11,131 @@
  * 用户裁决：**不限路径**（与改造前的协议一样，给什么路径读什么）。
  */
 import { readFile } from 'fs/promises'
-import { join } from 'path'
+import { join, posix as posixPath } from 'path'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { SANDBOX_LIBS } from '@shuvix/chat-protocol/utils/interactiveFence'
-import { resolveProjectConfig } from './toolContext'
+import type { ExecClient } from '@shuvix/exec-client'
 import { sessionService } from './sessionService'
+import { resolveProjectConfig } from './toolContext'
 import { resolveReadPath } from '../utils/toolUtils/pathUtils'
+import { isControlPlanePath } from '../utils/toolUtils/controlPlaneFsPort'
+import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
+import { sessionRuntimeEnvId, resolveSessionExecEnv } from './sessionExecEnv'
 import { getSandboxLibsDir } from '../utils/paths'
 import { shownImagePathOfRef } from './shownImages'
 import { libraryPathOfRef } from './fileLibrary'
 
 /**
- * 预览资源的路径：相对路径按会话的工作目录解析（会话不在 → 按空工作目录，绝对路径照样能读）。
- * 会话不在时**不碰** resolveProjectConfig：它会按会话 id 建临时工作区，而这个 id 可能是网络客户端交来的任意串
- * （`/files/preview?session=../../x`），不能让它在 userData 以外建目录
+ * 预览 / 流式资源的目标归属：
+ * - `local`：控制面本机磁盘（`node:fs` 直接流式读）；
+ * - `exec`：执行面（Unkernel 等非默认环境或双容器外部默认 execd 的执行面路径），经 `shuvix-execd` `fs.read_stream` 流式透传。
+ */
+export type PreviewFileTarget =
+  | { kind: 'local'; absolutePath: string }
+  | {
+      kind: 'exec'
+      absolutePath: string
+      sessionId: string
+      /** 传给安全策略 judgePath 的路径（本机映射路径或绝对路径本身） */
+      policyPath: string
+      getClient: () => Promise<ExecClient>
+    }
+
+/**
+ * 非默认执行环境 / 本机环境的路径解析（与 filePreviewService 共用同一份口径，纯 POSIX 解析不建目录）。
+ */
+export function resolveEnvFilePath(
+  path: string,
+  workingDirectory: string,
+  isNonHostEnv: boolean
+): string {
+  if (isNonHostEnv && (workingDirectory.startsWith('/') || path.startsWith('/'))) {
+    if (posixPath.isAbsolute(path)) return posixPath.normalize(path)
+    return workingDirectory ? posixPath.resolve(workingDirectory, path) : path
+  }
+  return resolveReadPath(path, workingDirectory)
+}
+
+/**
+ * 解析预览请求路径属于控制面本地还是某个执行面（决定走 node:fs 流式还是 execClient.readStream）。
+ *
+ * 安全不变量：`sessionService.getById(sessionId)` 不存在时**绝不**调 `resolveProjectConfig(sessionId)`
+ * （它会在 userData 下按任意传入的会话 id 建临时目录），直接按空工作目录走本机兼容解析。
+ */
+export function resolvePreviewTarget(sessionId: string, rawPath: string): PreviewFileTarget {
+  // 文件库引用与 shown 快照恒在控制面本地磁盘
+  const library = libraryPathOfRef(rawPath)
+  if (library) return { kind: 'local', absolutePath: library }
+  const shown = shownImagePathOfRef(sessionId, rawPath)
+  if (shown) return { kind: 'local', absolutePath: shown }
+
+  const session = sessionService.getById(sessionId)
+  if (!session) return { kind: 'local', absolutePath: resolveReadPath(rawPath, '') }
+  const workingDirectory = resolveProjectConfig(sessionId).workingDirectory
+  const envId = sessionRuntimeEnvId(sessionId)
+
+  if (envId !== HOST_ENVIRONMENT_ID) {
+    const absolutePath = resolveEnvFilePath(rawPath, workingDirectory, true)
+    return {
+      kind: 'exec',
+      absolutePath,
+      sessionId,
+      policyPath: absolutePath,
+      getClient: async () => (await resolveSessionExecEnv(sessionId)).client
+    }
+  }
+  const absolutePath = resolveEnvFilePath(rawPath, workingDirectory, false)
+  if (isExternalDefaultExecd() && !isControlPlanePath(absolutePath)) {
+    return {
+      kind: 'exec',
+      absolutePath,
+      sessionId,
+      policyPath: absolutePath,
+      getClient: getDefaultExecClient
+    }
+  }
+  return { kind: 'local', absolutePath }
+}
+
+/**
+ * `media` / `download` 这类直接带绝对路径的路由：可选带 `session` 指向非宿主执行环境，否则按默认外部 execd 分流。
+ */
+export function resolveAbsoluteStreamTarget(
+  absolutePath: string,
+  sessionId?: string
+): PreviewFileTarget {
+  if (sessionId && sessionService.getById(sessionId)) {
+    const envId = sessionRuntimeEnvId(sessionId)
+    if (envId !== HOST_ENVIRONMENT_ID) {
+      const abs = posixPath.isAbsolute(absolutePath)
+        ? posixPath.normalize(absolutePath)
+        : absolutePath
+      return {
+        kind: 'exec',
+        absolutePath: abs,
+        sessionId,
+        policyPath: abs,
+        getClient: async () => (await resolveSessionExecEnv(sessionId)).client
+      }
+    }
+  }
+  if (isExternalDefaultExecd() && !isControlPlanePath(absolutePath)) {
+    return {
+      kind: 'exec',
+      absolutePath,
+      sessionId: sessionId ?? '',
+      policyPath: absolutePath,
+      getClient: getDefaultExecClient
+    }
+  }
+  return { kind: 'local', absolutePath }
+}
+
+/**
+ * 预览资源的绝对路径（兼容包装）：与 `resolvePreviewTarget` 同一解析口径，不暴露分流细节。
  */
 export function resolvePreviewFilePath(sessionId: string, rawPath: string): string {
-  // 文件库里的一件（`library:<id>`）：按 id 找当前版本，不按工作目录解析，与会话无关
-  const library = libraryPathOfRef(rawPath)
-  if (library) return library
-  // 摆给用户看的图的快照（`shown:<sha256>.<ext>`）：在会话自己的快照目录里，不按工作目录解析
-  const shown = shownImagePathOfRef(sessionId, rawPath)
-  if (shown) return shown
-  if (!sessionService.getById(sessionId)) return resolveReadPath(rawPath, '')
-  const config = resolveProjectConfig(sessionId)
-  return resolveReadPath(rawPath, config.workingDirectory)
+  return resolvePreviewTarget(sessionId, rawPath).absolutePath
 }
 
 /** 读过的库文件（两份、各两三百 KB，随包只读 —— 进程内缓存一次就够） */

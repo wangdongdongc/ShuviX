@@ -25,6 +25,7 @@ const fx = vi.hoisted(() => {
     downloads: '',
     fromWebContents: vi.fn(),
     resolveOpenTarget: vi.fn(),
+    resolvePreviewTarget: vi.fn(),
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   }
 })
@@ -40,6 +41,7 @@ vi.mock('electron', () => ({
   nativeImage: { createFromBuffer: fx.createFromBuffer }
 }))
 vi.mock('../previewWindowService', () => ({ resolveOpenTarget: fx.resolveOpenTarget }))
+vi.mock('../fileServing', () => ({ resolvePreviewTarget: fx.resolvePreviewTarget }))
 vi.mock('../../logger', () => ({ createLogger: () => fx.log }))
 
 import { copyImageFile, saveImageFile, saveNameOf } from '../imageFileActions'
@@ -59,6 +61,7 @@ afterAll(() => {
 })
 
 beforeEach(() => {
+  fx.resolvePreviewTarget.mockReset().mockReturnValue({ kind: 'local', absolutePath: '' })
   vi.clearAllMocks()
   fx.image.isEmpty.mockReturnValue(false)
   fx.resolveOpenTarget.mockReturnValue({ absolute: src, library: false })

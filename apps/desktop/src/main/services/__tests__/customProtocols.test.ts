@@ -96,6 +96,17 @@ vi.mock('../../utils/paths', async (importOriginal) => {
   }
 })
 // 预览路径的解析只在会话存在时才用工作目录（会话不在不建临时工作区）：这里的会话一律当作存在
+vi.mock('../sessionExecEnv', () => ({
+  sessionRuntimeEnvId: () => 'host',
+  resolveSessionExecEnv: vi.fn()
+}))
+vi.mock('../../utils/execd/defaultExecClient', () => ({
+  getDefaultExecClient: vi.fn(),
+  isExternalDefaultExecd: () => false
+}))
+vi.mock('../../utils/toolUtils/controlPlaneFsPort', () => ({
+  isControlPlanePath: () => false
+}))
 vi.mock('../sessionService', () => ({
   sessionService: { getById: (id: string) => ({ id }) }
 }))

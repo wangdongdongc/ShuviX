@@ -35,6 +35,14 @@ const fx = vi.hoisted(() => ({
 }))
 
 vi.mock('../sessionService', () => ({ sessionService: { getById: fx.getById } }))
+vi.mock('../sessionExecEnv', () => ({
+  sessionRuntimeEnvId: () => 'host',
+  resolveSessionExecEnv: vi.fn()
+}))
+vi.mock('../../utils/execd/defaultExecClient', () => ({
+  getDefaultExecClient: vi.fn(),
+  isExternalDefaultExecd: () => false
+}))
 vi.mock('../registryNotes', () => ({
   observeRegistryWrite: (_path: string, fn: () => Promise<unknown>) => fn()
 }))

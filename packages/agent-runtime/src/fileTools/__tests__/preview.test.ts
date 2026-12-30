@@ -117,7 +117,7 @@ describe('previewFile — office kind', () => {
     expect(r).toMatchObject({ kind: 'office', officeKind, size: DOCX_BYTES.length })
     if (r.kind !== 'office') return
     // base64 往返 —— 渲染端 atob 解出的字节必须与源一致
-    expect(decodeB64(r.dataBase64)).toEqual(DOCX_BYTES)
+    expect(decodeB64(r.dataBase64!)).toEqual(DOCX_BYTES)
   })
 
   it('gates oversized office files to too-large without reading bytes', async () => {
@@ -342,7 +342,7 @@ describe('size caps', () => {
     if (r.kind !== 'image') return
     expect(r.pixelWidth).toBeUndefined()
     expect(r.pixelHeight).toBeUndefined()
-    expect(decodeB64(r.dataBase64)).toEqual(bytes)
+    expect(decodeB64(r.dataBase64!)).toEqual(bytes)
   })
 
   it('K-4 small png with a 40×24 IHDR → pixel size and base64 round trip', async () => {
@@ -356,7 +356,7 @@ describe('size caps', () => {
       pixelWidth: 40,
       pixelHeight: 24
     })
-    if (r.kind === 'image') expect(decodeB64(r.dataBase64)).toEqual(bytes)
+    if (r.kind === 'image') expect(decodeB64(r.dataBase64!)).toEqual(bytes)
   })
 })
 

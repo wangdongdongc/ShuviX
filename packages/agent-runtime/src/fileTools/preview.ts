@@ -27,8 +27,10 @@ export const PREVIEW_MARKDOWN_MAX_BYTES = 2 * 1024 * 1024
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.mdx', '.markdown'])
 
 /** 这个扩展名的文本整读上限（Markdown 比纯文本小得多，见上） */
-export function textPreviewCap(ext: string): number {
-  return MARKDOWN_EXTENSIONS.has(ext) ? PREVIEW_MARKDOWN_MAX_BYTES : PREVIEW_TEXT_MAX_BYTES
+export function textPreviewCap(ext: string, maxTextBytes?: number): number {
+  return MARKDOWN_EXTENSIONS.has(ext)
+    ? PREVIEW_MARKDOWN_MAX_BYTES
+    : (maxTextBytes ?? PREVIEW_TEXT_MAX_BYTES)
 }
 /** 图片 base64 直出上限：超过给 too-large 占位 */
 export const PREVIEW_IMAGE_MAX_BYTES = 10 * 1024 * 1024
@@ -209,9 +211,17 @@ function errorMessage(err: unknown): string {
  * @param port     注入的文件系统 port（stat + readBytes）
  * @param portPath 交给 port 的路径（桌面=绝对路径）
  */
+export interface PreviewFileOptions {
+  /** 是否通过结果内联 image/office 的 base64 字节；默认 true（兼容扩展与既有单测），桌面传 false 改走流式 URL */
+  inlineBinaryBytes?: boolean
+  /** 覆盖普通文本/代码整读上限（默认 50MB；远端执行面可传 5MB；Markdown 仍维持 2MB 上限） */
+  maxTextBytes?: number
+}
+
 export async function classifyPreviewFile(
   port: FileSystemPort,
-  portPath: string
+  portPath: string,
+  opts?: PreviewFileOptions
 ): Promise<PreviewClass> {
   const ext = extOfPath(portPath)
 
@@ -276,7 +286,7 @@ export async function classifyPreviewFile(
   }
 
   // 走到这里说明是文本
-  const cap = textPreviewCap(ext)
+  const cap = textPreviewCap(ext, opts?.maxTextBytes)
   if (size > cap) return { kind: 'too-large', size, cap }
   return { kind: 'text', size, ext }
 }
@@ -291,13 +301,31 @@ export async function classifyPreviewFile(
 export async function previewFile(
   port: FileSystemPort,
   portPath: string,
-  displayPath: string = portPath
+  displayPath: string = portPath,
+  opts?: PreviewFileOptions
 ): Promise<FileReadResult> {
-  const c = await classifyPreviewFile(port, portPath)
+  const c = await classifyPreviewFile(port, portPath, opts)
   const path = displayPath
   try {
     switch (c.kind) {
       case 'image': {
+        if (opts?.inlineBinaryBytes === false) {
+          // 流式 URL 预览：不整读图片字节，只读前 ≤64 KiB 文件头提取像素尺寸（防解压炸弹判断仍可用）
+          const head =
+            c.ext === '.svg' || c.size === 0
+              ? new Uint8Array(0)
+              : await port.readBytes(portPath, 0, Math.min(c.size, 65536))
+          const pixels = head.length > 0 ? parseImagePixelSize(head) : null
+          return {
+            kind: 'image',
+            path,
+            mimeType: c.mimeType,
+            size: c.size,
+            ext: c.ext,
+            pixelWidth: pixels?.width,
+            pixelHeight: pixels?.height
+          }
+        }
         // size cap 已在分类里过了；通过后 base64 直出
         const bytes = c.size === 0 ? new Uint8Array(0) : await port.readBytes(portPath, 0, c.size)
         // 像素尺寸从已读到的字节里顺带解析（只看文件头，零额外 I/O）；SVG 无固有像素尺寸，跳过
@@ -314,6 +342,10 @@ export async function previewFile(
         }
       }
       case 'office': {
+        if (opts?.inlineBinaryBytes === false) {
+          // 零字节读取：渲染端经 useMediaUrl 流式自取
+          return { kind: 'office', path, officeKind: c.officeKind, size: c.size, ext: c.ext }
+        }
         // 整读 base64，渲染端 OfficeView 懒加载 docx-preview / SheetJS 解析渲染
         const bytes = c.size === 0 ? new Uint8Array(0) : await port.readBytes(portPath, 0, c.size)
         return {

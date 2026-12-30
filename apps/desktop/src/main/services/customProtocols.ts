@@ -31,7 +31,7 @@ import { createReadStream } from 'fs'
 import { stat as fsStat } from 'fs/promises'
 import { Readable } from 'stream'
 import { SANDBOX_LIB_SCHEME } from '@shuvix/chat-protocol/utils/interactiveFence'
-import { readSandboxLib, resolvePreviewFilePath } from './fileServing'
+import { readSandboxLib, resolvePreviewTarget, type PreviewFileTarget } from './fileServing'
 import { parseByteRange, previewMimeOf } from '../utils/fileResponse'
 import { createLogger } from '../logger'
 
@@ -120,8 +120,13 @@ async function handlePreviewRequest(request: GlobalRequest): Promise<GlobalRespo
       return new Response('Bad request', { status: 400 })
     }
 
-    const absolutePath = resolvePreviewFilePath(sessionId, rawPath)
+    const target = resolvePreviewTarget(sessionId, rawPath)
 
+    if (target.kind === 'exec') {
+      return await handleExecPreviewRequest(request, target)
+    }
+
+    const absolutePath = target.absolutePath
     const stat = await fsStat(absolutePath)
     const totalSize = stat.size
     const mime = previewMimeOf(absolutePath)
@@ -162,4 +167,103 @@ async function handlePreviewRequest(request: GlobalRequest): Promise<GlobalRespo
     log.warn(`shuvix-preview handler error: ${err instanceof Error ? err.message : String(err)}`)
     return new Response('Internal error', { status: 500 })
   }
+}
+
+type ExecPreviewTarget = Extract<PreviewFileTarget, { kind: 'exec' }>
+
+/**
+ * 执行面预览流式桥接：fs.stat + fs.read_stream（Range 透传 offset/maxBytes），
+ * 逐 chunk 塞入 Web ReadableStream，全程不整读缓冲；请求取消 / 流 cancel 时 abort 并发 CANCEL 给 execd。
+ */
+async function handleExecPreviewRequest(
+  request: GlobalRequest,
+  target: ExecPreviewTarget
+): Promise<GlobalResponse> {
+  const client = await target.getClient()
+  let totalSize: number
+  try {
+    const st = await client.stat(target.absolutePath)
+    if (!st.exists || !st.is_file) return new Response('Not found', { status: 404 })
+    totalSize = st.size ?? 0
+  } catch (err) {
+    log.warn(`shuvix-preview exec stat failed: ${err instanceof Error ? err.message : String(err)}`)
+    return new Response('Not found', { status: 404 })
+  }
+
+  const mime = previewMimeOf(target.absolutePath)
+  const range = parseByteRange(request.headers.get('range'), totalSize)
+  if (range.kind === 'unsatisfiable') {
+    return new Response('', {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${totalSize}` }
+    })
+  }
+  const partial = range.kind === 'partial'
+  const start = partial ? range.start : 0
+  const end = partial ? range.end : totalSize - 1
+  const length = partial ? end - start + 1 : totalSize
+  const headers: Record<string, string> = {
+    'Accept-Ranges': 'bytes',
+    'Content-Length': String(length),
+    'Content-Type': mime,
+    'Cache-Control': 'no-cache',
+    ...(partial ? { 'Content-Range': `bytes ${start}-${end}/${totalSize}` } : {})
+  }
+  const status = partial ? 206 : 200
+  if (request.method === 'HEAD' || totalSize === 0 || length <= 0) {
+    return new Response(null, { status, headers })
+  }
+
+  const ac = new AbortController()
+  const requestSignal = request.signal
+  const iterator = client
+    .readStream(target.absolutePath, { offset: start, maxBytes: length, signal: ac.signal })
+    [Symbol.asyncIterator]()
+  let finished = false
+  let returned = false
+  const cleanup = (): void => {
+    requestSignal?.removeEventListener('abort', onRequestAbort)
+  }
+  const returnIterator = async (): Promise<void> => {
+    if (returned) return
+    returned = true
+    try {
+      await iterator.return?.()
+    } catch {
+      // 取消时忽略迭代器收尾异常
+    }
+  }
+  const onRequestAbort = (): void => {
+    if (finished) return
+    ac.abort()
+    cleanup()
+    void returnIterator()
+  }
+  requestSignal?.addEventListener('abort', onRequestAbort, { once: true })
+  if (requestSignal?.aborted) onRequestAbort()
+  const webStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { value, done } = await iterator.next()
+        if (done) {
+          finished = true
+          cleanup()
+          controller.close()
+        } else {
+          controller.enqueue(value)
+        }
+      } catch (err) {
+        finished = true
+        cleanup()
+        controller.error(err)
+      }
+    },
+    async cancel() {
+      finished = true
+      cleanup()
+      ac.abort()
+      await returnIterator()
+    }
+  })
+  return new Response(webStream, { status, headers })
 }

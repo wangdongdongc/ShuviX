@@ -11,7 +11,7 @@
  */
 
 import { chmod, rename, stat, unlink, writeFile } from 'fs/promises'
-import { basename, dirname, isAbsolute, join, posix as posixPath } from 'path'
+import { basename, dirname, isAbsolute, join } from 'path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { previewFile } from '@shuvix/agent-runtime'
 import { sessionService } from './sessionService'
@@ -31,6 +31,10 @@ import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/def
 import { resolveSessionExecEnv, sessionRuntimeEnvId } from './sessionExecEnv'
 import type { FileReadResult } from '@shuvix/chat-protocol/types/filePreview'
 import { recordNoteLinks } from './fileLibrary'
+import { resolveEnvFilePath } from './fileServing'
+
+/** 远端 / 外部执行面纯文本预览整读上限（避免跨网一次拉回几十 MB 日志） */
+export const REMOTE_PREVIEW_TEXT_MAX_BYTES = 5 * 1024 * 1024
 
 const encoder = new TextEncoder()
 
@@ -52,14 +56,6 @@ export function resolveSessionFilePath(sessionId: string, path: string): string 
  * 曾经按调用方分档（本地渲染进程放行、WebUI 的 HTTP 路由保留判定），WebUI 下线后
  * 只剩本地一种调用方，分档随之取消。
  */
-function resolveEnvFilePath(path: string, workingDirectory: string, isNonHostEnv: boolean): string {
-  if (isNonHostEnv && (workingDirectory.startsWith('/') || path.startsWith('/'))) {
-    if (posixPath.isAbsolute(path)) return posixPath.normalize(path)
-    return workingDirectory ? posixPath.resolve(workingDirectory, path) : path
-  }
-  return resolveReadPath(path, workingDirectory)
-}
-
 export async function previewSessionFile(sessionId: string, path: string): Promise<FileReadResult> {
   const session = sessionService.getById(sessionId)
   const workingDirectory = session?.workingDirectory
@@ -67,7 +63,7 @@ export async function previewSessionFile(sessionId: string, path: string): Promi
   const isNonHostEnv = envId !== HOST_ENVIRONMENT_ID
   // 会话只用来解相对路径：预览窗口借的会话可能已经删了（例如从 md 窗口点开的图，md 窗口一关
   // 它的内存会话就没了），而它交来的永远是绝对路径 —— 那就照读
-  const pathIsAbs = isNonHostEnv ? posixPath.isAbsolute(path) || isAbsolute(path) : isAbsolute(path)
+  const pathIsAbs = isNonHostEnv ? path.startsWith('/') || isAbsolute(path) : isAbsolute(path)
   if (!workingDirectory && !pathIsAbs) {
     return { kind: 'not-allowed', path, reason: 'No active workspace for this session' }
   }
@@ -78,16 +74,20 @@ export async function previewSessionFile(sessionId: string, path: string): Promi
     const envPort = createDesktopExecFileSystemPort(
       async () => (await resolveSessionExecEnv(sessionId)).client
     )
-    return previewFile(envPort, absolutePath)
+    return previewFile(envPort, absolutePath, absolutePath, {
+      inlineBinaryBytes: false,
+      maxTextBytes: REMOTE_PREVIEW_TEXT_MAX_BYTES
+    })
   }
-  const port =
-    isExternalDefaultExecd() && isControlPlanePath(absolutePath)
-      ? controlPlaneFileSystemPort
-      : nodeFileSystemPort
+  const isRemoteDefaultExec = isExternalDefaultExecd() && !isControlPlanePath(absolutePath)
+  const port = isRemoteDefaultExec ? nodeFileSystemPort : controlPlaneFileSystemPort
 
-  // 桌面 port 操作绝对路径；结果里的 path 也用绝对路径 —— 渲染端媒体/PDF 拼
-  // shuvix-preview://...&path=<abs> 交给 customProtocols 流式播放（需要绝对路径）。
-  return previewFile(port, absolutePath)
+  // 桌面 port 操作绝对路径；结果里的 path 也用绝对路径 —— 渲染端图片/Office/PDF/媒体拼
+  // shuvix-preview://...&path=<abs> 交给 customProtocols 流式拉取（需要绝对路径）。
+  return previewFile(port, absolutePath, absolutePath, {
+    inlineBinaryBytes: false,
+    ...(isRemoteDefaultExec ? { maxTextBytes: REMOTE_PREVIEW_TEXT_MAX_BYTES } : {})
+  })
 }
 
 /**

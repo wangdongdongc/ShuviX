@@ -5,7 +5,7 @@
  *  - text + .md/.mdx/.markdown   → MarkdownView（只读 Atomic live-preview，可切源码模式）
  *  - text + .csv                 → CsvTableView（表格，可切源码模式；超过 CSV_TABLE_MAX_BYTES 只给源码）
  *  - text + 其它扩展             → CodeView（CodeMirror 6 read-only viewer）
- *  - image                       → <img> + data: URL
+ *  - image                       → 有 dataBase64 用 <img data:>（扩展兼容）；无则 useMediaUrl 流式 <img>（桌面/Web 零 IPC base64）
  *  - pdf / media                 → 通过 shuvix-preview 协议喂给 Chromium 原生 PDFium / <video>/<audio>
  *  - office (docx/xlsx/xls/ods)  → OfficeView（docx-preview / SheetJS 懒加载浏览器端渲染）
  *  - ebook (.epub)               → EbookView（foliate 解析 + 资源内联 + 沙箱 iframe 渲染）
@@ -92,6 +92,8 @@ export function FilePreview({
   /** 已确认渲染的重文件路径。按路径记而非布尔 —— 确认是对「这个文件」而非「这一次读取」
    *  的决定：换成另一个重文件会重新拦，而同一文件的 files.changed 重读、切走再切回都不再问。 */
   const [confirmedHeavyPath, setConfirmedHeavyPath] = useState<string | null>(null)
+  /** files.changed 重读计数：给流式图片 / Office URL 做缓存击穿（同尺寸改写也能刷出来） */
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -132,7 +134,10 @@ export function FilePreview({
     if (e.paths && !e.paths.includes(path)) return
     getSessionChannelApi()
       .files.read({ sessionId, path })
-      .then(setResult)
+      .then((r) => {
+        setResult(r)
+        setReloadKey((k) => k + 1)
+      })
       .catch(() => {
         /* 读失败保留旧内容 */
       })
@@ -277,6 +282,7 @@ export function FilePreview({
             wrapText,
             showLineNumbers,
             mdSourceMode,
+            reloadKey,
             caps
           })
         )}
@@ -294,11 +300,12 @@ interface RenderBodyOpts {
   showLineNumbers: boolean
   /** markdown 是否走源码视图（CodeView）而非只读 live-preview */
   mdSourceMode: boolean
+  reloadKey: number
   caps?: NotebookCaps
 }
 
 function renderBody(r: FileReadResult | null, opts: RenderBodyOpts): React.ReactNode {
-  const { t, path, sessionId, wrapText, showLineNumbers, mdSourceMode, caps } = opts
+  const { t, path, sessionId, wrapText, showLineNumbers, mdSourceMode, reloadKey, caps } = opts
   if (!r) {
     // 文件加载中：纯居中 spinner，不写文案 —— 加载语义靠动画即可
     // （之前借用 panel.filesLoading 文案"正在扫描工作区"在文件加载语境下词不达意）
@@ -311,13 +318,15 @@ function renderBody(r: FileReadResult | null, opts: RenderBodyOpts): React.React
   switch (r.kind) {
     case 'image':
       return (
-        <div className="flex items-center justify-center h-full p-3">
-          <img
-            src={`data:${r.mimeType};base64,${r.dataBase64}`}
-            alt={r.path}
-            className="max-w-full max-h-full object-contain"
-          />
-        </div>
+        <PreviewImageView
+          key={`${r.path}:${reloadKey}`}
+          path={r.path}
+          sessionId={sessionId}
+          mimeType={r.mimeType}
+          size={r.size}
+          reloadKey={reloadKey}
+          dataBase64={r.dataBase64}
+        />
       )
     case 'text':
       // markdown 默认走只读 live-preview（笔记本同款渲染）；切到源码模式则落 CodeView
@@ -329,7 +338,16 @@ function renderBody(r: FileReadResult | null, opts: RenderBodyOpts): React.React
         <CodeView content={r.content} ext={r.ext} wrap={wrapText} lineNumbers={showLineNumbers} />
       )
     case 'office':
-      return <OfficeView officeKind={r.officeKind} dataBase64={r.dataBase64} />
+      return (
+        <OfficeView
+          key={`${r.path}:${reloadKey}`}
+          officeKind={r.officeKind}
+          dataBase64={r.dataBase64}
+          path={r.path}
+          sessionId={sessionId}
+          reloadKey={reloadKey}
+        />
+      )
     case 'ebook':
       return <EbookView path={r.path} sessionId={sessionId} ebookKind={r.ebookKind} />
     case 'pdf':
@@ -381,6 +399,54 @@ function renderBody(r: FileReadResult | null, opts: RenderBodyOpts): React.React
         />
       )
   }
+}
+
+/**
+ * 图片预览子组件：有 dataBase64（扩展 / 兼容模式）直接用 data: URL；没有则经 useMediaUrl 拿流式 URL 喂 <img>，
+ * 字节不走 IPC base64。独立成组件是因为 renderBody 是普通函数，不能在里面调 Hook。
+ * URL 上附带 v=<reloadKey>-<size> 缓存击穿参数（协议与 HTTP 路由都忽略多余的 v 参数），改写后重读必刷新。
+ */
+function PreviewImageView({
+  path,
+  sessionId,
+  mimeType,
+  size,
+  reloadKey,
+  dataBase64
+}: {
+  path: string
+  sessionId: string
+  mimeType: string
+  size: number
+  reloadKey: number
+  dataBase64?: string
+}): React.JSX.Element {
+  const url = useMediaUrl(sessionId, path, mimeType, dataBase64 === undefined)
+  if (dataBase64 !== undefined) {
+    return (
+      <div className="flex items-center justify-center h-full p-3">
+        <img
+          src={`data:${mimeType};base64,${dataBase64}`}
+          alt={path}
+          className="max-w-full max-h-full object-contain"
+        />
+      </div>
+    )
+  }
+  if (!url) {
+    return (
+      <div className="flex items-center justify-center h-full text-text-tertiary/50">
+        <Loader2 size={20} className="animate-spin" />
+      </div>
+    )
+  }
+  const sep = url.includes('?') ? '&' : '?'
+  const src = `${url}${sep}v=${reloadKey}-${size}`
+  return (
+    <div className="flex items-center justify-center h-full p-3">
+      <img src={src} alt={path} className="max-w-full max-h-full object-contain" />
+    </div>
+  )
 }
 
 /**

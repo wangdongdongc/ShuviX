@@ -20,7 +20,8 @@ export type FileReadResult =
       kind: 'image'
       path: string
       mimeType: string
-      dataBase64: string
+      /** 内联字节（inlineBinaryBytes !== false 时返回；桌面默认改走 useMediaUrl 流式拉取，扩展/旧宿主仍传） */
+      dataBase64?: string
       size: number
       ext: string
       /** 解析自文件头的像素尺寸（不解码）。渲染端据此判断解码内存开销 —— 文件字节数
@@ -33,8 +34,8 @@ export type FileReadResult =
       path: string
       /** 渲染端渲染器路由：'docx' → docx-preview；'sheet' → SheetJS 表格（xlsx/xlsm/xls/ods） */
       officeKind: 'docx' | 'sheet'
-      /** 完整文件字节 base64（读取前已过 PREVIEW_OFFICE_MAX_BYTES 门控） */
-      dataBase64: string
+      /** 完整文件字节 base64（inlineBinaryBytes !== false 时返回；桌面默认经流式 URL 自取） */
+      dataBase64?: string
       size: number
       ext: string
     }

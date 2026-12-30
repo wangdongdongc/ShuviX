@@ -15,12 +15,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, Loader2 } from 'lucide-react'
+import { useMediaUrl } from '@shuvix/chat-ui'
 
 interface OfficeViewProps {
   /** 渲染器路由（内核 OFFICE_KIND_BY_EXT 判定）：docx → docx-preview；sheet → SheetJS */
   officeKind: 'docx' | 'sheet'
-  /** 完整文件字节 base64（后端已过 PREVIEW_OFFICE_MAX_BYTES 门控） */
-  dataBase64: string
+  /** 完整文件字节 base64（提供时同步解码走兼容分支；不提供时经 useMediaUrl + fetch 流式自取） */
+  dataBase64?: string
+  /** 流式自取时的绝对路径（与 sessionId 一起给 useMediaUrl） */
+  path?: string
+  sessionId?: string
+  /** files.changed 重读计数：变化时重新 fetch 最新字节 */
+  reloadKey?: number
 }
 
 /** 渲染截断上限：500 行 × 40 列 ≈ 2 万单元格，一次性渲染可控；超出显示截断提示 */
@@ -37,19 +43,62 @@ const SHEET_MAX_COLS = 40
 export const SHEET_CONFIRM_BYTES = 2 * 1024 * 1024
 export const DOCX_CONFIRM_BYTES = 5 * 1024 * 1024
 
-export function OfficeView({ officeKind, dataBase64 }: OfficeViewProps): React.JSX.Element {
+export function OfficeView({
+  officeKind,
+  dataBase64,
+  path,
+  sessionId,
+  reloadKey = 0
+}: OfficeViewProps): React.JSX.Element {
   const { t } = useTranslation()
-  // base64 → 字节：单次解码后 docx / sheet 子视图共用；异常（理论不可达）降级错误占位
-  const bytes = useMemo(() => {
-    try {
-      return base64ToBytes(dataBase64)
-    } catch (e) {
-      return e instanceof Error ? e.message : String(e)
+  const inline = dataBase64 !== undefined
+  const url = useMediaUrl(sessionId ?? '', path ?? '', undefined, !inline && Boolean(path))
+  const [remote, setRemote] = useState<{ key: string; data?: Uint8Array; error?: string } | null>(
+    null
+  )
+  const fetchKey = `${path ?? ''}:${reloadKey}:${url ?? ''}`
+
+  // dataBase64 缺省时经流式 URL fetch 字节；切换文件 / 卸载时 AbortController 取消 in-flight fetch
+  useEffect(() => {
+    if (inline || !url) return
+    const ac = new AbortController()
+    ;(async () => {
+      const res = await fetch(url, { signal: ac.signal })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = new Uint8Array(await res.arrayBuffer())
+      if (!ac.signal.aborted) setRemote({ key: fetchKey, data })
+    })().catch((e: unknown) => {
+      if (!ac.signal.aborted) {
+        setRemote({ key: fetchKey, error: e instanceof Error ? e.message : String(e) })
+      }
+    })
+    return () => {
+      ac.abort()
     }
-  }, [dataBase64])
+  }, [inline, url, fetchKey])
+
+  // base64 → 字节：单次解码后 docx / sheet 子视图共用；异常（理论不可达）降级错误占位
+  const bytes = useMemo((): Uint8Array | string | null => {
+    if (dataBase64 !== undefined) {
+      try {
+        return base64ToBytes(dataBase64)
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e)
+      }
+    }
+    const cur = remote?.key === fetchKey ? remote : null
+    return cur?.error ?? cur?.data ?? null
+  }, [dataBase64, remote, fetchKey])
 
   if (typeof bytes === 'string') {
     return <OfficePlaceholder title={t('panel.preview.error')} detail={bytes} />
+  }
+  if (!bytes) {
+    return (
+      <div className="flex items-center justify-center h-full text-text-tertiary/50">
+        <Loader2 size={20} className="animate-spin" />
+      </div>
+    )
   }
   return officeKind === 'docx' ? <DocxView data={bytes} /> : <SheetView data={bytes} />
 }

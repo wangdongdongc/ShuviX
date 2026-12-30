@@ -12,10 +12,14 @@ import {
   nativeImage,
   type WebContents
 } from 'electron'
-import { copyFile, readFile } from 'fs/promises'
-import { existsSync } from 'fs'
+import { copyFile, readFile, rm } from 'fs/promises'
+import { createWriteStream, existsSync } from 'fs'
 import { basename, join } from 'path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ExecClient } from '@shuvix/exec-client'
 import { resolveOpenTarget } from './previewWindowService'
+import { resolvePreviewTarget, type PreviewFileTarget } from './fileServing'
 import { createLogger } from '../logger'
 
 const log = createLogger('ImageFileActions')
@@ -28,8 +32,47 @@ export interface ImageFileParams {
   name?: string
 }
 
+type ExecTarget = Extract<PreviewFileTarget, { kind: 'exec' }>
+
+/** 只在目标属于执行面时返回 exec target；local 仍走既有 resolveOpenTarget 本地分支 */
+function execTargetOf(sessionId: string, path: string): ExecTarget | null {
+  try {
+    const target = resolvePreviewTarget(sessionId, path)
+    return target.kind === 'exec' ? target : null
+  } catch {
+    return null
+  }
+}
+
+/** 经 execClient.readStream 读入内存（仅用于剪贴板复制，带字节上限） */
+async function readExecBuffer(client: ExecClient, path: string, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of client.readStream(path, { maxBytes: maxBytes + 1 })) {
+    total += chunk.byteLength
+    if (total > maxBytes) throw new Error(`Image exceeds ${maxBytes} bytes`)
+    chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+  }
+  return Buffer.concat(chunks)
+}
+
 /** 把图复制进系统剪贴板；读不了、不是系统能解的图 → false */
 export async function copyImageFile(params: ImageFileParams): Promise<boolean> {
+  const execTarget = execTargetOf(params.sessionId, params.path)
+  if (execTarget) {
+    try {
+      const client = await execTarget.getClient()
+      const bytes = await readExecBuffer(client, execTarget.absolutePath, 32 * 1024 * 1024)
+      const image = nativeImage.createFromBuffer(bytes)
+      if (image.isEmpty()) return false
+      const png = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' })
+      await clipboard.write([new ClipboardItem({ 'image/png': png })])
+      return true
+    } catch (err) {
+      log.warn(`复制远端图片失败 ${execTarget.absolutePath}: ${(err as Error).message}`)
+      return false
+    }
+  }
   const target = resolveOpenTarget(params)
   if (!target) return false
   try {
@@ -62,6 +105,37 @@ export async function saveImageFile(
   params: ImageFileParams,
   sender?: WebContents
 ): Promise<'saved' | 'cancelled' | 'failed'> {
+  const execTarget = execTargetOf(params.sessionId, params.path)
+  if (execTarget) {
+    let client: ExecClient
+    try {
+      client = await execTarget.getClient()
+      const info = await client.stat(execTarget.absolutePath)
+      if (!info.exists || !info.is_file) return 'failed'
+    } catch {
+      return 'failed'
+    }
+    const defaultPath = join(
+      app.getPath('downloads'),
+      saveNameOf(params.name, basename(execTarget.absolutePath))
+    )
+    const win = sender ? BrowserWindow.fromWebContents(sender) : null
+    const result = win
+      ? await dialog.showSaveDialog(win, { defaultPath })
+      : await dialog.showSaveDialog({ defaultPath })
+    if (result.canceled || !result.filePath) return 'cancelled'
+    try {
+      await pipeline(
+        Readable.from(client.readStream(execTarget.absolutePath)),
+        createWriteStream(result.filePath)
+      )
+      return 'saved'
+    } catch (err) {
+      await rm(result.filePath, { force: true }).catch(() => undefined)
+      log.warn(`另存远端图片失败 ${execTarget.absolutePath}: ${(err as Error).message}`)
+      return 'failed'
+    }
+  }
   const target = resolveOpenTarget(params)
   // 先确认还在，别等用户选好位置才说存不了（回收站里的库文件解出来是一个不存在的路径）
   if (!target || !existsSync(target.absolute)) return 'failed'

@@ -86,6 +86,17 @@ vi.mock('fs/promises', async (importOriginal) => {
 })
 vi.mock('../../../utils/paths', () => ({ getSandboxLibsDir: () => LIBS_DIR }))
 vi.mock('../../../services/toolContext', () => ({ resolveProjectConfig: vi.fn() }))
+vi.mock('../../../services/sessionExecEnv', () => ({
+  sessionRuntimeEnvId: () => 'host',
+  resolveSessionExecEnv: vi.fn()
+}))
+vi.mock('../../../utils/toolUtils/controlPlaneFsPort', () => ({
+  isControlPlanePath: () => true
+}))
+vi.mock('../../../utils/execd/defaultExecClient', () => ({
+  getDefaultExecClient: vi.fn(),
+  isExternalDefaultExecd: () => false
+}))
 vi.mock('../../../services/sessionService', () => ({ sessionService: { getById: vi.fn() } }))
 vi.mock('../../../utils/toolUtils/pathUtils', () => ({ resolveReadPath: vi.fn() }))
 

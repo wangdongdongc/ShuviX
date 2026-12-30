@@ -92,7 +92,12 @@ import {
   widgetService
 } from './services/widget'
 import { installWidgetTokens } from './services/widget/widgetToken'
-import { readSandboxLib, resolvePreviewFilePath } from './services/fileServing'
+import {
+  readSandboxLib,
+  resolvePreviewFilePath,
+  resolvePreviewTarget,
+  resolveAbsoluteStreamTarget
+} from './services/fileServing'
 import { shownImageFilePath } from './services/shownImages'
 import { libraryFileOf, recordSessionFiles, setLibraryTable } from './services/fileLibrary'
 import { setArtifactWriteObserver } from './services/artifacts/store'
@@ -1357,6 +1362,8 @@ app.whenReady().then(async () => {
     networkService.init({
       fileRoutes: {
         resolvePreviewPath: resolvePreviewFilePath,
+        resolvePreviewTarget,
+        resolveStreamTarget: resolveAbsoluteStreamTarget,
         resolveShownImage: shownImageFilePath,
         resolveLibraryFile: (id) => libraryFileOf(id)?.path,
         isLibraryFileExternal: (id) => libraryFileOf(id)?.item.storage === 'linked',

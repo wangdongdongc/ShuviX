@@ -7,6 +7,8 @@
  */
 import { open, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
+import type { ExecClient } from '@shuvix/exec-client'
 import { parseByteRange, previewMimeOf } from './fileResponse'
 
 /** 一句纯文本应答（no-store、nosniff）；头已经发出去了就只能断开 */
@@ -101,5 +103,87 @@ export async function sendFileResponse(
   const stream = handle.createReadStream({ start, end, autoClose: true })
   stream.on('error', () => res.destroy())
   res.on('close', () => stream.destroy())
+  stream.pipe(res)
+}
+
+/**
+ * 把执行面（shuvix-execd）上的文件经 `fs.read_stream` 流式透传给 HTTP 请求方 —— 控制面全程零整文件缓冲。
+ * 与 `sendFileResponse` 同口径：Range（RFC 后缀语义）→ 206 / 416、HEAD 与空文件只回头、SVG 带 CSP sandbox、
+ * 404 / 403 在写头之前返回；客户端断开时立刻 `AbortController.abort()` 向 execd 发 CANCEL 停止远端读盘。
+ */
+export async function sendExecFileResponse(
+  req: IncomingMessage,
+  res: ServerResponse,
+  client: ExecClient,
+  path: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<void> {
+  let size: number
+  try {
+    const info = await client.stat(path)
+    if (!info.exists || !info.is_file) {
+      plainResponse(res, 404, 'Not found.')
+      return
+    }
+    size = info.size ?? 0
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code
+    if (code === 'EACCES' || code === 'EPERM') plainResponse(res, 403, 'Forbidden.')
+    else plainResponse(res, 404, 'Not found.')
+    return
+  }
+  const mime = previewMimeOf(path)
+  const common = {
+    'Content-Type': mime,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    ...(SCRIPTABLE_TYPES.has(mime) ? { 'Content-Security-Policy': 'sandbox' } : {}),
+    ...extraHeaders
+  }
+  const rangeHeader = req.headers.range
+  const range = parseByteRange(typeof rangeHeader === 'string' ? rangeHeader : undefined, size, {
+    suffix: 'rfc'
+  })
+  if (range.kind === 'unsatisfiable') {
+    res.writeHead(416, {
+      'Content-Range': `bytes */${size}`,
+      'Content-Length': 0,
+      'Cache-Control': 'no-store'
+    })
+    res.end()
+    return
+  }
+  const partial = range.kind === 'partial'
+  const start = partial ? range.start : 0
+  const end = partial ? range.end : size - 1
+  const length = partial ? end - start + 1 : size
+  res.writeHead(partial ? 206 : 200, {
+    ...common,
+    'Content-Length': length,
+    ...(partial ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {})
+  })
+  if (req.method === 'HEAD' || size === 0 || length <= 0) {
+    res.end()
+    return
+  }
+  const ac = new AbortController()
+  let iterable: AsyncIterable<Uint8Array>
+  try {
+    iterable = client.readStream(path, { offset: start, maxBytes: length, signal: ac.signal })
+  } catch {
+    ac.abort()
+    res.destroy()
+    return
+  }
+  const stream = Readable.from(iterable)
+  stream.on('error', () => {
+    ac.abort()
+    res.destroy()
+  })
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort()
+    stream.destroy()
+  })
   stream.pipe(res)
 }
