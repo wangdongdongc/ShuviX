@@ -76,15 +76,16 @@ jobs:
 
   # ---- macOS / Windows 构建 ----
   build:
+    name: build (${{ matrix.platform }})
     needs: [build-execd]
     strategy:
       # 某平台 runner 抢占失败时不中断另一平台已开始的构建，便于只重试失败 job
       fail-fast: false
       matrix:
         include:
-          # 使用 macos-26 主容量池：早期 macos-26 的 keychain 失败源于 electron-builder 26.15 的
-          # set-key-partition-list -k 密码传错 bug，已在 electron-builder 26.16.1+（当前 26.18.0）修复；
-          # macos-15 旧池持续紧缺，频繁 15m 抢不到 runner。
+          # 默认走仓库专属自建 Mac Studio runner（shuvix-release-mac），避免 GitHub 免费
+          # macOS arm64 池频繁 15m 排队超时。若 Mac Studio 离线，可在仓库 Actions Variables
+          # 中设置 MAC_RUNNER_USE_HOSTED=true 临时切回托管 macos-26。
           - os: macos-26
             platform: mac
             execd_targets: darwin-arm64,darwin-x64
@@ -97,7 +98,7 @@ jobs:
             execd_targets: win32-x64,win32-arm64
             rust_targets: x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'mac' && (vars.MAC_RUNNER_USE_HOSTED == 'true' && matrix.os || fromJSON('["self-hosted","macOS","ARM64","shuvix-release-mac"]')) || matrix.os }}
     env:
       HAS_APPLE_CERTS: ${{ secrets.APPLE_ID != '' && 'true' || 'false' }}
 
