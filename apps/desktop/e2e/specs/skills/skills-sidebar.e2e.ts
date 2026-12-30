@@ -378,13 +378,12 @@ describe('侧栏技能分层（控制面内置技能 + 运行环境自定义技�
     )
   })
 
-  it('SK-7 默认目录的组开关在运行环境头菜单里：切换后平铺行全部变淡', async () => {
+  it('SK-7 默认目录的组开关在运行环境技能集合头菜单里：切换后平铺行全部变淡', async () => {
     expect(await envPane.envMenuIds()).toEqual([
       'add-skill-dir',
       'open-default-dir',
       'toggle-default-skills',
-      'refresh-skills',
-      'details'
+      'refresh-skills'
     ])
 
     await envPane.pickEnvMenu('toggle-default-skills')

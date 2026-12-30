@@ -6967,7 +6967,8 @@ async function ensureLibraryEnvironmentsTab(main: CdpClient): Promise<void> {
 export function envSkillsSidebarPane(main: CdpClient, envId = 'host'): EnvSkillsSidebarPane {
   const CARD = `document.querySelector('[data-runtime-env-card=${JSON.stringify(envId)}]')`
   const ENV_ROW = `document.querySelector('[data-runtime-env-row=${JSON.stringify(envId)}]')`
-  const BODY = `${ENV_ROW}?.nextElementSibling?.firstElementChild`
+  const SKILLS_GROUP = `document.querySelector('[data-env-skills-group=${JSON.stringify(envId)}]')`
+  const SKILLS_BODY = `${SKILLS_GROUP}?.nextElementSibling?.firstElementChild`
   const prefix = `${envId}:`
   const ALL_ROWS = `[...(${CARD}?.querySelectorAll('[data-env-skill-row]') ?? [])]`
   const ALL_FOLDERS = `[...(${CARD}?.querySelectorAll('[data-env-skill-folder]') ?? [])]`
@@ -7015,14 +7016,22 @@ export function envSkillsSidebarPane(main: CdpClient, envId = 'host'): EnvSkills
     open: async () => {
       await ensureLibraryEnvironmentsTab(main)
       await until(() => main.eval<boolean>(`${ENV_ROW} !== null`), `runtime env "${envId}" row`)
-      const open = await main.eval<boolean>(
+      const envOpen = await main.eval<boolean>(
         `${ENV_ROW}?.nextElementSibling?.style.gridTemplateRows === '1fr'`
       )
-      if (!open) await main.eval(`${ENV_ROW}.click()`)
+      if (!envOpen) await main.eval(`${ENV_ROW}.click()`)
+      await until(
+        () => main.eval<boolean>(`${SKILLS_GROUP} !== null`),
+        `runtime env "${envId}" skills group`
+      )
+      const skillsOpen = await main.eval<boolean>(
+        `${SKILLS_GROUP}?.nextElementSibling?.style.gridTemplateRows === '1fr'`
+      )
+      if (!skillsOpen) await main.eval(`${SKILLS_GROUP}.click()`)
       await until(
         () =>
           main.eval<boolean>(
-            `(${BODY}?.childElementCount ?? 0) > 0 && !${BODY}?.querySelector('.animate-spin')`
+            `(${SKILLS_BODY}?.childElementCount ?? 0) > 0 && !${SKILLS_BODY}?.querySelector('.animate-spin')`
           ),
         `runtime env "${envId}" skills scanned`
       )
@@ -7091,12 +7100,12 @@ export function envSkillsSidebarPane(main: CdpClient, envId = 'host'): EnvSkills
 
     envMenuIds: async () => {
       await ensureLibraryEnvironmentsTab(main)
-      return menuIds(ENV_ROW, `runtime env "${envId}" header`)
+      return menuIds(SKILLS_GROUP, `runtime env "${envId}" skills group header`)
     },
 
     pickEnvMenu: async (actionId) => {
       await ensureLibraryEnvironmentsTab(main)
-      await pickFromMenu(main, ENV_ROW, actionId, `runtime env "${envId}" header`)
+      await pickFromMenu(main, SKILLS_GROUP, actionId, `runtime env "${envId}" skills group header`)
     },
 
     folderMenuIds: async (dirName) => {
@@ -7126,7 +7135,12 @@ export function envSkillsSidebarPane(main: CdpClient, envId = 'host'): EnvSkills
 
     refresh: async () => {
       await ensureLibraryEnvironmentsTab(main)
-      await pickFromMenu(main, ENV_ROW, 'refresh-skills', `runtime env "${envId}" header`)
+      await pickFromMenu(
+        main,
+        SKILLS_GROUP,
+        'refresh-skills',
+        `runtime env "${envId}" skills group header`
+      )
       await sleep(200)
     },
 

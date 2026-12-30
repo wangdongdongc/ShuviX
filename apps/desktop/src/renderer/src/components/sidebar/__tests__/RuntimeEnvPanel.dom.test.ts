@@ -545,16 +545,26 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     await mount()
 
+    // 默认环境展开后呈现「技能」集合（默认收起，不提前拉取），点击「技能」才懒加载 listByEnv
+    expect(api.skill.listByEnv).not.toHaveBeenCalled()
+    await act(async () => {
+      el('[data-env-skills-group="host"]').click()
+    })
+    await flush()
+
     expect(api.skill.listByEnv).toHaveBeenCalledWith({ envId: 'host' })
     expect(el('[data-env-skill-folder="host:claude"]').hasAttribute('data-skill-off')).toBe(true)
     expect(el('[data-env-skill-folder="host:team"]').hasAttribute('data-skill-off')).toBe(false)
+    expect(el('[data-env-skill-folder="host:team"]').className).toContain('sb-depth-1')
     expect(el('[data-env-skill-row="host:deploy"]').hasAttribute('data-skill-off')).toBe(true)
+    expect(el('[data-env-skill-row="host:deploy"]').className).toContain('sb-depth-1')
 
-    // 展开 team 目录看到其技能
+    // 展开 team 目录看到其技能（缩进 2 级，深于文件夹）
     await act(async () => {
       el('[data-env-skill-folder="host:team"]').click()
     })
-    expect(container.querySelector('[data-env-skill-row="host:team:lint"]')).not.toBeNull()
+    const nestedRow = el('[data-env-skill-row="host:team:lint"]')
+    expect(nestedRow.className).toContain('sb-depth-2')
 
     // 空环境显示 skillsEmpty 提示
     api.skill.listByEnv.mockResolvedValueOnce({
@@ -589,7 +599,7 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     await mount()
 
-    // 展开 uk-1 → 绝不调 start
+    // 展开 uk-1 → 绝不调 start，直接展示离线提示与启动按钮
     await act(async () => {
       el('[data-runtime-env-row="uk-1"]').click()
     })
@@ -598,6 +608,13 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
     expect(api.runtimeEnv.start).not.toHaveBeenCalled()
     expect(container.textContent).toContain(en.runtimeEnv.skillsOfflineHint)
     expect(container.querySelector('[data-runtime-env-start="uk-1"]')).not.toBeNull()
+
+    // 展开 uk-1 内的「技能」集合 → 仍不调 start，展示离线外部目录
+    await act(async () => {
+      el('[data-env-skills-group="uk-1"]').click()
+    })
+    await flush()
+    expect(api.runtimeEnv.start).not.toHaveBeenCalled()
     expect(container.querySelector('[data-env-skill-folder="uk-1:oldExt"]')).not.toBeNull()
 
     // 右键离线外部目录选移除 → 弹出确认框 → 确认调 removeExternalDir({ name: 'oldExt', envId: 'uk-1' })
@@ -633,7 +650,12 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     await mount()
     await act(async () => {
+      el('[data-env-skills-group="host"]').click()
       el('[data-runtime-env-row="uk-1"]').click()
+    })
+    await flush()
+    await act(async () => {
+      el('[data-env-skills-group="uk-1"]').click()
     })
     await flush()
 
@@ -670,6 +692,10 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
       })
 
     await mount()
+    await act(async () => {
+      el('[data-env-skills-group="host"]').click()
+    })
+    await flush()
     expect(container.textContent).toContain('execd unreachable')
 
     const retryBtn1 = [...container.querySelectorAll('button')].find((b) =>
@@ -785,7 +811,12 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     await mount({ onSelectSession })
     await act(async () => {
+      el('[data-env-skills-group="host"]').click()
       el('[data-runtime-env-row="uk-1"]').click()
+    })
+    await flush()
+    await act(async () => {
+      el('[data-env-skills-group="uk-1"]').click()
     })
     await flush()
 
@@ -851,7 +882,12 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     await mount()
     await act(async () => {
+      el('[data-env-skills-group="host"]').click()
       el('[data-runtime-env-row="uk-1"]').click()
+    })
+    await flush()
+    await act(async () => {
+      el('[data-env-skills-group="uk-1"]').click()
     })
     await flush()
 
@@ -902,15 +938,19 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
     })
 
     await mount()
+    await act(async () => {
+      el('[data-runtime-env-row="uk-1"]').click()
+    })
+    await flush()
 
     // 1. host + pickExternalDir canceled → 不开弹窗
     api.skill.pickExternalDir.mockResolvedValueOnce({ success: false, reason: 'canceled' })
-    await openContextMenu(el('[data-runtime-env-row="host"]'), 'add-skill-dir')
+    await openContextMenu(el('[data-env-skills-group="host"]'), 'add-skill-dir')
     expect(container.querySelector('[data-skill-dir-dialog]')).toBeNull()
 
     // 2. host + pickExternalDir 成功 → 打开只读路径弹窗（1 个输入框）
     api.skill.pickExternalDir.mockResolvedValueOnce({ success: true, path: '/Users/u/my-pack' })
-    await openContextMenu(el('[data-runtime-env-row="host"]'), 'add-skill-dir')
+    await openContextMenu(el('[data-env-skills-group="host"]'), 'add-skill-dir')
     const hostDialog = el('[data-skill-dir-dialog]')
     expect(hostDialog.querySelectorAll('input')).toHaveLength(1)
     expect(hostDialog.querySelector('input')!.value).toBe('my-pack')
@@ -922,7 +962,7 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     // 3. host + pickExternalDir unavailable → 降级手动路径弹窗（2 个输入框）
     api.skill.pickExternalDir.mockResolvedValueOnce({ success: false, reason: 'unavailable' })
-    await openContextMenu(el('[data-runtime-env-row="host"]'), 'add-skill-dir')
+    await openContextMenu(el('[data-env-skills-group="host"]'), 'add-skill-dir')
     expect(el('[data-skill-dir-dialog]').querySelectorAll('input')).toHaveLength(2)
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -931,7 +971,7 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     // 4. unkernel 直接开手动路径弹窗，不调 pickExternalDir，提交时透传 envId='uk-1'
     api.skill.pickExternalDir.mockClear()
-    await openContextMenu(el('[data-runtime-env-row="uk-1"]'), 'add-skill-dir')
+    await openContextMenu(el('[data-env-skills-group="uk-1"]'), 'add-skill-dir')
     expect(api.skill.pickExternalDir).not.toHaveBeenCalled()
     const ukDialog = el('[data-skill-dir-dialog]')
     const [pathInput, nameInput] = [...ukDialog.querySelectorAll('input')]
@@ -1116,6 +1156,11 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
     })
 
     await mount()
+    // 展开 host 的「技能」子集合后开始订阅联动
+    await act(async () => {
+      el('[data-env-skills-group="host"]').click()
+    })
+    await flush()
     api.runtimeEnv.list.mockClear()
     api.skill.listByEnv.mockClear()
 
@@ -1175,10 +1220,15 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
     expect(container.innerHTML).toBe('')
     expect(api.runtimeEnv.list).not.toHaveBeenCalled()
 
-    // 3. scope = 'environments' → 渲染完整面板并拉取
+    // 3. scope = 'environments' → 渲染完整面板并拉取环境列表，点击「技能」才拉取技能
     await mount({ drill: { scope: 'environments', onOpen } })
     expect(container.querySelector('[data-runtime-env-panel]')).not.toBeNull()
     expect(api.runtimeEnv.list).toHaveBeenCalledTimes(1)
+    expect(api.skill.listByEnv).not.toHaveBeenCalled()
+    await act(async () => {
+      el('[data-env-skills-group="host"]').click()
+    })
+    await flush()
     expect(api.skill.listByEnv).toHaveBeenCalledWith({ envId: 'host' })
   })
 
@@ -1218,25 +1268,40 @@ describe('RuntimeEnvPanel（RE-01..16）', () => {
 
     await mount()
     expect(api.runtimeEnv.list).toHaveBeenCalledTimes(1)
+    expect(api.skill.listByEnv).not.toHaveBeenCalled()
+
+    // 展开 host「技能」→ 发 1 次 listByEnv({ envId: 'host' })
+    await act(async () => {
+      el('[data-env-skills-group="host"]').click()
+    })
+    await flush()
     expect(api.skill.listByEnv).toHaveBeenCalledTimes(1)
     expect(api.skill.listByEnv).toHaveBeenCalledWith({ envId: 'host' })
 
     api.runtimeEnv.list.mockClear()
     api.skill.listByEnv.mockClear()
 
-    // 展开 uk-1 → 只发 1 次 listByEnv({ envId: 'uk-1' })，不刷 host，不刷 runtimeEnv.list
+    // 展开 uk-1 环境 → 不发 listByEnv，再展开 uk-1「技能」→ 只发 1 次 listByEnv({ envId: 'uk-1' })，不刷 host
     await act(async () => {
       el('[data-runtime-env-row="uk-1"]').click()
+    })
+    await flush()
+    expect(api.runtimeEnv.list).not.toHaveBeenCalled()
+    expect(api.skill.listByEnv).not.toHaveBeenCalled()
+
+    await act(async () => {
+      el('[data-env-skills-group="uk-1"]').click()
     })
     await flush()
     expect(api.runtimeEnv.list).not.toHaveBeenCalled()
     expect(api.skill.listByEnv).toHaveBeenCalledTimes(1)
     expect(api.skill.listByEnv).toHaveBeenCalledWith({ envId: 'uk-1' })
 
-    // 折叠 uk-1 与 host → 零请求
+    // 折叠技能集合与环境 → 零请求
     api.runtimeEnv.list.mockClear()
     api.skill.listByEnv.mockClear()
     await act(async () => {
+      el('[data-env-skills-group="uk-1"]').click()
       el('[data-runtime-env-row="uk-1"]').click()
       el('[data-runtime-env-row="host"]').click()
     })

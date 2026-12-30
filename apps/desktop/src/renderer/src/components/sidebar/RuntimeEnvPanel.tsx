@@ -12,8 +12,6 @@ import { useTranslation } from 'react-i18next'
 import {
   BookOpen,
   Box,
-  ChevronDown,
-  ChevronRight,
   Cpu,
   FolderClosed,
   FolderOpen,
@@ -110,6 +108,10 @@ export function RuntimeEnvPanel({
   )
   const expandedEnvsRef = useRef(expandedEnvs)
   expandedEnvsRef.current = expandedEnvs
+  /** 已展开「技能」子分组的环境集合（默认收起，与资料库「配置」页的分组保持一致） */
+  const [openSkillGroups, setOpenSkillGroups] = useState<Set<string>>(() => new Set())
+  const openSkillGroupsRef = useRef(openSkillGroups)
+  openSkillGroupsRef.current = openSkillGroups
   const [openDirs, setOpenDirs] = useState<Set<string>>(() => new Set())
   const [skillsByEnv, setSkillsByEnv] = useState<Record<string, EnvSkillsResult>>({})
   const [loadingEnvs, setLoadingEnvs] = useState<Set<string>>(() => new Set())
@@ -161,7 +163,7 @@ export function RuntimeEnvPanel({
   useEffect(() => {
     if (!effectiveActive) return
     void refreshEnvs()
-    refreshExpandedSkills(expandedEnvsRef.current)
+    refreshExpandedSkills(openSkillGroupsRef.current)
   }, [effectiveActive, refreshEnvs, refreshExpandedSkills])
 
   useEffect(() => {
@@ -170,7 +172,7 @@ export function RuntimeEnvPanel({
     const offStatus = api.onStatus?.((status) => {
       applyStatus(status)
       if (status.phase === 'running' || status.phase === 'stopped' || status.phase === 'error') {
-        if (expandedEnvsRef.current.has(status.envId)) {
+        if (openSkillGroupsRef.current.has(status.envId)) {
           void loadEnvSkills(status.envId)
         }
       }
@@ -188,28 +190,37 @@ export function RuntimeEnvPanel({
     'skill.changed',
     useCallback(() => {
       if (!effectiveActive) return
-      refreshExpandedSkills(expandedEnvsRef.current)
+      refreshExpandedSkills(openSkillGroupsRef.current)
     }, [effectiveActive, refreshExpandedSkills])
   )
 
   useEffect(() => {
     if (!effectiveActive) return
     const onFocus = (): void => {
-      refreshExpandedSkills(expandedEnvsRef.current)
+      refreshExpandedSkills(openSkillGroupsRef.current)
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [effectiveActive, refreshExpandedSkills])
 
   const toggleEnv = (envId: string): void => {
-    const willExpand = !expandedEnvsRef.current.has(envId)
     setExpandedEnvs((prev) => {
       const next = new Set(prev)
       if (next.has(envId)) next.delete(envId)
       else next.add(envId)
       return next
     })
-    if (willExpand) {
+  }
+
+  const toggleSkillsGroup = (envId: string): void => {
+    const willOpen = !openSkillGroupsRef.current.has(envId)
+    setOpenSkillGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(envId)) next.delete(envId)
+      else next.add(envId)
+      return next
+    })
+    if (willOpen) {
       void loadEnvSkills(envId)
     }
   }
@@ -325,6 +336,11 @@ export function RuntimeEnvPanel({
           next.delete(action.env.id)
           return next
         })
+        setOpenSkillGroups((prev) => {
+          const next = new Set(prev)
+          next.delete(action.env.id)
+          return next
+        })
         await refreshEnvs()
       } else if (action.kind === 'skill') {
         await window.api.skill.deleteDefault({ name: action.name, envId: action.envId })
@@ -352,8 +368,6 @@ export function RuntimeEnvPanel({
     const phase = status?.phase ?? (isHost ? 'running' : 'stopped')
     const isDefault = defaultEnvId === env.id
     const isBusy = readiness === 'preparing' || phase === 'downloading' || phase === 'booting'
-    const envSkills = skillsByEnv[env.id]
-    const defaultGroup = envSkills?.groups.find((g) => g.isDefault)
 
     const items: ContextMenuItem[] = []
     if (!isDefault && isReady) {
@@ -374,23 +388,6 @@ export function RuntimeEnvPanel({
         items.push({ id: 'start', label: t('runtimeEnv.start') })
       }
     }
-    if (isReady && (isBuiltinDefault || phase === 'running')) {
-      if (items.length > 0) items.push({ type: 'separator' })
-      items.push({ id: 'add-skill-dir', label: t('runtimeEnv.addSkillDir') })
-      if (defaultGroup) {
-        items.push({
-          id: 'open-default-dir',
-          label: env.kind === 'host' ? t('settings.skillOpenDir') : t('runtimeEnv.copyPath')
-        })
-        items.push({
-          id: 'toggle-default-skills',
-          label: defaultGroup.isEnabled
-            ? t('settings.skillDefaultDisable')
-            : t('settings.skillDefaultEnable')
-        })
-      }
-      items.push({ id: 'refresh-skills', label: t('panel.filesRefresh') })
-    }
     if (items.length > 0) items.push({ type: 'separator' })
     if (!env.builtin) {
       items.push({ id: 'configure', label: t('runtimeEnv.configureEnv') })
@@ -405,6 +402,46 @@ export function RuntimeEnvPanel({
       if (action === 'import-image') void handleImportImage(env)
       if (action === 'start') void handleStart(env.id)
       if (action === 'stop') void handleStop(env.id)
+      if (action === 'configure') setEditingEnv(env)
+      if (action === 'details') {
+        setInspectingEnv(env)
+        if (!skillsByEnv[env.id]) void loadEnvSkills(env.id)
+      }
+      if (action === 'delete') setConfirming({ kind: 'env', env })
+    })
+  }
+
+  const openSkillsGroupMenu = (env: RuntimeEnvironment, e: React.MouseEvent): void => {
+    const isHost = env.builtin && env.kind === 'host'
+    const isBuiltinDefault = isHost || (env.builtin && env.kind === 'remote')
+    const status = statuses[env.id]
+    const readiness = isBuiltinDefault ? 'ready' : (status?.readiness ?? 'ready')
+    const isReady = readiness === 'ready'
+    const phase = status?.phase ?? (isHost ? 'running' : 'stopped')
+    const envSkills = skillsByEnv[env.id]
+    const defaultGroup = envSkills?.groups.find((g) => g.isDefault)
+    const isOnline = isReady && (isBuiltinDefault || phase === 'running')
+
+    const items: ContextMenuItem[] = []
+    if (isOnline) {
+      items.push({ id: 'add-skill-dir', label: t('runtimeEnv.addSkillDir') })
+      if (defaultGroup) {
+        items.push({
+          id: 'open-default-dir',
+          label: env.kind === 'host' ? t('settings.skillOpenDir') : t('runtimeEnv.copyPath')
+        })
+        items.push({
+          id: 'toggle-default-skills',
+          label: defaultGroup.isEnabled
+            ? t('settings.skillDefaultDisable')
+            : t('settings.skillDefaultEnable')
+        })
+      }
+      items.push({ type: 'separator' })
+    }
+    items.push({ id: 'refresh-skills', label: t('panel.filesRefresh') })
+
+    void showContextMenu(e, items, (action) => {
       if (action === 'add-skill-dir') void handleAddSkillDir(env)
       if (action === 'open-default-dir' && defaultGroup)
         void handleOpenOrCopyDir(env, defaultGroup.dirPath)
@@ -416,9 +453,6 @@ export function RuntimeEnvPanel({
         })
       }
       if (action === 'refresh-skills') void loadEnvSkills(env.id)
-      if (action === 'configure') setEditingEnv(env)
-      if (action === 'details') setInspectingEnv(env)
-      if (action === 'delete') setConfirming({ kind: 'env', env })
     })
   }
 
@@ -582,6 +616,7 @@ export function RuntimeEnvPanel({
           const isRunning = isReady && phase === 'running'
           const isDefault = defaultEnvId === env.id
           const expanded = expandedEnvs.has(env.id)
+          const skillsOpen = openSkillGroups.has(env.id)
           const envSkills = skillsByEnv[env.id]
           const isLoading = loadingEnvs.has(env.id)
 
@@ -591,26 +626,33 @@ export function RuntimeEnvPanel({
 
           return (
             <div key={env.id} data-runtime-env-card={env.id}>
-              {/* 环境头行 */}
+              {/* 环境头行（与「配置」页 SessionGroup 同形：无额外折叠箭头，展开态图标着重点色） */}
               <div
                 data-runtime-env-row={env.id}
                 onClick={() => toggleEnv(env.id)}
                 onContextMenu={(e) => openEnvMenu(env, e)}
-                className="group relative sb-row cursor-pointer text-text-primary hover:bg-bg-hover/60"
+                className={`group relative sb-row cursor-pointer transition-colors ${
+                  expanded
+                    ? 'text-text-primary font-medium'
+                    : 'text-text-secondary hover:text-text-primary hover:bg-bg-hover/60'
+                }`}
               >
-                <span className="sb-icon text-text-tertiary">
-                  {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                </span>
-                <span className="sb-icon text-text-secondary">
+                <span
+                  className={`sb-icon transition-colors ${
+                    expanded
+                      ? 'text-accent'
+                      : 'text-text-tertiary/85 group-hover:text-text-secondary'
+                  }`}
+                >
                   {env.kind === 'host' ? (
-                    <Laptop size={13} />
+                    <Laptop className="sb-icon" />
                   ) : env.kind === 'remote' ? (
-                    <Server size={13} />
+                    <Server className="sb-icon" />
                   ) : (
-                    <Box size={13} />
+                    <Box className="sb-icon" />
                   )}
                 </span>
-                <span className="flex-1 min-w-0 truncate font-medium">
+                <span className="flex-1 min-w-0 truncate">
                   {isHost ? t('runtimeEnv.hostName') : env.name}
                 </span>
                 <span className="flex items-center gap-1 shrink-0 group-hover:invisible">
@@ -645,31 +687,29 @@ export function RuntimeEnvPanel({
                   />
                 </span>
                 <RowMenuButton
-                  className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+                  className={`absolute right-1 ${
+                    expanded
+                      ? 'opacity-45 group-hover:opacity-100'
+                      : 'opacity-0 group-hover:opacity-100'
+                  }`}
                   onOpen={(e) => openEnvMenu(env, e)}
                 />
               </div>
 
-              {/* 展开内容：状态提示 + 该环境的自定义技能树 */}
+              {/* 展开内容（sb-body 基准内缩 1 级）：环境状态操作 + 「技能」可折叠集合 */}
               <AnimatedCollapse open={expanded}>
-                <div className="pb-1">
+                <div className="sb-body pb-1">
                   {(status?.prepareError || status?.error || status?.prepareDetail) && (
                     <div
-                      className={`sb-depth-1 px-2 py-1 text-[11px] truncate ${
-                        isError ? 'text-error' : 'text-text-tertiary'
-                      }`}
+                      className={`sb-hint truncate ${isError ? 'text-error' : 'text-text-tertiary'}`}
                     >
                       {status.prepareError || status.error || status.prepareDetail}
                     </div>
                   )}
 
-                  {isLoading && !envSkills ? (
-                    <div className="sb-hint sb-depth-1 flex items-center gap-1.5">
-                      <Loader2 size={11} className="animate-spin" />
-                      <span>{t('web.pickFolderLoading')}</span>
-                    </div>
-                  ) : envSkills?.state === 'offline' ? (
-                    <div className="sb-depth-1 px-2 py-1.5 space-y-1.5">
+                  {/* 非内置且未运行/未就绪环境：直接呈现离线状态与启停/准备入口，不隐式冷启 */}
+                  {!isBuiltinDefault && (!isReady || !isRunning) && (
+                    <div className="sb-hint space-y-1.5">
                       <p className="text-[11px] text-text-tertiary">
                         {t('runtimeEnv.skillsOfflineHint')}
                       </p>
@@ -697,93 +737,144 @@ export function RuntimeEnvPanel({
                           </button>
                         )}
                       </div>
-                      {/* 离线时仍列出已登记的外部目录，方便清理 */}
-                      {folderGroups.map((group) => (
-                        <div
-                          key={`${env.id}:${group.dirName}`}
-                          data-env-skill-folder={`${env.id}:${group.dirName}`}
-                          onContextMenu={(e) => openFolderMenu(env, group, e)}
-                          title={group.dirPath}
-                          className="group relative sb-row cursor-default text-text-tertiary"
-                        >
-                          <FolderClosed className="sb-icon opacity-50" />
-                          <span className="flex-1 min-w-0 truncate opacity-60">
-                            {group.label ?? group.dirName}
-                          </span>
-                          <RowMenuButton
-                            className="absolute right-1.5 opacity-0 group-hover:opacity-100"
-                            onOpen={(e) => openFolderMenu(env, group, e)}
-                          />
-                        </div>
-                      ))}
                     </div>
-                  ) : envSkills?.state === 'error' ? (
-                    <div className="sb-depth-1 px-2 py-1.5 space-y-1.5">
-                      <p className="text-[11px] text-error">
-                        {envSkills.error || t('runtimeEnv.skillsErrorHint')}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void loadEnvSkills(env.id)}
-                        className="inline-flex items-center gap-1 rounded-md bg-bg-tertiary/70 px-2 py-1 text-[11px] text-text-secondary hover:bg-bg-tertiary hover:text-text-primary"
-                      >
-                        <RefreshCw size={10} />
-                        <span>{t('runtimeEnv.retryPrepare')}</span>
-                      </button>
-                    </div>
-                  ) : envSkills ? (
-                    !hasAnySkillOrDir ? (
-                      <div className="sb-hint sb-depth-1">{t('runtimeEnv.skillsEmpty')}</div>
-                    ) : (
-                      <>
-                        {folderGroups.map((group) => {
-                          const dirKey = `${env.id}:${group.dirName}`
-                          const open = openDirs.has(dirKey)
-                          return (
-                            <div key={dirKey}>
-                              <div
-                                data-env-skill-folder={dirKey}
-                                {...(group.isEnabled ? {} : { 'data-skill-off': '' })}
-                                onClick={() => toggleDir(dirKey)}
-                                onContextMenu={(e) => openFolderMenu(env, group, e)}
-                                title={group.dirPath}
-                                className="group relative sb-row sb-depth-1 cursor-pointer text-text-primary hover:bg-bg-hover/60"
-                              >
-                                <span
-                                  className={`sb-icon text-text-tertiary ${group.isEnabled ? '' : 'opacity-40'}`}
-                                >
-                                  {open ? <FolderOpen size={13} /> : <FolderClosed size={13} />}
-                                </span>
-                                <span
-                                  className={`flex-1 min-w-0 truncate group-hover:pr-5 ${group.isEnabled ? '' : 'line-through opacity-60'}`}
-                                >
-                                  {group.label ?? group.dirName}
-                                </span>
-                                <RowMenuButton
-                                  className="absolute right-1.5 opacity-0 group-hover:opacity-100"
-                                  onOpen={(e) => openFolderMenu(env, group, e)}
-                                />
-                              </div>
-                              <AnimatedCollapse open={open}>
-                                {group.skills.length === 0 ? (
-                                  <div className="sb-hint sb-depth-2">
-                                    {t('settings.skillEmpty')}
-                                  </div>
-                                ) : (
-                                  group.skills.map((skill) =>
-                                    renderSkillRow(env.id, group, skill, true)
-                                  )
-                                )}
-                              </AnimatedCollapse>
+                  )}
+
+                  {/* 「技能」子集合分组（与「配置」页的 SkillGroup 同形） */}
+                  <div
+                    data-env-skills-group={env.id}
+                    onClick={() => toggleSkillsGroup(env.id)}
+                    onContextMenu={(e) => openSkillsGroupMenu(env, e)}
+                    className={`group relative sb-row cursor-pointer transition-colors ${
+                      skillsOpen
+                        ? 'text-text-primary font-medium'
+                        : 'text-text-secondary hover:text-text-primary hover:bg-bg-hover/60'
+                    }`}
+                  >
+                    <BookOpen
+                      className={`sb-icon transition-colors ${
+                        skillsOpen
+                          ? 'text-accent'
+                          : 'text-text-tertiary/85 group-hover:text-text-secondary'
+                      }`}
+                    />
+                    <span className="flex-1 min-w-0 truncate">{t('sidebar.skillsGroup')}</span>
+                    <RowMenuButton
+                      className={`absolute right-1 ${
+                        skillsOpen
+                          ? 'opacity-45 group-hover:opacity-100'
+                          : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                      onOpen={(e) => openSkillsGroupMenu(env, e)}
+                    />
+                  </div>
+
+                  <AnimatedCollapse open={skillsOpen}>
+                    {isLoading && !envSkills ? (
+                      <div className="sb-hint sb-depth-1 flex items-center gap-1.5">
+                        <Loader2 size={11} className="animate-spin" />
+                        <span>{t('web.pickFolderLoading')}</span>
+                      </div>
+                    ) : envSkills?.state === 'offline' ? (
+                      <div className="space-y-0.5">
+                        {folderGroups.length === 0 ? (
+                          <div className="sb-hint sb-depth-1">
+                            {t('runtimeEnv.skillsOfflineHint')}
+                          </div>
+                        ) : (
+                          /* 离线时仍列出已登记的外部目录，方便清理 */
+                          folderGroups.map((group) => (
+                            <div
+                              key={`${env.id}:${group.dirName}`}
+                              data-env-skill-folder={`${env.id}:${group.dirName}`}
+                              onContextMenu={(e) => openFolderMenu(env, group, e)}
+                              title={group.dirPath}
+                              className="group relative sb-row sb-depth-1 cursor-default text-text-tertiary"
+                            >
+                              <FolderClosed className="sb-icon opacity-50" />
+                              <span className="flex-1 min-w-0 truncate opacity-60">
+                                {group.label ?? group.dirName}
+                              </span>
+                              <RowMenuButton
+                                className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+                                onOpen={(e) => openFolderMenu(env, group, e)}
+                              />
                             </div>
-                          )
-                        })}
-                        {defaultGroup?.skills.map((skill) =>
-                          renderSkillRow(env.id, defaultGroup, skill, false)
+                          ))
                         )}
-                      </>
-                    )
-                  ) : null}
+                      </div>
+                    ) : envSkills?.state === 'error' ? (
+                      <div className="sb-hint sb-depth-1 space-y-1.5">
+                        <p className="text-[11px] text-error">
+                          {envSkills.error || t('runtimeEnv.skillsErrorHint')}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void loadEnvSkills(env.id)}
+                          className="inline-flex items-center gap-1 rounded-md bg-bg-tertiary/70 px-2 py-1 text-[11px] text-text-secondary hover:bg-bg-tertiary hover:text-text-primary"
+                        >
+                          <RefreshCw size={10} />
+                          <span>{t('runtimeEnv.retryPrepare')}</span>
+                        </button>
+                      </div>
+                    ) : envSkills ? (
+                      !hasAnySkillOrDir ? (
+                        <div className="sb-hint sb-depth-1">{t('runtimeEnv.skillsEmpty')}</div>
+                      ) : (
+                        <>
+                          {folderGroups.map((group) => {
+                            const dirKey = `${env.id}:${group.dirName}`
+                            const open = openDirs.has(dirKey)
+                            return (
+                              <div key={dirKey}>
+                                <div
+                                  data-env-skill-folder={dirKey}
+                                  {...(group.isEnabled ? {} : { 'data-skill-off': '' })}
+                                  onClick={() => toggleDir(dirKey)}
+                                  onContextMenu={(e) => openFolderMenu(env, group, e)}
+                                  title={group.dirPath}
+                                  className="group relative sb-row sb-depth-1 cursor-pointer text-text-primary hover:bg-bg-hover/60"
+                                >
+                                  <span
+                                    className={`sb-icon text-text-tertiary ${group.isEnabled ? '' : 'opacity-40'}`}
+                                  >
+                                    {open ? (
+                                      <FolderOpen className="sb-icon" />
+                                    ) : (
+                                      <FolderClosed className="sb-icon" />
+                                    )}
+                                  </span>
+                                  <span
+                                    className={`flex-1 min-w-0 truncate group-hover:pr-5 ${group.isEnabled ? '' : 'line-through opacity-60'}`}
+                                  >
+                                    {group.label ?? group.dirName}
+                                  </span>
+                                  <RowMenuButton
+                                    className="absolute right-1.5 opacity-0 group-hover:opacity-100"
+                                    onOpen={(e) => openFolderMenu(env, group, e)}
+                                  />
+                                </div>
+                                <AnimatedCollapse open={open}>
+                                  {group.skills.length === 0 ? (
+                                    <div className="sb-hint sb-depth-2">
+                                      {t('settings.skillEmpty')}
+                                    </div>
+                                  ) : (
+                                    group.skills.map((skill) =>
+                                      renderSkillRow(env.id, group, skill, true)
+                                    )
+                                  )}
+                                </AnimatedCollapse>
+                              </div>
+                            )
+                          })}
+                          {defaultGroup?.skills.map((skill) =>
+                            renderSkillRow(env.id, defaultGroup, skill, false)
+                          )}
+                        </>
+                      )
+                    ) : null}
+                  </AnimatedCollapse>
                 </div>
               </AnimatedCollapse>
             </div>

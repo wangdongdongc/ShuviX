@@ -215,6 +215,9 @@ span.sb-icon {
 .sb-depth-1 {
   --sb-depth: 1;
 }
+.sb-depth-2 {
+  --sb-depth: 2;
+}
 .sb-section {
   display: flex;
   align-items: center;
