@@ -205,9 +205,18 @@ describe('AssistantBubble —— 流式思考与流式工具并入过程区（DO
     expect(groups).toHaveLength(1)
     expect(groups[0].getAttribute('data-group-size')).toBe('2')
 
-    // .markdown-body 之后渲染 pending 与 generating 工具行
-    const pendingEl = container.querySelector('[data-tool-status="pending"]')
-    const generatingEl = container.querySelector('[data-tool-status="generating"]')
+    // .markdown-body 之后渲染底部流式工具合并行（多个并行工具折成一行，不拆成多行）
+    const bottom = container.querySelector<HTMLElement>('[data-live-tool-groups]')!
+    expect(bottom).not.toBeNull()
+    expect(bottom.querySelectorAll('[data-step-group]')).toHaveLength(1)
+    expect(bottom.querySelector('[data-group-size]')?.getAttribute('data-group-size')).toBe('2')
+    expect(body!.compareDocumentPosition(bottom) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // 展开后可见 pending 与 generating 两行，且都不在上方过程区里
+    const toggle = bottom.querySelector<HTMLButtonElement>(':scope [data-step-group] > button')!
+    act(() => toggle.click())
+    const pendingEl = bottom.querySelector('[data-tool-status="pending"]')
+    const generatingEl = bottom.querySelector('[data-tool-status="generating"]')
     expect(pendingEl).not.toBeNull()
     expect(generatingEl).not.toBeNull()
     expect(rail!.contains(pendingEl)).toBe(false)

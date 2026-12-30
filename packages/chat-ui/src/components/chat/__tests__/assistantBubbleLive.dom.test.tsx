@@ -264,7 +264,13 @@ describe('已落定的卡不跟着流式状态走（A-1 / A-2）', () => {
       expect(caretOf('settled')).toBeNull()
       expect(thinkingRows('settled')).toHaveLength(0)
       expect(body('settled')!.textContent).toBe('settled answer')
-      // 流式卡确实画出了这些行（否则上面那几条「没有」恒绿）
+      // 流式卡确实画出了这些工具（底部合并行 size=3，展开后 3 行都在；否则上面「没有」恒绿）
+      const liveGroup = cardEl('live').querySelector<HTMLElement>(
+        '[data-live-tool-groups] [data-step-group]'
+      )
+      expect(liveGroup).not.toBeNull()
+      expect(liveGroup!.getAttribute('data-group-size')).toBe('3')
+      act(() => liveGroup!.querySelector<HTMLButtonElement>(':scope > button')!.click())
       expect(liveToolRows('live')).toHaveLength(3)
       expect(thinkingRows('live')).toHaveLength(1)
     }
@@ -303,26 +309,38 @@ describe('流式卡照常跟着走（A-3…A-6）', () => {
     expect(body('live')!.textContent).toBe('x')
   })
 
-  it('A-5 待执行的工具一行一个；正在生成的那个单独一行且正文不带光标；生成结束那一行撤下、光标回来', () => {
+  it('A-5 底部流式工具折成一个合并行：待执行与生成中并入同组、正文不带光标；生成结束生成中行撤下、光标回来', () => {
     const readA = { toolName: 'read', args: { path: 'a' } }
+    const bottom = (): HTMLElement =>
+      cardEl('live').querySelector<HTMLElement>('[data-live-tool-groups]')!
+    const group = (): HTMLElement | null => bottom().querySelector('[data-step-group]')
+    const pending = (): NodeListOf<Element> =>
+      bottom().querySelectorAll('[data-tool-name="read"][data-tool-status="pending"]')
+    const generating = (): NodeListOf<Element> =>
+      bottom().querySelectorAll('[data-tool-status="generating"]')
     stream({ content: 'reading', completedStreamingToolCalls: [readA] })
     show(live())
-    const pending = (): NodeListOf<Element> =>
-      cardEl('live').querySelectorAll('[data-tool-name="read"][data-tool-status="pending"]')
-    const generating = (): NodeListOf<Element> =>
-      cardEl('live').querySelectorAll('[data-tool-status="generating"]')
+    // 只有 1 个工具时不强行凑组：单行 pending，正文保留光标
+    expect(group()).toBeNull()
     expect(pending()).toHaveLength(1)
     expect(caretOf('live')).not.toBeNull()
 
+    // 第 2 个并行工具出现：立即折成 1 行合并组（size=2），展开一次后子行可见
     stream({ completedStreamingToolCalls: [readA, { toolName: 'read', args: { path: 'b' } }] })
+    expect(group()).not.toBeNull()
+    expect(group()!.getAttribute('data-group-size')).toBe('2')
+    act(() => group()!.querySelector<HTMLButtonElement>(':scope > button')!.click())
     expect(pending()).toHaveLength(2)
 
+    // 生成中的工具并进同一组（size=3），正文光标收起；组 key 不变，展开态保持
     stream({ streamingToolCall: { toolName: 'write', argsText: '{' } })
+    expect(group()!.getAttribute('data-group-size')).toBe('3')
     expect(generating()).toHaveLength(1)
     expect(generating()[0].getAttribute('data-tool-name')).toBe('write')
     expect(caretOf('live')).toBeNull()
 
     stream({ streamingToolCall: null })
+    expect(group()!.getAttribute('data-group-size')).toBe('2')
     expect(generating()).toHaveLength(0)
     expect(pending()).toHaveLength(2)
     expect(caretOf('live')).not.toBeNull()
@@ -468,6 +486,12 @@ describe('真实路径：applySessionView 推实时卡（A-9）', () => {
       toolBlock('t1', 'read', { path: 'a' }),
       toolBlock('t2', 'write', { path: 'b' })
     ])
+    const liveGroup = cardEl('live').querySelector<HTMLElement>(
+      '[data-live-tool-groups] [data-step-group]'
+    )
+    expect(liveGroup).not.toBeNull()
+    expect(liveGroup!.getAttribute('data-group-size')).toBe('2')
+    act(() => liveGroup!.querySelector<HTMLButtonElement>(':scope > button')!.click())
     const pending = cardEl('live').querySelectorAll('[data-tool-status="pending"]')
     const generating = cardEl('live').querySelectorAll('[data-tool-status="generating"]')
     expect(pending).toHaveLength(1)

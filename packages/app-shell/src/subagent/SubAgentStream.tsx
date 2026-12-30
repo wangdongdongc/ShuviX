@@ -25,11 +25,15 @@ import { useChatStore, type ChatMessage, type AssistantMessage } from '@shuvix/c
 import { isImeComposing } from '@shuvix/chat-ui'
 import { markdownComponents, markdownRemarkPlugins, markdownRehypePlugins } from '@shuvix/chat-ui'
 import { MarkdownSourceContext, MarkdownStreamingContext } from '@shuvix/chat-ui'
-import { ToolCallBlock } from '@shuvix/chat-ui'
 import { ThinkingBlock } from '@shuvix/chat-ui'
 import { RedactedText, RedactionSessionProvider } from '@shuvix/chat-ui'
 import { trimPartialPlaceholder } from '@shuvix/chat-protocol/utils/redactionPlaceholders'
-import { StepGroupView, groupConsecutiveSteps, buildVisibleItems } from '@shuvix/chat-ui'
+import {
+  StepGroupView,
+  groupConsecutiveSteps,
+  makeLiveToolBlock,
+  buildVisibleItems
+} from '@shuvix/chat-ui'
 import { segmentContent, parseSlashCommandInput } from '@shuvix/chat-protocol/utils/inlineTokens'
 import { hasThinkingContent } from '@shuvix/chat-protocol/utils/thinking'
 import {
@@ -251,6 +255,39 @@ export const SubSessionStream = memo(function SubSessionStream({
     }
     return sub.toolExecutions.filter((run) => !committed.has(run.toolCallId))
   }, [sub.messages, sub.toolExecutions])
+  // 底部未落盘的实时工具（执行中 / 待执行 / 参数生成中）合成一组步骤：并行多调用在跑时也折成一行，
+  // 与落盘后的 SubAssistantRun 合并行一致，不拆成多行后再收拢
+  const liveToolBlocks = useMemo(() => {
+    const blocks: AssistantMessage['blocks'] = liveRuns.map((run) => ({
+      type: 'tool',
+      toolCallId: run.toolCallId,
+      toolName: run.toolName,
+      args: run.args,
+      ...(run.result !== undefined ? { result: run.result } : {}),
+      ...(run.status === 'error' ? { isError: true } : {}),
+      ...(run.details !== undefined ? { details: run.details } : {})
+    }))
+    sub.completedStreamingToolCalls.forEach((tc, i) => {
+      blocks.push(
+        makeLiveToolBlock(tc.toolName, {
+          key: `completed-tc-${i}`,
+          status: 'pending',
+          args: tc.args
+        })
+      )
+    })
+    if (sub.streamingToolCall) {
+      blocks.push(
+        makeLiveToolBlock(sub.streamingToolCall.toolName, {
+          key: 'streaming-tc',
+          status: 'generating',
+          streamingArgsText: sub.streamingToolCall.argsText
+        })
+      )
+    }
+    return blocks
+  }, [liveRuns, sub.completedStreamingToolCalls, sub.streamingToolCall])
+  const liveToolGroups = useMemo(() => groupConsecutiveSteps(liveToolBlocks), [liveToolBlocks])
   // 在跑：本轮还没收尾（register / 子 agent 的 agent_start 之后、sub_session_end 之前），或视图说它忙 ——
   // 视图比余项新时以视图为准（PIN-14：状态还停在 done 而它已经在跑了）
   const busy = sub.status === 'running' || sub.view?.run.state === 'busy'
@@ -340,34 +377,12 @@ export const SubSessionStream = memo(function SubSessionStream({
             </div>
           )}
 
-          {/* 实时卡里已经开始执行的工具（落盘之后由上面那张卡接着画，同一个 toolCallId 只有一处） */}
-          {liveRuns.map((run) => (
-            <ToolCallBlock
-              key={run.toolCallId}
-              toolName={run.toolName}
-              toolCallId={run.toolCallId}
-              args={run.args}
-              result={run.result}
-              details={run.details}
-              status={run.status}
-            />
-          ))}
-
-          {/* 生成中的工具调用 */}
-          {sub.streamingToolCall && (
-            <ToolCallBlock
-              toolName={sub.streamingToolCall.toolName}
-              streamingArgsText={sub.streamingToolCall.argsText}
-              status="generating"
-            />
-          )}
-
-          {sub.completedStreamingToolCalls.map((tc, i) => (
-            <ToolCallBlock
-              key={`completed-${i}`}
-              toolName={tc.toolName}
-              args={tc.args}
-              status="pending"
+          {/* 未落盘的实时工具（执行中 / 生成中）：合并为一行步骤组；落盘之后由上面的 SubAssistantRun 接着画 */}
+          {liveToolGroups.map((group) => (
+            <StepGroupView
+              key={group.key}
+              group={group}
+              markdownClassName="markdown-body text-xs"
             />
           ))}
 

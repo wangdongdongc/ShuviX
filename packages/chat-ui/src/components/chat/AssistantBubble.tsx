@@ -29,7 +29,6 @@ import {
   MarkdownStreamingContext,
   noteTextBlockMessage
 } from './markdownStreaming'
-import { ToolCallBlock } from './ToolCallBlock'
 import { StepGroupView } from './StepGroupView'
 import { groupConsecutiveSteps, makeLiveThinkingBlock, makeLiveToolBlock } from './stepGrouping'
 import { SuggestionCards } from './SuggestionCards'
@@ -209,8 +208,30 @@ export const AssistantBubble = memo(function AssistantBubble({
   const liveThinking =
     isStreaming && hasThinkingContent(storeStreamingThinking) ? storeStreamingThinking : null
 
+  // 正在生成 / 已生成完待执行的流式工具块：无论放在过程区还是正文下方，都走同一组块与分组规则，
+  // 避免并行工具逐个摊成多行、落盘执行时再缩回一行造成的跳版。
+  const liveToolBlocks = useMemo(() => {
+    const blocks: AssistantBlock[] = completedStreamingToolCalls.map((tc, i) =>
+      makeLiveToolBlock(tc.toolName, {
+        key: `completed-tc-${i}`,
+        status: 'pending',
+        args: tc.args
+      })
+    )
+    if (streamingToolCall) {
+      blocks.push(
+        makeLiveToolBlock(streamingToolCall.toolName, {
+          key: 'streaming-tc',
+          status: 'generating',
+          streamingArgsText: streamingToolCall.argsText
+        })
+      )
+    }
+    return blocks
+  }, [completedStreamingToolCalls, streamingToolCall])
+
   // 当还没有流式正文时，把流式思考与流式工具调用一并纳入过程块，随前序步骤无缝折叠进同一个 StepGroup；
-  // 只有流式正文已经出现后才在正文下方显示后续工具调用，保持时间顺序不倒挂。
+  // 已有流式正文时，流式工具放在正文下方自成一行合并组（仍是折叠行，不拆成多行），保持时间顺序不倒挂。
   const foldLiveTools = !displayContent
   const effectiveProcessBlocks = useMemo(() => {
     if (!isStreaming) return processBlocks
@@ -223,26 +244,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         )
       )
     }
-    if (foldLiveTools) {
-      completedStreamingToolCalls.forEach((tc, i) => {
-        extra.push(
-          makeLiveToolBlock(tc.toolName, {
-            key: `completed-tc-${i}`,
-            status: 'pending',
-            args: tc.args
-          })
-        )
-      })
-      if (streamingToolCall) {
-        extra.push(
-          makeLiveToolBlock(streamingToolCall.toolName, {
-            key: 'streaming-tc',
-            status: 'generating',
-            streamingArgsText: streamingToolCall.argsText
-          })
-        )
-      }
-    }
+    if (foldLiveTools) extra.push(...liveToolBlocks)
     return extra.length > 0 ? [...processBlocks, ...extra] : processBlocks
   }, [
     isStreaming,
@@ -250,9 +252,15 @@ export const AssistantBubble = memo(function AssistantBubble({
     liveThinking,
     displayContent,
     foldLiveTools,
-    completedStreamingToolCalls,
-    streamingToolCall
+    liveToolBlocks,
+    streamingToolCall,
+    completedStreamingToolCalls.length
   ])
+
+  const bottomLiveGroups = useMemo(
+    () => (isStreaming && !foldLiveTools ? groupConsecutiveSteps(liveToolBlocks) : []),
+    [isStreaming, foldLiveTools, liveToolBlocks]
+  )
 
   // 相邻的步骤（思考 / 工具调用，含运行中）合并为一行 + 次数；中间文本与 show_image 切段，其余块原样透传
   const blockGroups = useMemo(
@@ -359,25 +367,14 @@ export const AssistantBubble = memo(function AssistantBubble({
           </div>
         )}
 
-        {/* 已完成生成的工具调用（等待执行；仅在流式正文已输出后显示于正文下方，否则已并入过程区） */}
-        {isStreaming &&
-          !foldLiveTools &&
-          completedStreamingToolCalls.map((tc, i) => (
-            <ToolCallBlock
-              key={`completed-tc-${i}`}
-              toolName={tc.toolName}
-              args={tc.args}
-              status="pending"
-            />
-          ))}
-
-        {/* 当前正在生成的工具调用（同上） */}
-        {isStreaming && !foldLiveTools && streamingToolCall && (
-          <ToolCallBlock
-            toolName={streamingToolCall.toolName}
-            streamingArgsText={streamingToolCall.argsText}
-            status="generating"
-          />
+        {/* 流式工具调用（已生成完待执行 + 正在生成）：仅在流式正文已输出后显示于正文下方，
+            否则已并入过程区；下方也按相邻步骤折叠，多个并行调用只占一行合并行 */}
+        {bottomLiveGroups.length > 0 && (
+          <div className="mt-1 space-y-0.5" data-live-tool-groups="">
+            {bottomLiveGroups.map((group) => (
+              <StepGroupView key={group.key} group={group} />
+            ))}
+          </div>
         )}
 
         {/* 提议列表：回答结束后才展示，在终答之后、操作行之前 */}

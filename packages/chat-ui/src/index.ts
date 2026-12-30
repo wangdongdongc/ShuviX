@@ -45,7 +45,7 @@ export {
 export { forgetRedactions } from './stores/redactionCache'
 export { ToolCallBlock } from './components/chat/ToolCallBlock'
 export { StepGroupView } from './components/chat/StepGroupView'
-export { groupConsecutiveSteps } from './components/chat/stepGrouping'
+export { groupConsecutiveSteps, makeLiveToolBlock } from './components/chat/stepGrouping'
 export { buildVisibleItems } from './components/chat/conversationItems'
 export { CodeBlock, ArtifactPreview } from './components/chat/CodeBlock'
 export {
