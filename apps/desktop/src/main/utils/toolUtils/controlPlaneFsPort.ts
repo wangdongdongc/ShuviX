@@ -6,8 +6,8 @@
  * 在 Docker 双容器或外部 `shuvix-execd` 模式下，控制面内部文件绝不可误发给外部执行节点。
  */
 import * as fsp from 'node:fs/promises'
-import { createReadStream, type Stats } from 'node:fs'
-import { dirname, relative, resolve } from 'node:path'
+import { createReadStream, realpathSync, type Stats } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { DirEntry, FileStat, FileSystemPort } from '@shuvix/agent-runtime'
 import {
@@ -22,10 +22,37 @@ import {
 } from '../paths'
 import { isExternalDefaultExecd } from '../execd/defaultExecClient'
 
-function isInsideRoot(target: string, root: string): boolean {
+/**
+ * 将路径沿真实符号链接解析到底（目标尚不存在时沿最近存在的祖先目录做 realpath，再拼回尾部）。
+ * 既可消除 macOS `/var` ↔ `/private/var` 差异，也能拦截控制面目录内指向执行面的符号链接逃逸。
+ */
+function resolveRealPathOrAncestor(absPath: string): string {
+  const normalized = resolve(absPath)
+  const tail: string[] = []
+  let current = normalized
+  while (true) {
+    try {
+      const real = realpathSync(current)
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return normalized
+      tail.push(relative(parent, current))
+      current = parent
+    }
+  }
+}
+
+export function isInsideRoot(target: string, root: string): boolean {
   if (!root) return false
   const rel = relative(resolve(root), resolve(target))
-  return rel === '' || (!rel.startsWith('..') && !rel.startsWith('/') && !rel.startsWith('\\'))
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
+}
+
+function isInsideRootResolved(target: string, root: string): boolean {
+  if (!root) return false
+  if (!isInsideRoot(target, root)) return false
+  return isInsideRoot(resolveRealPathOrAncestor(target), resolveRealPathOrAncestor(root))
 }
 
 /**
@@ -40,7 +67,7 @@ export function isControlPlanePath(absPath: string): boolean {
   if (isExternalDefaultExecd()) {
     try {
       const skillsDir = getDefaultSkillsDir()
-      if (skillsDir && isInsideRoot(absPath, skillsDir)) {
+      if (skillsDir && isInsideRootResolved(absPath, skillsDir)) {
         return false
       }
     } catch {
@@ -64,7 +91,7 @@ export function isControlPlanePath(absPath: string): boolean {
       // ignore in unit tests with partial path mocks
     }
   }
-  return roots.some((root) => isInsideRoot(absPath, root))
+  return roots.some((root) => isInsideRootResolved(absPath, root))
 }
 
 async function safeLstat(p: string): Promise<Stats | null> {

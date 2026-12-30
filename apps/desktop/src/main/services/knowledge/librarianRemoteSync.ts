@@ -13,9 +13,8 @@ import {
   type SessionHost
 } from '@shuvix/agent-runtime'
 import { createHttpCredentialAuthResolver } from '@shuvix/app-storage'
-import { createExecGitHttpClient } from '@shuvix/exec-client'
 import { createLogger } from '../../logger'
-import { getLocalExecClient } from '../../utils/execd/localExecDriver'
+import { createNodeGitHttpClient } from '../../utils/nodeGitHttpClient'
 
 const log = createLogger('KnowledgeRemote')
 
@@ -27,17 +26,14 @@ export function desktopLibrarianRemotePorts(): LibrarianRemoteSyncPorts {
       resolveAuthorFallback: async () => ({ name: 'ShuviX', email: 'shuvix@localhost' })
     }),
     httpFor: async () =>
-      createCredentialHttpClient(
-        createExecGitHttpClient(() => getLocalExecClient()),
-        {
-          resolveAuthHeaders: createHttpCredentialAuthResolver({
-            findAll: async () => {
-              const { httpCredentialDao } = await import('../../dao/httpCredentialDao')
-              return httpCredentialDao.findAll()
-            }
-          })
-        }
-      ),
+      createCredentialHttpClient(createNodeGitHttpClient(), {
+        resolveAuthHeaders: createHttpCredentialAuthResolver({
+          findAll: async () => {
+            const { httpCredentialDao } = await import('../../dao/httpCredentialDao')
+            return httpCredentialDao.findAll()
+          }
+        })
+      }),
     flushCommits: async () => {
       const { knowledgeCore } = await import('./coreInstance')
       await knowledgeCore.flushKnowledgeChanges()

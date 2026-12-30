@@ -138,6 +138,14 @@ export interface CreateGitToolOptions {
     opts: { action: GitAction; mutates: boolean; toolCallId: string } & CallOwner
   ) => Promise<string>
   /**
+   * 校验最终生效的仓库目录（无论是否传 `dir`，在 `env.dir` 确定后、`askOp` 与 `dispatch` 之前恒会调用）。
+   * 抛出错误时直接由工具边界收口为 `isError: true` 回传模型（不触发安全询问）。
+   */
+  validateTargetDir?: (
+    dir: string,
+    opts: { action: GitAction; mutates: boolean; toolCallId: string } & CallOwner
+  ) => void | Promise<void>
+  /**
    * 逐操作安全评估 —— **每个**操作执行前都会调用（与 dir 参数无关），由宿主交给
    * 安全策略评估（哪些组合要询问写在策略里 —— 出厂没有 git 策略，全部默认放行；
    * 用户策略可按 gitAction / force / delete 自己挂门）。force / delete 是评估用的
@@ -169,6 +177,8 @@ export interface CreateGitToolOptions {
   abortError?: string
   /** 工具显示名（宿主可传本地化值）；默认 'Git' */
   label?: string
+  /** 工具描述（宿主可覆盖默认描述，如限定仅控制面可用）；缺省用 buildGitToolDescription() */
+  description?: string
 }
 
 /** 询问卡片里展示的命令行形态 —— 只带够判断的关键参数，不复刻全部入参 */
@@ -280,7 +290,16 @@ async function dispatch(
 }
 
 export function createGitTool(opts: CreateGitToolOptions): GitTool {
-  const { getEnv, resolveDir, resolveHttp, askOp, abortError = 'Aborted', label = 'Git' } = opts
+  const {
+    getEnv,
+    resolveDir,
+    validateTargetDir,
+    resolveHttp,
+    askOp,
+    abortError = 'Aborted',
+    label = 'Git',
+    description
+  } = opts
   const specs = new Map(GIT_OPS.map((s) => [s.name, s]))
   /** isomorphic-git 共享缓存：工具实例（=会话）内按仓库目录隔离复用 */
   const caches = new Map<string, GitCache>()
@@ -353,6 +372,14 @@ export function createGitTool(opts: CreateGitToolOptions): GitTool {
         return usageError(spec.name, `Cannot access repository dir "${params.dir}": ${message}`)
       }
     }
+    if (validateTargetDir) {
+      await validateTargetDir(env.dir, {
+        action: spec.name,
+        mutates: spec.mutates,
+        toolCallId,
+        ...owner
+      })
+    }
     // 逐操作安全评估：放在 dir 解析之后、执行之前 —— 此时目标仓库已确定，卡片里的路径才是真的。
     // 每个操作都上报（gitAction/force/delete 是策略的评估事实）；要不要拦由策略决定
     if (askOp) {
@@ -380,7 +407,7 @@ export function createGitTool(opts: CreateGitToolOptions): GitTool {
   return {
     name: GIT_TOOL_NAME,
     label,
-    description: buildGitToolDescription(),
+    description: description ?? buildGitToolDescription(),
     parameters: buildGitParamsSchema(),
     replay: 'unsafe',
     outputLimits: backstopOutputLimits({}),

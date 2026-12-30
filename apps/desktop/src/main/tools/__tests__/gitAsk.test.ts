@@ -146,9 +146,11 @@ import { retiredPolicy } from '../../../../../../packages/agent-runtime/src/secu
 const INLINE_POLICY_MD = createInlinePolicyMdReader()
 
 const dirs: string[] = []
+let prevConfigDir: string | undefined
+let configRoot = ''
 
 function makeDir(): string {
-  const d = nodeFs.mkdtempSync(join(tmpdir(), 'shuvix-desktop-git-'))
+  const d = nodeFs.mkdtempSync(join(configRoot, 'repo-'))
   dirs.push(d)
   return d
 }
@@ -173,6 +175,9 @@ function makeTool(requestUserInput?: (req: InputRequest) => Promise<InputRespons
 }
 
 beforeEach(() => {
+  prevConfigDir = process.env.SHUVIX_CONFIG_DIR
+  configRoot = nodeFs.mkdtempSync(join(tmpdir(), 'shuvix-desktop-git-cp-'))
+  process.env.SHUVIX_CONFIG_DIR = configRoot
   state.workingDirectory = makeDir()
   state.userPolicies = []
   state.readGuard = []
@@ -182,7 +187,13 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  if (prevConfigDir === undefined) delete process.env.SHUVIX_CONFIG_DIR
+  else process.env.SHUVIX_CONFIG_DIR = prevConfigDir
   for (const d of dirs.splice(0)) nodeFs.rmSync(d, { recursive: true, force: true })
+  if (configRoot) {
+    nodeFs.rmSync(configRoot, { recursive: true, force: true })
+    configRoot = ''
+  }
 })
 
 /** 把退役的 git-safety 当作用户自己写的策略装回来 */

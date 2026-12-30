@@ -26,7 +26,7 @@ vi.mock('../../execd/defaultExecClient', () => ({
   isExternalDefaultExecd: () => roots.externalExecd
 }))
 
-import { controlPlaneFileSystemPort, isControlPlanePath } from '../controlPlaneFsPort'
+import { controlPlaneFileSystemPort, isControlPlanePath, isInsideRoot } from '../controlPlaneFsPort'
 
 beforeEach(() => {
   roots.base = mkdtempSync(join(tmpdir(), 'shuvix-cp-fs-'))
@@ -143,4 +143,54 @@ describe('controlPlaneFsPort（D-01）', () => {
     await controlPlaneFileSystemPort.remove!(subDir)
     expect(existsSync(subDir)).toBe(false)
   })
+
+  it('CP-01: isInsideRoot 与 isControlPlanePath 接受根内 ..hidden 合法名并拒绝空根、父级穿越与同前缀兄弟目录', () => {
+    const configDir = join(roots.base, 'config')
+
+    // 根内以 ".." 开头的合法目录/文件名（DEF-01 修复：rel !== '..' && !rel.startsWith('..' + sep)）
+    expect(isInsideRoot(join(configDir, '..hidden'), configDir)).toBe(true)
+    expect(isInsideRoot(join(configDir, '..hidden', 'note.md'), configDir)).toBe(true)
+    expect(isControlPlanePath(join(configDir, '..hidden'))).toBe(true)
+    expect(isControlPlanePath(join(configDir, '..hidden', 'note.md'))).toBe(true)
+
+    // 根本身与普通子路径
+    expect(isInsideRoot(configDir, configDir)).toBe(true)
+    expect(isInsideRoot(join(configDir, 'a', 'b'), configDir)).toBe(true)
+
+    // 空根、父目录穿越、逃逸后的 ..hidden、同前缀兄弟目录均拒绝
+    expect(isInsideRoot(configDir, '')).toBe(false)
+    expect(isInsideRoot(join(configDir, '..'), configDir)).toBe(false)
+    expect(isInsideRoot(join(configDir, '..', 'outside.txt'), configDir)).toBe(false)
+    expect(isInsideRoot(join(configDir, '..', '..hidden'), configDir)).toBe(false)
+    expect(isInsideRoot(`${configDir}-sibling`, configDir)).toBe(false)
+    expect(isInsideRoot(`${configDir}-sibling/file.md`, configDir)).toBe(false)
+    expect(isControlPlanePath(join(configDir, '..', '..hidden'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'CP-02: 控制面内指向外部目录的符号链接（含尚未存在的后代路径）返回 false，指向控制面内部的符号链接返回 true',
+    () => {
+      const configDir = join(roots.base, 'config')
+      const internalTarget = join(configDir, 'knowledge', 'real-kb')
+      const externalDir = mkdtempSync(join(tmpdir(), 'shuvix-cp-external-'))
+      try {
+        mkdirSync(internalTarget, { recursive: true })
+
+        const escapeLink = join(configDir, 'escape-link')
+        symlinkSync(externalDir, escapeLink)
+
+        // 指向外部目录的软链及其现存/未创建后代均被拦截（DEF-04）
+        expect(isControlPlanePath(escapeLink)).toBe(false)
+        expect(isControlPlanePath(join(escapeLink, 'nested', 'not-yet-created.md'))).toBe(false)
+
+        // 指向控制面内部另一目录的软链仍放行
+        const internalLink = join(configDir, 'internal-link')
+        symlinkSync(internalTarget, internalLink)
+        expect(isControlPlanePath(internalLink)).toBe(true)
+        expect(isControlPlanePath(join(internalLink, 'future.md'))).toBe(true)
+      } finally {
+        rmSync(externalDir, { recursive: true, force: true })
+      }
+    }
+  )
 })
