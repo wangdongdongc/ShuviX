@@ -58,11 +58,6 @@ const IMAGE_RESULT = {
   content: [{ type: 'image' as const, data: 'iVBORw0KGgo=', mimeType: 'image/png' }],
   details: { type: 'read' as const, truncated: false }
 }
-/** 富文本解码器交回的结果 */
-const RICH_RESULT = {
-  content: [{ type: 'text' as const, text: '# PDF as markdown' }],
-  details: { type: 'read' as const, truncated: false }
-}
 
 type ReviewSeam = (
   event: PermissionRequestEvent,
@@ -91,7 +86,6 @@ interface LibraryHarness {
     resolve: Mock<LibraryReadDeps['resolve']>
   }
   readImage: Mock<NonNullable<ReadDecoders['readImage']>>
-  readRich: Mock<NonNullable<ReadDecoders['readRich']>>
   detectText: Mock<NonNullable<ReadDecoders['detectText']>>
   enforcePath: MockInstance<SecurityContext['enforcePath']>
   enforceLibrary: MockInstance<SecurityContext['enforceLibrary']>
@@ -168,7 +162,6 @@ function makeSuite(opts: HarnessOptions = {}): LibraryHarness {
   const recordRead = vi.spyOn(guards, 'recordRead')
 
   const readImage = vi.fn<NonNullable<ReadDecoders['readImage']>>(async () => IMAGE_RESULT)
-  const readRich = vi.fn<NonNullable<ReadDecoders['readRich']>>(async () => RICH_RESULT)
   // 照桌面的口径：二进制内容（这里是 PNG / PDF 的头）判 binary，其余交回 port 的行流
   const detectText = vi.fn<NonNullable<ReadDecoders['detectText']>>(
     async (p): Promise<ReadTextDetection> => {
@@ -180,8 +173,7 @@ function makeSuite(opts: HarnessOptions = {}): LibraryHarness {
   const decoders: ReadDecoders = {
     imageMimeByExt: { '.png': 'image/png', '.jpg': 'image/jpeg' },
     readImage,
-    richExtensions: new Set(['.pdf']),
-    readRich,
+    knownBinaryExtensions: new Set(['.pdf']),
     detectText
   }
 
@@ -254,7 +246,6 @@ function makeSuite(opts: HarnessOptions = {}): LibraryHarness {
     persistGrant,
     library: { match, describe: libraryDeps.describe, resolve: libraryDeps.resolve },
     readImage,
-    readRich,
     detectText,
     enforcePath,
     enforceLibrary,
@@ -419,16 +410,14 @@ describe('read × 文件库链接（fileToolSuite 的库分支）', () => {
     expect(h.detectText).not.toHaveBeenCalled()
   })
 
-  it('RD-5 链接里写的是 x.txt、库里那件实际是 a.pdf → 走 readRich（文件名段在解析时忽略）', async () => {
+  it('RD-5 链接里写的是 x.txt、库里那件实际是 a.pdf → 按真实扩展名拒为不支持格式（文件名段在解析时忽略）', async () => {
     const h = makeSuite({ info: { name: 'a.pdf', linked: true }, resolved: PDF_PATH })
     const link = `shuvix://file/${ID}/x.txt`
 
-    const res = await executeTool(h.suite.read, 'rd-5b', { path: link })
+    const msg = await failureText(executeTool(h.suite.read, 'rd-5b', { path: link }))
 
-    expect(resultText(res)).toBe('# PDF as markdown')
-    expect(h.readRich).toHaveBeenCalledTimes(1)
-    expect(h.readRich.mock.calls[0]![0]).toBe(PDF_PATH)
-    expect(h.readRich.mock.calls[0]![1]).toBe(link)
+    expect(msg).toContain('Unsupported format (.pdf)')
+    expect(msg).toContain(link)
     expect(h.detectText).not.toHaveBeenCalled()
     expect(h.readImage).not.toHaveBeenCalled()
   })

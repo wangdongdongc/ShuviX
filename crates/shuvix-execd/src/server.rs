@@ -13,6 +13,7 @@ use crate::protocol::{
     StreamRegistry, DEFAULT_MAX_FRAME_BYTES,
 };
 use crate::pty_ops::{PtyKillParams, PtyManager, PtyOpenParams, PtyResizeParams, PtyWriteParams};
+use crate::read_ops::{self, ReadImageParams, ReadTextParams};
 use crate::ssh_ops::{
     SshDisconnectParams, SshExecParams, SshManager, SshTestParams, SshTransferParams,
 };
@@ -533,6 +534,14 @@ fn dispatch_request(
                 .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
             "fs.read_bytes" => parse_and_run::<ReadBytesParams, _>(req.params, |p| {
                 fs_ops::handle_read_bytes(p, max_frame_bytes)
+            })
+            .map(|(r, bytes)| Frame::res_ok(stream_id, &r, bytes)),
+            "fs.read_text" => parse_and_run::<ReadTextParams, _>(req.params, |p| {
+                read_ops::handle_read_text(p, &cancel)
+            })
+            .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
+            "fs.read_image" => parse_and_run::<ReadImageParams, _>(req.params, |p| {
+                read_ops::handle_read_image(p, max_frame_bytes, &cancel)
             })
             .map(|(r, bytes)| Frame::res_ok(stream_id, &r, bytes)),
             "fs.write_bytes" => parse_and_run::<WriteBytesParams, _>(req.params, |p| {

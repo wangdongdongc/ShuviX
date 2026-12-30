@@ -64,7 +64,7 @@ import {
 import { parseLibraryLink } from '@shuvix/chat-protocol/fileLibrary'
 
 export const READ_DESCRIPTION =
-  "Read a file, a directory or a web page (http/https URL). Text files come back with line numbers (page with offset/limit); a directory as a sorted list of entries. PDF, Word, Excel, PowerPoint and Jupyter notebooks are converted to Markdown; PNG, JPEG, GIF, WebP and BMP images come back as images. A web page is converted to Markdown (JSON, XML and other text come back as they are; a local .html file is read as source). Pages load with ShuviX's browser, including the sites the user is signed in to there; one that still needs a login or a human check comes back refused or nearly empty until the user has opened it in ShuviX's browser and signed in or passed the check."
+  "Read a file, a directory or a web page (http/https URL). Text files (including HTML and IPYNB) come back with line numbers (page with offset/limit); a directory as a sorted list of entries; PNG, JPEG, GIF, WebP and BMP images come back as images. A web page is converted to Markdown (JSON, XML and other text come back as they are; a local .html file is read as source). Pages load with ShuviX's browser, including the sites the user is signed in to there; one that still needs a login or a human check comes back refused or nearly empty until the user has opened it in ShuviX's browser and signed in or passed the check. For PDF, Office documents, or archives, inspect them in the execution environment using CLI tools via bash."
 export const WRITE_DESCRIPTION =
   'Write a file: created if missing, overwritten if present. Parent directories are created.'
 export const EDIT_DESCRIPTION =
@@ -218,7 +218,10 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
     library: {
       match: (p) => parseLibraryLink(p)?.itemId ?? null,
       describe: (id) => describeLibraryItem(id, sid),
-      resolve: (id) => libraryFileOf(id)?.path ?? null
+      resolve: (id) => libraryFileOf(id)?.path ?? null,
+      get port() {
+        return isRemote() ? controlPlaneFileSystemPort : undefined
+      }
     },
     resources: resourceGateway,
     recordResourceVersion: (uri, version) => recordReadVersion(sid, uri, version),

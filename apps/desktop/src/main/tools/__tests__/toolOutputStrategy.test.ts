@@ -82,22 +82,6 @@ vi.mock('../../logger', () => ({
   })
 }))
 
-// mock markitdown-ts 和 word-extractor（避免不必要的加载）
-vi.mock('markitdown-ts', () => ({
-  MarkItDown: class {
-    async convert(): Promise<{ title: string | null; markdown: string } | null> {
-      return { title: null, markdown: '' }
-    }
-  }
-}))
-vi.mock('word-extractor', () => ({
-  default: class {
-    extract(): { getBody: () => string } {
-      return { getBody: () => '' }
-    }
-  }
-}))
-
 import type { AnyTool } from '@shuvix/agent-runtime'
 import {
   executeTool,

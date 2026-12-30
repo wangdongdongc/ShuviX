@@ -9,9 +9,11 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   utimesSync,
   writeFileSync
 } from 'node:fs'
+import { deflateSync } from 'node:zlib'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -1783,6 +1785,267 @@ describe.skipIf(!EXECD_BIN)('shuvix-execd 协议一致性与端到端集成测�
 
       await port.remove!(movedPath)
       expect(await port.stat(movedPath)).toBeNull()
+    })
+  })
+
+  // ─── EX-RT-01..02 & EX-RI-01..02 ────────────────────────────────────
+
+  describe('fs.read_text & fs.read_image 协议一致性', () => {
+    const crc32Table = (() => {
+      const table = new Uint32Array(256)
+      for (let i = 0; i < 256; i++) {
+        let c = i
+        for (let k = 0; k < 8; k++) {
+          c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+        }
+        table[i] = c >>> 0
+      }
+      return table
+    })()
+
+    function crc32(buf: Buffer): number {
+      let c = 0xffffffff
+      for (let i = 0; i < buf.length; i++) {
+        c = crc32Table[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+      }
+      return (c ^ 0xffffffff) >>> 0
+    }
+
+    function pngChunk(type: string, data: Buffer): Buffer {
+      const len = Buffer.alloc(4)
+      len.writeUInt32BE(data.length, 0)
+      const typeBuf = Buffer.from(type, 'ascii')
+      const crcBuf = Buffer.alloc(4)
+      crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0)
+      return Buffer.concat([len, typeBuf, data, crcBuf])
+    }
+
+    /** Generate a real, valid, decodable solid-color RGB PNG of arbitrary dimensions. */
+    function makeSolidPng(width: number, height: number, rgb: [number, number, number]): Buffer {
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      const ihdr = Buffer.alloc(13)
+      ihdr.writeUInt32BE(width, 0)
+      ihdr.writeUInt32BE(height, 4)
+      ihdr[8] = 8 // bit depth
+      ihdr[9] = 2 // RGB
+      const row = Buffer.alloc(1 + width * 3)
+      row[0] = 0 // filter: None
+      for (let x = 0; x < width; x++) {
+        row[1 + x * 3] = rgb[0]
+        row[1 + x * 3 + 1] = rgb[1]
+        row[1 + x * 3 + 2] = rgb[2]
+      }
+      const raw = Buffer.concat(Array.from({ length: height }, () => row))
+      const idat = deflateSync(raw, { level: 1 })
+      return Buffer.concat([
+        sig,
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', idat),
+        pngChunk('IEND', Buffer.alloc(0))
+      ])
+    }
+
+    /** Generate a PNG with valid IHDR dimensions but corrupt IDAT payload. */
+    function makeCorruptIdatPng(width: number, height: number): Buffer {
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      const ihdr = Buffer.alloc(13)
+      ihdr.writeUInt32BE(width, 0)
+      ihdr.writeUInt32BE(height, 4)
+      ihdr[8] = 8
+      ihdr[9] = 2
+      return Buffer.concat([
+        sig,
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03])),
+        pngChunk('IEND', Buffer.alloc(0))
+      ])
+    }
+
+    it('EX-RT-01: client.readText 端到端协议一致（UTF-8 分页、GB18030、二进制、参数映射与 >8MiB 大文件）', async () => {
+      const tmp = makeTempDir()
+      const { client } = await startStdioClient()
+
+      // 1. UTF-8 pagination + maxLineChars + maxBytes
+      const utf8File = join(tmp, 'sample.txt')
+      writeFileSync(
+        utf8File,
+        ['line-1-abcdefghij', 'line-2-0123456789abcdef', 'line-3', 'line-4', 'line-5'].join('\n')
+      )
+      const page = await client.readText(utf8File, {
+        offset: 2,
+        limit: 2,
+        maxLineChars: 10
+      })
+      expect(page.kind).toBe('text')
+      expect(page.encoding).toBe('UTF-8')
+      expect(page.offset).toBe(2)
+      expect(page.lines).toEqual(['line-2-012... (line truncated to 10 chars)', 'line-3'])
+      expect(page.total_lines).toBe(5)
+      expect(page.has_more_lines).toBe(true)
+      expect(page.truncated_by_bytes).toBe(false)
+
+      const capped = await client.readText(utf8File, { offset: 1, limit: 10, maxBytes: 25 })
+      expect(capped.truncated_by_bytes).toBe(true)
+      expect(capped.has_more_lines).toBe(true)
+      expect(capped.total_lines).toBeUndefined()
+
+      // 2. GB18030 decoding ("你好世界中文测试\n第二行中文内容")
+      const gbBytes = Buffer.from([
+        0xc4, 0xe3, 0xba, 0xc3, 0xca, 0xc0, 0xbd, 0xe7, 0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca,
+        0xd4, 0x0a, 0xb5, 0xda, 0xb6, 0xfe, 0xd0, 0xd0, 0xd6, 0xd0, 0xce, 0xc4, 0xc4, 0xda, 0xc8,
+        0xdd
+      ])
+      const gbFile = join(tmp, 'gb18030.txt')
+      writeFileSync(gbFile, gbBytes)
+      const gbRes = await client.readText(gbFile)
+      expect(gbRes.kind).toBe('text')
+      expect(['GBK', 'GB18030']).toContain(gbRes.encoding)
+      expect(gbRes.header_note).toContain(gbRes.encoding!)
+      expect(gbRes.lines).toEqual(['你好世界中文测试', '第二行中文内容'])
+
+      // 3. Binary returns kind: 'binary'
+      const binFile = join(tmp, 'raw.bin')
+      writeFileSync(binFile, Buffer.alloc(256, 0))
+      const binRes = await client.readText(binFile)
+      expect(binRes.kind).toBe('binary')
+      expect(binRes.file_size).toBe(256)
+      expect(binRes.lines ?? []).toEqual([])
+      expect(binRes.total_lines).toBeUndefined()
+
+      // 4. Large file (> 8 MiB): total_lines === undefined && has_more_lines === true
+      const hugeFile = join(tmp, 'huge.log')
+      const line64 = '0123456789abcdef'.repeat(4).slice(0, 63) + '\n'
+      writeFileSync(hugeFile, Buffer.from(line64.repeat(150_000))) // ~9.6 MB
+      const hugeRes = await client.readText(hugeFile, { offset: 1, limit: 5 })
+      expect(hugeRes.kind).toBe('text')
+      expect(hugeRes.lines).toHaveLength(5)
+      expect(hugeRes.has_more_lines).toBe(true)
+      expect(hugeRes.total_lines).toBeUndefined()
+    })
+
+    it('EX-RT-02: client.readText 错误码（EISDIR / ENOENT）与 AbortSignal 取消（CANCELLED）', async () => {
+      const tmp = makeTempDir()
+      const { client } = await startStdioClient()
+
+      await expect(client.readText(tmp)).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'EISDIR'
+      )
+      await expect(client.readText(join(tmp, 'missing.txt'))).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'ENOENT'
+      )
+
+      // Pre-aborted AbortSignal throws SepError('CANCELLED') immediately without sending RPC
+      const preAborted = new AbortController()
+      preAborted.abort()
+      await expect(
+        client.readText(join(tmp, 'should-not-even-check-enoent.txt'), {
+          signal: preAborted.signal
+        })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'CANCELLED')
+
+      // In-flight abort on large file; connection must remain healthy for subsequent stat
+      const bigFile = join(tmp, 'big-abort.txt')
+      const chunk = 'a'.repeat(65535) + '\n'
+      writeFileSync(bigFile, Buffer.from(chunk.repeat(320))) // ~20 MB
+      const ctrl = new AbortController()
+      const p = client.readText(bigFile, { offset: 100_000, limit: 10, signal: ctrl.signal })
+      ctrl.abort()
+      try {
+        const res = await p
+        expect(res.kind).toBe('text')
+      } catch (err) {
+        expect(err).toBeInstanceOf(SepError)
+        expect((err as SepError).code).toBe('CANCELLED')
+      }
+
+      const st = await client.stat(bigFile)
+      expect(st.exists).toBe(true)
+    })
+
+    it('EX-RI-01: client.readImage 端到端协议一致（小图直出、1440x900 缩放重编码、超长整页图直出）', async () => {
+      const tmp = makeTempDir()
+      const { client } = await startStdioClient()
+
+      // 1. Small PNG: zero-reencode pass-through
+      const smallBuf = makeSolidPng(80, 60, [10, 120, 220])
+      const smallPath = join(tmp, 'small.png')
+      writeFileSync(smallPath, smallBuf)
+      const smallRes = await client.readImage(smallPath)
+      expect(smallRes.mime_type).toBe('image/png')
+      expect(smallRes.format).toBe('PNG')
+      expect(smallRes.reencoded).toBe(false)
+      expect(smallRes.resized).toBe(false)
+      expect(smallRes.full_page_capped).toBe(false)
+      expect(smallRes.width).toBe(80)
+      expect(smallRes.height).toBe(60)
+      expect(Buffer.from(smallRes.data).equals(smallBuf)).toBe(true)
+
+      // 2. Wide 1440x900 PNG: downscaled to 1024x640 JPEG inside execd
+      const wideBuf = makeSolidPng(1440, 900, [40, 80, 160])
+      const widePath = join(tmp, 'wide.png')
+      writeFileSync(widePath, wideBuf)
+      const maxBytes = 1024 * 1024
+      const wideRes = await client.readImage(widePath, { maxBytes })
+      expect(wideRes.mime_type).toBe('image/jpeg')
+      expect(wideRes.format).toBe('JPEG')
+      expect(wideRes.reencoded).toBe(true)
+      expect(wideRes.resized).toBe(true)
+      expect(wideRes.original_width).toBe(1440)
+      expect(wideRes.original_height).toBe(900)
+      expect(wideRes.width).toBe(1024)
+      expect(wideRes.height).toBe(640)
+      expect(wideRes.data.byteLength).toBe(wideRes.bytes)
+      expect(wideRes.bytes).toBeLessThanOrEqual(maxBytes)
+      expect(wideRes.data[0]).toBe(0xff)
+      expect(wideRes.data[1]).toBe(0xd8)
+
+      // 3. Tall full-page 2428x3484 PNG (<= 1 MB): pass-through with full_page_capped = true
+      const fullPageBuf = makeSolidPng(2428, 3484, [240, 240, 240])
+      expect(fullPageBuf.byteLength).toBeLessThanOrEqual(maxBytes)
+      const fullPagePath = join(tmp, 'fullpage.png')
+      writeFileSync(fullPagePath, fullPageBuf)
+      const fullRes = await client.readImage(fullPagePath)
+      expect(fullRes.reencoded).toBe(false)
+      expect(fullRes.resized).toBe(false)
+      expect(fullRes.full_page_capped).toBe(true)
+      expect(Buffer.from(fullRes.data).equals(fullPageBuf)).toBe(true)
+    })
+
+    it('EX-RI-02: client.readImage 边界错误（ENOENT / EISDIR / >64MiB EFBIG / decode_fallback / CANCELLED）', async () => {
+      const tmp = makeTempDir()
+      const { client } = await startStdioClient()
+
+      await expect(client.readImage(join(tmp, 'missing.png'))).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'ENOENT'
+      )
+      await expect(client.readImage(tmp)).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'EISDIR'
+      )
+
+      // > 64 MiB sparse file -> EFBIG
+      const hugeImg = join(tmp, 'huge.png')
+      writeFileSync(hugeImg, Buffer.alloc(0))
+      truncateSync(hugeImg, 64 * 1024 * 1024 + 1)
+      await expect(client.readImage(hugeImg)).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'EFBIG'
+      )
+
+      // Readable header corrupt PNG <= 1 MB -> decode_fallback: true
+      const corruptBuf = makeCorruptIdatPng(1440, 900)
+      const corruptPath = join(tmp, 'corrupt.png')
+      writeFileSync(corruptPath, corruptBuf)
+      const fbRes = await client.readImage(corruptPath)
+      expect(fbRes.decode_fallback).toBe(true)
+      expect(fbRes.reencoded).toBe(false)
+      expect(fbRes.resized).toBe(false)
+      expect(Buffer.from(fbRes.data).equals(corruptBuf)).toBe(true)
+
+      // Pre-aborted signal on readImage -> SepError('CANCELLED')
+      const preAborted = new AbortController()
+      preAborted.abort()
+      await expect(client.readImage(corruptPath, { signal: preAborted.signal })).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'CANCELLED'
+      )
     })
   })
 })

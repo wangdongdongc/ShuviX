@@ -65,6 +65,50 @@ export interface FsReadBytesResult {
   data: Uint8Array
 }
 
+export interface FsReadTextOptions {
+  offset?: number
+  limit?: number
+  maxBytes?: number
+  maxLineChars?: number
+  signal?: AbortSignal
+}
+
+export interface FsReadTextResult {
+  kind: 'text' | 'binary'
+  file_size: number
+  encoding?: string
+  header_note?: string
+  escaped_control_chars?: boolean
+  lines?: string[]
+  offset: number
+  total_lines?: number
+  truncated_by_bytes: boolean
+  has_more_lines: boolean
+}
+
+export interface FsReadImageOptions {
+  maxWidth?: number
+  maxBytes?: number
+  minTokenSavingRatio?: number
+  signal?: AbortSignal
+}
+
+export interface FsReadImageResult {
+  mime_type: string
+  format: string
+  original_width?: number
+  original_height?: number
+  width?: number
+  height?: number
+  original_bytes: number
+  bytes: number
+  resized: boolean
+  reencoded: boolean
+  full_page_capped: boolean
+  decode_fallback?: boolean
+  data: Uint8Array
+}
+
 export interface FsWriteBytesResult {
   bytes_written: number
   mtime_ms: number
@@ -512,6 +556,70 @@ export class ExecClient {
       total_size: number
       eof: boolean
     }>('fs.read_bytes', { path, offset, length })
+    return { ...result, data: body }
+  }
+
+  async readText(path: string, opts?: FsReadTextOptions): Promise<FsReadTextResult> {
+    const params: Record<string, unknown> = { path }
+    if (opts?.offset !== undefined) params.offset = opts.offset
+    if (opts?.limit !== undefined) params.limit = opts.limit
+    if (opts?.maxBytes !== undefined) params.max_bytes = opts.maxBytes
+    if (opts?.maxLineChars !== undefined) params.max_line_chars = opts.maxLineChars
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        throw new SepError({ code: 'CANCELLED', message: 'readText aborted' })
+      }
+      const streamId = this.allocStreamId()
+      const onAbort = (): void => {
+        this.sendCancel(streamId, 'aborted')
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        const { result } = await this.requestWithId<FsReadTextResult>(
+          streamId,
+          'fs.read_text',
+          params
+        )
+        return result
+      } finally {
+        opts.signal.removeEventListener('abort', onAbort)
+      }
+    }
+    const { result } = await this.request<FsReadTextResult>('fs.read_text', params)
+    return result
+  }
+
+  async readImage(path: string, opts?: FsReadImageOptions): Promise<FsReadImageResult> {
+    const params: Record<string, unknown> = { path }
+    if (opts?.maxWidth !== undefined) params.max_width = opts.maxWidth
+    if (opts?.maxBytes !== undefined) params.max_bytes = opts.maxBytes
+    if (opts?.minTokenSavingRatio !== undefined) {
+      params.min_token_saving_ratio = opts.minTokenSavingRatio
+    }
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        throw new SepError({ code: 'CANCELLED', message: 'readImage aborted' })
+      }
+      const streamId = this.allocStreamId()
+      const onAbort = (): void => {
+        this.sendCancel(streamId, 'aborted')
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        const { result, body } = await this.requestWithId<Omit<FsReadImageResult, 'data'>>(
+          streamId,
+          'fs.read_image',
+          params
+        )
+        return { ...result, data: body }
+      } finally {
+        opts.signal.removeEventListener('abort', onAbort)
+      }
+    }
+    const { result, body } = await this.request<Omit<FsReadImageResult, 'data'>>(
+      'fs.read_image',
+      params
+    )
     return { ...result, data: body }
   }
 

@@ -4,6 +4,7 @@
  * 特定会话运行环境（如 Unkernel）通过 `createDesktopExecFileSystemPort(getClient)` 注入。
  * 控制面自身 `/config` 与 `/data` 文件请使用 `controlPlaneFileSystemPort`（`controlPlaneFsPort.ts`）。
  */
+import { createReadStream } from 'node:fs'
 import iconv from 'iconv-lite'
 import type { FileSystemPort } from '@shuvix/agent-runtime'
 import { createExecFileSystemPort, type ExecClient } from '@shuvix/exec-client'
@@ -84,6 +85,26 @@ async function* splitDecodedLines(chunks: AsyncIterable<string>): AsyncGenerator
   }
   if (!pending) return
   yield pending.endsWith('\r') ? pending.slice(0, -1) : pending
+}
+
+/** 控制面本机文件的流式解码行流（仅用于双容器模式下控制面 `/config` / 文件库文件，不经过 execd） */
+export async function* readDecodedControlPlaneTextLines(
+  path: string,
+  encoding: string,
+  escapeControls = false
+): AsyncGenerator<string> {
+  const rawStream = (async function* (): AsyncGenerator<Uint8Array> {
+    for await (const chunk of createReadStream(path)) {
+      yield chunk instanceof Uint8Array ? chunk : Buffer.from(chunk)
+    }
+  })()
+  const decoded = decodeByteStream(rawStream, encoding)
+  const chunks = escapeControls
+    ? (async function* () {
+        for await (const chunk of decoded) yield escapeDisallowedControlChars(chunk)
+      })()
+    : decoded
+  yield* splitDecodedLines(chunks)
 }
 
 /** 桌面 read 的可选解码行流；经 shuvix-execd 流式读取，不整读文件 */

@@ -123,8 +123,10 @@ export { toBuiltinToolDefinitions, type ToolDefinitionEntry } from './tools/tool
 // 文件工具共享内核（端口注入 File API；桌面 Node fs / 扩展 FSA）
 export type { FileSystemPort, FileStat, DirEntry, FileGuards, WriteAskHook } from './fileTools/port'
 export {
+  formatReadTextWindow,
   readTextContent,
   readDirContent,
+  type FormatReadTextWindowInput,
   type ReadTextParams,
   type ReadTextContentOptions
 } from './fileTools/read'

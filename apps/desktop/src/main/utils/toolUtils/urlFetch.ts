@@ -5,10 +5,9 @@
  * 两份里文字多的那份算数（2026-11-17 用户裁定：成功率比速度要紧）；网站拒绝直接请求时也交给它。
  * 请求和渲染用的都是内置浏览器的身份（调用方注入），所以登录后才有的内容读得到。
  *
- * 转换器（markitdown）只按 UTF-8 读字节，JSON / 非 feed 的 XML 一律转换失败且错误信息带着整个响应体，还会把
- * 文本压空行，把任何字节当表格读。所以只把它真能转的东西交给它：HTML（先按声明的编码转成 UTF-8）、feed、notebook
- * 和文件头对得上的文档；其余文本原样返回。文件头是 PNG / JPEG / GIF / WebP 的二进制交给注入的 `readImage`，
- * 和读本地图片一样回一张图（2026-11-19 用户报告：图片链接直接报错）；其余二进制只报一句简短的错误。
+ * 转换器只负责 HTML 与 RSS/Atom 订阅源；JSON / `.ipynb` / 其余纯文本原样返回；
+ * 文件头是 PNG / JPEG / GIF / WebP 的二进制交给注入的 `readImage`，和读本地图片一样回一张图；
+ * 其余二进制文档（如远程 PDF / Office / ZIP）返回明确提示，引导在执行面用 bash 下载并用 CLI 工具解析。
  */
 
 import type { ToolResult } from '@shuvix/agent-runtime'
@@ -227,15 +226,6 @@ async function readBodyCapped(response: Response): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-/** 文件头对得上的文档才交给转换器：它的 xlsx 分支会把任何字节读成表格，音频分支只回一句占位 */
-function convertibleDocumentType(bytes: Uint8Array, contentType: string): string | null {
-  const head = Buffer.from(bytes.subarray(0, 4)).toString('latin1')
-  if (head === '%PDF') return 'application/pdf'
-  const isZip = head === 'PK\x03\x04'
-  const isOle = head === '\xd0\xcf\x11\xe0'
-  return isZip || isOle ? contentType || 'application/octet-stream' : null
-}
-
 export type RasterImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
 
 /** 按文件头认模型看得了的图片格式；响应头常常写错（octet-stream、text/plain），所以不看它 */
@@ -253,26 +243,12 @@ export function rasterImageMimeOf(bytes: Uint8Array): RasterImageMime | null {
 
 const FEED_START = /^\s*(?:<\?[\s\S]*?\?>\s*|<!--[\s\S]*?-->\s*)*<(?:rss|feed)[\s>]/
 
-function isNotebookUrl(url: string): boolean {
-  try {
-    return new URL(url).pathname.toLowerCase().endsWith('.ipynb')
-  } catch {
-    return false
-  }
-}
-
-/** 这份响应交给转换器时用的 Content-Type；null = 不该交给它 */
-function converterTypeOf(
-  kind: BodyKind,
-  bytes: Uint8Array,
-  decoded: string | null,
-  contentType: string,
-  url: string
-): string | null {
+/** 这份响应交给转换器时用的 Content-Type；null = 不该交给它（HTML 与 RSS/Atom feed 走转换器，其余文本原样返回，二进制拒绝） */
+function converterTypeOf(kind: BodyKind, decoded: string | null): string | null {
   if (kind === 'html') return 'text/html; charset=utf-8'
-  if (kind === 'binary') return convertibleDocumentType(bytes, contentType)
+  if (kind === 'binary') return null
   if (FEED_START.test((decoded ?? '').slice(0, 4096))) return 'application/xml; charset=utf-8'
-  return isNotebookUrl(url) ? 'application/json; charset=utf-8' : null
+  return null
 }
 
 /**
@@ -450,18 +426,15 @@ export async function readUrlContent(
     return result
   }
 
-  const converterType = converterTypeOf(kind, bytes, decoded, contentType, url)
+  const converterType = converterTypeOf(kind, decoded)
   let converted: Converted = null
   let markdown = ''
   let cleaned = false
   if (kind === 'html' && decoded !== null) {
     ;({ converted, markdown, cleaned } = await convertHtml(response, decoded))
-  } else if (converterType) {
-    const body = decoded === null ? bytes : Buffer.from(decoded, 'utf-8')
-    const isFeed = kind === 'text' && !isNotebookUrl(url)
-    converted = await convert(
-      responseForConverter(response, isFeed ? null : url, converterType, body)
-    )
+  } else if (converterType && decoded !== null) {
+    const body = Buffer.from(decoded, 'utf-8')
+    converted = await convert(responseForConverter(response, null, converterType, body))
     markdown = converted?.markdown?.trim() ?? ''
   }
   if (signal?.aborted) throw new Error(abortError)
@@ -487,7 +460,9 @@ export async function readUrlContent(
   if (markdown) return markdownResult(converted, markdown, '')
 
   if (decoded === null) {
-    throw new Error(`could not convert ${baseTypeOf(contentType) || 'unknown type'} from ${url}`)
+    throw new Error(
+      `could not convert ${baseTypeOf(contentType) || 'unknown type'} from ${url}. Download it in the execution environment (e.g. via curl in bash) and inspect it with CLI tools.`
+    )
   }
   if (!decoded.trim()) throw new Error(`the response from ${url} is empty`)
 

@@ -1,13 +1,13 @@
 /**
- * read 工具的 URL 分支（urlFetch.ts）。fetch / render 是注入的桩；转换器默认是真的 markitdown ——
- * 「什么东西交给它、它的报错不外泄」靠它真实的行为才算数（它的错误信息里带着响应体，xlsx 分支把任何字节当表格读）。
+ * read 工具的 URL 分支（urlFetch.ts）。fetch / render 是注入的桩；转换器默认是真的纯 JS
+ * convertWebResponseToMarkdown（turndown + GFM + RSS/Atom XML 解析）。
  * 要看「交给转换器的那份响应长什么样」时才换成 spy。
  *
  * AbortSignal.timeout 不受假时钟驱动：超时用例 spy 它，换成手里一个 controller 的 signal。
  * 桩的响应流要在 init.signal 中止时报错，和真的 fetch 一样，否则读响应体的那一步永远等不到。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MarkItDown } from 'markitdown-ts'
+import { convertWebResponseToMarkdown } from '../htmlToMarkdown'
 import {
   charsetOf,
   chromeUserAgent,
@@ -73,7 +73,7 @@ function paddedPage(chars: number, bytes: number): string {
 const EMPTY_PAGE =
   '<!doctype html><html><head><title>T</title></head><body><div id="root"></div></body></html>'
 
-const realConvert: UrlConverter = (response) => new MarkItDown().convert(response)
+const realConvert: UrlConverter = (response) => convertWebResponseToMarkdown(response)
 
 function fetchSeq(...responses: Array<Response | Error>): ReturnType<typeof vi.fn<UrlFetch>> {
   let i = 0
@@ -692,24 +692,36 @@ describe('feed 与 notebook', () => {
   })
 
   it.each(['https://example.test/a.ipynb', 'https://example.test/A.IPYNB?raw=1'])(
-    'UF-N1 %s 经真转换器成 Markdown',
+    'UF-N1 %s 作为纯文本原样返回，不调转换器也不渲染',
     async (url) => {
-      const result = await readUrlContent(url, options(fetchSeq(respond(NOTEBOOK, 'text/plain'))))
-      expect(textOf(result)).toContain('# Note')
-      expect(textOf(result)).toContain('print(1)')
-      expect(result.details).toMatchObject({ converted: true })
+      const { convert } = spyConvert()
+      const render = vi.fn<UrlRenderer>(async () => ({ html: page(1000) }))
+      const result = await readUrlContent(
+        url,
+        options(fetchSeq(respond(NOTEBOOK, 'text/plain')), { convert, render })
+      )
+      expect(textOf(result)).toBe(`URL: ${url} (text/plain)\n\n${NOTEBOOK}`)
+      expect(result.details).toMatchObject({ converted: false })
+      expect(convert).not.toHaveBeenCalled()
+      expect(render).not.toHaveBeenCalled()
     }
   )
 
-  it('UF-N2 notebook 交给转换器：application/json，带地址', async () => {
-    const { convert, seen } = spyConvert()
+  it('UF-N2 application/json 类型的 .ipynb 同样原样返回，不送转换器', async () => {
+    const { convert } = spyConvert()
+    const render = vi.fn<UrlRenderer>(async () => ({ html: page(1000) }))
     const url = 'https://example.test/a.ipynb'
-    await readUrlContent(url, options(fetchSeq(respond(NOTEBOOK, 'text/plain')), { convert }))
-    expect(seen[0].type).toBe('application/json; charset=utf-8')
-    expect(seen[0].url).toBe(url)
+    const result = await readUrlContent(
+      url,
+      options(fetchSeq(respond(NOTEBOOK, 'application/json')), { convert, render })
+    )
+    expect(textOf(result)).toBe(`URL: ${url} (application/json)\n\n${NOTEBOOK}`)
+    expect(result.details).toMatchObject({ converted: false })
+    expect(convert).not.toHaveBeenCalled()
+    expect(render).not.toHaveBeenCalled()
   })
 
-  it('UF-N3 .ipynb 只在查询串里：不是 notebook', async () => {
+  it('UF-N3 .ipynb 只在查询串里：同样原样返回', async () => {
     const { convert } = spyConvert()
     const url = 'https://example.test/get?file=a.ipynb'
     const result = await readUrlContent(
@@ -717,52 +729,68 @@ describe('feed 与 notebook', () => {
       options(fetchSeq(respond('{"a":1}', 'application/json')), { convert })
     )
     expect(textOf(result)).toBe(`URL: ${url} (application/json)\n\n{"a":1}`)
+    expect(result.details).toMatchObject({ converted: false })
     expect(convert).not.toHaveBeenCalled()
   })
 
-  it('UF-N4 .ipynb 里其实不是 notebook：真转换器失败，退回原样', async () => {
+  it('UF-N4 .ipynb 里不是 JSON 文本：依然原样返回且不调转换器', async () => {
+    const { convert } = spyConvert()
     const url = 'https://example.test/a.ipynb'
     const body = `not json ${SECRET}`
-    const result = await readUrlContent(url, options(fetchSeq(respond(body, 'text/plain'))))
+    const result = await readUrlContent(
+      url,
+      options(fetchSeq(respond(body, 'text/plain')), { convert })
+    )
     expect(textOf(result)).toBe(`URL: ${url} (text/plain)\n\n${body}`)
+    expect(result.details).toMatchObject({ converted: false })
+    expect(convert).not.toHaveBeenCalled()
   })
 })
 
 describe('二进制', () => {
+  const DOWNLOAD_HINT =
+    'Download it in the execution environment (e.g. via curl in bash) and inspect it with CLI tools.'
   const failed = (type: string, url = URL_): Error =>
-    new Error(`could not convert ${type} from ${url}`)
+    new Error(`could not convert ${type} from ${url}. ${DOWNLOAD_HINT}`)
   const pdf = utf8(`%PDF-1.4 ${SECRET}`)
   const zip = utf8(`PK\x03\x04 ${SECRET}`)
   const ole = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0]), Buffer.from(SECRET)])
 
-  it('UF-B1 %PDF 一律按 application/pdf 交给转换器，字节不动', async () => {
-    const { convert, seen } = spyConvert('# Pdf text')
+  it('UF-B1 %PDF 不再走转换器或渲染，直接报错并引导在执行面用 bash/curl 与 CLI 工具处理', async () => {
+    const { convert } = spyConvert('# Pdf text')
+    const render = vi.fn<UrlRenderer>(async () => ({ html: page(1000) }))
     const body = Buffer.concat([Buffer.from('%PDF-1.7\0'), Buffer.from([0xff, 0xfe])])
-    const result = await readUrlContent(
-      URL_,
-      options(fetchSeq(respond(body, 'application/octet-stream')), { convert })
-    )
-    expect(seen[0].type).toBe('application/pdf')
-    expect(seen[0].url).toBe(URL_)
-    expect(seen[0].bytes.equals(body)).toBe(true)
-    expect(textOf(result)).toContain('# Pdf text')
-    expect(result.details).toMatchObject({ converted: true })
+    await expect(
+      readUrlContent(
+        URL_,
+        options(fetchSeq(respond(body, 'application/octet-stream')), { convert, render })
+      )
+    ).rejects.toThrow(failed('application/octet-stream'))
+    expect(convert).not.toHaveBeenCalled()
+    expect(render).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['PK', zip, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-    ['OLE', ole, 'application/msword']
-  ])('UF-B2 %s 文件头：按声明的类型交给转换器', async (_name, body, type) => {
-    const { convert, seen } = spyConvert()
-    await readUrlContent(URL_, options(fetchSeq(respond(body, type)), { convert }))
-    expect(seen[0].type).toBe(type)
+    ['PK (DOCX)', zip, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['OLE (DOC)', ole, 'application/msword'],
+    ['ZIP', zip, 'application/zip']
+  ])('UF-B2 %s 文件头：直接报错引导执行面下载，不调转换器也不渲染', async (_name, body, type) => {
+    const { convert } = spyConvert()
+    const render = vi.fn<UrlRenderer>(async () => ({ html: page(1000) }))
+    await expect(
+      readUrlContent(URL_, options(fetchSeq(respond(body, type)), { convert, render }))
+    ).rejects.toThrow(failed(type))
+    expect(convert).not.toHaveBeenCalled()
+    expect(render).not.toHaveBeenCalled()
   })
 
-  it('UF-B3 PK 文件头、类型缺失：没有类型也交得出去（嗅探成二进制时）', async () => {
-    const { convert, seen } = spyConvert()
+  it('UF-B3 PK 文件头且类型缺失：按 unknown type 直接拒绝，不调转换器', async () => {
+    const { convert } = spyConvert()
     const body = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from([0, 0, 0])])
-    await readUrlContent(URL_, options(fetchSeq(respond(body)), { convert }))
-    expect(seen[0].type).toBe('application/octet-stream')
+    await expect(
+      readUrlContent(URL_, options(fetchSeq(respond(body)), { convert }))
+    ).rejects.toThrow(failed('unknown type'))
+    expect(convert).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -800,28 +828,36 @@ describe('二进制', () => {
   })
 
   it.each([
-    ['[ERROR] 占位', async () => ({ markdown: `[ERROR] Failed ${SECRET}` })],
-    ['抛错', async () => Promise.reject(new Error(`Could not convert ${SECRET}`))],
-    ['空的 markdown', async () => ({ markdown: '' })],
-    ['只有空白', async () => ({ markdown: '  \n ' })],
-    ['null', async () => null],
-    ['undefined', async () => undefined]
-  ])('UF-B8 转换器%s → 同一句错误', async (_name, impl) => {
-    const convert = vi.fn(impl) as unknown as UrlConverter
-    await expect(
-      readUrlContent(URL_, options(fetchSeq(respond(pdf, 'application/pdf')), { convert }))
-    ).rejects.toThrow(failed('application/pdf'))
+    ['PDF', pdf, 'application/pdf'],
+    ['ZIP', zip, 'application/zip'],
+    ['OLE', ole, 'application/msword']
+  ])('UF-B8 %s 错误包含执行面下载与 CLI 引导文案，且不调转换器', async (_name, body, type) => {
+    const { convert } = spyConvert('# should not run')
+    const error = await readUrlContent(
+      URL_,
+      options(fetchSeq(respond(body, type)), { convert })
+    ).catch((e: Error) => e)
+    expect(error).toBeInstanceOf(Error)
+    const msg = (error as Error).message
+    expect(msg).toBe(`could not convert ${type} from ${URL_}. ${DOWNLOAD_HINT}`)
+    expect(msg).toContain('Download it in the execution environment')
+    expect(msg).toContain('curl')
+    expect(msg).toContain('bash')
+    expect(msg).toContain('CLI tools')
+    expect(convert).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['假 PDF（真转换器抛错，错误里带着响应体）', pdf, 'application/pdf'],
-    ['假 zip（真转换器回 [ERROR]，里面带着响应体）', zip, 'application/zip'],
+    ['假 PDF', pdf, 'application/pdf'],
+    ['假 zip', zip, 'application/zip'],
     ['假 OLE', ole, 'application/msword']
   ])('UF-B9 %s：响应体绝不出现在错误里', async (_name, body, type) => {
     const error = await readUrlContent(URL_, options(fetchSeq(respond(body, type)))).catch(
       (e: Error) => e
     )
-    expect((error as Error).message).toBe(`could not convert ${type} from ${URL_}`)
+    expect((error as Error).message).toBe(
+      `could not convert ${type} from ${URL_}. ${DOWNLOAD_HINT}`
+    )
     expect((error as Error).message).not.toContain(SECRET)
     // cause 也不带
     expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(SECRET)
@@ -835,13 +871,15 @@ describe('二进制', () => {
     expect(render).not.toHaveBeenCalled()
   })
 
-  it('UF-B11 文档转换成功时不留结果头以外的东西', async () => {
-    const { convert } = spyConvert('Body', 'Doc')
+  it('UF-B11 feed 转换成功时不留结果头以外的东西', async () => {
+    const { convert } = spyConvert('Body', 'Feed')
+    const rss =
+      '<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title></channel></rss>'
     const result = await readUrlContent(
       URL_,
-      options(fetchSeq(respond(pdf, 'application/pdf')), { convert })
+      options(fetchSeq(respond(rss, 'application/rss+xml')), { convert })
     )
-    expect(textOf(result)).toBe(`URL: ${URL_} — Doc — converted to Markdown\n\nBody`)
+    expect(textOf(result)).toBe(`URL: ${URL_} — Feed — converted to Markdown\n\nBody`)
   })
 })
 
@@ -1212,13 +1250,13 @@ describe('空页面与几乎没字的页面', () => {
       expect(textOf(result)).not.toContain(NOTE_START)
     })
 
-    it('UF-M8 feed 和文档转出来很短：也不算，不带 note', async () => {
+    it('UF-M8 feed 转出来很短：也不算几乎没字，不渲染也不带 note', async () => {
       const render = vi.fn<UrlRenderer>(async () => ({ html: page(1000) }))
       const { convert } = spyConvert('short')
-      const body = Buffer.concat([Buffer.from('%PDF-1.4\0'), Buffer.alloc(10_000, 0x20)])
+      const body = `<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><!-- ${'x'.repeat(10_000)} --></channel></rss>`
       const result = await readUrlContent(
         URL_,
-        options(fetchSeq(respond(body, 'application/pdf')), { render, convert })
+        options(fetchSeq(respond(body, 'application/rss+xml')), { render, convert })
       )
       expect(render).not.toHaveBeenCalled()
       expect(textOf(result)).not.toContain(NOTE_START)
@@ -1662,7 +1700,6 @@ describe('用户中止', () => {
 
   it.each([
     ['HTML', page(500), HTML],
-    ['二进制文档', Buffer.from('%PDF-1.4\0'), 'application/pdf'],
     ['feed', '<rss><channel/></rss>', 'application/rss+xml']
   ])('UF-A8 转换器永远不回（%s）时中止', async (_name, body, type) => {
     const controller = new AbortController()
@@ -1766,7 +1803,10 @@ describe('图片（文件头）', () => {
     content: [{ type: 'text' as const, text: 'IMAGE-SENTINEL' }],
     details: { type: 'read' as const, format: 'PNG', truncated: false }
   }
-  const failed = (type: string): Error => new Error(`could not convert ${type} from ${URL_}`)
+  const failed = (type: string): Error =>
+    new Error(
+      `could not convert ${type} from ${URL_}. Download it in the execution environment (e.g. via curl in bash) and inspect it with CLI tools.`
+    )
 
   const readerSpy = (): ReturnType<typeof vi.fn<UrlImageReader>> =>
     vi.fn<UrlImageReader>(async () => SENTINEL)
@@ -1927,19 +1967,20 @@ describe('图片（文件头）', () => {
       expect(readImage).not.toHaveBeenCalled()
     })
 
-    it('%PDF：照旧交给转换器', async () => {
+    it('%PDF：既不交 readImage 也不交转换器，直接报下载引导错误', async () => {
       const readImage = readerSpy()
-      const { convert, seen } = spyConvert('# Pdf text')
-      const result = await readUrlContent(
-        URL_,
-        options(fetchSeq(respond(Buffer.from('%PDF-1.7\0\xff', 'latin1'), 'application/pdf')), {
-          readImage,
-          convert
-        })
-      )
-      expect(seen[0].type).toBe('application/pdf')
-      expect(textOf(result)).toContain('# Pdf text')
+      const { convert } = spyConvert('# Pdf text')
+      await expect(
+        readUrlContent(
+          URL_,
+          options(fetchSeq(respond(Buffer.from('%PDF-1.7\0\xff', 'latin1'), 'application/pdf')), {
+            readImage,
+            convert
+          })
+        )
+      ).rejects.toThrow(failed('application/pdf'))
       expect(readImage).not.toHaveBeenCalled()
+      expect(convert).not.toHaveBeenCalled()
     })
   })
 
@@ -2272,7 +2313,6 @@ describe('正文清理（clean）', () => {
         'application/rss+xml'
       ],
       ['.ipynb', 'https://example.test/a.ipynb', '{"cells":[]}', 'application/json'],
-      ['%PDF', URL_, Buffer.from('%PDF-1.4\0 body'), 'application/pdf'],
       ['PNG（readImage）', URL_, PNG, 'image/png']
     ])('UF-C14 %s：不调 clean，不带 note', async (_name, url, body, type) => {
       const clean = cleanTo(CLEANED)
@@ -2284,6 +2324,22 @@ describe('正文清理（clean）', () => {
       )
       expect(clean).not.toHaveBeenCalled()
       expect(textOf(result)).not.toContain(CLEAN_NOTE)
+    })
+
+    it('UF-C14 %PDF：直接拒绝且不调 clean', async () => {
+      const clean = cleanTo(CLEANED)
+      const { convert } = spyConvert('# ok')
+      await expect(
+        readUrlContent(
+          URL_,
+          options(fetchSeq(respond(Buffer.from('%PDF-1.4\0 body'), 'application/pdf')), {
+            clean,
+            convert
+          })
+        )
+      ).rejects.toThrow(/could not convert application\/pdf/)
+      expect(clean).not.toHaveBeenCalled()
+      expect(convert).not.toHaveBeenCalled()
     })
 
     it('UF-C15 404、两次 403（没有 render）：不调 clean', async () => {

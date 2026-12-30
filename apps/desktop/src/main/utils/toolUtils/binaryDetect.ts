@@ -9,13 +9,20 @@ import iconv from 'iconv-lite'
 import type { ReadTextDetection } from '@shuvix/agent-runtime'
 import {
   isDisallowedControlCodePoint,
-  nodeFileSystemPort,
-  readDecodedTextLines
+  readDecodedControlPlaneTextLines
 } from './nodeFileSystemPort'
+import { controlPlaneFileSystemPort } from './controlPlaneFsPort'
 
-/** 已知的不支持二进制格式（直接拒绝读取，避免乱码） */
+/** 已知的不支持二进制格式（直接拒绝读取，引导 agent 在执行面使用 CLI 工具处理） */
 export const KNOWN_BINARY_EXTENSIONS = new Set<string>([
-  '.ppt', // Office 旧版二进制格式（.doc 已由 word-extractor 处理，.xls 已在 RICH 集合中）
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.ppt',
+  '.pptx',
+  '.zip',
   '.odt',
   '.ods',
   '.odp', // OpenDocument
@@ -157,8 +164,8 @@ function textPlan(
     ...(escapedControlChars ? { escapedControlChars: true } : {}),
     readLines: () =>
       options.useOriginalUtf8Stream && !escapedControlChars
-        ? nodeFileSystemPort.readTextLines(filepath)
-        : readDecodedTextLines(filepath, encoding, escapedControlChars)
+        ? controlPlaneFileSystemPort.readTextLines(filepath)
+        : readDecodedControlPlaneTextLines(filepath, encoding, escapedControlChars)
   }
 }
 

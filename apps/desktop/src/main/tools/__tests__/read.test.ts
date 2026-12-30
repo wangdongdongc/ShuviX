@@ -30,7 +30,20 @@ const TEST_DIR = join(tmpdir(), 'shuvix-read-test-' + Date.now())
 const USER_DATA_DIR = join(tmpdir(), 'shuvix-read-test-userdata-' + Date.now())
 const SESSION_ID = 'test-session'
 const HTML_SOURCE = '<!doctype html>\n<html lang="en">\n<p>A &amp; B</p>\n</html>'
-const RICH_FILE_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'xls', 'pptx', 'ipynb', 'zip'] as const
+const UNSUPPORTED_DOC_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'xls', 'pptx', 'doc', 'zip'] as const
+const NOTEBOOK_JSON = JSON.stringify(
+  {
+    cells: [
+      { cell_type: 'markdown', source: ['# Demo Notebook'] },
+      { cell_type: 'code', source: ['print("hello")'] }
+    ],
+    metadata: {},
+    nbformat: 4,
+    nbformat_minor: 5
+  },
+  null,
+  2
+)
 
 /** 门面 enforcePath 的 spy（恒放行）—— RD-L 看门问没问、问的是哪一条写法 */
 const enforcePath = vi.hoisted(() =>
@@ -47,13 +60,17 @@ const enforceUrl = vi.hoisted(() =>
  * 读过的地址记进历史（historyNoteAgentRead）要看它。渲染是 readPageRenderer 的 renderPage，窗口那一面在它自己的单测里，这里换成 spy。
  */
 const net = vi.hoisted(() => {
-  const respondHtml = async (): Promise<Response> =>
-    new Response(new TextEncoder().encode('<html><body>x</body></html>'), {
+  const respondHtml = async (url = ''): Promise<Response> => {
+    const body = url.includes('empty-page')
+      ? '<html><head><title>Empty</title></head><body></body></html>'
+      : '<html><head><title>Mock Page</title></head><body><h1>Mock Page</h1><p>Mock content from URL.</p></body></html>'
+    return new Response(new TextEncoder().encode(body), {
       headers: { 'content-type': 'text/html; charset=utf-8' }
     })
+  }
   /** 内置浏览器的分区：read 的请求走它 */
   const browserSession = {
-    fetch: vi.fn(async (_url: string, _init: RequestInit): Promise<Response> => respondHtml()),
+    fetch: vi.fn(async (url: string, _init: RequestInit): Promise<Response> => respondHtml(url)),
     getUserAgent: vi.fn(() => 'BROWSER-PARTITION-UA/1.0 Electron/0'),
     setUserAgent: vi.fn(),
     setPermissionRequestHandler: vi.fn(),
@@ -206,38 +223,28 @@ vi.mock('../../logger', () => ({
   })
 }))
 
-// mock markitdown-ts 和 word-extractor（避免不必要的加载）
-const markItDownConvert = vi.hoisted(() =>
-  vi.fn(
-    async (
-      source: string | Response
-    ): Promise<{ title: string | null; markdown: string } | null> => {
-      // URL：urlFetch 交来的是一份响应，地址在 response.url
-      if (source instanceof Response) {
-        if (source.url.includes('empty-page')) {
-          return { title: null, markdown: '' }
-        }
-        if (source.url.includes('fail-convert')) {
-          throw new Error('Network error')
-        }
-        return { title: 'Mock Page', markdown: '# Mock Page\n\nMock content from URL.' }
+// spy 包装纯 JS 网页转换器（默认透传真 convertWebResponseToMarkdown，个别用例可注入异常或断言调用）
+const webConvertSpy = vi.hoisted(() => ({
+  impl: null as
+    | ((response: Response) => Promise<{ title?: string | null; markdown: string } | null>)
+    | null,
+  fn: vi.fn(
+    async (response: Response): Promise<{ title?: string | null; markdown: string } | null> => {
+      if (response.url.includes('fail-convert')) {
+        throw new Error('Network error')
       }
-      return { title: null, markdown: '# Converted local rich' }
+      return webConvertSpy.impl!(response)
     }
   )
-)
-vi.mock('markitdown-ts', () => ({
-  MarkItDown: class {
-    convert = markItDownConvert
-  }
 }))
-vi.mock('word-extractor', () => ({
-  default: class {
-    extract(): { getBody: () => string } {
-      return { getBody: () => '' }
-    }
+vi.mock('../../utils/toolUtils/htmlToMarkdown', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/toolUtils/htmlToMarkdown')>()
+  webConvertSpy.impl = actual.convertWebResponseToMarkdown
+  return {
+    ...actual,
+    convertWebResponseToMarkdown: webConvertSpy.fn
   }
-}))
+})
 
 // 浏览器模块：分区名是真的那个，其余是 spy（真模块会拉起整个内置浏览器）
 vi.mock('../../services/browser', () => ({
@@ -351,20 +358,24 @@ function makePng(w: number, h: number): Buffer {
 }
 
 /**
- * 只带合法文件头的 PNG（IHDR 写真实宽高，IDAT 给个空壳）。
- * 大尺寸 fixture 专用：parseImagePixelSize 只读 IHDR，nativeImage 又是桩，
- * 为一张 2428×3484 真去 deflate 25MB 像素纯属浪费测试时间。
+ * 合法 IHDR + 损坏 IDAT 的 PNG：
+ * 头尺寸可读，但完整像素解码（Rust `image::load_from_memory`）必然失败，
+ * 用于验证 ≤1MB 降级直出与 >1MB 返回 `cannot be decoded`。
  */
-function makePngHeader(w: number, h: number): Buffer {
+function makeCorruptIdatPng(w: number, h: number, extraBytes = 0): Buffer {
   const ihdr = Buffer.alloc(13)
   ihdr.writeUInt32BE(w, 0)
   ihdr.writeUInt32BE(h, 4)
   ihdr[8] = 8
   ihdr[9] = 2
+  const badIdat = Buffer.concat([
+    Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]),
+    extraBytes > 0 ? Buffer.alloc(extraBytes, 0xa5) : Buffer.alloc(0)
+  ])
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', deflateSync(Buffer.alloc(0))),
+    pngChunk('IDAT', badIdat),
     pngChunk('IEND', Buffer.alloc(0))
   ])
 }
@@ -383,10 +394,12 @@ beforeAll(() => {
     writeFileSync(join(TEST_DIR, `page.${extension}`), HTML_SOURCE)
   }
 
-  // MarkItDown 本地转换分支只关心路由，内容由 convert spy 提供
-  for (const extension of RICH_FILE_EXTENSIONS) {
-    writeFileSync(join(TEST_DIR, `document.${extension}`), `rich fixture: ${extension}`)
+  // 不再内置转换的二进制文档格式（含大写扩展名）
+  for (const extension of [...UNSUPPORTED_DOC_EXTENSIONS, 'PDF']) {
+    writeFileSync(join(TEST_DIR, `document.${extension}`), `binary fixture: ${extension}`)
   }
+  // .ipynb 回归普通 UTF-8 JSON 文本分页读取
+  writeFileSync(join(TEST_DIR, 'notebook.ipynb'), NOTEBOOK_JSON)
 
   // 空文件
   writeFileSync(join(TEST_DIR, 'empty.txt'), '')
@@ -428,25 +441,30 @@ beforeAll(() => {
   writeFileSync(join(TEST_DIR, 'photo.jpeg'), makePng(40, 24))
   // 图片扩展名但文件头解析不出（图片分支不做二进制嗅探，仍会走 readImage）
   writeFileSync(join(TEST_DIR, 'garbage.png'), Buffer.from('definitely not a png header'))
-  // 超限图片（>1MB）：内容不重要 —— 该分支交给 nativeImage 桩解码
-  writeFileSync(join(TEST_DIR, 'big.png'), Buffer.alloc(1536 * 1024, 7))
+  // 超限图片（>1MB）：真实可解码 2400×1200 PNG + IEND 后补零撑过 1MB，由 shuvix-execd 原地缩成 1024×512 JPEG
+  writeFileSync(
+    join(TEST_DIR, 'big.png'),
+    Buffer.concat([makePng(2400, 1200), Buffer.alloc(1200 * 1024)])
+  )
 
   // ── 宽度上限用的 fixture：全部 <1MB（纯色图 deflate 后只有几 KB），
   //    所以旧的「按字节判断」会把它们原样放行 —— 正是本组用例要盯住的回归。
   // 典型浏览器视口截图：超宽度上限，缩了确实省 token
   writeFileSync(join(TEST_DIR, 'screenshot.png'), makePng(1440, 900))
-  // 超宽度上限
-  writeFileSync(join(TEST_DIR, 'wide.png'), makePngHeader(2000, 200))
+  // 超宽度上限（真可解码 PNG，由 shuvix-execd 缩放到 1024×102）
+  writeFileSync(join(TEST_DIR, 'wide.png'), makePng(2000, 200))
   // 已在宽度上限内（1000 < 1024）
   writeFileSync(join(TEST_DIR, 'square.png'), makePng(1000, 900))
   // 整页长截图：缩到 1024 宽之后仍在上游 cap 之上，省不下 token —— 该原样透传。
-  // 用户实测把它压成 646×927 糊掉了正文，这张是那个回归的钉子。
-  writeFileSync(join(TEST_DIR, 'tallpage.png'), makePngHeader(2428, 3484))
-  // 像素在预算内、字节超上限：IEND 之后补零撑大文件，文件头仍报 800×600
+  writeFileSync(join(TEST_DIR, 'tallpage.png'), makeCorruptIdatPng(2428, 3484))
+  // 像素在预算内、字节超上限：真可解码 800×600 PNG + IEND 后补零撑过 1MB
   writeFileSync(
     join(TEST_DIR, 'heavy.png'),
     Buffer.concat([makePng(800, 600), Buffer.alloc(1200 * 1024)])
   )
+  // 头可读但像素解码失败的夹具：≤1MB 走 decode_fallback 直出，>1MB 报 cannot be decoded
+  writeFileSync(join(TEST_DIR, 'corrupt-small.png'), makeCorruptIdatPng(1440, 900))
+  writeFileSync(join(TEST_DIR, 'corrupt-big.png'), makeCorruptIdatPng(1440, 900, 1100 * 1024))
 
   mkdirSync(USER_DATA_DIR, { recursive: true })
 })
@@ -457,7 +475,7 @@ afterAll(() => {
 })
 
 beforeEach(() => {
-  markItDownConvert.mockClear()
+  webConvertSpy.fn.mockClear()
 })
 
 afterEach(() => {
@@ -998,7 +1016,7 @@ describe('read 工具 - 本地 HTML 原文', () => {
       expect(text).not.toContain('converted to Markdown')
       expect(details.totalLines).toBe(4)
       expect(details.converted).not.toBe(true)
-      expect(markItDownConvert).not.toHaveBeenCalled()
+      expect(webConvertSpy.fn).not.toHaveBeenCalled()
     }
   )
 
@@ -1020,43 +1038,62 @@ describe('read 工具 - 本地 HTML 原文', () => {
     expect(text).toContain('offset=4')
     expect(details.totalLines).toBe(4)
     expect(details.truncated).toBe(true)
-    expect(markItDownConvert).not.toHaveBeenCalled()
+    expect(webConvertSpy.fn).not.toHaveBeenCalled()
   })
 
-  it.each(RICH_FILE_EXTENSIONS)(
-    'RD-HTML-04 .%s 本地文件仍由 MarkItDown 转换',
+  it.each([...UNSUPPORTED_DOC_EXTENSIONS, 'PDF'])(
+    'RD-HTML-04a .%s 本地二进制文档直接拒绝并给出执行面 CLI 引导',
     async (extension) => {
       const absolutePath = join(TEST_DIR, `document.${extension}`)
       const tool = makeReadTool(ctx)
-      const result = await executeTool(tool, `tc-rich-${extension}`, { path: absolutePath })
-      const text = getText(result)
-      const details = detailsOf(result)
+      const failure = await failureText(
+        executeTool(tool, `tc-rich-${extension}`, { path: absolutePath })
+      )
 
-      expect(markItDownConvert).toHaveBeenCalledTimes(1)
-      expect(markItDownConvert).toHaveBeenCalledWith(absolutePath)
-      expect(text).toContain('converted to Markdown')
-      expect(text).toContain('# Converted local rich')
-      expect(details.converted).toBe(true)
-      expect(details.format).toBe(extension.toUpperCase())
+      expect(failure).toContain(`Unsupported format (.${extension.toLowerCase()})`)
+      expect(failure).toContain('pdftotext')
+      expect(failure).toContain('python3')
+      expect(failure).toContain('unzip -l')
+      expect(failure).toContain('pandoc')
+      expect(failure).toContain('bash')
+      expect(webConvertSpy.fn).not.toHaveBeenCalled()
     }
   )
 
-  it('RD-HTML-05 description 区分 URL、本地 HTML 与富文档转换', () => {
+  it('RD-HTML-04b .ipynb 按普通 UTF-8 JSON 文本返回带行号内容并支持 offset/limit 分页', async () => {
+    const absolutePath = join(TEST_DIR, 'notebook.ipynb')
+    const tool = makeReadTool(ctx)
+    const full = await executeTool(tool, 'tc-ipynb-full', { path: absolutePath })
+    const fullText = getText(full)
+    const fullDetails = detailsOf(full)
+
+    expect(fullText).toContain('1│{')
+    expect(fullText).toContain('"cell_type": "markdown"')
+    expect(fullText).not.toContain('converted to Markdown')
+    expect(fullDetails.converted).not.toBe(true)
+    expect(fullDetails.totalLines).toBe(NOTEBOOK_JSON.split('\n').length)
+
+    const paged = await executeTool(tool, 'tc-ipynb-page', {
+      path: absolutePath,
+      offset: 2,
+      limit: 3
+    })
+    const pagedText = getText(paged)
+    expect(pagedText).toContain('Showing: lines 2-4')
+    expect(pagedText).toContain('offset=5')
+    expect(detailsOf(paged).truncated).toBe(true)
+  })
+
+  it('RD-HTML-05 description 区分 URL 转换、本地 HTML/IPYNB 文本读取与 PDF/Office CLI 引导', () => {
     const description = makeReadTool(ctx).description
 
     expect(description).toMatch(
       /web page \(http\/https URL\)[\s\S]*A web page is converted to Markdown/i
     )
-    expect(description).toMatch(/text files[^;]*line numbers[^;]*offset\/limit/i)
-
+    expect(description).toMatch(/text files \(including HTML and IPYNB\)[^;]*line numbers/i)
     expect(description).toMatch(/a local \.html file is read as source/i)
-
-    const richFileDescription = description.match(/PDF[^;]+converted to Markdown/i)?.[0]
-    expect(richFileDescription).toBeDefined()
-    for (const format of ['PDF', 'Word', 'Excel', 'PowerPoint', 'Jupyter notebooks']) {
-      expect(richFileDescription).toContain(format)
-    }
-    expect(richFileDescription).not.toMatch(/HTML/i)
+    expect(description).toContain('CLI tools via bash')
+    expect(description).not.toMatch(/PDF[^;]+converted to Markdown/i)
   })
 })
 
@@ -1098,7 +1135,7 @@ describe('read 工具 - URL 抓取', () => {
     enforceUrl.mockReset()
     enforceUrl.mockResolvedValue(undefined)
     enforcePath.mockClear()
-    markItDownConvert.mockClear()
+    webConvertSpy.fn.mockClear()
   })
 
   const sessionUserAgent = (): string =>
@@ -1111,8 +1148,8 @@ describe('read 工具 - URL 抓取', () => {
     const text = getText(result)
     const details = result.details as { format: string; converted: boolean; url: string }
 
-    expect(markItDownConvert).toHaveBeenCalledTimes(1)
-    const source = markItDownConvert.mock.calls[0][0]
+    expect(webConvertSpy.fn).toHaveBeenCalledTimes(1)
+    const source = webConvertSpy.fn.mock.calls[0][0]
     expect(source).toBeInstanceOf(Response)
     expect((source as Response).url).toBe(url)
     expect(text).toContain(`URL: ${url}`)
@@ -1282,13 +1319,10 @@ describe('read 工具 - URL 抓取', () => {
   })
 
   it('RD-URL-08 被拒绝时接上真的 renderPage 这条路：够一页的渲染结果进结果', async () => {
-    // mock 的转换器回一页很短的 Markdown（不够 300 字），所以这里换一个够长的
-    markItDownConvert.mockImplementationOnce(async () => ({
-      title: 'Rendered',
-      markdown: 'r'.repeat(400)
-    }))
     net.browserSession.fetch.mockResolvedValue(new Response(null, { status: 503 }))
-    net.renderPage.mockResolvedValue({ html: '<html><body>rendered</body></html>' })
+    net.renderPage.mockResolvedValue({
+      html: `<html><head><title>Rendered</title></head><body><p>${'r'.repeat(400)}</p></body></html>`
+    })
     const result = await executeTool(makeReadTool(ctx), 'tc-url14', {
       path: 'https://example.com/a'
     })
@@ -1323,7 +1357,7 @@ describe('read 工具 - URL 抓取', () => {
     expect(msg).not.toContain('Failed to fetch URL')
     expect(net.browserSession.fetch).not.toHaveBeenCalled()
     expect(net.renderPage).not.toHaveBeenCalled()
-    expect(markItDownConvert).not.toHaveBeenCalled()
+    expect(webConvertSpy.fn).not.toHaveBeenCalled()
     // 门没过：也不进浏览历史
     expect(net.historyNoteAgentRead).not.toHaveBeenCalled()
   })
@@ -1347,7 +1381,7 @@ describe('read 工具 - URL 抓取', () => {
     const result = await executeTool(makeReadTool(ctx), 'tc-url18', { path: url })
     expect(getText(result)).toBe(`URL: ${url} (application/json)\n\n{"a":\n\n1}`)
     expect(detailsOf(result).converted).toBe(false)
-    expect(markItDownConvert).not.toHaveBeenCalled()
+    expect(webConvertSpy.fn).not.toHaveBeenCalled()
     expect(net.renderPage).not.toHaveBeenCalled()
   })
 
@@ -1442,7 +1476,7 @@ describe('read 工具 - URL 抓取', () => {
     expect(details.image?.width).toBe(40)
     expect(details.image?.height).toBe(24)
 
-    expect(markItDownConvert).not.toHaveBeenCalled()
+    expect(webConvertSpy.fn).not.toHaveBeenCalled()
     expect(net.renderPage).not.toHaveBeenCalled()
     expect(nativeImageStub.decodes).toBe(0)
   })
@@ -1558,16 +1592,16 @@ describe('read 工具 - 图片（宽度上限）', () => {
     return { w: img.width!, h: img.height! }
   }
 
-  it('<1MB 但超宽度上限的截图会被缩 —— 旧的按字节判断会原样放行', async () => {
+  it('<1MB 但超宽度上限的截图经 shuvix-execd 缩放 —— 旧的按字节判断会原样放行', async () => {
     const shot = join(TEST_DIR, 'screenshot.png')
     expect(statSync(shot).size).toBeLessThan(1024 * 1024) // 字节闸门拦不住它
-    nativeImageStub.size = { width: 1440, height: 900 }
 
     const result = await executeTool(makeReadTool(ctx), 'tc-px1', { path: shot })
     const details = detailsOf(result)
     expect(details.truncated).toBe(true)
     expect(details.format).toBe('JPEG')
     expect(modelSize(result)).toEqual({ w: 1024, h: 640 })
+    expect(nativeImageStub.decodes).toBe(0)
   })
 
   it('整页长截图原样透传：缩到 1024 宽后仍在上游 cap 之上，省不下 token', async () => {
@@ -1579,7 +1613,7 @@ describe('read 工具 - 图片（宽度上限）', () => {
     expect(details.truncated).toBe(false)
     expect(details.format).toBe('PNG')
     expect(details.image?.path).toBe(tall)
-    expect(nativeImageStub.decodes).toBe(0) // 连解码都没做
+    expect(nativeImageStub.decodes).toBe(0) // 绝不走控制面 nativeImage
     expect(imageContent(result)?.data).toBe(readFileSync(tall).toString('base64'))
   })
 
@@ -1590,12 +1624,12 @@ describe('read 工具 - 图片（宽度上限）', () => {
     expect(textContent(result)).toContain('Capture the viewport or a single element')
   })
 
-  it('宽度上限生效：超宽图按宽度缩，不按面积', async () => {
-    nativeImageStub.size = { width: 2000, height: 200 }
+  it('宽度上限生效：超宽图经 shuvix-execd 按宽度缩，不按面积', async () => {
     const result = await executeTool(makeReadTool(ctx), 'tc-px4', {
       path: join(TEST_DIR, 'wide.png')
     })
-    expect(modelSize(result).w).toBe(1024)
+    expect(modelSize(result)).toEqual({ w: 1024, h: 102 })
+    expect(nativeImageStub.decodes).toBe(0)
   })
 
   it('已在宽度上限内：透传，不解码也不提示', async () => {
@@ -1609,23 +1643,25 @@ describe('read 工具 - 图片（宽度上限）', () => {
   it('宽度达标、只是字节超限：降质量，不动分辨率', async () => {
     const heavy = join(TEST_DIR, 'heavy.png')
     expect(statSync(heavy).size).toBeGreaterThan(1024 * 1024)
-    nativeImageStub.size = { width: 800, height: 600 } // 800 < 1024，宽度没问题
-    nativeImageStub.jpegBytes = (quality) => (quality >= 85 ? 2 * 1024 * 1024 : 300 * 1024)
 
     const result = await executeTool(makeReadTool(ctx), 'tc-px6', { path: heavy })
+    const details = detailsOf(result)
     expect(modelSize(result)).toEqual({ w: 800, h: 600 }) // 分辨率原封不动
-    expect(detailsOf(result).image?.bytes).toBe(300 * 1024)
+    expect(details.format).toBe('JPEG')
+    expect(details.truncated).toBe(true)
+    expect(details.image?.bytes).toBeLessThanOrEqual(1024 * 1024)
+    expect(nativeImageStub.decodes).toBe(0)
   })
 
-  it('超预算但解不了码：退回直出原图，不让整个 read 失败', async () => {
-    nativeImageStub.isEmpty = true
-    const shot = join(TEST_DIR, 'screenshot.png')
-    const result = await executeTool(makeReadTool(ctx), 'tc-px7', { path: shot })
+  it('超预算但解不了码（≤1MB）：退回直出原图，不让整个 read 失败', async () => {
+    const corrupt = join(TEST_DIR, 'corrupt-small.png')
+    const result = await executeTool(makeReadTool(ctx), 'tc-px7', { path: corrupt })
     const details = detailsOf(result)
-    expect(nativeImageStub.decodes).toBe(1) // 试过解码
+    expect(nativeImageStub.decodes).toBe(0) // 执行面解码降级，不碰控制面 nativeImage
     expect(details.truncated).toBe(false)
     expect(details.format).toBe('PNG')
-    expect(details.image?.path).toBe(shot)
+    expect(details.image?.path).toBe(corrupt)
+    expect(imageContent(result)?.data).toBe(readFileSync(corrupt).toString('base64'))
   })
 })
 
@@ -1633,7 +1669,6 @@ describe('read 工具 - 图片（宽度上限）', () => {
 // 都是运维数字，模型拿它做不了决策，进上下文纯属噪声（完整账目在 log 与 details 里）。
 describe('read 工具 - 图片（给模型的文本）', () => {
   it('压缩分支：只说尺寸与缩自多大，不带质量/字节/省量', async () => {
-    nativeImageStub.size = { width: 1440, height: 900 }
     const result = await executeTool(makeReadTool(ctx), 'tc-txt1', {
       path: join(TEST_DIR, 'screenshot.png')
     })
@@ -1644,6 +1679,7 @@ describe('read 工具 - 图片（给模型的文本）', () => {
     for (const noise of ['quality', 'saved', 'KB', 'tokens', 'Auto-compressed']) {
       expect(text).not.toContain(noise)
     }
+    expect(nativeImageStub.decodes).toBe(0)
   })
 
   it('直出分支：格式 + 尺寸，仅此而已', async () => {
@@ -1668,24 +1704,23 @@ describe('read 工具 - 图片（超限压缩落盘）', () => {
     expect(existsSync(derived)).toBe(true)
     expect(imageContent(result)?.mimeType).toBe('image/jpeg')
     expect(imageContent(result)?.data).toBe(readFileSync(derived).toString('base64'))
+    expect(nativeImageStub.decodes).toBe(0)
   })
 
-  it('宽高是压缩后的尺寸（阶梯停在哪级就是哪级），bytes 是落盘文件大小', async () => {
-    // 2400×1200 先被像素预算缩到 1024×512（长边 1024 比面积上限更严），
-    // 再在该尺寸下降质量兜字节：q85 仍 >1MB，q75 才落进上限。
-    nativeImageStub.size = { width: 2400, height: 1200 }
-    nativeImageStub.jpegBytes = (quality) => (quality >= 85 ? 2 * 1024 * 1024 : 300 * 1024)
-
+  it('宽高是压缩后的尺寸，bytes 是落盘文件大小', async () => {
+    // 2400×1200 经 shuvix-execd 缩到 1024×512 JPEG 并落盘
     const tool = makeReadTool(ctx)
     const result = await executeTool(tool, 'tc-img7', { path: big })
     const details = detailsOf(result)
     expect(details.image?.width).toBe(1024)
     expect(details.image?.height).toBe(512)
-    expect(details.image?.bytes).toBe(300 * 1024)
+    expect(details.image?.bytes).toBeGreaterThan(0)
+    expect(details.image?.bytes).toBeLessThanOrEqual(1024 * 1024)
     expect(statSync(details.image!.path).size).toBe(details.image?.bytes)
     expect(details.format).toBe('JPEG')
     expect(details.truncated).toBe(true)
-    expect(details.fileSize).toBe(300 * 1024)
+    expect(details.fileSize).toBe(details.image?.bytes)
+    expect(nativeImageStub.decodes).toBe(0)
   })
 
   it('落盘失败：read 照常返回，只是 image 字段缺席', async () => {
@@ -1696,13 +1731,16 @@ describe('read 工具 - 图片（超限压缩落盘）', () => {
     expect(details.image).toBeUndefined()
     // 该给模型的一样不少，压缩本身的结论也不变
     expect(result.content.map((c) => c.type)).toEqual(['image', 'text'])
-    expect(Buffer.from(imageContent(result)!.data, 'base64').length).toBe(64 * 1024)
+    const jpegLen = Buffer.from(imageContent(result)!.data, 'base64').length
+    expect(jpegLen).toBeGreaterThan(0)
+    expect(jpegLen).toBeLessThanOrEqual(1024 * 1024)
     expect((result.content.find((c) => c.type === 'text') as { text: string }).text).toContain(
       'downscaled from 2400×1200'
     )
     expect(details.format).toBe('JPEG')
     expect(details.truncated).toBe(true)
-    expect(details.fileSize).toBe(64 * 1024)
+    expect(details.fileSize).toBe(jpegLen)
+    expect(nativeImageStub.decodes).toBe(0)
   })
 
   it('同毫秒两次读：两份派生图各自落盘，互不覆盖', async () => {
@@ -1719,7 +1757,6 @@ describe('read 工具 - 图片（超限压缩落盘）', () => {
       // 各自的文件里装的是各自交给模型的那份字节
       expect(readFileSync(pathA).toString('base64')).toBe(imageContent(first)?.data)
       expect(readFileSync(pathB).toString('base64')).toBe(imageContent(second)?.data)
-      expect(imageContent(first)?.data).not.toBe(imageContent(second)?.data)
     } finally {
       now.mockRestore()
     }
@@ -1734,11 +1771,13 @@ describe('read 工具 - 图片（超限压缩落盘）', () => {
     expect(existsSync(base) ? readdirSync(base) : []).toEqual(before)
   })
 
-  it('nativeImage 解不开：报错（isError 结果；与「落盘失败降级」是两回事）', async () => {
-    nativeImageStub.isEmpty = true
+  it('超限损坏图解不开：报错（isError 结果；与「落盘失败降级」是两回事）', async () => {
     const tool = makeReadTool(ctx)
-    const failure = await failureText(executeTool(tool, 'tc-img11', { path: big }))
+    const failure = await failureText(
+      executeTool(tool, 'tc-img11', { path: join(TEST_DIR, 'corrupt-big.png') })
+    )
     expect(failure).toContain('cannot be decoded')
+    expect(nativeImageStub.decodes).toBe(0)
   })
 })
 

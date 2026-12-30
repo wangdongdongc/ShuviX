@@ -134,9 +134,9 @@ export type ReadTextDetection =
     }
 
 /**
- * 内容解码器(可选能力函数)—— read 的非纯文本分支由各端注入实现。
- * 桌面:markitdown(rich) / nativeImage(image) / word-extractor(.doc) / markitdown(url)。
- * 扩展:turndown(url) / Canvas(image);rich/.doc 缺省(不支持)。
+ * 内容解码器(可选能力函数)—— read 的非纯文本分支与执行面原生读取由各端注入实现。
+ * 桌面:执行面 shuvix-execd (fs.read_text / fs.read_image) + 控制面 URL (内置浏览器 + turndown)。
+ * 扩展:turndown(url) / Canvas(image)。
  */
 export interface ReadDecoders {
   isUrl?(path: string): boolean
@@ -147,29 +147,28 @@ export interface ReadDecoders {
     portPath: string,
     displayPath: string,
     ext: string,
-    fileSize: number
-  ): Promise<ReadResult>
-  richExtensions?: Set<string>
-  readRich?(
-    portPath: string,
-    displayPath: string,
-    fileSize: number,
-    signal?: AbortSignal
-  ): Promise<ReadResult>
-  readLegacyDoc?(
-    portPath: string,
-    displayPath: string,
     fileSize: number,
     signal?: AbortSignal
   ): Promise<ReadResult>
   /** 已知二进制扩展名(直接拒绝) */
   knownBinaryExtensions?: Set<string>
+  /**
+   * 执行面原生文本读取（编码探测 + 二进制判断 + 分页截断一次完成，零原文件拷贝）。
+   * 返回 `'binary'` 表示拒绝为二进制文件，否则直接返回已格式化的 ReadResult。
+   */
+  readText?(
+    portPath: string,
+    displayPath: string,
+    params: { offset?: number; limit?: number },
+    fileSize: number,
+    signal?: AbortSignal
+  ): Promise<ReadResult | 'binary'>
   /** 有限采样后给出解码读取计划；实现此能力时取代 isBinary + 默认 UTF-8 路径 */
   detectText?(portPath: string, fileSize: number): Promise<ReadTextDetection>
   /** 旧式内容嗅探是否二进制；未实现 detectText 的宿主继续使用 */
   isBinary?(portPath: string, fileSize: number): Promise<boolean> | boolean
-  /** 文件不存在时的相似路径建议(桌面 fuzzy 匹配;扩展缺省) */
-  suggestSimilar?(portPath: string): string[]
+  /** 文件不存在时的相似路径建议(可选；未提供时回落经 port.readdir 匹配同目录近似名) */
+  suggestSimilar?(portPath: string): Promise<string[]> | string[]
 }
 
 /**
@@ -184,6 +183,8 @@ export interface LibraryReadDeps {
   describe(itemId: string): { name: string; linked: boolean } | null
   /** 那件当前版本的 port 路径；删了、在回收站、文件不在 → null */
   resolve(itemId: string): string | null
+  /** 可选：专门用于读取控制面文件库的 FileSystemPort（如远端 / Unkernel 会话读本地库附件时避免打到执行面） */
+  port?: FileSystemPort
 }
 
 export interface FileToolDeps {
@@ -362,7 +363,8 @@ export async function writeFileContent(
   return { result: res, note }
 }
 
-const UNSUPPORTED_SUFFIX = '. Supported: text files, PDF, DOC, DOCX, XLSX, PPTX, HTML, IPYNB.'
+export const UNSUPPORTED_SUFFIX =
+  '. Supported: text files (including HTML and IPYNB), directories, images (PNG/JPEG/GIF/WebP/BMP), and web URLs. For PDF, Office documents, archives, or other binary files, inspect them directly in the execution environment using CLI tools (e.g. pdftotext, python3, unzip -l, pandoc) via bash.'
 
 /** 各工具在符号链接说明里的开头与动词（read 没有开头） */
 const SYMLINK_WORDS: Record<string, { lead: string; verb: string }> = {
@@ -669,19 +671,20 @@ class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
     }
 
     // 不存在 → 报错（不重复回显输入路径）；有相似路径给对齐风格后的建议，否则兜底列同目录文件名
-    const st = await port.stat(portPath)
+    const readPort = libraryId !== null && this.deps.library?.port ? this.deps.library.port : port
+    const st = await readPort.stat(portPath)
     if (!st) {
       if (libraryId !== null) {
         throw new Error('File not found.')
       }
-      const rawSuggestions = dec?.suggestSimilar?.(portPath) ?? []
+      const rawSuggestions = (await dec?.suggestSimilar?.(portPath)) ?? []
       if (rawSuggestions.length > 0) {
         const formatted = rawSuggestions.map((s) =>
           formatSuggestionForInput(params.path, portPath, s)
         )
         throw new Error(`File not found. Did you mean:\n${formatted.join('\n')}`)
       }
-      const siblings = await listSameDirEntries(port, portPath)
+      const siblings = await listSameDirEntries(readPort, portPath)
       if (siblings) {
         const header =
           siblings.total > siblings.entries.length
@@ -694,27 +697,30 @@ class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
 
     try {
       // 目录：列出条目
-      if (st.isDirectory) return await readDirContent(port, portPath, params)
+      if (st.isDirectory) return await readDirContent(readPort, portPath, params)
       if (!st.isFile) throw new Error(`Not a file: ${params.path}`)
       if (signal?.aborted) throw new Error(this.abortError)
 
       // 文件库链接按解出的那个文件认类型：链接里的文件名段可以没有、也可以不是真名
       const ext = extOf(libraryId !== null ? portPath : params.path)
-      // 富文本 → Markdown
-      if (dec?.richExtensions?.has(ext) && dec.readRich) {
-        return await dec.readRich(portPath, params.path, st.size, signal)
-      }
       // 图片 → base64 多模态
       if (dec?.imageMimeByExt && ext in dec.imageMimeByExt && dec.readImage) {
-        return await dec.readImage(portPath, params.path, ext, st.size)
+        return await dec.readImage(portPath, params.path, ext, st.size, signal)
       }
-      // 旧版 .doc
-      if (ext === '.doc' && dec?.readLegacyDoc) {
-        return await dec.readLegacyDoc(portPath, params.path, st.size, signal)
-      }
-      // 已知二进制 → 拒绝
+      // 已知二进制（含 PDF / Office / 归档等）→ 拒绝并引导执行面 CLI 工具处理
       if (dec?.knownBinaryExtensions?.has(ext)) {
         throw new Error(`Unsupported format (${ext}): ${params.path}${UNSUPPORTED_SUFFIX}`)
+      }
+      // 执行面原生文本读取（shuvix-execd fs.read_text：编码探测 + 二进制判断 + 分页一次完成）
+      if (dec?.readText) {
+        const result = await dec.readText(portPath, params.path, params, st.size, signal)
+        if (result === 'binary') {
+          throw new Error(
+            `Unsupported format (${ext || 'binary'}): ${params.path}${UNSUPPORTED_SUFFIX}`
+          )
+        }
+        guards.recordRead(portPath)
+        return result
       }
       // 新能力：宿主给出编码与解码行流；旧宿主保持 isBinary + UTF-8 行为
       if (dec?.detectText) {
@@ -724,7 +730,7 @@ class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
             `Unsupported format (${ext || 'binary'}): ${params.path}${UNSUPPORTED_SUFFIX}`
           )
         }
-        const result = await readTextContent(port, portPath, params, st.size, {
+        const result = await readTextContent(readPort, portPath, params, st.size, {
           lines: detected.readLines(),
           encoding: detected.encoding,
           escapedControlChars: detected.escapedControlChars,
@@ -740,7 +746,7 @@ class ReadFileTool extends FileToolBase<typeof ReadParamsSchema> {
         )
       }
       // 纯文本：共享内核流式逐行读取，记录读取时间
-      const result = await readTextContent(port, portPath, params, st.size)
+      const result = await readTextContent(readPort, portPath, params, st.size)
       guards.recordRead(portPath)
       return result
     } catch (err) {

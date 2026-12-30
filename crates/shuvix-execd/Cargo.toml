@@ -16,6 +16,9 @@ globset = { version = "0.4", default-features = false }
 ignore = { version = "0.4", default-features = false }
 grep-searcher = { version = "0.1", default-features = false }
 grep-regex = { version = "0.1", default-features = false }
+encoding_rs = "0.8"
+chardetng = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "fs", "sync", "process"] }
 rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }

@@ -29,6 +29,98 @@ export interface ReadTextContentOptions {
   headerNote?: string
 }
 
+export interface FormatReadTextWindowInput {
+  displayPath: string
+  fileSize: number
+  lines: string[]
+  offset: number
+  requestedRange: boolean
+  /** 精确总行数；大文件跳过末尾计数时为 undefined */
+  totalLines?: number
+  truncatedByBytes: boolean
+  hasMoreLines: boolean
+  maxBytes?: number
+  encoding?: string
+  escapedControlChars?: boolean
+  headerNote?: string
+}
+
+/**
+ * 将已经完成分页与单行截断的文本窗口格式化为统一的 read 工具输出。
+ * 既服务于流式 readTextContent，也服务于执行面 `shuvix-execd` 的 `fs.read_text` 单次 RPC 返回值。
+ */
+export function formatReadTextWindow(input: FormatReadTextWindowInput): ReadResult {
+  const {
+    displayPath,
+    fileSize,
+    lines: raw,
+    offset,
+    requestedRange,
+    totalLines,
+    truncatedByBytes,
+    hasMoreLines,
+    encoding,
+    escapedControlChars,
+    headerNote
+  } = input
+  const maxBytes = input.maxBytes ?? DEFAULT_MAX_BYTES
+  const hasLines = raw.length > 0
+  const lastReadLine = hasLines ? offset + raw.length - 1 : offset
+  const nextOffset = hasLines ? lastReadLine + 1 : offset + 1
+  const truncated = hasMoreLines || truncatedByBytes
+
+  // 行号宽度对齐：总行数未知（超大文件）时按本次最后一行号算宽度
+  const padWidth = String(totalLines ?? Math.max(1, lastReadLine)).length
+
+  const numbered = raw.map((line, i) => {
+    const lineNum = offset + i
+    return `${String(lineNum).padStart(padWidth, ' ')}│${line}`
+  })
+
+  let text = numbered.join('\n')
+
+  if (truncatedByBytes) {
+    if (hasLines) {
+      text += `\n\n(Output capped at ${formatSize(maxBytes)}. Showing lines ${offset}-${lastReadLine}. Use offset=${nextOffset} to continue.)`
+    } else {
+      text += `\n\n(Output capped at ${formatSize(maxBytes)}. Line ${offset} exceeds limit; use offset=${nextOffset} to skip.)`
+    }
+  } else if (hasMoreLines) {
+    if (!hasLines) {
+      text += `\n\n(No lines returned at offset ${offset}. Use offset=${nextOffset} to continue.)`
+    } else if (totalLines !== undefined) {
+      text += `\n\n(Showing lines ${offset}-${lastReadLine} of ${totalLines}. Use offset=${nextOffset} to continue.)`
+    } else {
+      text += `\n\n(Showing lines ${offset}-${lastReadLine}, more lines follow. Use offset=${nextOffset} to continue.)`
+    }
+  } else {
+    text += `\n\n(End of file - total ${totalLines ?? (hasLines ? lastReadLine : 0)} lines)`
+  }
+
+  const sizeInfo =
+    totalLines !== undefined
+      ? `${totalLines} lines, ${formatSize(fileSize)}`
+      : `large file, ${formatSize(fileSize)}`
+  const header = `File: ${displayPath} (${sizeInfo})` + (headerNote ? ` — ${headerNote}` : '')
+  if (requestedRange && hasLines) {
+    text = `${header}\nShowing: lines ${offset}-${lastReadLine}\n\n${text}`
+  } else {
+    text = `${header}\n\n${text}`
+  }
+
+  return {
+    content: [{ type: 'text' as const, text }],
+    details: {
+      type: 'read',
+      ...(totalLines !== undefined ? { totalLines } : {}),
+      fileSize,
+      truncated,
+      ...(encoding ? { encoding } : {}),
+      ...(escapedControlChars ? { escapedControlChars: true } : {})
+    }
+  }
+}
+
 /**
  * 纯文本：按行流式读取（行号、分页、单行截断、字节上限）。
  * readPath 交给 port 解释；displayPath（params.path）用于输出文案。
@@ -71,49 +163,19 @@ export async function readTextContent(
     bytes += size
   }
 
-  const totalLines = lines
-  const lastReadLine = offset + raw.length - 1
-  const nextOffset = lastReadLine + 1
-  const truncated = hasMoreLines || truncatedByBytes
-
-  // 行号宽度对齐
-  const padWidth = String(totalLines).length
-
-  const numbered = raw.map((line, i) => {
-    const lineNum = offset + i
-    return `${String(lineNum).padStart(padWidth, ' ')}│${line}`
+  return formatReadTextWindow({
+    displayPath: params.path,
+    fileSize,
+    lines: raw,
+    offset,
+    requestedRange: Boolean(params.offset || params.limit),
+    totalLines: lines,
+    truncatedByBytes,
+    hasMoreLines,
+    encoding: options?.encoding,
+    escapedControlChars: options?.escapedControlChars,
+    headerNote: options?.headerNote
   })
-
-  let text = numbered.join('\n')
-
-  if (truncatedByBytes) {
-    text += `\n\n(Output capped at ${formatSize(DEFAULT_MAX_BYTES)}. Showing lines ${offset}-${lastReadLine}. Use offset=${nextOffset} to continue.)`
-  } else if (hasMoreLines) {
-    text += `\n\n(Showing lines ${offset}-${lastReadLine} of ${totalLines}. Use offset=${nextOffset} to continue.)`
-  } else {
-    text += `\n\n(End of file - total ${totalLines} lines)`
-  }
-
-  const header =
-    `File: ${params.path} (${totalLines} lines, ${formatSize(fileSize)})` +
-    (options?.headerNote ? ` — ${options.headerNote}` : '')
-  if (params.offset || params.limit) {
-    text = `${header}\nShowing: lines ${offset}-${lastReadLine}\n\n${text}`
-  } else {
-    text = `${header}\n\n${text}`
-  }
-
-  return {
-    content: [{ type: 'text' as const, text }],
-    details: {
-      type: 'read',
-      totalLines,
-      fileSize,
-      truncated,
-      ...(options?.encoding ? { encoding: options.encoding } : {}),
-      ...(options?.escapedControlChars ? { escapedControlChars: true } : {})
-    }
-  }
 }
 
 /** 目录读取：列出条目（目录加 / 后缀），排序，支持 offset/limit 分页 */

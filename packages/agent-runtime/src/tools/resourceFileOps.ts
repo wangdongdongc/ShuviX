@@ -22,7 +22,7 @@ import type {
 import type { AccessMode } from '../security/types'
 import { callOwnerOf, type ToolCallScope } from './toolCall'
 import type { ToolResult } from './toolResult'
-import type { FileToolDeps } from './fileToolSuite'
+import { UNSUPPORTED_SUFFIX, type FileToolDeps } from './fileToolSuite'
 
 const decoder = new TextDecoder('utf-8')
 
@@ -167,21 +167,35 @@ export async function readResourceContent(
     return await readDirContent(port, parsed.uri, displayParams)
   }
 
-  // 若本地有物理路径，图片 / 富文档仍复用既有解码器（displayPath 保持为 shuvix:// URI，绝不泄露路径）
+  // 图片分支：优先复用本地物理路径；远端执行面上的 `shuvix://tool-result/...` 直接把 URI 交给 execd 原生解码
   const dec = deps.decoders
   const ext = extOfUri(parsed.uri)
-  if (dec && resources.resolveLocalPath) {
-    const localPath = await resources.resolveLocalPath(parsed, call)
+  const localPath =
+    dec && resources.resolveLocalPath ? await resources.resolveLocalPath(parsed, call) : null
+  if (dec?.imageMimeByExt && ext in dec.imageMimeByExt && dec.readImage) {
     if (localPath) {
-      if (dec.richExtensions?.has(ext) && dec.readRich) {
-        return await dec.readRich(localPath, parsed.uri, st.size, signal)
+      return await dec.readImage(localPath, parsed.uri, ext, st.size, signal)
+    }
+    if (parsed.kind === 'tool-result') {
+      return await dec.readImage(parsed.uri, parsed.uri, ext, st.size, signal)
+    }
+  }
+
+  // shuvix://tool-result/... 位于执行面：优先走执行面原生 fs.read_text，避免分页跳过前 N 行时跨网拉流
+  if (parsed.kind === 'tool-result') {
+    if (dec?.knownBinaryExtensions?.has(ext)) {
+      throw new Error(`Unsupported format (${ext}): ${parsed.uri}${UNSUPPORTED_SUFFIX}`)
+    }
+    if (dec?.readText) {
+      const res = await dec.readText(parsed.uri, parsed.uri, params, st.size, signal)
+      if (res === 'binary') {
+        throw new Error(
+          `Unsupported format (${ext || 'binary'}): ${parsed.uri}${UNSUPPORTED_SUFFIX}`
+        )
       }
-      if (dec.imageMimeByExt && ext in dec.imageMimeByExt && dec.readImage) {
-        return await dec.readImage(localPath, parsed.uri, ext, st.size)
-      }
-      if (ext === '.doc' && dec.readLegacyDoc) {
-        return await dec.readLegacyDoc(localPath, parsed.uri, st.size, signal)
-      }
+      deps.recordResourceVersion?.(parsed.uri, st.version)
+      deps.guards.recordRead(parsed.uri)
+      return res
     }
   }
 

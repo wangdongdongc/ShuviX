@@ -42,8 +42,6 @@ vi.mock('../../i18n', () => ({ t: (key: string) => key }))
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} })
 }))
-vi.mock('markitdown-ts', () => ({ MarkItDown: class {} }))
-vi.mock('word-extractor', () => ({ default: class {} }))
 vi.mock('../../services/liveDocumentBridge', () => ({ requestLiveDocument: vi.fn() }))
 vi.mock('../../services/sessionRecords', () => ({ sessionRecords: { pick: vi.fn() } }))
 vi.mock('../../services/sessionService', () => ({ sessionService: { updateTitle: vi.fn() } }))
