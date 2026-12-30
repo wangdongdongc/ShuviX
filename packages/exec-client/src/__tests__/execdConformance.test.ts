@@ -1845,6 +1845,36 @@ describe.skipIf(!EXECD_BIN)('shuvix-execd 协议一致性与端到端集成测�
       ])
     }
 
+    /** Generate a real, valid, decodable solid-color RGBA PNG (IHDR color type 6). */
+    function makeSolidRgbaPng(
+      width: number,
+      height: number,
+      rgba: [number, number, number, number]
+    ): Buffer {
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      const ihdr = Buffer.alloc(13)
+      ihdr.writeUInt32BE(width, 0)
+      ihdr.writeUInt32BE(height, 4)
+      ihdr[8] = 8 // bit depth
+      ihdr[9] = 6 // RGBA
+      const row = Buffer.alloc(1 + width * 4)
+      row[0] = 0 // filter: None
+      for (let x = 0; x < width; x++) {
+        row[1 + x * 4] = rgba[0]
+        row[1 + x * 4 + 1] = rgba[1]
+        row[1 + x * 4 + 2] = rgba[2]
+        row[1 + x * 4 + 3] = rgba[3]
+      }
+      const raw = Buffer.concat(Array.from({ length: height }, () => row))
+      const idat = deflateSync(raw, { level: 1 })
+      return Buffer.concat([
+        sig,
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', idat),
+        pngChunk('IEND', Buffer.alloc(0))
+      ])
+    }
+
     /** Generate a PNG with valid IHDR dimensions but corrupt IDAT payload. */
     function makeCorruptIdatPng(width: number, height: number): Buffer {
       const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -2045,6 +2075,72 @@ describe.skipIf(!EXECD_BIN)('shuvix-execd 协议一致性与端到端集成测�
       preAborted.abort()
       await expect(client.readImage(corruptPath, { signal: preAborted.signal })).rejects.toSatisfy(
         (err: unknown) => err instanceof SepError && err.code === 'CANCELLED'
+      )
+    })
+
+    it('EX-RI-03: client.readImage maxEdge + preservePng 端到端（RGBA PNG 缩放保真、小图原样直出）', async () => {
+      const tmp = makeTempDir()
+      const { client } = await startStdioClient()
+
+      const tallBuf = makeSolidRgbaPng(1000, 3000, [120, 80, 200, 128])
+      const tallPath = join(tmp, 'tall_rgba.png')
+      writeFileSync(tallPath, tallBuf)
+      const opts = {
+        maxEdge: 2048,
+        maxBytes: 4 * 1024 * 1024,
+        minTokenSavingRatio: 0,
+        preservePng: true,
+        maxOriginalBytes: 20 * 1024 * 1024
+      }
+
+      const res = await client.readImage(tallPath, opts)
+      expect(res.format).toBe('PNG')
+      expect(res.mime_type).toBe('image/png')
+      expect(res.reencoded).toBe(true)
+      expect(res.resized).toBe(true)
+      expect(res.width).toBe(683)
+      expect(res.height).toBe(2048)
+      expect(res.bytes).toBe(res.data.byteLength)
+      expect(Array.from(res.data.subarray(0, 8))).toEqual([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+      ])
+      expect(res.data[25]).toBe(6) // IHDR color type = RGBA
+
+      const smallBuf = makeSolidRgbaPng(80, 60, [120, 80, 200, 128])
+      const smallPath = join(tmp, 'small_rgba.png')
+      writeFileSync(smallPath, smallBuf)
+      const smallRes = await client.readImage(smallPath, opts)
+      expect(smallRes.reencoded).toBe(false)
+      expect(smallRes.resized).toBe(false)
+      expect(smallRes.format).toBe('PNG')
+      expect(Buffer.from(smallRes.data).equals(smallBuf)).toBe(true)
+    })
+
+    it('EX-RI-04: client.readImage maxOriginalBytes 门控（21MiB 超 20MiB 报 EFBIG，放宽到 32MiB 进入解码失败）', async () => {
+      const tmp = makeTempDir()
+      const { client } = await startStdioClient()
+
+      const sparsePath = join(tmp, 'sparse_21mib.png')
+      writeFileSync(sparsePath, Buffer.alloc(0))
+      truncateSync(sparsePath, 21 * 1024 * 1024)
+
+      await expect(
+        client.readImage(sparsePath, {
+          maxOriginalBytes: 20 * 1024 * 1024,
+          maxBytes: 4 * 1024 * 1024
+        })
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof SepError && err.code === 'EFBIG' && err.message.includes('Image too large')
+      )
+
+      await expect(
+        client.readImage(sparsePath, {
+          maxOriginalBytes: 32 * 1024 * 1024,
+          maxBytes: 4 * 1024 * 1024
+        })
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code !== 'EFBIG' && err.code === 'EIO'
       )
     })
 

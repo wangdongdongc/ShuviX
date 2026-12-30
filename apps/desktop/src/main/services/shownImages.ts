@@ -11,14 +11,13 @@
  * 3. **历史记会话内的文件名**（`<sha256>.<ext>`），不记绝对路径：分支把整个目录拷过去（`copyShownImages`），历史照常
  *    显示；同一会话里同一份内容只存一份。
  *
- * 大位图另存一份展示副本（长边 2048）：卡片默认就显示，解码一张 4000×3000 的原图约 48 MB，副本把一段对话的内存
- * 上限压住；点开看原图。GIF 不缩（缩了丢动画），SVG 不缩。
+ * 位图（PNG / JPEG / WebP）由执行面 `fs.read_image` 原地缩至长边 ≤2048px、≤4MB 后再传回控制面保存单份展示快照
+ * （不再拉回大图原图、不在控制面解码缩放，也不写双份 `original`）；GIF 不缩（缩了丢动画），SVG 不缩。
  */
 import { createHash } from 'crypto'
 import { cpSync, existsSync, rmSync } from 'fs'
-import { mkdir, readFile, realpath, stat, writeFile } from 'fs/promises'
+import { mkdir, writeFile } from 'fs/promises'
 import { basename, join, posix as posixPath } from 'path'
-import { nativeImage } from 'electron'
 import type { ExecClient } from '@shuvix/exec-client'
 import { parseImagePixelSize } from '@shuvix/agent-runtime'
 import {
@@ -32,15 +31,16 @@ import {
 import type { ShownImage } from '@shuvix/chat-protocol/types/chatMessage'
 import { getShownImagesDir, isSafeSessionId } from '../utils/paths'
 import { resolveReadPath } from '../utils/toolUtils/pathUtils'
+import { getDefaultExecClient } from '../utils/execd/defaultExecClient'
 import { formatSize } from '../../shared/node/truncate'
 import { recordSessionFiles } from './fileLibrary'
 import { createLogger } from '../logger'
 
 const log = createLogger('ShownImages')
 
-/** 展示副本的长边上限（像素） */
+/** 展示图的长边上限（像素） */
 export const DISPLAY_MAX_EDGE = 2048
-/** 超过这个字节数也另存展示副本 */
+/** 展示图重编码后的字节上限 */
 export const DISPLAY_MAX_BYTES = 4 * 1024 * 1024
 
 /** 认 SVG 时看开头多少字节 */
@@ -104,35 +104,21 @@ export interface PresentImageRequest {
   label: string
 }
 
-/**
- * 展示副本：缩好的字节 + 尺寸；做不出来（解码失败）→ null，卡片就用原图。`size` 是从文件头读出的尺寸，读不出来是
- * null（超过 DISPLAY_MAX_BYTES 的位图照样交过来，由解码器自己量）
- */
-export type DisplayResizer = (
-  bytes: Buffer,
-  format: ShownImageFormat,
-  size: { width: number; height: number } | null
-) => { bytes: Buffer; format: ShownImageFormat; width: number; height: number } | null
-
-/** 缺省的展示副本：Electron nativeImage 缩到长边 DISPLAY_MAX_EDGE；PNG 仍存 PNG（留透明），其余存 JPEG 90 */
-export const nativeDisplayResizer: DisplayResizer = (bytes, format, size) => {
-  const img = nativeImage.createFromBuffer(bytes)
-  if (img.isEmpty()) return null
-  const { width: w, height: h } = size ?? img.getSize()
-  if (w <= 0 || h <= 0) return null
-  const scale = Math.min(1, DISPLAY_MAX_EDGE / Math.max(w, h))
-  const resized =
-    scale < 1
-      ? img.resize({
-          width: Math.max(1, Math.round(w * scale)),
-          height: Math.max(1, Math.round(h * scale)),
-          quality: 'good'
-        })
-      : img
-  const out = format === 'png' ? resized.toPNG() : resized.toJPEG(90)
-  if (out.length === 0) return null
-  const { width, height } = resized.getSize()
-  return { bytes: out, format: format === 'png' ? 'png' : 'jpg', width, height }
+/** fs.read_image 的 format（"JPEG" | "PNG" | "WEBP" | …）→ ShownImage 快照扩展名格式 */
+function shownFormatFromExecImage(format: string, fallback: ShownImageFormat): ShownImageFormat {
+  switch (format.toUpperCase()) {
+    case 'JPEG':
+    case 'JPG':
+      return 'jpg'
+    case 'PNG':
+      return 'png'
+    case 'WEBP':
+      return 'webp'
+    case 'GIF':
+      return 'gif'
+    default:
+      return fallback
+  }
 }
 
 /** 字节 → 快照文件名（内容寻址） */
@@ -148,127 +134,127 @@ async function writeSnapshot(dir: string, name: string, bytes: Buffer): Promise<
   await writeFile(target, bytes)
 }
 
+/** 经 execClient 流式透传整张图（仅 SVG / GIF），带累计字节上限门控 */
+async function readPassthroughBytes(
+  execClient: ExecClient,
+  source: string,
+  label: string
+): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of execClient.readStream(source)) {
+    total += chunk.byteLength
+    if (total > SHOW_IMAGE_LIMITS.maxBytes) {
+      throw new Error(
+        `${label}: ${source} exceeds limit ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
+      )
+    }
+    chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+  }
+  return Buffer.concat(chunks)
+}
+
 /**
  * 快照这几张图，交回与请求同序的 `ShownImage`。任何一张有问题（不存在、不是文件、太大、不是能摆的图）就抛，消息是
  * 给模型读的、可以照着改 —— 调用方据此整次失败，不留半截卡片。
+ *
+ * 本机与远端统一走 `execClient`：位图在执行面原地缩至 ≤2048px / ≤4MB 后只回展示字节（SVG / GIF 原样流式透传），
+ * 控制面只写一份内容寻址快照，不落原图、不依赖 Electron nativeImage。
  */
-export async function presentImages(
-  params: {
-    sessionId: string
-    workingDirectory: string
-    images: readonly PresentImageRequest[]
-    execClient?: ExecClient
-    isRemote?: boolean
-  },
-  resize: DisplayResizer = nativeDisplayResizer
-): Promise<ShownImage[]> {
-  const { sessionId, workingDirectory, images, execClient, isRemote } = params
+export async function presentImages(params: {
+  sessionId: string
+  workingDirectory: string
+  images: readonly PresentImageRequest[]
+  execClient?: ExecClient
+  /** true 时相对路径按远端 POSIX 工作目录解析；缺省按本机路径解析（resolveReadPath 处理 NFD / 弯引号变体） */
+  isRemote?: boolean
+}): Promise<ShownImage[]> {
+  const { sessionId, workingDirectory, images, isRemote } = params
   if (!isSafeSessionId(sessionId)) throw new Error('This session cannot show images.')
+  const execClient = params.execClient ?? (await getDefaultExecClient())
   const dir = getShownImagesDir(sessionId)
   const out: ShownImage[] = []
   for (const { path, label } of images) {
-    let source: string
-    let bytes: Buffer
-    if (isRemote && execClient) {
-      const resolved = posixPath.isAbsolute(path)
+    const resolved = isRemote
+      ? posixPath.isAbsolute(path)
         ? posixPath.normalize(path)
         : posixPath.resolve(workingDirectory, path)
-      try {
-        source = await execClient.realpath(resolved)
-      } catch {
-        throw new Error(`${label}: no such file: ${resolved}`)
-      }
+      : resolveReadPath(path, workingDirectory)
+
+    let source: string
+    try {
+      source = await execClient.realpath(resolved)
+    } catch {
+      throw new Error(`${label}: no such file: ${resolved}`)
+    }
+    try {
       const info = await execClient.stat(source)
       if (!info.exists) throw new Error(`${label}: no such file: ${source}`)
       if (!info.is_file) throw new Error(`${label}: not a file: ${source}`)
       const sizeBytes = info.size ?? 0
       if (sizeBytes > SHOW_IMAGE_LIMITS.maxBytes) {
+        // 带上字节数：刚过上限的文件按 formatSize 四舍五入会和上限写成同一个数
         throw new Error(
           `${label}: ${source} is ${formatSize(sizeBytes)} (${sizeBytes} bytes); the limit is ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
         )
       }
-      const chunks: Buffer[] = []
-      let total = 0
-      for await (const chunk of execClient.readStream(source)) {
-        total += chunk.byteLength
-        if (total > SHOW_IMAGE_LIMITS.maxBytes) {
-          throw new Error(
-            `${label}: ${source} exceeds limit ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
-          )
-        }
-        chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
-      }
-      bytes = Buffer.concat(chunks)
-    } else {
-      const resolved = resolveReadPath(path, workingDirectory)
-      try {
-        source = await realpath(resolved)
-      } catch {
-        throw new Error(`${label}: no such file: ${resolved}`)
-      }
-      const info = await stat(source)
-      if (!info.isFile()) throw new Error(`${label}: not a file: ${source}`)
-      if (info.size > SHOW_IMAGE_LIMITS.maxBytes) {
-        // 带上字节数：刚过上限的文件按 formatSize 四舍五入会和上限写成同一个数
-        throw new Error(
-          `${label}: ${source} is ${formatSize(info.size)} (${info.size} bytes); the limit is ${formatSize(SHOW_IMAGE_LIMITS.maxBytes)} (${SHOW_IMAGE_LIMITS.maxBytes} bytes)`
-        )
-      }
-      bytes = await readFile(source)
-    }
-    const format = sniffShownImageFormat(bytes)
-    if (!format) {
-      throw new Error(`${label}: ${source} is not a ${SHOWN_IMAGE_FORMAT_NAMES} image`)
-    }
-    const size = format === 'svg' ? null : parseImagePixelSize(bytes)
-    const originalName = snapshotName(bytes, format)
-    await writeSnapshot(dir, originalName, bytes)
 
-    let shown: ShownImage = {
-      file: originalName,
-      source,
-      mimeType: SHOWN_IMAGE_FORMATS[format],
-      ...(size ? { width: size.width, height: size.height } : {}),
-      bytes: bytes.length
-    }
-    // GIF 不缩（丢动画）、SVG 不缩；尺寸读不出来的大位图也交给解码器试一次
-    const needsDisplayCopy =
-      format !== 'gif' &&
-      format !== 'svg' &&
-      (bytes.length > DISPLAY_MAX_BYTES ||
-        (size !== null && Math.max(size.width, size.height) > DISPLAY_MAX_EDGE))
-    if (needsDisplayCopy) {
-      let display: ReturnType<DisplayResizer> = null
-      try {
-        display = resize(bytes, format, size)
-      } catch (err) {
-        log.warn(
-          `展示副本做不出来，卡片用原图：${err instanceof Error ? err.message : String(err)}`
-        )
+      // 只拉 4 KiB 文件头嗅探格式：非图片在这里立刻拒绝，绝不整读回控制面
+      const head =
+        sizeBytes === 0
+          ? new Uint8Array(0)
+          : (await execClient.readBytes(source, 0, Math.min(sizeBytes, 4096))).data
+      const sniffed = sniffShownImageFormat(head)
+      if (!sniffed) {
+        throw new Error(`${label}: ${source} is not a ${SHOWN_IMAGE_FORMAT_NAMES} image`)
       }
-      if (display) {
-        const displayName = snapshotName(display.bytes, display.format)
-        await writeSnapshot(dir, displayName, display.bytes)
-        shown = {
-          file: displayName,
-          original: originalName,
-          source,
-          mimeType: SHOWN_IMAGE_FORMATS[display.format],
-          width: display.width,
-          height: display.height,
-          bytes: display.bytes.length
-        }
+
+      let bytes: Buffer
+      let outFormat: ShownImageFormat
+      let size: { width: number; height: number } | null
+      if (sniffed === 'svg' || sniffed === 'gif') {
+        bytes = await readPassthroughBytes(execClient, source, label)
+        outFormat = sniffed
+        size = sniffed === 'gif' ? parseImagePixelSize(bytes) : null
+      } else {
+        const img = await execClient.readImage(source, {
+          maxEdge: DISPLAY_MAX_EDGE,
+          maxBytes: DISPLAY_MAX_BYTES,
+          minTokenSavingRatio: 0,
+          preservePng: sniffed === 'png',
+          maxOriginalBytes: SHOW_IMAGE_LIMITS.maxBytes
+        })
+        bytes = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength)
+        // passthrough 时 fs.read_image 的 format 可能按扩展名给（如 pic.jpg 装的 PNG），以嗅探格式为准；
+        // 只有重编码产物才由编码器决定输出格式（PNG 或 JPEG）
+        outFormat = img.reencoded ? shownFormatFromExecImage(img.format, sniffed) : sniffed
+        size =
+          img.width && img.height
+            ? { width: img.width, height: img.height }
+            : parseImagePixelSize(bytes)
       }
+
+      const fileName = snapshotName(bytes, outFormat)
+      await writeSnapshot(dir, fileName, bytes)
+      out.push({
+        file: fileName,
+        source,
+        mimeType: SHOWN_IMAGE_FORMATS[outFormat],
+        ...(size ? { width: size.width, height: size.height } : {}),
+        bytes: bytes.length
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      throw new Error(message.startsWith(`${label}:`) ? message : `${label}: ${message}`)
     }
-    out.push(shown)
   }
-  // 摆出来的图登记进文件库（留在快照目录，不复制），挂在这条会话上 —— 时间线上看得到；登记的是原图
+  // 摆出来的图登记进文件库（留在快照目录，不复制），挂在这条会话上 —— 时间线上看得到；登记的是展示快照
   try {
     recordSessionFiles(
       sessionId,
       'shown',
       out.map((image) => ({
-        path: join(dir, image.original ?? image.file),
+        path: join(dir, image.file),
         name: basename(image.source)
       }))
     )

@@ -9,8 +9,9 @@ use crate::protocol::SepError;
 use chardetng::EncodingDetector;
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
-use image::{ColorType, ImageFormat, ImageReader};
+use image::{ColorType, ImageEncoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fs::File;
@@ -754,8 +755,20 @@ pub fn handle_read_text(
 pub struct ReadImageParams {
     pub path: String,
     pub max_width: Option<u32>,
+    /// Limit the long edge max(width, height) instead of width only (e.g. 2048px display copies).
+    /// When present, takes precedence over `max_width` (unless `max_width` was explicitly given
+    /// and is stricter). Never falls back to DEFAULT_MAX_IMAGE_WIDTH.
+    #[serde(default)]
+    pub max_edge: Option<u32>,
     pub max_bytes: Option<usize>,
     pub min_token_saving_ratio: Option<f64>,
+    /// When the source image is PNG, try lossless RGBA PNG encoding first (keeps alpha) before
+    /// falling back to the JPEG quality ladder if it exceeds `max_bytes`.
+    #[serde(default)]
+    pub preserve_png: Option<bool>,
+    /// Pre-read raw byte cap (defaults to MAX_RAW_IMAGE_READ_BYTES = 64 MiB; capped at 64 MiB).
+    #[serde(default)]
+    pub max_original_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -823,6 +836,32 @@ fn plan_downscale(
     Some((target_w, target_h))
 }
 
+fn plan_downscale_edge(
+    width: u32,
+    height: u32,
+    max_edge: u32,
+    min_token_saving_ratio: f64,
+) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 || max_edge == 0 {
+        return None;
+    }
+    let long_edge = width.max(height);
+    if long_edge <= max_edge {
+        return None;
+    }
+    let scale = max_edge as f64 / long_edge as f64;
+    let target_w = (width as f64 * scale).round().max(1.0) as u32;
+    let target_h = (height as f64 * scale).round().max(1.0) as u32;
+    if min_token_saving_ratio > 0.0 {
+        let before = effective_image_tokens(width, height);
+        let after = effective_image_tokens(target_w, target_h);
+        if after > before * (1.0 - min_token_saving_ratio) {
+            return None;
+        }
+    }
+    Some((target_w, target_h))
+}
+
 fn mime_and_format_for_ext(path: &Path) -> Option<(&'static str, &'static str)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -874,7 +913,11 @@ pub fn handle_read_image(
         ));
     }
     let original_bytes = meta.len();
-    if original_bytes > MAX_RAW_IMAGE_READ_BYTES {
+    let raw_cap = params
+        .max_original_bytes
+        .unwrap_or(MAX_RAW_IMAGE_READ_BYTES)
+        .min(MAX_RAW_IMAGE_READ_BYTES);
+    if original_bytes > raw_cap {
         return Err(SepError::new(
             "EFBIG",
             format!(
@@ -909,9 +952,31 @@ pub fn handle_read_image(
         .or_else(|| guessed_fmt.and_then(mime_and_format_for_image_format))
         .unwrap_or(("image/png", "PNG"));
 
-    let plan = header_dims.and_then(|(w, h)| plan_downscale(w, h, max_width, min_saving));
+    let plan_for = |w: u32, h: u32| match params.max_edge {
+        Some(edge) => {
+            let by_edge = plan_downscale_edge(w, h, edge, min_saving);
+            match (params.max_width, by_edge) {
+                (Some(mw), Some((pw, ph))) if mw < pw => {
+                    let target_h = ((ph as f64 * mw as f64) / pw as f64).round().max(1.0) as u32;
+                    Some((mw, target_h))
+                }
+                (Some(mw), None) => plan_downscale(w, h, mw, min_saving),
+                _ => by_edge,
+            }
+        }
+        None => plan_downscale(w, h, max_width, min_saving),
+    };
+    let is_source_png = guessed_fmt == Some(ImageFormat::Png);
+    let preserve_png = params.preserve_png.unwrap_or(false) && is_source_png;
+
+    let plan = header_dims.and_then(|(w, h)| plan_for(w, h));
     if plan.is_none() && raw.len() <= max_bytes {
-        let full_page_capped = header_dims.map(|(w, _)| w > max_width).unwrap_or(false);
+        let full_page_capped = header_dims
+            .map(|(w, h)| match params.max_edge {
+                Some(edge) => w.max(h) > edge,
+                None => w > max_width,
+            })
+            .unwrap_or(false);
         let bytes_len = raw.len();
         return Ok((
             ReadImageResult {
@@ -969,26 +1034,54 @@ pub fn handle_read_image(
 
     let orig_w = img.width();
     let orig_h = img.height();
-    let base_width = plan
-        .or_else(|| plan_downscale(orig_w, orig_h, max_width, min_saving))
-        .map(|(w, _)| w)
-        .unwrap_or(orig_w);
+    let (base_w, base_h) = plan
+        .or_else(|| plan_for(orig_w, orig_h))
+        .unwrap_or((orig_w, orig_h));
 
     for &factor in EXTRA_DOWNSCALE_STEPS {
         if cancel.load(Ordering::Relaxed) {
             return Err(SepError::new("CANCELLED", "read_image cancelled"));
         }
-        let target_w = ((base_width as f64) * factor).round().max(1.0) as u32;
-        let working = if target_w < orig_w {
-            let target_h = ((orig_h as f64 * target_w as f64) / orig_w as f64)
-                .round()
-                .max(1.0) as u32;
+        let target_w = ((base_w as f64) * factor).round().max(1.0) as u32;
+        let target_h = ((base_h as f64) * factor).round().max(1.0) as u32;
+        let working = if target_w != orig_w || target_h != orig_h {
             img.resize_exact(target_w, target_h, FilterType::Triangle)
         } else {
             img.clone()
         };
         let new_w = working.width();
         let new_h = working.height();
+
+        if preserve_png {
+            let rgba = working.to_rgba8();
+            let mut png_buf = Vec::new();
+            let encoder = PngEncoder::new(&mut png_buf);
+            if encoder
+                .write_image(rgba.as_raw(), new_w, new_h, ColorType::Rgba8.into())
+                .is_ok()
+                && png_buf.len() <= max_bytes
+            {
+                let bytes_len = png_buf.len();
+                return Ok((
+                    ReadImageResult {
+                        mime_type: "image/png".into(),
+                        format: "PNG".into(),
+                        original_width: Some(orig_w),
+                        original_height: Some(orig_h),
+                        width: Some(new_w),
+                        height: Some(new_h),
+                        original_bytes,
+                        bytes: bytes_len,
+                        resized: new_w != orig_w || new_h != orig_h,
+                        reencoded: true,
+                        full_page_capped: false,
+                        decode_fallback: None,
+                    },
+                    png_buf,
+                ));
+            }
+        }
+
         let rgb = working.to_rgb8();
 
         for &quality in JPEG_QUALITY_STEPS {
@@ -1137,6 +1230,9 @@ mod tests {
                 max_width: None,
                 max_bytes: None,
                 min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
             },
             16 * 1024 * 1024,
             &cancel,
@@ -1159,6 +1255,9 @@ mod tests {
                 max_width: None,
                 max_bytes: None,
                 min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
             },
             16 * 1024 * 1024,
             &cancel,

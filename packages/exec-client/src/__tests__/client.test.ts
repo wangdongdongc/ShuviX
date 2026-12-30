@@ -2029,3 +2029,98 @@ describe('CLI-SP: sshExec 与 mcpCallTool 原地 spill_uri 透传与取消', () 
     await client.close()
   })
 })
+
+describe('ExecClient readImage 参数序列化（EXC）', () => {
+  it('EXC-01 readImage 将新参数映射为 snake_case 且不泄漏 camelCase，正确拼接响应字节与 meta', async () => {
+    const { client, server } = await createConnectedClient()
+
+    const p = client.readImage('/tmp/a.png', {
+      maxEdge: 2048,
+      preservePng: true,
+      maxOriginalBytes: 20 * 1024 * 1024,
+      maxBytes: 4 * 1024 * 1024,
+      minTokenSavingRatio: 0
+    })
+    const req = server.sentFrames.at(-1)!
+    expect(req.kind).toBe(SepFrameKind.Req)
+    const meta = decodeJsonMeta<ReqMeta>(req.meta)
+    expect(meta.method).toBe('fs.read_image')
+    expect(meta.params).toStrictEqual({
+      path: '/tmp/a.png',
+      max_edge: 2048,
+      preserve_png: true,
+      max_original_bytes: 20971520,
+      max_bytes: 4194304,
+      min_token_saving_ratio: 0
+    })
+    for (const camelKey of [
+      'maxEdge',
+      'preservePng',
+      'maxOriginalBytes',
+      'maxBytes',
+      'minTokenSavingRatio'
+    ]) {
+      expect(meta.params).not.toHaveProperty(camelKey)
+    }
+
+    const bodyBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])
+    server.sendResOk(
+      req.streamId,
+      {
+        mime_type: 'image/png',
+        format: 'PNG',
+        original_bytes: 100,
+        bytes: 4,
+        resized: true,
+        reencoded: true,
+        full_page_capped: false
+      },
+      bodyBytes
+    )
+    const res = await p
+    expect(Array.from(res.data)).toEqual(Array.from(bodyBytes))
+    expect(res.mime_type).toBe('image/png')
+    expect(res.format).toBe('PNG')
+    expect(res.original_bytes).toBe(100)
+    expect(res.bytes).toBe(4)
+    expect(res.resized).toBe(true)
+    expect(res.reencoded).toBe(true)
+    expect(res.full_page_capped).toBe(false)
+
+    await client.close()
+  })
+
+  it('EXC-02 readImage 缺省/空对象不带新键，显式 falsy 值（0 / false）不被吞', async () => {
+    const { client, server } = await createConnectedClient()
+
+    const capture = async (
+      opts?: Parameters<ExecClient['readImage']>[1]
+    ): Promise<Record<string, unknown>> => {
+      const p = client.readImage('/tmp/a.png', opts)
+      const req = server.sentFrames.at(-1)!
+      const params = decodeJsonMeta<ReqMeta>(req.meta).params ?? {}
+      server.sendResOk(req.streamId, {
+        mime_type: 'image/png',
+        format: 'PNG',
+        original_bytes: 0,
+        bytes: 0,
+        resized: false,
+        reencoded: false,
+        full_page_capped: false
+      })
+      await p
+      return params
+    }
+
+    expect(await capture()).toStrictEqual({ path: '/tmp/a.png' })
+    expect(await capture({})).toStrictEqual({ path: '/tmp/a.png' })
+    expect(await capture({ maxEdge: 0, preservePng: false, maxOriginalBytes: 0 })).toStrictEqual({
+      path: '/tmp/a.png',
+      max_edge: 0,
+      preserve_png: false,
+      max_original_bytes: 0
+    })
+
+    await client.close()
+  })
+})

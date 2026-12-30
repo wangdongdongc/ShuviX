@@ -88,6 +88,12 @@ export interface FsReadTextResult {
 
 export interface FsReadImageOptions {
   maxWidth?: number
+  /** Limit the long edge max(width, height) (takes precedence over maxWidth on execd) */
+  maxEdge?: number
+  /** Prefer lossless PNG output for PNG sources (keeps alpha), falling back to JPEG under maxBytes */
+  preservePng?: boolean
+  /** Pre-read original byte cap (defaults to 64 MiB, clamped to 64 MiB on execd) */
+  maxOriginalBytes?: number
   maxBytes?: number
   minTokenSavingRatio?: number
   signal?: AbortSignal
@@ -624,6 +630,9 @@ export class ExecClient {
   async readImage(path: string, opts?: FsReadImageOptions): Promise<FsReadImageResult> {
     const params: Record<string, unknown> = { path }
     if (opts?.maxWidth !== undefined) params.max_width = opts.maxWidth
+    if (opts?.maxEdge !== undefined) params.max_edge = opts.maxEdge
+    if (opts?.preservePng !== undefined) params.preserve_png = opts.preservePng
+    if (opts?.maxOriginalBytes !== undefined) params.max_original_bytes = opts.maxOriginalBytes
     if (opts?.maxBytes !== undefined) params.max_bytes = opts.maxBytes
     if (opts?.minTokenSavingRatio !== undefined) {
       params.min_token_saving_ratio = opts.minTokenSavingRatio

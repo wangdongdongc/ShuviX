@@ -1013,6 +1013,9 @@ fn rs_txt_16_errors_and_cooperative_cancellation() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancelled,
@@ -1088,6 +1091,9 @@ fn rs_img_01_five_formats_small_passthrough() {
                 max_width: None,
                 max_bytes: None,
                 min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
             },
             DEFAULT_MAX_FRAME_BYTES,
             &cancel,
@@ -1122,6 +1128,9 @@ fn rs_img_02_wide_image_downscales_and_reencodes_to_jpeg() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1163,6 +1172,9 @@ fn rs_img_03_tall_full_page_screenshot_passthrough_with_cap_flag() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1196,6 +1208,9 @@ fn rs_img_04_heavy_image_quality_ladder_and_extra_downscale() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1222,6 +1237,9 @@ fn rs_img_04_heavy_image_quality_ladder_and_extra_downscale() {
             max_width: None,
             max_bytes: Some(tight_budget),
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1251,6 +1269,9 @@ fn rs_img_05_impossible_max_bytes_returns_efbig() {
             max_width: None,
             max_bytes: Some(50),
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1279,6 +1300,9 @@ fn rs_img_06_corrupt_idat_fallback_and_oversize_eio() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1301,6 +1325,9 @@ fn rs_img_06_corrupt_idat_fallback_and_oversize_eio() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1328,6 +1355,9 @@ fn rs_img_07_over_64mib_raw_file_rejected_before_read() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1349,6 +1379,9 @@ fn rs_img_08_errors_uri_extension_precedence_and_min_frame_margin() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1363,6 +1396,9 @@ fn rs_img_08_errors_uri_extension_precedence_and_min_frame_margin() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1380,6 +1416,9 @@ fn rs_img_08_errors_uri_extension_precedence_and_min_frame_margin() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         DEFAULT_MAX_FRAME_BYTES,
         &cancel,
@@ -1395,6 +1434,9 @@ fn rs_img_08_errors_uri_extension_precedence_and_min_frame_margin() {
             max_width: None,
             max_bytes: None,
             min_token_saving_ratio: None,
+            max_edge: None,
+            preserve_png: None,
+            max_original_bytes: None,
         },
         64 * 1024,
         &cancel,
@@ -1427,4 +1469,525 @@ fn rs_img_08_errors_uri_extension_precedence_and_min_frame_margin() {
         Vec::new(),
     );
     assert_eq!(bad_code, "EINVAL");
+}
+
+// ===========================================================================
+// Image reading tests (RS-IMG-09 .. RS-IMG-18): max_edge / preserve_png /
+// max_original_bytes execution-plane knobs
+// ===========================================================================
+
+fn read_image_defaults(path: &std::path::Path) -> ReadImageParams {
+    ReadImageParams {
+        path: path.to_string_lossy().into_owned(),
+        max_width: None,
+        max_edge: None,
+        max_bytes: Some(4 * 1024 * 1024),
+        min_token_saving_ratio: Some(0.0),
+        preserve_png: None,
+        max_original_bytes: None,
+    }
+}
+
+fn save_rgb_png(path: &std::path::Path, width: u32, height: u32) {
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(width, height, Rgb([90, 140, 200]));
+    img.save_with_format(path, ImageFormat::Png).unwrap();
+}
+
+fn save_split_rgba_png(path: &std::path::Path, width: u32, height: u32) {
+    let img = image::RgbaImage::from_fn(width, height, |x, _| {
+        if x < width / 2 {
+            image::Rgba([10u8, 20, 30, 0])
+        } else {
+            image::Rgba([200u8, 100, 50, 128])
+        }
+    });
+    img.save_with_format(path, ImageFormat::Png).unwrap();
+}
+
+#[test]
+fn rs_img_09_max_edge_landscape_and_exact_boundary() {
+    let dir = TempDir::new("img09");
+    let cancel = AtomicBool::new(false);
+
+    // (1) 3000x1000 -> 2048x683
+    let p_land = dir.path().join("landscape.png");
+    save_rgb_png(&p_land, 3000, 1000);
+    let (meta1, bytes1) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            ..read_image_defaults(&p_land)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert!(meta1.resized);
+    assert!(meta1.reencoded);
+    assert_eq!(meta1.width, Some(2048));
+    assert_eq!(meta1.height, Some(683));
+    assert_eq!(meta1.bytes, bytes1.len());
+    let decoded1 = image::load_from_memory(&bytes1).unwrap();
+    assert_eq!((decoded1.width(), decoded1.height()), (2048, 683));
+
+    // (2) 2048x1000 exact boundary -> passthrough
+    let p_exact = dir.path().join("exact.png");
+    save_rgb_png(&p_exact, 2048, 1000);
+    let raw_exact = fs::read(&p_exact).unwrap();
+    let (meta2, bytes2) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            ..read_image_defaults(&p_exact)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(meta2.width, Some(2048));
+    assert_eq!(meta2.height, Some(1000));
+    assert!(!meta2.resized);
+    assert!(!meta2.reencoded);
+    assert!(!meta2.full_page_capped);
+    assert_eq!(bytes2, raw_exact);
+
+    // (3) 2049x1000 -> long edge <= 2048
+    let p_over = dir.path().join("just_over.png");
+    save_rgb_png(&p_over, 2049, 1000);
+    let (meta3, bytes3) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            ..read_image_defaults(&p_over)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert!(meta3.width.unwrap() <= 2048);
+    assert_eq!(meta3.width.unwrap().max(meta3.height.unwrap()), 2048);
+    let decoded3 = image::load_from_memory(&bytes3).unwrap();
+    assert_eq!(decoded3.width(), meta3.width.unwrap());
+    assert_eq!(decoded3.height(), meta3.height.unwrap());
+}
+
+#[test]
+fn rs_img_10_max_edge_portrait_and_narrow_aspect() {
+    let dir = TempDir::new("img10");
+    let cancel = AtomicBool::new(false);
+
+    // (1) 1000x3000 portrait -> 683x2048 (no overflow on portrait scale math)
+    let p_port = dir.path().join("portrait.png");
+    save_rgb_png(&p_port, 1000, 3000);
+    let (meta1, bytes1) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            ..read_image_defaults(&p_port)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(meta1.width, Some(683));
+    assert_eq!(meta1.height, Some(2048));
+    assert!(meta1.resized);
+    let decoded1 = image::load_from_memory(&bytes1).unwrap();
+    assert_eq!((decoded1.width(), decoded1.height()), (683, 2048));
+
+    // (2) 10x30000 extreme aspect -> long edge <= 2048, both dims >= 1, no overflow
+    let p_narrow = dir.path().join("narrow.png");
+    save_rgb_png(&p_narrow, 10, 30000);
+    let (meta2, bytes2) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            ..read_image_defaults(&p_narrow)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    let w2 = meta2.width.unwrap();
+    let h2 = meta2.height.unwrap();
+    assert!(w2.max(h2) <= 2048, "got {w2}x{h2}");
+    assert!(w2 >= 1 && h2 >= 1, "got {w2}x{h2}");
+    let decoded2 = image::load_from_memory(&bytes2).unwrap();
+    assert_eq!(decoded2.width(), w2);
+    assert_eq!(decoded2.height(), h2);
+}
+
+#[test]
+fn rs_img_11_max_edge_no_default_1024_width_leak() {
+    let dir = TempDir::new("img11");
+    let cancel = AtomicBool::new(false);
+
+    // (1) 1440x900 long edge 1440 <= 2048: max_edge must not leak default max_width=1024
+    let p_a = dir.path().join("1440x900.png");
+    save_rgb_png(&p_a, 1440, 900);
+    let raw_a = fs::read(&p_a).unwrap();
+    let (meta_a, bytes_a) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            max_width: None,
+            ..read_image_defaults(&p_a)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(meta_a.width, Some(1440));
+    assert_eq!(meta_a.height, Some(900));
+    assert!(!meta_a.resized);
+    assert!(!meta_a.reencoded);
+    assert_eq!(bytes_a, raw_a);
+
+    // (2) 4000x2000 -> 2048x1024
+    let p_b = dir.path().join("4000x2000.png");
+    save_rgb_png(&p_b, 4000, 2000);
+    let (meta_b, bytes_b) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            max_width: None,
+            ..read_image_defaults(&p_b)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(meta_b.width, Some(2048));
+    assert_eq!(meta_b.height, Some(1024));
+    let decoded_b = image::load_from_memory(&bytes_b).unwrap();
+    assert_eq!((decoded_b.width(), decoded_b.height()), (2048, 1024));
+}
+
+#[test]
+fn rs_img_12_max_edge_explicit_max_width_stricter() {
+    let dir = TempDir::new("img12");
+    let cancel = AtomicBool::new(false);
+    let p = dir.path().join("wide4000.png");
+    save_rgb_png(&p, 4000, 2000);
+
+    // (1) explicit max_width 1024 is stricter than max_edge 2048 -> 1024x512
+    let (meta1, _) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            max_width: Some(1024),
+            ..read_image_defaults(&p)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!((meta1.width, meta1.height), (Some(1024), Some(512)));
+
+    // (2) explicit max_width 4096 looser than max_edge 2048 -> still 2048x1024
+    let (meta2, _) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            max_width: Some(4096),
+            ..read_image_defaults(&p)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!((meta2.width, meta2.height), (Some(2048), Some(1024)));
+}
+
+#[test]
+fn rs_img_13_min_token_saving_zero_forces_scale() {
+    let dir = TempDir::new("img13");
+    let cancel = AtomicBool::new(false);
+    let p = dir.path().join("solid_tall.png");
+    let solid: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(2428, 3484, Rgb([240, 240, 240]));
+    solid.save_with_format(&p, ImageFormat::Png).unwrap();
+    let original = fs::read(&p).unwrap();
+
+    // (1) min_token_saving_ratio = 0.0 -> forced downscale to 1427x2048
+    let (meta_forced, bytes_forced) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            min_token_saving_ratio: Some(0.0),
+            ..read_image_defaults(&p)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!((meta_forced.width, meta_forced.height), (Some(1427), Some(2048)));
+    assert!(meta_forced.resized);
+    assert!(meta_forced.reencoded);
+    assert_eq!(meta_forced.bytes, bytes_forced.len());
+
+    // (2) min_token_saving_ratio = None (default 0.15) -> skip scale, passthrough
+    let (meta_default, bytes_default) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            min_token_saving_ratio: None,
+            ..read_image_defaults(&p)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!((meta_default.width, meta_default.height), (Some(2428), Some(3484)));
+    assert!(!meta_default.resized);
+    assert!(!meta_default.reencoded);
+    assert!(meta_default.full_page_capped);
+    assert_eq!(bytes_default, original);
+}
+
+#[test]
+fn rs_img_14_preserve_png_transparent_alpha_and_passthrough() {
+    let dir = TempDir::new("img14");
+    let cancel = AtomicBool::new(false);
+    let p_big = dir.path().join("alpha_big.png");
+    save_split_rgba_png(&p_big, 2400, 1200);
+
+    // (1) preserve_png = true on large PNG -> lossless PNG with alpha preserved
+    let (meta1, bytes1) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            preserve_png: Some(true),
+            ..read_image_defaults(&p_big)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(meta1.mime_type, "image/png");
+    assert_eq!(meta1.format, "PNG");
+    assert!(meta1.reencoded);
+    assert!(meta1.resized);
+    assert_eq!((meta1.width, meta1.height), (Some(2048), Some(1024)));
+    assert_eq!(
+        &bytes1[..8],
+        &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    );
+    assert!(bytes1.len() <= 4 * 1024 * 1024);
+    let rgba = image::load_from_memory(&bytes1).unwrap().to_rgba8();
+    let left_alpha = rgba.get_pixel(100, 512)[3];
+    let right_alpha = rgba.get_pixel(1900, 512)[3];
+    assert!(left_alpha.abs_diff(0) <= 1, "left alpha={left_alpha}");
+    assert!(right_alpha.abs_diff(128) <= 2, "right alpha={right_alpha}");
+
+    // (2) Small 1024x512 RGBA PNG <= budget -> passthrough byte-for-byte
+    let p_small = dir.path().join("alpha_small.png");
+    save_split_rgba_png(&p_small, 1024, 512);
+    let raw_small = fs::read(&p_small).unwrap();
+    let (meta2, bytes2) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            preserve_png: Some(true),
+            ..read_image_defaults(&p_small)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert!(!meta2.reencoded);
+    assert!(!meta2.resized);
+    assert_eq!(meta2.format, "PNG");
+    assert_eq!(bytes2, raw_small);
+
+    // (3) Same big image with preserve_png = false -> JPEG branch
+    let (meta3, bytes3) = handle_read_image(
+        ReadImageParams {
+            max_edge: Some(2048),
+            preserve_png: Some(false),
+            ..read_image_defaults(&p_big)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(meta3.format, "JPEG");
+    assert_eq!(meta3.mime_type, "image/jpeg");
+    assert_eq!(&bytes3[..2], &[0xff, 0xd8]);
+}
+
+#[test]
+fn rs_img_15_preserve_png_oversize_falls_back_jpeg() {
+    let dir = TempDir::new("img15");
+    let cancel = AtomicBool::new(false);
+    let p = dir.path().join("noisy_alpha.png");
+    let base = make_noisy_image(1600, 1200);
+    let rgba_img = image::RgbaImage::from_fn(1600, 1200, |x, y| {
+        let px = base.get_pixel(x, y);
+        image::Rgba([px[0], px[1], px[2], (x % 256) as u8])
+    });
+    rgba_img.save_with_format(&p, ImageFormat::Png).unwrap();
+    let raw = fs::read(&p).unwrap();
+    assert!(
+        raw.len() > 2 * 1024 * 1024,
+        "expected source PNG > 2MiB, got {}",
+        raw.len()
+    );
+
+    let (meta, bytes) = handle_read_image(
+        ReadImageParams {
+            path: p.to_string_lossy().into_owned(),
+            max_width: None,
+            max_edge: Some(1024),
+            max_bytes: Some(512 * 1024),
+            min_token_saving_ratio: Some(0.0),
+            preserve_png: Some(true),
+            max_original_bytes: None,
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(meta.format, "JPEG");
+    assert_eq!(meta.mime_type, "image/jpeg");
+    assert!(meta.reencoded);
+    assert_eq!(&bytes[..2], &[0xff, 0xd8]);
+    assert!(bytes.len() <= 512 * 1024);
+    let decoded = image::load_from_memory(&bytes).unwrap();
+    assert!(decoded.width().max(decoded.height()) <= 1024);
+    assert_eq!(decoded.width(), meta.width.unwrap());
+    assert_eq!(decoded.height(), meta.height.unwrap());
+}
+
+#[test]
+fn rs_img_16_preserve_png_ignored_for_non_png_content() {
+    let dir = TempDir::new("img16");
+    let cancel = AtomicBool::new(false);
+
+    let jpg = dir.path().join("photo.jpg");
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(2400, 1200, Rgb([30, 160, 90]));
+    img.save_with_format(&jpg, ImageFormat::Jpeg).unwrap();
+    let jpg_bytes = fs::read(&jpg).unwrap();
+
+    let misleading = dir.path().join("misleading.png");
+    fs::write(&misleading, &jpg_bytes).unwrap();
+
+    for p in [&jpg, &misleading] {
+        let (meta, bytes) = handle_read_image(
+            ReadImageParams {
+                max_edge: Some(1024),
+                preserve_png: Some(true),
+                ..read_image_defaults(p)
+            },
+            DEFAULT_MAX_FRAME_BYTES,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(meta.format, "JPEG", "path={}", p.display());
+        assert_eq!(meta.mime_type, "image/jpeg", "path={}", p.display());
+        assert!(meta.reencoded);
+        assert_eq!((meta.width, meta.height), (Some(1024), Some(512)));
+        assert_eq!(&bytes[..2], &[0xff, 0xd8]);
+    }
+}
+
+#[test]
+fn rs_img_17_max_original_bytes_20mib_gate() {
+    let dir = TempDir::new("img17");
+    let cancel = AtomicBool::new(false);
+
+    // (1) 21 MiB sparse file with 20 MiB cap -> EFBIG "Image too large ... 21.0MB"
+    let sparse21 = dir.path().join("sparse21.png");
+    File::create(&sparse21)
+        .unwrap()
+        .set_len(21 * 1024 * 1024)
+        .unwrap();
+    let err1 = handle_read_image(
+        ReadImageParams {
+            max_original_bytes: Some(20 * 1024 * 1024),
+            ..read_image_defaults(&sparse21)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(err1.code, "EFBIG");
+    assert!(err1.message.contains("Image too large"), "msg={}", err1.message);
+    assert!(err1.message.contains("21.0MB"), "msg={}", err1.message);
+    assert!(
+        !err1.message.contains("cannot be decoded for compression"),
+        "msg={}",
+        err1.message
+    );
+
+    // (2) Exact N-byte PNG: max_original_bytes = N -> Ok; N-1 -> EFBIG
+    let small = dir.path().join("exact_size.png");
+    save_rgb_png(&small, 40, 30);
+    let n = fs::metadata(&small).unwrap().len();
+    assert!(n > 1);
+    let ok = handle_read_image(
+        ReadImageParams {
+            max_original_bytes: Some(n),
+            ..read_image_defaults(&small)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    );
+    assert!(ok.is_ok(), "exact cap N must pass: {ok:?}");
+    let err2 = handle_read_image(
+        ReadImageParams {
+            max_original_bytes: Some(n - 1),
+            ..read_image_defaults(&small)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(err2.code, "EFBIG");
+
+    // (3) 64 MiB + 1 sparse file with max_original_bytes 128 MiB -> still clamped to 64 MiB hard cap
+    let sparse64 = dir.path().join("sparse64plus1.png");
+    File::create(&sparse64)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let err3 = handle_read_image(
+        ReadImageParams {
+            max_original_bytes: Some(128 * 1024 * 1024),
+            ..read_image_defaults(&sparse64)
+        },
+        DEFAULT_MAX_FRAME_BYTES,
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(err3.code, "EFBIG");
+}
+
+#[test]
+fn rs_img_18_json_snake_case_and_legacy_omission() {
+    let dir = TempDir::new("img18");
+    let cancel = AtomicBool::new(false);
+    let p = dir.path().join("legacy_1440.png");
+    save_rgb_png(&p, 1440, 900);
+    let path_str = p.to_string_lossy().into_owned();
+
+    // (1) New snake_case fields deserialize into Some(...)
+    let full: ReadImageParams = serde_json::from_value(json!({
+        "path": path_str,
+        "max_edge": 2048,
+        "preserve_png": true,
+        "max_original_bytes": 20971520,
+        "min_token_saving_ratio": 0.0
+    }))
+    .unwrap();
+    assert_eq!(full.max_edge, Some(2048));
+    assert_eq!(full.preserve_png, Some(true));
+    assert_eq!(full.max_original_bytes, Some(20971520));
+    assert_eq!(full.min_token_saving_ratio, Some(0.0));
+
+    // (2) Legacy payload omitting new keys -> None and legacy 1024x640 JPEG behavior
+    let legacy: ReadImageParams = serde_json::from_value(json!({
+        "path": path_str,
+        "max_width": 1024
+    }))
+    .unwrap();
+    assert_eq!(legacy.max_edge, None);
+    assert_eq!(legacy.preserve_png, None);
+    assert_eq!(legacy.max_original_bytes, None);
+
+    let (meta, _) = handle_read_image(legacy, DEFAULT_MAX_FRAME_BYTES, &cancel).unwrap();
+    assert_eq!((meta.width, meta.height), (Some(1024), Some(640)));
+    assert_eq!(meta.format, "JPEG");
+    assert_eq!(meta.mime_type, "image/jpeg");
+    assert!(meta.reencoded);
+    assert!(meta.resized);
 }
