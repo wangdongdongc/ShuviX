@@ -2047,5 +2047,169 @@ describe.skipIf(!EXECD_BIN)('shuvix-execd 协议一致性与端到端集成测�
         (err: unknown) => err instanceof SepError && err.code === 'CANCELLED'
       )
     })
+
+    it('EX-ET-01: 真实 execd fs.edit_text 两阶段/错误码 + 64KiB 帧上限下 200KiB 分片 writeBytes 与 readBytes 跨帧拼接', async () => {
+      const tmp = makeTempDir()
+      const { client } = await startStdioClient({
+        clientOptions: { maxFrameBytes: 64 * 1024 }
+      })
+      expect(client.info?.max_frame_bytes).toBe(64 * 1024)
+
+      // 1. fs.edit_text 两阶段（保留 BOM + CRLF）+ ECONFLICT
+      const editFile = join(tmp, 'target.ts')
+      writeFileSync(editFile, '\uFEFFconst x = 1;\r\nconst y = 2;\r\n', 'utf8')
+      const preview = await client.editText(editFile, {
+        oldText: 'const y = 2;',
+        newText: 'const y = 42;',
+        dryRun: true
+      })
+      expect(preview.applied).toBe(false)
+      expect(preview.replacer_name).toBe('Exact')
+      expect(preview.first_changed_line).toBe(2)
+      expect(preview.diff).toContain('-2 const y = 2;')
+      expect(preview.diff).toContain('+2 const y = 42;')
+      expect(preview.is_shuvix_md).toBe(false)
+      expect(readFileSync(editFile, 'utf8')).toBe('\uFEFFconst x = 1;\r\nconst y = 2;\r\n')
+
+      // Wrong expectedSha256 -> ECONFLICT
+      await expect(
+        client.editText(editFile, {
+          oldText: 'const y = 2;',
+          newText: 'const y = 42;',
+          dryRun: false,
+          expectedSha256: '0'.repeat(64)
+        })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'ECONFLICT')
+
+      // Matching expectedSha256 -> applied
+      const applied = await client.editText(editFile, {
+        oldText: 'const y = 2;',
+        newText: 'const y = 42;',
+        dryRun: false,
+        expectedSha256: preview.content_sha256
+      })
+      expect(applied.applied).toBe(true)
+      expect(applied.content_sha256).not.toBe(preview.content_sha256)
+      expect(readFileSync(editFile, 'utf8')).toBe('\uFEFFconst x = 1;\r\nconst y = 42;\r\n')
+
+      // 2. fs.edit_text 各类边界错误码（EEDIT_NOT_FOUND / EEDIT_MULTIPLE / EEDIT_NOOP / EFBIG / EISDIR / ENOENT / CANCELLED）
+      await expect(
+        client.editText(editFile, { oldText: 'missing-token', newText: 'x', dryRun: true })
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'EEDIT_NOT_FOUND'
+      )
+
+      const dupFile = join(tmp, 'dup.txt')
+      writeFileSync(dupFile, 'same\nsame\n', 'utf8')
+      await expect(
+        client.editText(dupFile, { oldText: 'same', newText: 'other', dryRun: true })
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof SepError && err.code === 'EEDIT_MULTIPLE'
+      )
+
+      await expect(
+        client.editText(editFile, {
+          oldText: 'const x = 1;',
+          newText: 'const x = 1;',
+          dryRun: true
+        })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'EEDIT_NOOP')
+
+      const sparseHuge = join(tmp, 'huge-128m.txt')
+      writeFileSync(sparseHuge, Buffer.alloc(0))
+      truncateSync(sparseHuge, 128 * 1024 * 1024 + 1)
+      await expect(
+        client.editText(sparseHuge, { oldText: 'a', newText: 'b', dryRun: true })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'EFBIG')
+
+      await expect(
+        client.editText(tmp, { oldText: 'a', newText: 'b', dryRun: true })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'EISDIR')
+
+      await expect(
+        client.editText(join(tmp, 'absent.txt'), { oldText: 'a', newText: 'b', dryRun: true })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'ENOENT')
+
+      const preAborted = new AbortController()
+      preAborted.abort()
+      await expect(
+        client.editText(editFile, {
+          oldText: 'const x = 1;',
+          newText: 'const x = 2;',
+          signal: preAborted.signal
+        })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'CANCELLED')
+
+      // 3. 64 KiB 帧上限下 200 KiB 分片 writeBytes（覆写 / offset / append / createNew / createNew+append）
+      const payload200k = new Uint8Array(200 * 1024)
+      for (let i = 0; i < payload200k.length; i++) payload200k[i] = (i * 31 + 7) & 0xff
+
+      // 3a. 覆写（先写大垃圾，再覆写 200 KiB 验证截断与字节一致）
+      const overwritePath = join(tmp, 'overwrite-200k.bin')
+      writeFileSync(overwritePath, Buffer.alloc(260 * 1024, 0xaa))
+      const owRes = await client.writeBytes(overwritePath, payload200k)
+      expect(owRes.bytes_written).toBe(payload200k.byteLength)
+      expect(Buffer.from(readFileSync(overwritePath)).equals(Buffer.from(payload200k))).toBe(true)
+
+      // 3b. offset 覆写中段（保留前后原有字节）
+      const offsetPath = join(tmp, 'offset-200k.bin')
+      const baseBuf = Buffer.alloc(220 * 1024, 0x11)
+      writeFileSync(offsetPath, baseBuf)
+      const offRes = await client.writeBytes(offsetPath, payload200k, { offset: 1024 })
+      expect(offRes.bytes_written).toBe(payload200k.byteLength)
+      const afterOff = readFileSync(offsetPath)
+      expect(afterOff.byteLength).toBe(220 * 1024)
+      expect(afterOff.subarray(0, 1024).equals(Buffer.alloc(1024, 0x11))).toBe(true)
+      expect(
+        afterOff.subarray(1024, 1024 + payload200k.byteLength).equals(Buffer.from(payload200k))
+      ).toBe(true)
+      expect(
+        afterOff
+          .subarray(1024 + payload200k.byteLength)
+          .equals(Buffer.alloc(220 * 1024 - 1024 - payload200k.byteLength, 0x11))
+      ).toBe(true)
+
+      // 3c. append 追加 200 KiB
+      const appendPath = join(tmp, 'append-200k.bin')
+      const header = Buffer.from('HEADER-PREFIX:')
+      writeFileSync(appendPath, header)
+      const appRes = await client.writeBytes(appendPath, payload200k, { append: true })
+      expect(appRes.bytes_written).toBe(payload200k.byteLength)
+      const afterApp = readFileSync(appendPath)
+      expect(afterApp.byteLength).toBe(header.byteLength + payload200k.byteLength)
+      expect(afterApp.subarray(0, header.byteLength).equals(header)).toBe(true)
+      expect(afterApp.subarray(header.byteLength).equals(Buffer.from(payload200k))).toBe(true)
+
+      // 3d. createNew（新文件成功；已有文件 EEXIST；createNew + append 也成功）
+      const createNewPath = join(tmp, 'create-new-200k.bin')
+      const cnRes = await client.writeBytes(createNewPath, payload200k, { createNew: true })
+      expect(cnRes.bytes_written).toBe(payload200k.byteLength)
+      expect(Buffer.from(readFileSync(createNewPath)).equals(Buffer.from(payload200k))).toBe(true)
+      await expect(
+        client.writeBytes(createNewPath, payload200k, { createNew: true })
+      ).rejects.toSatisfy((err: unknown) => err instanceof SepError && err.code === 'EEXIST')
+
+      const createNewAppendPath = join(tmp, 'create-new-append-200k.bin')
+      const cnaRes = await client.writeBytes(createNewAppendPath, payload200k, {
+        createNew: true,
+        append: true
+      })
+      expect(cnaRes.bytes_written).toBe(payload200k.byteLength)
+      expect(Buffer.from(readFileSync(createNewAppendPath)).equals(Buffer.from(payload200k))).toBe(
+        true
+      )
+
+      // 4. 64 KiB 帧上限下 ExecFileSystemPort.readBytes 跨多帧精确拼接（全量 200 KiB 与中段切片）
+      const port = createExecFileSystemPort(() => client)
+      const fullRead = await port.readBytes(overwritePath, 0, payload200k.byteLength)
+      expect(fullRead.byteLength).toBe(payload200k.byteLength)
+      expect(Buffer.from(fullRead).equals(Buffer.from(payload200k))).toBe(true)
+
+      const midSlice = await port.readBytes(overwritePath, 12_345, 150_000)
+      expect(midSlice.byteLength).toBe(150_000)
+      expect(
+        Buffer.from(midSlice).equals(Buffer.from(payload200k.subarray(12_345, 12_345 + 150_000)))
+      ).toBe(true)
+    })
   })
 })

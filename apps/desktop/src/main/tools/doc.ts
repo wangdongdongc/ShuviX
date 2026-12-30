@@ -441,6 +441,7 @@ abstract class DocTool<
       path: doc,
       portPath: doc,
       content: file.bom + restoreLineEndings(after, file.eol),
+      knownOldContent: file.bom + restoreLineEndings(file.text, file.eol),
       signal,
       call
     })

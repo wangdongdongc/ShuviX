@@ -1335,3 +1335,429 @@ describe('CLI-SSH: ExecClient ssh.* protocol surface', () => {
     await client.close()
   })
 })
+
+describe('ExecClient fs.edit_text 与 writeBytes 分片（CLI-ET / CLI-WB）', () => {
+  it('CLI-ET-01 editText 序列化参数、解码完整结果，并传播 SEP 错误码与 TRANSPORT_CLOSED', async () => {
+    const { client, server } = await createConnectedClient()
+
+    // 1. 缺省 dryRun=false，可选字段省略
+    const pMin = client.editText('/ws/a.ts', { oldText: 'old', newText: 'new' })
+    const minReq = server.sentFrames.at(-1)!
+    expect(minReq.kind).toBe(SepFrameKind.Req)
+    expect(minReq.body.byteLength).toBe(0)
+    expect(decodeJsonMeta<ReqMeta>(minReq.meta)).toEqual({
+      method: 'fs.edit_text',
+      params: {
+        path: '/ws/a.ts',
+        old_text: 'old',
+        new_text: 'new',
+        dry_run: false
+      }
+    })
+    const minResult = {
+      diff: '-1 old\n+1 new',
+      first_changed_line: 1,
+      replacer_name: 'Exact',
+      applied: true,
+      content_sha256: 'a'.repeat(64),
+      file_size: 3,
+      mtime_ms: 1700000000000,
+      is_shuvix_md: false
+    }
+    server.sendResOk(minReq.streamId, minResult)
+    await expect(pMin).resolves.toEqual(minResult)
+
+    // 2. 全量参数（dryRun / expectedSha256 / contextLines）与 is_shuvix_md=true
+    const pFull = client.editText('/ws/agent.md', {
+      oldText: 'v1',
+      newText: 'v2',
+      dryRun: true,
+      expectedSha256: 'b'.repeat(64),
+      contextLines: 2
+    })
+    const fullReq = server.sentFrames.at(-1)!
+    expect(decodeJsonMeta<ReqMeta>(fullReq.meta)).toEqual({
+      method: 'fs.edit_text',
+      params: {
+        path: '/ws/agent.md',
+        old_text: 'v1',
+        new_text: 'v2',
+        dry_run: true,
+        expected_sha256: 'b'.repeat(64),
+        context_lines: 2
+      }
+    })
+    const fullResult = {
+      diff: '-2 v1\n+2 v2',
+      replacer_name: 'LineTrimmed',
+      applied: false,
+      content_sha256: 'b'.repeat(64),
+      file_size: 42,
+      mtime_ms: 1700000000123,
+      is_shuvix_md: true
+    }
+    server.sendResOk(fullReq.streamId, fullResult)
+    await expect(pFull).resolves.toEqual(fullResult)
+
+    // 3. 全部编辑相关 SEP 错误码透传
+    const codes = [
+      'ECONFLICT',
+      'EEDIT_NOT_FOUND',
+      'EEDIT_MULTIPLE',
+      'EEDIT_NOOP',
+      'EFBIG',
+      'EISDIR',
+      'ENOENT',
+      'EINVAL'
+    ] as const
+    for (const code of codes) {
+      const pErr = client.editText('/ws/x.ts', { oldText: 'a', newText: 'b' })
+      server.sendResErr(server.sentFrames.at(-1)!.streamId, {
+        code,
+        message: `err:${code}`
+      })
+      const caught = await expectRejectsSepError(pErr, code)
+      expect(caught.message).toBe(`err:${code}`)
+    }
+
+    // 4. 关闭后调用以 TRANSPORT_CLOSED reject
+    await client.close()
+    await expectRejectsSepError(
+      client.editText('/ws/x.ts', { oldText: 'a', newText: 'b' }),
+      'TRANSPORT_CLOSED'
+    )
+  })
+
+  it('CLI-ET-02 editText AbortSignal（预取消零帧、在途发 Cancel 帧、完成后再 abort 无多余帧）', async () => {
+    const { client, server } = await createConnectedClient()
+
+    // 1. 预取消：立即 reject CANCELLED 且 0 Req 帧
+    const preAc = new AbortController()
+    preAc.abort()
+    const beforePre = server.sentFrames.length
+    await expectRejectsSepError(
+      client.editText('/ws/a.ts', { oldText: 'a', newText: 'b', signal: preAc.signal }),
+      'CANCELLED'
+    )
+    expect(server.sentFrames.length).toBe(beforePre)
+
+    // 2. 在途取消：发送匹配 streamId 的 Cancel 帧 { reason: 'aborted' }
+    const midAc = new AbortController()
+    const midPromise = client.editText('/ws/a.ts', {
+      oldText: 'a',
+      newText: 'b',
+      dryRun: true,
+      signal: midAc.signal
+    })
+    const reqFrame = server.sentFrames.at(-1)!
+    expect(reqFrame.kind).toBe(SepFrameKind.Req)
+    expect(decodeJsonMeta<ReqMeta>(reqFrame.meta).method).toBe('fs.edit_text')
+
+    midAc.abort()
+    const cancelFrame = server.sentFrames.at(-1)!
+    expect(cancelFrame.kind).toBe(SepFrameKind.Cancel)
+    expect(cancelFrame.streamId).toBe(reqFrame.streamId)
+    expect(decodeJsonMeta<{ reason?: string }>(cancelFrame.meta)).toEqual({ reason: 'aborted' })
+
+    server.sendResErr(reqFrame.streamId, { code: 'CANCELLED', message: 'edit_text cancelled' })
+    await expectRejectsSepError(midPromise, 'CANCELLED')
+
+    // 3. 完成后再 abort：移除监听，不再发 Cancel 帧
+    const postAc = new AbortController()
+    const postPromise = client.editText('/ws/a.ts', {
+      oldText: 'a',
+      newText: 'b',
+      signal: postAc.signal
+    })
+    const postReq = server.sentFrames.at(-1)!
+    server.sendResOk(postReq.streamId, {
+      diff: '-1 a\n+1 b',
+      first_changed_line: 1,
+      replacer_name: 'Exact',
+      applied: true,
+      content_sha256: 'c'.repeat(64),
+      file_size: 1,
+      mtime_ms: 1,
+      is_shuvix_md: false
+    })
+    await expect(postPromise).resolves.toMatchObject({ applied: true })
+
+    const countAfter = server.sentFrames.length
+    postAc.abort()
+    expect(server.sentFrames.length).toBe(countAfter)
+
+    await client.close()
+  })
+
+  it('CLI-WB-01 writeBytes 依协商 max_frame_bytes 自动分片与下限保护（Math.max(1024, max-4096)）', async () => {
+    // 1. negotiated max_frame_bytes = 64 KiB -> maxChunkBytes = 61440
+    {
+      const { client, server } = await createConnectedClient(
+        { heartbeatIntervalMs: 0, maxFrameBytes: 64 * 1024 },
+        { max_frame_bytes: 64 * 1024 }
+      )
+      const received: Array<{ params: Record<string, unknown>; body: Uint8Array }> = []
+      let mtimeSeq = 100
+      server.setFrameHandler((frame) => {
+        if (frame.kind === SepFrameKind.Req) {
+          const meta = decodeJsonMeta<ReqMeta>(frame.meta)
+          if (meta.method === 'fs.write_bytes') {
+            received.push({ params: meta.params ?? {}, body: frame.body })
+            mtimeSeq += 10
+            server.sendResOk(frame.streamId, {
+              bytes_written: frame.body.byteLength,
+              mtime_ms: mtimeSeq
+            })
+          }
+        }
+      })
+
+      // 恰好等于 maxChunkBytes (61440) -> 单帧直发并保留 atomic: true
+      const exactPayload = new Uint8Array(61440).fill(0x55)
+      const singleRes = await client.writeBytes('/ws/exact.bin', exactPayload, {
+        atomic: true,
+        mode: 0o640
+      })
+      expect(singleRes).toEqual({ bytes_written: 61440, mtime_ms: 110 })
+      expect(received).toHaveLength(1)
+      expect(received[0].params).toEqual({
+        path: '/ws/exact.bin',
+        create_dirs: true,
+        atomic: true,
+        append: false,
+        mode: 0o640
+      })
+
+      // 超过 maxChunkBytes (130_000 -> 61440 + 61440 + 7120 = 3 帧)
+      received.length = 0
+      const bigPayload = new Uint8Array(130_000)
+      for (let i = 0; i < bigPayload.length; i++) bigPayload[i] = i & 0xff
+      const multiRes = await client.writeBytes('/ws/big.bin', bigPayload, {
+        atomic: true,
+        mode: 0o600
+      })
+      expect(multiRes).toEqual({ bytes_written: 130_000, mtime_ms: 140 })
+      expect(received.map((r) => r.body.byteLength)).toEqual([61440, 61440, 7120])
+      expect(received[0].params).toEqual({
+        path: '/ws/big.bin',
+        create_dirs: true,
+        atomic: false,
+        append: false,
+        mode: 0o600,
+        offset: 0,
+        truncate: true
+      })
+      expect(received[1].params).toEqual({
+        path: '/ws/big.bin',
+        create_dirs: false,
+        atomic: false,
+        append: false,
+        offset: 61440,
+        truncate: false
+      })
+      expect(received[2].params).toEqual({
+        path: '/ws/big.bin',
+        create_dirs: false,
+        atomic: false,
+        append: false,
+        offset: 122880,
+        truncate: false
+      })
+      // 拼接校验完全一致
+      const stitched = new Uint8Array(130_000)
+      let pos = 0
+      for (const r of received) {
+        stitched.set(r.body, pos)
+        pos += r.body.byteLength
+      }
+      expect(stitched).toEqual(bigPayload)
+
+      await client.close()
+    }
+
+    // 2. 极小 max_frame_bytes（2048 < 4096）-> 分片下限钳制到 1024 字节，不会 0 字节死循环
+    {
+      const { client, server } = await createConnectedClient(
+        { heartbeatIntervalMs: 0, maxFrameBytes: 2048 },
+        { max_frame_bytes: 2048 }
+      )
+      const chunkSizes: number[] = []
+      server.setFrameHandler((frame) => {
+        if (frame.kind === SepFrameKind.Req) {
+          chunkSizes.push(frame.body.byteLength)
+          server.sendResOk(frame.streamId, {
+            bytes_written: frame.body.byteLength,
+            mtime_ms: 999
+          })
+        }
+      })
+
+      const data = new Uint8Array(2500).fill(0x2a)
+      const res = await client.writeBytes('/ws/tiny-frame.bin', data)
+      expect(res).toEqual({ bytes_written: 2500, mtime_ms: 999 })
+      expect(chunkSizes).toEqual([1024, 1024, 452])
+
+      await client.close()
+    }
+  })
+
+  it('CLI-WB-02 writeBytes 分片组合语义（offset / append / createNew / createNew+append / createNew+offset）', async () => {
+    const { client, server } = await createConnectedClient(
+      { heartbeatIntervalMs: 0, maxFrameBytes: 8192 },
+      { max_frame_bytes: 8192 }
+    )
+    // maxChunkBytes = Math.max(1024, 8192 - 4096) = 4096
+    const received: Array<{ params: Record<string, unknown>; len: number }> = []
+    server.setFrameHandler((frame) => {
+      if (frame.kind === SepFrameKind.Req) {
+        const meta = decodeJsonMeta<ReqMeta>(frame.meta)
+        received.push({ params: meta.params ?? {}, len: frame.body.byteLength })
+        server.sendResOk(frame.streamId, { bytes_written: frame.body.byteLength, mtime_ms: 500 })
+      }
+    })
+    const payload = new Uint8Array(5000).fill(0x61) // 4096 + 904
+
+    // 1. offset（缺省 truncate=false）
+    received.length = 0
+    await client.writeBytes('/ws/off.bin', payload, { offset: 100 })
+    expect(received).toEqual([
+      {
+        len: 4096,
+        params: {
+          path: '/ws/off.bin',
+          create_dirs: true,
+          atomic: false,
+          append: false,
+          offset: 100,
+          truncate: false
+        }
+      },
+      {
+        len: 904,
+        params: {
+          path: '/ws/off.bin',
+          create_dirs: false,
+          atomic: false,
+          append: false,
+          offset: 4196,
+          truncate: false
+        }
+      }
+    ])
+
+    // 2. offset + explicit truncate: true（仅首片 truncate=true）
+    received.length = 0
+    await client.writeBytes('/ws/off-trunc.bin', payload, { offset: 50, truncate: true })
+    expect(received[0].params.truncate).toBe(true)
+    expect(received[0].params.offset).toBe(50)
+    expect(received[1].params.truncate).toBe(false)
+    expect(received[1].params.offset).toBe(4146)
+
+    // 3. append: true（所有分片 append=true，无 offset/truncate）
+    received.length = 0
+    await client.writeBytes('/ws/app.log', payload, { append: true, mode: 0o644 })
+    expect(received).toEqual([
+      {
+        len: 4096,
+        params: {
+          path: '/ws/app.log',
+          create_dirs: true,
+          atomic: false,
+          append: true,
+          mode: 0o644
+        }
+      },
+      {
+        len: 904,
+        params: {
+          path: '/ws/app.log',
+          create_dirs: false,
+          atomic: false,
+          append: true
+        }
+      }
+    ])
+
+    // 4. createNew: true（首片 create_new=true，后续按 offset 续写且不带 create_new）
+    received.length = 0
+    await client.writeBytes('/ws/new.bin', payload, { createNew: true, mode: 0o600 })
+    expect(received).toEqual([
+      {
+        len: 4096,
+        params: {
+          path: '/ws/new.bin',
+          create_dirs: true,
+          atomic: false,
+          append: false,
+          mode: 0o600,
+          create_new: true
+        }
+      },
+      {
+        len: 904,
+        params: {
+          path: '/ws/new.bin',
+          create_dirs: false,
+          atomic: false,
+          append: false,
+          offset: 4096,
+          truncate: false
+        }
+      }
+    ])
+
+    // 5. createNew + append（首片 create_new=true & append=false，后续 append=true）
+    received.length = 0
+    await client.writeBytes('/ws/new-app.log', payload, { createNew: true, append: true })
+    expect(received).toEqual([
+      {
+        len: 4096,
+        params: {
+          path: '/ws/new-app.log',
+          create_dirs: true,
+          atomic: false,
+          append: false,
+          create_new: true
+        }
+      },
+      {
+        len: 904,
+        params: {
+          path: '/ws/new-app.log',
+          create_dirs: false,
+          atomic: false,
+          append: true
+        }
+      }
+    ])
+
+    // 6. createNew + offset（create_new 优先，首片从 0 建新，后续 offset 从 chunk0 长度续写）
+    received.length = 0
+    await client.writeBytes('/ws/new-off.bin', payload, { createNew: true, offset: 500 })
+    expect(received).toEqual([
+      {
+        len: 4096,
+        params: {
+          path: '/ws/new-off.bin',
+          create_dirs: true,
+          atomic: false,
+          append: false,
+          create_new: true
+        }
+      },
+      {
+        len: 904,
+        params: {
+          path: '/ws/new-off.bin',
+          create_dirs: false,
+          atomic: false,
+          append: false,
+          offset: 4096,
+          truncate: false
+        }
+      }
+    ])
+
+    await client.close()
+  })
+})

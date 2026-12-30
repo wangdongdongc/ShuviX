@@ -109,6 +109,26 @@ export interface FsReadImageResult {
   data: Uint8Array
 }
 
+export interface FsEditTextOptions {
+  oldText: string
+  newText: string
+  dryRun?: boolean
+  expectedSha256?: string
+  contextLines?: number
+  signal?: AbortSignal
+}
+
+export interface FsEditTextResult {
+  diff: string
+  first_changed_line?: number
+  replacer_name: string
+  applied: boolean
+  content_sha256: string
+  file_size: number
+  mtime_ms: number
+  is_shuvix_md: boolean
+}
+
 export interface FsWriteBytesResult {
   bytes_written: number
   mtime_ms: number
@@ -689,6 +709,39 @@ export class ExecClient {
     return queue.iterable
   }
 
+  async editText(path: string, opts: FsEditTextOptions): Promise<FsEditTextResult> {
+    const params: Record<string, unknown> = {
+      path,
+      old_text: opts.oldText,
+      new_text: opts.newText,
+      dry_run: opts.dryRun ?? false
+    }
+    if (opts.expectedSha256 !== undefined) params.expected_sha256 = opts.expectedSha256
+    if (opts.contextLines !== undefined) params.context_lines = opts.contextLines
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        throw new SepError({ code: 'CANCELLED', message: 'editText aborted' })
+      }
+      const streamId = this.allocStreamId()
+      const onAbort = (): void => {
+        this.sendCancel(streamId, 'aborted')
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        const { result } = await this.requestWithId<FsEditTextResult>(
+          streamId,
+          'fs.edit_text',
+          params
+        )
+        return result
+      } finally {
+        opts.signal.removeEventListener('abort', onAbort)
+      }
+    }
+    const { result } = await this.request<FsEditTextResult>('fs.edit_text', params)
+    return result
+  }
+
   async writeBytes(
     path: string,
     data: Uint8Array,
@@ -702,21 +755,74 @@ export class ExecClient {
       mode?: number
     }
   ): Promise<FsWriteBytesResult> {
-    const { result } = await this.request<FsWriteBytesResult>(
-      'fs.write_bytes',
-      {
+    const negotiatedMaxFrame =
+      this.cachedSysInfo?.max_frame_bytes ??
+      this.options.maxFrameBytes ??
+      SEP_DEFAULT_MAX_FRAME_BYTES
+    const maxChunkBytes = Math.min(4 * 1024 * 1024, Math.max(1024, negotiatedMaxFrame - 4096))
+
+    if (data.byteLength <= maxChunkBytes) {
+      const { result } = await this.request<FsWriteBytesResult>(
+        'fs.write_bytes',
+        {
+          path,
+          create_dirs: opts?.createDirs ?? true,
+          atomic: opts?.atomic ?? false,
+          append: opts?.append ?? false,
+          ...(opts?.offset !== undefined ? { offset: opts.offset } : {}),
+          ...(opts?.truncate !== undefined ? { truncate: opts.truncate } : {}),
+          ...(opts?.createNew !== undefined ? { create_new: opts.createNew } : {}),
+          ...(opts?.mode !== undefined ? { mode: opts.mode } : {})
+        },
+        data
+      )
+      return result
+    }
+
+    // Large payload (> maxChunkBytes): automatically split across multiple SEP frames using
+    // offset/append so writing >16MB files never hits the single-frame ceiling.
+    let written = 0
+    let lastMtimeMs = 0
+    const isAppend = opts?.append === true
+    const isCreateNew = opts?.createNew === true
+    // Note: fs_ops.rs gives create_new precedence over offset (always writes from byte 0)
+    const baseOffset = isCreateNew ? 0 : (opts?.offset ?? 0)
+
+    while (written < data.byteLength) {
+      const isFirst = written === 0
+      const end = Math.min(data.byteLength, written + maxChunkBytes)
+      const chunk = data.subarray(written, end)
+
+      const chunkParams: Record<string, unknown> = {
         path,
-        create_dirs: opts?.createDirs ?? true,
-        atomic: opts?.atomic ?? false,
-        append: opts?.append ?? false,
-        ...(opts?.offset !== undefined ? { offset: opts.offset } : {}),
-        ...(opts?.truncate !== undefined ? { truncate: opts.truncate } : {}),
-        ...(opts?.createNew !== undefined ? { create_new: opts.createNew } : {}),
-        ...(opts?.mode !== undefined ? { mode: opts.mode } : {})
-      },
-      data
-    )
-    return result
+        create_dirs: isFirst ? (opts?.createDirs ?? true) : false,
+        atomic: false,
+        append: isFirst && isCreateNew ? false : isAppend
+      }
+      if (isFirst && opts?.mode !== undefined) {
+        chunkParams.mode = opts.mode
+      }
+      if (isFirst && isCreateNew) {
+        chunkParams.create_new = true
+      } else if (!isAppend) {
+        chunkParams.offset = baseOffset + written
+        chunkParams.truncate = isFirst
+          ? opts?.offset !== undefined
+            ? (opts.truncate ?? false)
+            : true
+          : false
+      }
+
+      const { result } = await this.request<FsWriteBytesResult>(
+        'fs.write_bytes',
+        chunkParams,
+        chunk
+      )
+      written += chunk.byteLength
+      lastMtimeMs = result.mtime_ms
+    }
+
+    return { bytes_written: written, mtime_ms: lastMtimeMs }
   }
 
   async netHttp(

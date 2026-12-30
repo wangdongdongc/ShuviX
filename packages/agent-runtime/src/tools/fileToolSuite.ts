@@ -187,6 +187,43 @@ export interface LibraryReadDeps {
   port?: FileSystemPort
 }
 
+export interface ExecEditTextPreview {
+  diff: string
+  firstChangedLine?: number
+  contentSha256: string
+  isShuvixMd: boolean
+}
+
+export interface ExecEditTextApplied {
+  diff: string
+  firstChangedLine?: number
+  mtimeMs: number
+  isShuvixMd: boolean
+}
+
+/**
+ * 执行面原生文本编辑驱动（`shuvix-execd` `fs.edit_text` 两阶段零拷贝）：
+ * - `preview()` 在执行面原地匹配并生成截断 diff + 原文 SHA-256 指纹（返回 `null` 则回落到控制面本地 `applyEdit`）；
+ * - `apply()` 校验 `expectedSha256` 后原地落盘，整份文件绝不跨网回拉。
+ */
+export interface EditTextDriver {
+  preview(
+    portPath: string,
+    params: { path: string; oldText: string; newText: string },
+    signal?: AbortSignal
+  ): Promise<ExecEditTextPreview | null>
+  apply(
+    portPath: string,
+    params: { path: string; oldText: string; newText: string; expectedSha256: string },
+    signal?: AbortSignal
+  ): Promise<ExecEditTextApplied>
+  /**
+   * 远端 / Unkernel 执行面为 true：询问返回后跳过跨时钟的 `assertNotModifiedSinceRead`（额外远端 stat RTT
+   * 且易受宿主/容器时钟偏差误报），由 `apply()` 的 `expectedSha256` 提供不受时钟影响的强一致性校验。
+   */
+  skipPostAskMtimeCheck?: () => boolean
+}
+
 export interface FileToolDeps {
   port: FileSystemPort
   guards: FileGuards
@@ -195,6 +232,8 @@ export interface FileToolDeps {
   /** 安全模块 PEP 门面（统一评估 + 询问挂起；宿主经 SecurityHostProvider 注入平台细节） */
   security: SecurityContext
   decoders?: ReadDecoders
+  /** 可选：执行面原生文本编辑驱动（零整文件回拉；缺省或 preview 返回 null 时走控制面 applyEdit） */
+  editText?: EditTextDriver
   /** 文件库链接（只 read 用；见 LibraryReadDeps） */
   library?: LibraryReadDeps
   /** 内部资源统一网关（`shuvix://<kind>/...`；read / write / edit / move / delete 均在本地路径解析前拦截） */
@@ -259,16 +298,21 @@ export interface FileToolDeps {
 async function reviewWrittenMd(
   deps: FileToolDeps,
   portPath: string,
-  call?: ToolCallScope
+  call?: ToolCallScope,
+  opts?: { writtenContent?: string; isShuvixMd?: boolean }
 ): Promise<string | null> {
   if (!/\.(md|markdown|mdx)$/i.test(portPath)) return null
   const { port, guards } = deps
+  const knowledge = deps.knowledge
+  const rel = knowledge?.locate(portPath) ?? null
+  // 执行面普通 .md（既不在知识库 bundle 内，又已由执行面确认无 shuvix: frontmatter）：直接跳过，零回拉
+  if (opts?.writtenContent === undefined && opts?.isShuvixMd === false && rel === null) {
+    return null
+  }
   try {
     return await guards.withFileLock(portPath, async () => {
-      const text = await port.readFile(portPath)
+      const text = opts?.writtenContent ?? (await port.readFile(portPath))
       const now = new Date()
-      const knowledge = deps.knowledge
-      const rel = knowledge?.locate(portPath) ?? null
       const outcome = reviewShuvixMdWrite(text, fileNameOf(portPath), {
         sessionId: deps.sessionId,
         today: now.toISOString().slice(0, 10),
@@ -333,6 +377,8 @@ export interface WriteFileContentArgs {
   /** port 路径 */
   portPath: string
   content: string
+  /** 调用方已在内存持有旧文件内容时直接传入，避免 applyWrite 为算 diff 再次读盘 */
+  knownOldContent?: string
   signal?: AbortSignal
   call?: ToolCallScope
 }
@@ -355,10 +401,15 @@ export async function writeFileContent(
     args.portPath,
     { path: args.path, content: args.content },
     makeWriteAsk(deps, args.toolName, args.toolCallId, args.portPath, args.signal, args.call),
-    { refuseUnreadOverwrite: (deps.knowledge?.locate(args.portPath) ?? null) !== null }
+    {
+      refuseUnreadOverwrite: (deps.knowledge?.locate(args.portPath) ?? null) !== null,
+      knownOldContent: args.knownOldContent
+    }
   )
-  // 先审阅（可能回写盖章），再广播变更 —— 让面板刷新读到的是最终内容
-  const note = await reviewWrittenMd(deps, args.portPath, args.call)
+  // 先审阅（复用内存中的新内容，零回拉；可能回写盖章），再广播变更 —— 让面板刷新读到的是最终内容
+  const note = await reviewWrittenMd(deps, args.portPath, args.call, {
+    writtenContent: args.content
+  })
   deps.onFileChange?.({ portPath: args.portPath, kind: 'write' }, args.call)
   return { result: res, note }
 }
@@ -840,14 +891,70 @@ class EditFileTool extends FileToolBase<typeof EditParamsSchema> {
       return withNote(result, note)
     }
     const portPath = this.deps.resolvePath(params.path, 'write')
-    const res = await applyEdit(
-      this.deps.port,
-      this.deps.guards,
-      portPath,
-      params,
-      makeWriteAsk(this.deps, this.name, toolCallId, portPath, signal, call)
-    )
-    const note = await reviewWrittenMd(this.deps, portPath, call)
+    const ask = makeWriteAsk(this.deps, this.name, toolCallId, portPath, signal, call)
+    let writtenContent: string | undefined
+    let isShuvixMd: boolean | undefined
+    let res: ToolResult<EditToolDetails>
+
+    if (this.deps.editText) {
+      const driver = this.deps.editText
+      const { guards } = this.deps
+      let fallbackToLocal = false
+      res = await guards.withFileLock(portPath, async () => {
+        const wasRead = guards.hasReadTime(portPath)
+        if (wasRead) {
+          await guards.assertNotModifiedSinceRead(portPath)
+        }
+        const preview = await driver.preview(portPath, params, signal)
+        if (preview === null) {
+          fallbackToLocal = true
+          return {
+            content: [{ type: 'text' as const, text: '' }],
+            details: { type: 'edit' as const, diff: '' }
+          }
+        }
+        if (!wasRead) {
+          guards.recordRead(portPath)
+        }
+        await ask({ path: params.path, diff: preview.diff })
+        if (!driver.skipPostAskMtimeCheck?.()) {
+          await guards.assertNotModifiedSinceRead(portPath)
+        }
+        const applied = await driver.apply(
+          portPath,
+          { ...params, expectedSha256: preview.contentSha256 },
+          signal
+        )
+        guards.recordRead(portPath)
+        isShuvixMd = applied.isShuvixMd
+        return {
+          content: [{ type: 'text' as const, text: `Successfully edited ${params.path}` }],
+          details: {
+            type: 'edit' as const,
+            diff: applied.diff,
+            firstChangedLine: applied.firstChangedLine
+          }
+        }
+      })
+      if (fallbackToLocal) {
+        res = await applyEdit(this.deps.port, this.deps.guards, portPath, params, ask, {
+          onWritten: (content) => {
+            writtenContent = content
+          }
+        })
+      }
+    } else {
+      res = await applyEdit(this.deps.port, this.deps.guards, portPath, params, ask, {
+        onWritten: (content) => {
+          writtenContent = content
+        }
+      })
+    }
+
+    const note = await reviewWrittenMd(this.deps, portPath, call, {
+      writtenContent,
+      isShuvixMd
+    })
     this.deps.onFileChange?.({ portPath, kind: 'edit' }, call)
     return withNote(res, note)
   }

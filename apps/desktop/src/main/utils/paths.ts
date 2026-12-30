@@ -369,10 +369,10 @@ export function getShuvixCliEnv(): {
   const electron = process.execPath
   const isWin = process.platform === 'win32'
   const wrapperName = isWin ? 'shuvix.cmd' : 'shuvix'
-  const cliJs = app.isPackaged
+  const cliJs = app?.isPackaged
     ? join(app.getAppPath(), 'out', 'main', 'cli.js')
     : resolve(__dirname, '../../out/main/cli.js')
-  const wrapper = app.isPackaged
+  const wrapper = app?.isPackaged
     ? join(process.resourcesPath, 'cli', wrapperName)
     : resolve(__dirname, '../../resources/cli', wrapperName)
   return {

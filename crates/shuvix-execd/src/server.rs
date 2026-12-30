@@ -1,3 +1,4 @@
+use crate::edit_ops::{self, EditTextParams};
 use crate::exec_ops::{ExecKillParams, ExecManager, ExecSpawnParams};
 use crate::fs_ops::{
     self, GrepParams, ListFilesParams, MkdirParams, ReadBytesParams, ReadLinkParams,
@@ -544,6 +545,10 @@ fn dispatch_request(
                 read_ops::handle_read_image(p, max_frame_bytes, &cancel)
             })
             .map(|(r, bytes)| Frame::res_ok(stream_id, &r, bytes)),
+            "fs.edit_text" => parse_and_run::<EditTextParams, _>(req.params, |p| {
+                edit_ops::handle_edit_text(p, &cancel)
+            })
+            .map(|r| Frame::res_ok(stream_id, &r, Vec::new())),
             "fs.write_bytes" => parse_and_run::<WriteBytesParams, _>(req.params, |p| {
                 fs_ops::handle_write_bytes(p, &body)
             })

@@ -7,7 +7,7 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import type { FileSystemPort, FileGuards, WriteAskHook } from '../port'
-import { applyWrite } from '../write'
+import { applyWrite, MAX_WRITE_DIFF_OLD_BYTES } from '../write'
 import { applyEdit } from '../edit'
 import { generateDiffString, normalizeToLF } from '../editDiff'
 
@@ -908,4 +908,130 @@ describe('applyEdit — an empty oldText is refused before the no-op check and b
     expect(h.events).toEqual([])
     expect(h.contentOf(P)).toBe('hello\n')
   }, 5000)
+})
+
+// ─── 组：applyWrite 零回拉阈值（RT-WR-01）与已知旧文免读盘（RT-WR-02） ──────────
+
+describe('applyWrite — 大文件跳过旧文回拉与 knownOldContent 零读盘（RT-WR-01 / RT-WR-02）', () => {
+  it('RT-WR-01 512 KiB 阈值边界：<= 512 KiB 仍回拉旧文算 diff，> 512 KiB 跳过 port.readFile 且 ask/details 共享省略提示', async () => {
+    // 1. 恰好等于阈值（512 KiB）：仍读旧文并产出真实 diff
+    {
+      const h = makeHarness()
+      const tail = 'a'.repeat(MAX_WRITE_DIFF_OLD_BYTES - 4)
+      const exactOld = `old\n${tail}`
+      expect(exactOld.length).toBe(MAX_WRITE_DIFF_OLD_BYTES)
+      h.seedFile(P, exactOld)
+      h.seedRead(P)
+      const readSpy = vi.spyOn(h.port, 'readFile')
+      const ask = spyAsk(h)
+
+      const newContent = `replaced\n${tail}`
+      const res = await applyWrite(
+        h.port,
+        h.guards,
+        P,
+        { path: 'exact.txt', content: newContent },
+        ask.hook
+      )
+      expect(readSpy).toHaveBeenCalledTimes(1)
+      expect(res.details.isNewFile).toBe(false)
+      expect(res.details.diff).not.toContain('[diff skipped')
+      expect(res.details.diff).toContain('-1 old')
+      expect(res.details.diff).toContain('+1 replaced')
+      expect(ask.calls).toHaveLength(1)
+      expect(ask.calls[0].diff).toBe(res.details.diff)
+      expect(h.contentOf(P)).toBe(newContent)
+    }
+
+    // 2. 超过阈值 1 字节（512 KiB + 1）：0 次 port.readFile，产出 skipped 提示且 ask/details 一致
+    {
+      const h = makeHarness()
+      const overOld = 'b'.repeat(MAX_WRITE_DIFF_OLD_BYTES + 1)
+      h.seedFile(P, overOld)
+      h.seedRead(P)
+      const readSpy = vi.spyOn(h.port, 'readFile')
+      const ask = spyAsk(h)
+
+      const newContent = 'small replacement\n'
+      const res = await applyWrite(
+        h.port,
+        h.guards,
+        P,
+        { path: 'huge.txt', content: newContent },
+        ask.hook
+      )
+      expect(readSpy).not.toHaveBeenCalled()
+      expect(res.details.isNewFile).toBe(false)
+      expect(res.details.diff).toMatch(
+        /^\[diff skipped — existing file is .+, overwriting with .+\]$/
+      )
+      expect(ask.calls).toHaveLength(1)
+      expect(ask.calls[0].diff).toBe(res.details.diff)
+      expect(ask.calls[0].isNewFile).toBe(false)
+      expect(h.contentOf(P)).toBe(newContent)
+      expect(h.recordReads).toEqual([P])
+    }
+
+    // 3. 自定义 maxDiffOldBytes 覆盖默认阈值（16B 边界 vs 17B 跳过）
+    {
+      const h1 = makeHarness()
+      h1.seedFile(P, '1234567890123456') // 16B
+      const spy1 = vi.spyOn(h1.port, 'readFile')
+      const res1 = await applyWrite(
+        h1.port,
+        h1.guards,
+        P,
+        { path: 'custom.txt', content: 'new' },
+        undefined,
+        { maxDiffOldBytes: 16 }
+      )
+      expect(spy1).toHaveBeenCalledTimes(1)
+      expect(res1.details.diff).toContain('-1 1234567890123456')
+
+      const h2 = makeHarness()
+      h2.seedFile(P, '12345678901234567') // 17B > 16B
+      const spy2 = vi.spyOn(h2.port, 'readFile')
+      const res2 = await applyWrite(
+        h2.port,
+        h2.guards,
+        P,
+        { path: 'custom.txt', content: 'new' },
+        undefined,
+        { maxDiffOldBytes: 16 }
+      )
+      expect(spy2).not.toHaveBeenCalled()
+      expect(res2.details.diff).toContain('[diff skipped — existing file is 17B')
+    }
+  })
+
+  it('RT-WR-02 knownOldContent 零读盘：即使旧文件超 512 KiB 也不调 port.readFile，按 LF 规范化产出精确 diff', async () => {
+    const h = makeHarness()
+    const largeDisk = 'x'.repeat(MAX_WRITE_DIFF_OLD_BYTES + 1024)
+    h.seedFile(P, largeDisk)
+    h.seedRead(P)
+    const readSpy = vi.spyOn(h.port, 'readFile').mockImplementation(() => {
+      throw new Error('port.readFile must not be called when knownOldContent is provided')
+    })
+    const ask = spyAsk(h)
+
+    // 传入 CRLF 的 knownOldContent 与 LF 的新内容：应按 LF 归一化对比，只标出真正改动行
+    const res = await applyWrite(
+      h.port,
+      h.guards,
+      P,
+      { path: 'doc.md', content: 'line1\nline2-edited\n' },
+      ask.hook,
+      { knownOldContent: 'line1\r\nline2\r\n' }
+    )
+
+    expect(readSpy).not.toHaveBeenCalled()
+    expect(res.details.isNewFile).toBe(false)
+    expect(res.details.diff).toContain(' 1 line1')
+    expect(res.details.diff).toContain('-2 line2')
+    expect(res.details.diff).toContain('+2 line2-edited')
+    expect(ask.calls).toHaveLength(1)
+    expect(ask.calls[0].diff).toBe(res.details.diff)
+    expect(h.contentOf(P)).toBe('line1\nline2-edited\n')
+    expect(h.recordReads).toEqual([P])
+  })
 })

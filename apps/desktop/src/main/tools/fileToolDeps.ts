@@ -8,9 +8,11 @@
 import {
   DELETE_DESCRIPTION,
   MOVE_DESCRIPTION,
+  type EditTextDriver,
   type FileToolDeps,
   type ReadDecoders
 } from '@shuvix/agent-runtime'
+import { SepError } from '@shuvix/exec-client'
 import { posix as posixPath } from 'node:path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { createWorkspacePathMapper } from '@shuvix/chat-protocol/sessionWorkspace'
@@ -93,6 +95,31 @@ export function bundleRelOf(absPath: string): string | null {
   return located && !isBuiltinBundle(located.bundle) ? located.rel : null
 }
 
+function rethrowEditSepError(err: unknown, displayPath: string, signal?: AbortSignal): never {
+  const code = err instanceof SepError ? err.code : (err as { code?: unknown } | null)?.code
+  if (signal?.aborted || code === 'CANCELLED' || code === 'ECANCELED') {
+    throw new Error(TOOL_ABORTED)
+  }
+  if (code === 'ENOENT' || code === 'EISDIR') {
+    throw new Error(`File not found: ${displayPath}`)
+  }
+  if (code === 'ECONFLICT') {
+    throw new Error(
+      `File ${displayPath} has been modified since it was last read; please read it again before modifying it.`
+    )
+  }
+  if (code === 'EEDIT_NOOP') {
+    throw new Error(
+      `No change produced: ${displayPath} — newText is identical to oldText; provide a newText that differs.`
+    )
+  }
+  if (code === 'EINVAL' || code === 'EEDIT_NOT_FOUND' || code === 'EEDIT_MULTIPLE') {
+    const msg = err instanceof Error ? err.message : String(err)
+    throw new Error(`${displayPath}: ${msg}`)
+  }
+  throw err
+}
+
 export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoders): FileToolDeps {
   const sid = ctx.sessionId
   const isRemote = (): boolean => isToolRemoteExecEnv(sid)
@@ -144,10 +171,67 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
     remove: (p) => portForPath(p).remove!(p)
   }
 
+  // 执行面原生两阶段文本编辑（shuvix-execd fs.edit_text）：
+  // 匹配、BOM/行尾保留、capped diff 计算与落盘全部在执行面原地完成，零整文件跨网传输；
+  // 控制面本地路径（/config、/data、bots、policies、knowledge 等，且非挂载远端环境）返回 null
+  // 原地走 controlPlaneFileSystemPort 本地 applyEdit，既免 execd 跳转又能直接复用内存文本供 writtenNote / 契约审阅。
+  const editText: EditTextDriver = {
+    skipPostAskMtimeCheck: () => isRemote(),
+    async preview(portPath, params, signal) {
+      if (signal?.aborted) throw new Error(TOOL_ABORTED)
+      if (!isMountedRemote() && isControlPlanePath(portPath)) {
+        return null
+      }
+      const env = await resolveToolExecEnv(sid)
+      if (env.remoteCwd) cachedRemoteCwd = env.remoteCwd
+      if (env.mapGuestPath) cachedMapGuestPath = env.mapGuestPath
+      try {
+        const res = await env.client.editText(portPath, {
+          oldText: params.oldText,
+          newText: params.newText,
+          dryRun: true,
+          signal
+        })
+        return {
+          diff: res.diff,
+          firstChangedLine: res.first_changed_line,
+          contentSha256: res.content_sha256,
+          isShuvixMd: res.is_shuvix_md
+        }
+      } catch (err) {
+        rethrowEditSepError(err, params.path, signal)
+      }
+    },
+    async apply(portPath, params, signal) {
+      if (signal?.aborted) throw new Error(TOOL_ABORTED)
+      const env = await resolveToolExecEnv(sid)
+      if (env.remoteCwd) cachedRemoteCwd = env.remoteCwd
+      if (env.mapGuestPath) cachedMapGuestPath = env.mapGuestPath
+      try {
+        const res = await env.client.editText(portPath, {
+          oldText: params.oldText,
+          newText: params.newText,
+          dryRun: false,
+          expectedSha256: params.expectedSha256,
+          signal
+        })
+        return {
+          diff: res.diff,
+          firstChangedLine: res.first_changed_line,
+          mtimeMs: res.mtime_ms,
+          isShuvixMd: res.is_shuvix_md
+        }
+      } catch (err) {
+        rethrowEditSepError(err, params.path, signal)
+      }
+    }
+  }
+
   const resourceGateway = getDesktopResourceGateway(sid)
 
   return {
     port: dynamicPort,
+    editText,
     guards: {
       hasReadTime: (p) => !!getReadTime(sid, p),
       assertNotModifiedSinceRead: async (p) => {

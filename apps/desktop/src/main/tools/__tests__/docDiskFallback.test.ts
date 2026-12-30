@@ -136,14 +136,18 @@ vi.mock('../../i18n', () => ({ t: (k: string) => k }))
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} })
 }))
-vi.mock('../../utils/paths', () => ({
-  getShuvixKnowledgeRootDir: () => state.kb,
-  getUserKnowledgeRootDir: () => `${state.kb}-user`,
-  getBuiltinKnowledgeDir: () => `${state.kb}-builtin`,
-  getToolResultsDir: () => join(state.dir, 'tool_results'),
-  getDefaultBotsDir: () => state.bots,
-  getDefaultPoliciesDir: () => state.policies
-}))
+vi.mock('../../utils/paths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/paths')>()
+  return {
+    ...actual,
+    getShuvixKnowledgeRootDir: () => state.kb,
+    getUserKnowledgeRootDir: () => `${state.kb}-user`,
+    getBuiltinKnowledgeDir: () => `${state.kb}-builtin`,
+    getToolResultsDir: () => join(state.dir, 'tool_results'),
+    getDefaultBotsDir: () => state.bots,
+    getDefaultPoliciesDir: () => state.policies
+  }
+})
 // 内置库的语言目录从 i18next 现读：钉成 en（同 fileToolDepsKnowledge.test）
 vi.mock('i18next', () => ({ default: { language: 'en', t: (key: string) => `i18n(${key})` } }))
 vi.mock('../../services/knowledge', () => ({ notifyKnowledgeFileChanged: state.notify }))
@@ -151,6 +155,7 @@ vi.mock('../../services/knowledge', () => ({ notifyKnowledgeFileChanged: state.n
 import { DocEditTool, DocInsertTool, DocReadTool } from '../doc'
 import { _resetAll } from '../../utils/toolUtils/fileTime'
 import { nodeFileSystemPort } from '../../utils/toolUtils/nodeFileSystemPort'
+import { controlPlaneFileSystemPort } from '../../utils/toolUtils/controlPlaneFsPort'
 import { appEventBus } from '../../utils/appEventBus'
 import type { ToolContext } from '../../services/toolContext'
 import { createInlinePolicyMdReader } from '@shuvix/agent-runtime/security/builtinPolicies/inlineSources'
@@ -827,5 +832,53 @@ describe('DF-SC 磁盘回落的排期回执', () => {
       expect(out.split(NOT_OPEN)).toHaveLength(2)
       expect(checker.forBotFile.mock.calls).toEqual([[BOT(), p]])
     })
+  })
+
+  it('DT-DOC-01 doc_edit 磁盘回落仅读盘 1 次（透传 knownOldContent 与 writtenContent，免二次/三次读盘）', async () => {
+    // 1. 普通文档 + 触发带 diff 预览的写前询问（aclWrite = []）：
+    //    仅 readDocumentFile 读盘 1 次，applyWrite 复用 knownOldContent 算 diff、reviewWrittenMd 复用 writtenContent
+    state.aclWrite = []
+    const plainDoc = seedDoc('# Title\n\nold paragraph\n', 'dt-doc-01-plain.md')
+    const nodeReadSpy = vi.spyOn(nodeFileSystemPort, 'readFile')
+    const cpReadSpy = vi.spyOn(controlPlaneFileSystemPort, 'readFile')
+    try {
+      const out = await ok(
+        executeTool(editTool(), 'dt-doc-01a', {
+          find: 'old paragraph',
+          replace: 'new paragraph'
+        })
+      )
+      expect(out).toContain('Replaced at line 3.')
+      expect(bytes(plainDoc)).toBe('# Title\n\nnew paragraph\n')
+      // 写前询问确实带上了精确 diff 预览，且总读盘次数严格为 1
+      expect(state.requests).toHaveLength(1)
+      const askPreview = (state.requests[0] as { preview?: AskDiffPreview }).preview
+      expect(askPreview?.kind).toBe('diff')
+      expect(askPreview?.diff).toContain('-3 old paragraph')
+      expect(askPreview?.diff).toContain('+3 new paragraph')
+      expect(nodeReadSpy.mock.calls.length + cpReadSpy.mock.calls.length).toBe(1)
+
+      // 2. 契约 md（带 shuvix: memory v1，触发 reviewWrittenMd 回写盖章）：同样仅读盘 1 次！
+      nodeReadSpy.mockClear()
+      cpReadSpy.mockClear()
+      state.aclWrite = [state.dir]
+      const memDoc = seedDoc(
+        '---\nshuvix: memory v1\nname: dt-doc\ndescription: d\nshuvix-memory-recall: r\n---\nold body\n',
+        'dt-doc-01-mem.md'
+      )
+      const memOut = await ok(
+        executeTool(editTool(), 'dt-doc-01b', {
+          find: 'old body',
+          replace: 'new body'
+        })
+      )
+      expect(memOut).toContain('Filled in for you: shuvix-memory-updated:')
+      expect(bytes(memDoc)).toContain('new body')
+      expect(bytes(memDoc)).toContain(`shuvix-memory-session: ${SID}`)
+      expect(nodeReadSpy.mock.calls.length + cpReadSpy.mock.calls.length).toBe(1)
+    } finally {
+      nodeReadSpy.mockRestore()
+      cpReadSpy.mockRestore()
+    }
   })
 })

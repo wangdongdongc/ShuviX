@@ -42,7 +42,8 @@ export async function applyEdit(
   guards: FileGuards,
   readPath: string,
   params: EditParams,
-  ask?: WriteAskHook
+  ask?: WriteAskHook,
+  opts?: { onWritten?: (finalContent: string) => void }
 ): Promise<ToolResult<EditToolDetails>> {
   return guards.withFileLock(readPath, async () => {
     // 检查文件是否存在
@@ -108,6 +109,7 @@ export async function applyEdit(
 
     const finalContent = bom + restoreLineEndings(newContent, originalEnding)
     await port.writeFile(readPath, finalContent)
+    opts?.onWritten?.(finalContent)
     // 写入后更新读取时间，避免后续编辑被自己的写入触发警告
     guards.recordRead(readPath)
 

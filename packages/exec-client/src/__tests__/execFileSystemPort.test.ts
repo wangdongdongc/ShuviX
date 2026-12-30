@@ -428,4 +428,86 @@ describe('FSP: ExecFileSystemPort 契约适配', () => {
 
     expect(getClient).toHaveBeenCalledTimes(5)
   })
+
+  it('FSP-RB-01 readBytes 跨帧循环精确拼接（length<=0 / 单帧直出 / 多帧钳制拼接 / 提前 EOF / 空片防死循环）', async () => {
+    // 1. length <= 0 直接返回空 Uint8Array 且不调用 client.readBytes
+    {
+      const mock = createMockExecClient()
+      const port = createExecFileSystemPort(() => asExecClient(mock))
+      expect((await port.readBytes('/f', 0, 0)).byteLength).toBe(0)
+      expect((await port.readBytes('/f', 10, -5)).byteLength).toBe(0)
+      expect(mock.readBytes).not.toHaveBeenCalled()
+    }
+
+    // 2. 单帧钳制（每次最多返回 4 字节）：请求 offset=2, length=10 -> 循环 3 次并按 offset+total / length-total 递进
+    {
+      const mock = createMockExecClient()
+      const full = new Uint8Array(20)
+      for (let i = 0; i < full.length; i++) full[i] = i + 100
+      const maxPerCall = 4
+      mock.readBytes.mockImplementation(async (_path, offset, length) => {
+        const take = Math.min(length, maxPerCall, Math.max(0, full.byteLength - offset))
+        const slice = full.slice(offset, offset + take)
+        return {
+          bytes_read: slice.byteLength,
+          total_size: full.byteLength,
+          eof: offset + slice.byteLength >= full.byteLength,
+          data: slice
+        }
+      })
+
+      const port = createExecFileSystemPort(() => asExecClient(mock))
+      const out = await port.readBytes('/clamped.bin', 2, 10)
+      expect(Array.from(out)).toEqual(Array.from(full.slice(2, 12)))
+      expect(mock.readBytes.mock.calls).toEqual([
+        ['/clamped.bin', 2, 10],
+        ['/clamped.bin', 6, 6],
+        ['/clamped.bin', 10, 2]
+      ])
+    }
+
+    // 3. 文件比请求短：中途命中 eof=true 提前结束，返回实际已读字节
+    {
+      const mock = createMockExecClient()
+      mock.readBytes
+        .mockResolvedValueOnce({
+          bytes_read: 3,
+          total_size: 5,
+          eof: false,
+          data: new Uint8Array([1, 2, 3])
+        })
+        .mockResolvedValueOnce({
+          bytes_read: 2,
+          total_size: 5,
+          eof: true,
+          data: new Uint8Array([4, 5])
+        })
+      const port = createExecFileSystemPort(() => asExecClient(mock))
+      const out = await port.readBytes('/short.bin', 0, 100)
+      expect(Array.from(out)).toEqual([1, 2, 3, 4, 5])
+      expect(mock.readBytes).toHaveBeenCalledTimes(2)
+    }
+
+    // 4. 防御性退出：后续响应 data 为空且误报 eof=false 时立即终止不死循环
+    {
+      const mock = createMockExecClient()
+      mock.readBytes
+        .mockResolvedValueOnce({
+          bytes_read: 2,
+          total_size: 10,
+          eof: false,
+          data: new Uint8Array([9, 8])
+        })
+        .mockResolvedValueOnce({
+          bytes_read: 0,
+          total_size: 10,
+          eof: false,
+          data: new Uint8Array(0)
+        })
+      const port = createExecFileSystemPort(() => asExecClient(mock))
+      const out = await port.readBytes('/stalled.bin', 0, 10)
+      expect(Array.from(out)).toEqual([9, 8])
+      expect(mock.readBytes).toHaveBeenCalledTimes(2)
+    }
+  })
 })

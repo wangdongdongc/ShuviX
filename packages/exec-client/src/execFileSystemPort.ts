@@ -150,9 +150,30 @@ export function createExecFileSystemPort(
     },
 
     async readBytes(path: string, offset: number, length: number): Promise<Uint8Array> {
+      if (length <= 0) return new Uint8Array(0)
       const client = await getClient()
-      const res = await client.readBytes(path, offset, length)
-      return res.data
+      const first = await client.readBytes(path, offset, length)
+      if (first.eof || first.data.byteLength >= length || first.data.byteLength === 0) {
+        return first.data
+      }
+      // Single fs.read_bytes is clamped to max_frame_bytes - 512 (~16MB); loop for larger reads.
+      const chunks: Uint8Array[] = [first.data]
+      let total = first.data.byteLength
+      while (total < length) {
+        const next = await client.readBytes(path, offset + total, length - total)
+        if (next.data.byteLength > 0) {
+          chunks.push(next.data)
+          total += next.data.byteLength
+        }
+        if (next.eof || next.data.byteLength === 0) break
+      }
+      const out = new Uint8Array(total)
+      let pos = 0
+      for (const c of chunks) {
+        out.set(c, pos)
+        pos += c.byteLength
+      }
+      return out
     },
 
     async writeFile(path: string, content: string): Promise<void> {

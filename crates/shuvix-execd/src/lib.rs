@@ -8,6 +8,7 @@ pub mod http_ops;
 pub mod mcp_ops;
 pub mod protocol;
 pub mod pty_ops;
+pub mod edit_ops;
 pub mod read_ops;
 pub mod server;
 pub mod ssh_ops;

@@ -6,6 +6,12 @@ import type { ToolResult } from '../tools/toolResult'
 import type { WriteToolDetails } from '@shuvix/chat-protocol/types/chatMessage'
 import type { FileSystemPort, FileGuards, WriteAskHook } from './port'
 import { capDiffString, generateDiffString, normalizeToLF } from './editDiff'
+import { formatSize } from './truncate'
+
+/** 覆写已有文件时为生成 diff 预览而回拉旧文件的体积上限（512 KiB）；超出则跳过全文对比，避免拉回几十 MB 旧文件 */
+export const MAX_WRITE_DIFF_OLD_BYTES = 512 * 1024
+
+const utf8Encoder = new TextEncoder()
 
 export interface WriteParams {
   /** 展示用路径 */
@@ -35,6 +41,10 @@ export async function applyWrite(
      * 挑中已有的名字时 write 会把别人的条目整篇换掉 —— 读过再改的才算知道自己在覆盖什么。
      */
     refuseUnreadOverwrite?: boolean
+    /** 已有文件超过此字节数时不回拉全文算 diff（缺省 512 KiB） */
+    maxDiffOldBytes?: number
+    /** 调用方已在内存持有旧文件内容时直接传入（如 doc_* 磁盘回落），免二次读盘 */
+    knownOldContent?: string
   }
 ): Promise<ToolResult<WriteToolDetails>> {
   return guards.withFileLock(readPath, async () => {
@@ -50,17 +60,28 @@ export async function applyWrite(
         `${params.path} already exists in the knowledge base and you have not read it — read it and change it with edit, or write the new entry under another file name`
       )
     }
-    let oldContent = ''
-    if (!isNewFile) {
+    const maxDiffOldBytes = opts?.maxDiffOldBytes ?? MAX_WRITE_DIFF_OLD_BYTES
+    let diff: string
+    if (isNewFile) {
+      diff = capDiffString(generateDiffString('', normalizeToLF(params.content)).diff)
+    } else if (opts?.knownOldContent !== undefined) {
+      diff = capDiffString(
+        generateDiffString(normalizeToLF(opts.knownOldContent), normalizeToLF(params.content)).diff
+      )
+    } else if (st.size > maxDiffOldBytes) {
+      const newBytes = utf8Encoder.encode(params.content).byteLength
+      diff = `[diff skipped — existing file is ${formatSize(st.size)}, overwriting with ${formatSize(newBytes)}]`
+    } else {
+      let oldContent = ''
       try {
         oldContent = await port.readFile(readPath)
       } catch {
         oldContent = ''
       }
+      diff = capDiffString(
+        generateDiffString(normalizeToLF(oldContent), normalizeToLF(params.content)).diff
+      )
     }
-    const diff = capDiffString(
-      generateDiffString(normalizeToLF(oldContent), normalizeToLF(params.content)).diff
-    )
 
     // 写入前询问 —— 同样在锁内，理由见 applyEdit
     if (ask) {

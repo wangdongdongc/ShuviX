@@ -130,7 +130,7 @@ export {
   type ReadTextParams,
   type ReadTextContentOptions
 } from './fileTools/read'
-export { applyWrite, type WriteParams } from './fileTools/write'
+export { applyWrite, MAX_WRITE_DIFF_OLD_BYTES, type WriteParams } from './fileTools/write'
 export { applyEdit, type EditParams } from './fileTools/edit'
 export { buildTree } from './fileTools/ls'
 export {
@@ -586,6 +586,9 @@ export {
   MOVE_DESCRIPTION,
   DELETE_DESCRIPTION,
   type FileChangeEvent,
+  type EditTextDriver,
+  type ExecEditTextApplied,
+  type ExecEditTextPreview,
   type FileToolDeps,
   type LibraryReadDeps,
   type FileToolSuite,
