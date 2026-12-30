@@ -42,6 +42,8 @@ export interface ExecSshClientPort {
       hops: ExecSshHopParams[]
       command: string
       timeout_ms?: number
+      spill_uri?: string
+      inline_max_bytes?: number
     },
     signal?: AbortSignal
   ): Promise<{
@@ -50,6 +52,10 @@ export interface ExecSshClientPort {
     exit_code: number
     timed_out: boolean
     aborted: boolean
+    spilled?: boolean
+    total_bytes?: number
+    total_lines?: number
+    disk_capped?: boolean
   }>
   sshUpload(
     params: {

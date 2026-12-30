@@ -54,7 +54,20 @@ import type {
   InputRequest,
   InputResponse
 } from '@shuvix/chat-protocol/types/inputRequest'
-import { initShellParser } from '@shuvix/agent-runtime'
+import {
+  DEFAULT_MAX_BYTES,
+  DEFAULT_MAX_LINES,
+  formatSize,
+  initShellParser,
+  processToolOutput,
+  type ExecSshClientPort,
+  type SpillSink
+} from '@shuvix/agent-runtime'
+import {
+  APP_SCHEMA_MIGRATIONS,
+  type SshCredentialRecord,
+  type SshCredentialSafeRecord
+} from '@shuvix/app-storage'
 
 // mock 路径按**测试文件**解析：被测模块在 services/builtinMcp/，测试在其 __tests__/ 下
 const logged = vi.hoisted(() => ({ lines: [] as string[] }))
@@ -163,7 +176,13 @@ vi.mock('../../toolContext', async () => {
     }
   }
 })
-vi.mock('../../../utils/paths', () => ({ buildSpawnEnv: () => ({}) }))
+vi.mock('../../../utils/paths', async () => {
+  const { isSafeWorkspaceId } = await import('@shuvix/chat-protocol/sessionWorkspace')
+  return {
+    buildSpawnEnv: () => ({}),
+    isSafeSessionId: (id: string) => isSafeWorkspaceId(id)
+  }
+})
 // 工厂表（../index）同时登记了 browser / database / chrome —— 它们的桌面接线会拉进 Electron 的浏览器
 // 面板、凭据 DAO 与会话 DAO，这份测试只关心 ssh，也只核对工厂表的键，所以换成空工厂
 vi.mock('../browserServer', () => ({ createDesktopBrowserMcpServerFactory: () => () => undefined }))
@@ -174,6 +193,9 @@ vi.mock('../databaseServer', () => ({
 vi.mock('../chromeServer', () => ({
   createChromeMcpServerFactory: () => () => undefined,
   CHROME_MCP_SERVER_NAME: 'chrome'
+}))
+vi.mock('../webSearchServer', () => ({
+  createDesktopWebSearchMcpServerFactory: () => () => undefined
 }))
 
 /**
@@ -320,7 +342,11 @@ vi.mock('node:child_process', cp.factory)
 
 import { migrations } from '../../../dao/migrations'
 import { BUILTIN_MCP_FACTORIES } from '../index'
-import { createSshMcpServerFactory, sshRuntimeStatuses } from '../sshServer'
+import {
+  createSshMcpServerFactory,
+  sshRuntimeStatuses,
+  type ManagedSshStorePort
+} from '../sshServer'
 import { listSshHosts } from '../sshConfig'
 import type { DesktopBuiltinMcpScope } from '../types'
 import {
@@ -2434,11 +2460,12 @@ describe('ssh 内置服务器传输结果的翻译', () => {
 // ─── 装配期对账 ──────────────────────────────────────────────────────────
 
 describe('内置能力服务器的清单', () => {
-  it('SSHS-U-41: 工厂表的键与迁移种下、留到最新的内置行同名（v22 种 ssh，v27 种 browser，v28 种 database，v29 种 chrome；v37 种的 plan 由 v42 删掉）', () => {
+  it('SSHS-U-41: 工厂表的键与迁移种下、留到最新的内置行同名（v22 种 ssh，v27 种 browser，v28 种 database，v29 种 chrome，v47 种 web_search；v37 种的 plan 由 v42 删掉）', async () => {
     // 两边对不上 = 会话里勾了这台服务器、建连时 registry 抛「No builtin MCP server registered」。
     // 新增一台内置能力服务器 = 工厂表加一行 + 一条种子迁移，这条用例就是那对括号；撤掉一台 = 删工厂 + 一条删行迁移
     // （任务列表 plan 2026-11-14 转为内置工具 update_plan，v42 按 id 删了它的种子行）。
-    // v22 把名字写死在 SQL 里，v27 / v28 / v29 / v37 用绑定参数（(id, name, createdAt, updatedAt)）—— 两种都认
+    // v22 把名字写死在 SQL 里，v27 / v28 / v29 / v37 用绑定参数（(id, name, createdAt, updatedAt)），
+    // v47（@shuvix/app-storage）经 db.exec 写死 id 与 name —— 三种都认
     /** 种下的内置 inproc 行：id → 名字 */
     const seeded = new Map<string, string>()
     const db = {
@@ -2458,7 +2485,13 @@ describe('内置能力服务器的清单', () => {
           if (typeof args[0] === 'string' && typeof name === 'string') seeded.set(args[0], name)
         }
       }),
-      exec: (): void => {}
+      exec: (sql: string): void => {
+        const m =
+          /INSERT[\s\S]*INTO\s+mcp_servers[\s\S]*VALUES\s*\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'inproc'/i.exec(
+            sql
+          )
+        if (m) seeded.set(m[1], m[2])
+      }
     }
 
     for (const version of [22, 27, 28, 29, 37, 42]) {
@@ -2466,9 +2499,12 @@ describe('内置能力服务器的清单', () => {
       expect(m, `迁移 v${version} 应当存在（内置能力服务器的种子 / 撤行）`).toBeDefined()
       m!.up(db as unknown as Parameters<(typeof migrations)[number]['up']>[0])
     }
+    const v47 = APP_SCHEMA_MIGRATIONS.find((x) => x.version === 47)
+    expect(v47, '迁移 v47 应当存在（web_search 种子行）').toBeDefined()
+    await v47!.up(db as unknown as Parameters<(typeof APP_SCHEMA_MIGRATIONS)[number]['up']>[0])
 
     const live = [...seeded.values()].sort()
-    expect(live).toEqual(['browser', 'chrome', 'database', 'ssh'])
+    expect(live).toEqual(['browser', 'chrome', 'database', 'ssh', 'web_search'])
     expect(Object.keys(BUILTIN_MCP_FACTORIES).sort()).toEqual(live)
   })
 })
@@ -2944,5 +2980,409 @@ describe('ssh exec 经远端任务（runner）', () => {
     expect(textOf(r)).toContain('known_hosts')
     expect(control.exec).toHaveLength(0)
     expect(remote.runs).toHaveLength(0)
+  })
+})
+
+// ─── 托管 SSH 主机执行面原地 spill_uri 落盘（SSHS-SP-01 ~ SSHS-SP-07） ──────────
+
+describe('ssh 托管主机执行面原地 spill_uri 落盘', () => {
+  const MANAGED_RECORD: SshCredentialRecord = {
+    id: 'managed-prod-1',
+    name: 'managed-prod',
+    host: '10.20.30.40',
+    port: 2222,
+    username: 'ops',
+    authType: 'password',
+    privateKey: '',
+    passphrase: '',
+    password: 'secret-password',
+    jumpHostId: null,
+    description: 'production managed host',
+    createdAt: 1,
+    updatedAt: 1
+  }
+
+  const MANAGED_SAFE: SshCredentialSafeRecord = {
+    id: MANAGED_RECORD.id,
+    name: MANAGED_RECORD.name,
+    host: MANAGED_RECORD.host,
+    port: MANAGED_RECORD.port,
+    username: MANAGED_RECORD.username,
+    authType: MANAGED_RECORD.authType,
+    hasPrivateKey: false,
+    hasPassphrase: false,
+    hasPassword: true,
+    jumpHostId: null,
+    description: MANAGED_RECORD.description,
+    createdAt: 1,
+    updatedAt: 1
+  }
+
+  const managedStore: ManagedSshStorePort = {
+    findAllSafe: () => [MANAGED_SAFE],
+    findById: (id) => (id === MANAGED_RECORD.id ? MANAGED_RECORD : undefined)
+  }
+
+  type SshExecCallParams = Parameters<ExecSshClientPort['sshExec']>[0]
+  type SshExecCallResult = Awaited<ReturnType<ExecSshClientPort['sshExec']>>
+
+  async function openManaged(opts: {
+    sessionId?: string
+    onSshExec?: (params: SshExecCallParams, signal?: AbortSignal) => Promise<SshExecCallResult>
+  }): Promise<{
+    client: Client
+    clientTransport: Transport
+    execCalls: SshExecCallParams[]
+  }> {
+    const execCalls: SshExecCallParams[] = []
+    const fakeExecClient: ExecSshClientPort = {
+      sshTest: async () => ({ success: true }),
+      sshExec: async (params, signal) => {
+        execCalls.push(params)
+        if (opts.onSshExec) return opts.onSshExec(params, signal)
+        return {
+          stdout: 'ok\n',
+          stderr: '',
+          exit_code: 0,
+          timed_out: false,
+          aborted: false
+        }
+      },
+      sshUpload: async () => ({ ok: true, bytes: 0 }),
+      sshDownload: async () => ({ ok: true, bytes: 0 }),
+      sshDisconnect: async () => ({ was_connected: false, closed: [] })
+    }
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await createSshMcpServerFactory({
+      configPath,
+      managedStore,
+      execClient: () => fakeExecClient
+    })(
+      {
+        sessionId: opts.sessionId ?? 'sess-managed-1',
+        requestUserInput: async () => ({ kind: 'ask', allowed: true }),
+        emitChatEvent: () => {}
+      },
+      serverTransport
+    )
+    const client = new Client({ name: 'test-managed', version: '0.0.0' })
+    await client.connect(clientTransport)
+    return { client, clientTransport, execCalls }
+  }
+
+  it('SSHS-SP-01: 托管 SSH exec 下发 spill_uri 与 inline_max_bytes，并清洗 toolCallId（含空串兜底）', async () => {
+    writeConfig('')
+    const { client, clientTransport, execCalls } = await openManaged({ sessionId: 'sess-safe-01' })
+
+    // 1. 携带含路径字符的 toolCallId -> 清洗为安全文件名
+    const r1 = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'ls -la' }),
+      { 'shuvix.dev/toolCallId': 'call/a:b..c?d' }
+    )
+    expect(r1.isError).toBeFalsy()
+    expect(execCalls).toHaveLength(1)
+    expect(execCalls[0]).toMatchObject({
+      session_id: 'sess-safe-01',
+      alias: 'managed-prod',
+      command: 'ls -la',
+      spill_uri: 'shuvix://tool-result/sess-safe-01/call_a_b__c_d.txt',
+      inline_max_bytes: DEFAULT_MAX_BYTES
+    })
+
+    // 2. 缺省 toolCallId（空串） -> 回退为 ssh-<timestamp>.txt
+    const r2 = await callTool(client, 'exec', execArgs({ host: 'managed-prod', command: 'pwd' }))
+    expect(r2.isError).toBeFalsy()
+    expect(execCalls).toHaveLength(2)
+    expect(execCalls[1].spill_uri).toMatch(/^shuvix:\/\/tool-result\/sess-safe-01\/ssh-\d+\.txt$/)
+    expect(execCalls[1].inline_max_bytes).toBe(DEFAULT_MAX_BYTES)
+
+    await clientTransport.close()
+  })
+
+  it.each(['', '.', '..', '../escape', 'a/b', 'a\\b'])(
+    'SSHS-SP-02: 不安全 sessionId (%j) 不下发 spill_uri 与 inline_max_bytes',
+    async (badSessionId) => {
+      writeConfig('')
+      const { client, clientTransport, execCalls } = await openManaged({
+        sessionId: badSessionId,
+        onSshExec: async () => ({
+          stdout: 'still runs inline\n',
+          stderr: '',
+          exit_code: 0,
+          timed_out: false,
+          aborted: false,
+          // 即使底层误报 spilled: true，没有 spillUri 也不应输出逻辑 URI banner
+          spilled: true,
+          total_bytes: 99999,
+          total_lines: 500
+        })
+      })
+
+      const r = await callTool(
+        client,
+        'exec',
+        execArgs({ host: 'managed-prod', command: 'echo hi' }),
+        { 'shuvix.dev/toolCallId': 'tc-unsafe' }
+      )
+      expect(r.isError).toBeFalsy()
+      expect(execCalls).toHaveLength(1)
+      expect(execCalls[0]).not.toHaveProperty('spill_uri')
+      expect(execCalls[0]).not.toHaveProperty('inline_max_bytes')
+      expect(textOf(r)).toBe('still runs inline')
+      expect(textOf(r)).not.toContain('Full output saved to:')
+
+      await clientTransport.close()
+    }
+  )
+
+  it('SSHS-SP-03: spilled=true 返回逻辑 URI（不泄露 sessionId / 物理路径）并保留退出码与超时标注', async () => {
+    writeConfig('')
+    let mode: 'ok' | 'exit' | 'timeout' = 'ok'
+    const { client, clientTransport } = await openManaged({
+      sessionId: 'secret-session-uuid-999',
+      onSshExec: async () => ({
+        stdout:
+          'FIRST-LINE\n\n... [omitted 110.0KB from middle of 120.6KB total output] ...\n\nLAST-LINE',
+        stderr: '',
+        exit_code: mode === 'exit' ? 7 : mode === 'timeout' ? 124 : 0,
+        timed_out: mode === 'timeout',
+        aborted: false,
+        spilled: true,
+        total_bytes: 123_456,
+        total_lines: 4_200
+      })
+    })
+
+    // 1. 正常退出码 0
+    mode = 'ok'
+    const rOk = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'cat big.log' }),
+      { 'shuvix.dev/toolCallId': 'tc-big-1' }
+    )
+    expect(rOk.isError).toBeFalsy()
+    const tOk = textOf(rOk)
+    expect(tOk).toContain(`[Output truncated: 4200 lines / ${formatSize(123_456)}]`)
+    expect(tOk).toContain('[Full output saved to: shuvix://tool-result/tc-big-1.txt]')
+    expect(tOk).toContain('[IMPORTANT: Use the Read or Grep tool to inspect the full output]')
+    expect(tOk).toContain('FIRST-LINE')
+    expect(tOk).toContain('LAST-LINE')
+    expect(tOk).not.toContain('secret-session-uuid-999')
+    expect(tOk).not.toMatch(/\/tool_results\//)
+    expect(tOk).not.toContain('[Exit code:')
+    expect(tOk).not.toContain('[Command timed out')
+
+    // 2. 非零退出码
+    mode = 'exit'
+    const rExit = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'make' }),
+      { 'shuvix.dev/toolCallId': 'tc-big-2' }
+    )
+    expect(textOf(rExit)).toContain('[Full output saved to: shuvix://tool-result/tc-big-2.txt]')
+    expect(textOf(rExit)).toContain('\n\n[Exit code: 7]')
+
+    // 3. 超时（优先于非零退出码标注）
+    mode = 'timeout'
+    const rTimeout = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'tail -f app.log', timeout: 15 }),
+      { 'shuvix.dev/toolCallId': 'tc-big-3' }
+    )
+    expect(textOf(rTimeout)).toContain('[Full output saved to: shuvix://tool-result/tc-big-3.txt]')
+    expect(textOf(rTimeout)).toContain('\n\n[Command timed out after 15s]')
+    expect(textOf(rTimeout)).not.toContain('[Exit code:')
+
+    await clientTransport.close()
+  })
+
+  it('SSHS-SP-04: 接入真实 processToolOutput，常规大输出与 30,000 行极短行预览均零回弹不覆写原文件', async () => {
+    writeConfig('')
+    // 1. 常规 ~8.5 KiB 预览
+    const regularPreview =
+      `${Array.from({ length: 80 }, (_, i) => `head line ${i}: ${'x'.repeat(40)}`).join('\n')}\n\n` +
+      '... [omitted 1.2MB from middle of 1.2MB total output] ...\n\n' +
+      Array.from({ length: 80 }, (_, i) => `tail line ${i}: ${'y'.repeat(40)}`).join('\n')
+
+    // 2. D2 回归：30,000 行极短行 "a\n" 在 execd 经 80+80 行上限截断后的预览（~165 行，远低于 maxLines=2000）
+    const shortLinePreview =
+      `${Array.from({ length: 80 }, () => 'a').join('\n')}\n\n` +
+      '... [omitted 58.3KB from middle of 58.6KB total output] ...\n\n' +
+      Array.from({ length: 80 }, () => 'a').join('\n')
+
+    const scenarios = [
+      { id: 'tc-reg', preview: regularPreview, bytes: 1_250_000, lines: 18_000 },
+      { id: 'tc-short-30k', preview: shortLinePreview, bytes: 60_000, lines: 30_000 }
+    ]
+
+    for (const sc of scenarios) {
+      const { client, clientTransport } = await openManaged({
+        sessionId: 'sess-zero-boomerang',
+        onSshExec: async () => ({
+          stdout: sc.preview,
+          stderr: '',
+          exit_code: 0,
+          timed_out: false,
+          aborted: false,
+          spilled: true,
+          total_bytes: sc.bytes,
+          total_lines: sc.lines
+        })
+      })
+
+      const r = await callTool(
+        client,
+        'exec',
+        execArgs({ host: 'managed-prod', command: 'seq 30000' }),
+        { 'shuvix.dev/toolCallId': sc.id }
+      )
+      const toolText = textOf(r)
+
+      const writeSpy = vi.fn<SpillSink['write']>(async () => ({
+        locator: 'shuvix://tool-result/OVERWRITTEN.txt'
+      }))
+      const processed = await processToolOutput({
+        toolCallId: sc.id,
+        fullText: toolText,
+        strategy: 'middle',
+        maxBytes: DEFAULT_MAX_BYTES,
+        maxLines: DEFAULT_MAX_LINES,
+        sink: { write: writeSpy }
+      })
+
+      expect(processed.truncated).toBe(false)
+      expect(processed.persisted).toBe(false)
+      expect(writeSpy).not.toHaveBeenCalled()
+      expect(processed.text).toBe(toolText)
+
+      await clientTransport.close()
+    }
+  })
+
+  it('SSHS-SP-05: spilled 为 false 或 undefined 时原样返回（不加 spill banner），空输出兜底 (no output)', async () => {
+    writeConfig('')
+    let nextRes: SshExecCallResult = {
+      stdout: 'hello out',
+      stderr: 'warn err',
+      exit_code: 0,
+      timed_out: false,
+      aborted: false,
+      spilled: false
+    }
+    const { client, clientTransport } = await openManaged({
+      sessionId: 'sess-inline',
+      onSshExec: async () => nextRes
+    })
+
+    // 1. spilled: false
+    const rFalse = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'echo hi' }),
+      { 'shuvix.dev/toolCallId': 'tc-inline-1' }
+    )
+    expect(textOf(rFalse)).toBe('hello out\nwarn err')
+    expect(textOf(rFalse)).not.toContain('[Output truncated:')
+
+    // 2. spilled: undefined + 非零退出码
+    nextRes = {
+      stdout: 'partial',
+      stderr: '',
+      exit_code: 2,
+      timed_out: false,
+      aborted: false
+    }
+    const rUndef = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'false' }),
+      { 'shuvix.dev/toolCallId': 'tc-inline-2' }
+    )
+    expect(textOf(rUndef)).toBe('partial\n\n[Exit code: 2]')
+    expect(textOf(rUndef)).not.toContain('[Output truncated:')
+
+    // 3. 空输出
+    nextRes = {
+      stdout: '',
+      stderr: '',
+      exit_code: 0,
+      timed_out: false,
+      aborted: false
+    }
+    const rEmpty = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'true' }),
+      { 'shuvix.dev/toolCallId': 'tc-inline-3' }
+    )
+    expect(textOf(rEmpty)).toBe('(no output)')
+
+    await clientTransport.close()
+  })
+
+  it('SSHS-SP-06: aborted=true 返回 isError=true 与 Aborted（即便携带 spilled=true）', async () => {
+    writeConfig('')
+    const { client, clientTransport } = await openManaged({
+      sessionId: 'sess-abort',
+      onSshExec: async () => ({
+        stdout: 'partial preview',
+        stderr: '',
+        exit_code: 130,
+        timed_out: false,
+        aborted: true,
+        spilled: true,
+        total_bytes: 70_000,
+        total_lines: 1000
+      })
+    })
+
+    const r = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'sleep 999' }),
+      { 'shuvix.dev/toolCallId': 'tc-abort' }
+    )
+    expect(r.isError).toBe(true)
+    expect(textOf(r)).toBe('Aborted')
+
+    await clientTransport.close()
+  })
+
+  it('SSHS-SP-07: spilled=true 且预览经清理后为空串时，仅输出 header（无多余空段）', async () => {
+    writeConfig('')
+    const { client, clientTransport } = await openManaged({
+      sessionId: 'sess-clean-empty',
+      onSshExec: async () => ({
+        stdout: '   \r\n\t   ',
+        stderr: '',
+        exit_code: 0,
+        timed_out: false,
+        aborted: false,
+        spilled: true,
+        total_bytes: 65_536,
+        total_lines: 120
+      })
+    })
+
+    const r = await callTool(
+      client,
+      'exec',
+      execArgs({ host: 'managed-prod', command: 'printf "\\n"' }),
+      { 'shuvix.dev/toolCallId': 'tc-blank-preview' }
+    )
+    expect(r.isError).toBeFalsy()
+    expect(r.content[0]?.text).toBe(
+      `[Output truncated: 120 lines / ${formatSize(65_536)}]\n` +
+        `[Full output saved to: shuvix://tool-result/tc-blank-preview.txt]\n` +
+        `[IMPORTANT: Use the Read or Grep tool to inspect the full output]`
+    )
+
+    await clientTransport.close()
   })
 })

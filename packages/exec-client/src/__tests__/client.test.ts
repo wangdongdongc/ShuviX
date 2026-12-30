@@ -1761,3 +1761,271 @@ describe('ExecClient fs.edit_text 与 writeBytes 分片（CLI-ET / CLI-WB）', (
     await client.close()
   })
 })
+
+describe('CLI-SP: sshExec 与 mcpCallTool 原地 spill_uri 透传与取消', () => {
+  it('CLI-SP-01 sshExec 透传 spill_uri / inline_max_bytes，原样解包 spilled / total_bytes / total_lines / disk_capped 与 EINVAL', async () => {
+    const { client, server } = await createConnectedClient()
+
+    const hop = {
+      host: '10.0.0.1',
+      port: 22,
+      username: 'ops',
+      auth_type: 'key' as const,
+      private_key: '-----BEGIN OPENSSH PRIVATE KEY-----',
+      passphrase: '',
+      password: ''
+    }
+
+    // 1. 携带 spill_uri & inline_max_bytes，并回传完整溢出元信息（含 disk_capped）
+    const pSpilled = client.sshExec({
+      session_id: 'sess-01',
+      alias: 'prod',
+      hops: [hop],
+      command: 'cat /var/log/huge.log',
+      timeout_ms: 30_000,
+      spill_uri: 'shuvix://tool-result/sess-01/call_1.txt',
+      inline_max_bytes: 51_200
+    })
+
+    const reqSpilled = server.sentFrames.at(-1)!
+    expect(reqSpilled.kind).toBe(SepFrameKind.Req)
+    expect(decodeJsonMeta<ReqMeta>(reqSpilled.meta)).toEqual({
+      method: 'ssh.exec',
+      params: {
+        session_id: 'sess-01',
+        alias: 'prod',
+        hops: [hop],
+        command: 'cat /var/log/huge.log',
+        timeout_ms: 30_000,
+        spill_uri: 'shuvix://tool-result/sess-01/call_1.txt',
+        inline_max_bytes: 51_200
+      }
+    })
+
+    server.sendResOk(reqSpilled.streamId, {
+      stdout: 'HEAD\n\n... [omitted 10.0MB from middle of 10.0MB total output] ...\n\nTAIL',
+      stderr: '',
+      exit_code: 0,
+      timed_out: false,
+      aborted: false,
+      spilled: true,
+      total_bytes: 10_485_760,
+      total_lines: 120_000,
+      disk_capped: true
+    })
+
+    await expect(pSpilled).resolves.toEqual({
+      stdout: 'HEAD\n\n... [omitted 10.0MB from middle of 10.0MB total output] ...\n\nTAIL',
+      stderr: '',
+      exit_code: 0,
+      timed_out: false,
+      aborted: false,
+      spilled: true,
+      total_bytes: 10_485_760,
+      total_lines: 120_000,
+      disk_capped: true
+    })
+
+    // 2. 不传 spill_uri 的内联返回：可选溢出字段缺席
+    const pInline = client.sshExec({
+      session_id: 'sess-01',
+      alias: 'prod',
+      hops: [hop],
+      command: 'echo ok'
+    })
+    const reqInline = server.sentFrames.at(-1)!
+    const inlineMeta = decodeJsonMeta<ReqMeta>(reqInline.meta)
+    expect(inlineMeta.method).toBe('ssh.exec')
+    expect(inlineMeta.params).not.toHaveProperty('spill_uri')
+    expect(inlineMeta.params).not.toHaveProperty('inline_max_bytes')
+
+    server.sendResOk(reqInline.streamId, {
+      stdout: 'ok\n',
+      stderr: '',
+      exit_code: 0,
+      timed_out: false,
+      aborted: false
+    })
+    const inlineRes = await pInline
+    expect(inlineRes.spilled).toBeUndefined()
+    expect(inlineRes.total_bytes).toBeUndefined()
+    expect(inlineRes.total_lines).toBeUndefined()
+    expect(inlineRes.disk_capped).toBeUndefined()
+
+    // 3. 服务端返回 EINVAL（如非法 spill_uri）时以 SepError('EINVAL') reject
+    const pInvalid = client.sshExec({
+      session_id: 'sess-01',
+      alias: 'prod',
+      hops: [hop],
+      command: 'echo ok',
+      spill_uri: 'shuvix://tool-result/../escape.txt'
+    })
+    const reqInvalid = server.sentFrames.at(-1)!
+    server.sendResErr(reqInvalid.streamId, {
+      code: 'EINVAL',
+      message: 'Invalid spill_uri segment'
+    })
+    await expectRejectsSepError(pInvalid, 'EINVAL')
+
+    // 4. AbortSignal：预取消不发帧，在途 abort 发 CANCEL 帧
+    const beforeAbort = server.sentFrames.length
+    const preAc = new AbortController()
+    preAc.abort()
+    await expectRejectsSepError(
+      client.sshExec(
+        { session_id: 'sess-01', alias: 'prod', hops: [hop], command: 'sleep 10' },
+        preAc.signal
+      ),
+      'CANCELLED'
+    )
+    expect(server.sentFrames.length).toBe(beforeAbort)
+
+    const ac = new AbortController()
+    const pAbort = client.sshExec(
+      { session_id: 'sess-01', alias: 'prod', hops: [hop], command: 'sleep 10' },
+      ac.signal
+    )
+    const reqAbort = server.sentFrames.at(-1)!
+    ac.abort()
+    const cancelFrame = server.sentFrames.at(-1)!
+    expect(cancelFrame.kind).toBe(SepFrameKind.Cancel)
+    expect(cancelFrame.streamId).toBe(reqAbort.streamId)
+    server.sendResOk(reqAbort.streamId, {
+      stdout: '',
+      stderr: '',
+      exit_code: 130,
+      timed_out: false,
+      aborted: true
+    })
+    await expect(pAbort).resolves.toMatchObject({ aborted: true, exit_code: 130 })
+
+    await client.close()
+  })
+
+  it('CLI-SP-02 mcpCallTool 透传 spill_uri / inline_max_bytes，原样解包 spilled / total_bytes / total_lines / disk_capped、EINVAL 与 AbortSignal Cancel 帧', async () => {
+    const { client, server } = await createConnectedClient()
+
+    const mcpServer = {
+      id: 'srv-1',
+      name: 'docs',
+      transport: 'http' as const,
+      url: 'http://127.0.0.1:8080/mcp'
+    }
+
+    // 1. 携带 spill_uri & inline_max_bytes，完整回传溢出元信息（含 D3 disk_capped）
+    const pSpilled = client.mcpCallTool({
+      server: mcpServer,
+      tool_name: 'search',
+      arguments: { q: 'all' },
+      timeout_ms: 60_000,
+      spill_uri: 'shuvix://tool-result/sess-02/mcp_call_9.txt',
+      inline_max_bytes: 51_200
+    })
+
+    const reqSpilled = server.sentFrames.at(-1)!
+    expect(reqSpilled.kind).toBe(SepFrameKind.Req)
+    expect(decodeJsonMeta<ReqMeta>(reqSpilled.meta)).toEqual({
+      method: 'mcp.call_tool',
+      params: {
+        server: mcpServer,
+        tool_name: 'search',
+        arguments: { q: 'all' },
+        timeout_ms: 60_000,
+        spill_uri: 'shuvix://tool-result/sess-02/mcp_call_9.txt',
+        inline_max_bytes: 51_200
+      }
+    })
+
+    server.sendResOk(reqSpilled.streamId, {
+      content: [
+        { type: 'text', text: 'HEAD\n\n... [omitted 5.0MB] ...\n\nTAIL' },
+        { type: 'image', data: 'iVBORw0=', mimeType: 'image/png' }
+      ],
+      is_error: false,
+      spilled: true,
+      total_bytes: 5_242_880,
+      total_lines: 65_536,
+      disk_capped: true
+    })
+
+    await expect(pSpilled).resolves.toEqual({
+      content: [
+        { type: 'text', text: 'HEAD\n\n... [omitted 5.0MB] ...\n\nTAIL' },
+        { type: 'image', data: 'iVBORw0=', mimeType: 'image/png' }
+      ],
+      is_error: false,
+      spilled: true,
+      total_bytes: 5_242_880,
+      total_lines: 65_536,
+      disk_capped: true
+    })
+
+    // 2. 内联返回：不带可选溢出字段
+    const pInline = client.mcpCallTool({
+      server: mcpServer,
+      tool_name: 'ping',
+      arguments: {}
+    })
+    const reqInline = server.sentFrames.at(-1)!
+    const inlineMeta = decodeJsonMeta<ReqMeta>(reqInline.meta)
+    expect(inlineMeta.method).toBe('mcp.call_tool')
+    expect(inlineMeta.params).not.toHaveProperty('spill_uri')
+    expect(inlineMeta.params).not.toHaveProperty('inline_max_bytes')
+
+    server.sendResOk(reqInline.streamId, {
+      content: [{ type: 'text', text: 'pong' }],
+      is_error: false
+    })
+    const inlineRes = await pInline
+    expect(inlineRes.spilled).toBeUndefined()
+    expect(inlineRes.total_bytes).toBeUndefined()
+    expect(inlineRes.total_lines).toBeUndefined()
+    expect(inlineRes.disk_capped).toBeUndefined()
+
+    // 3. EINVAL 错误透传
+    const pInvalid = client.mcpCallTool({
+      server: mcpServer,
+      tool_name: 'search',
+      spill_uri: 'shuvix://tool-result/only-one'
+    })
+    const reqInvalid = server.sentFrames.at(-1)!
+    server.sendResErr(reqInvalid.streamId, {
+      code: 'EINVAL',
+      message: 'spill_uri must have exactly 2 segments'
+    })
+    await expectRejectsSepError(pInvalid, 'EINVAL')
+
+    // 4. AbortSignal：预取消不发帧；在途 abort 发 CANCEL 帧并在服务端回 CANCELLED 后 reject
+    const beforePre = server.sentFrames.length
+    const preAc = new AbortController()
+    preAc.abort()
+    await expectRejectsSepError(
+      client.mcpCallTool({ server: mcpServer, tool_name: 'slow' }, preAc.signal),
+      'CANCELLED'
+    )
+    expect(server.sentFrames.length).toBe(beforePre)
+
+    const ac = new AbortController()
+    const pCancel = client.mcpCallTool(
+      {
+        server: mcpServer,
+        tool_name: 'slow',
+        spill_uri: 'shuvix://tool-result/sess-02/cancel.txt'
+      },
+      ac.signal
+    )
+    const reqCancel = server.sentFrames.at(-1)!
+    ac.abort()
+    const cancelFrame = server.sentFrames.at(-1)!
+    expect(cancelFrame.kind).toBe(SepFrameKind.Cancel)
+    expect(cancelFrame.streamId).toBe(reqCancel.streamId)
+
+    server.sendResErr(reqCancel.streamId, {
+      code: 'CANCELLED',
+      message: 'MCP operation cancelled'
+    })
+    await expectRejectsSepError(pCancel, 'CANCELLED')
+
+    await client.close()
+  })
+})

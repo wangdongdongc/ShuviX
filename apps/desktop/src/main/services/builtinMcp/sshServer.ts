@@ -19,7 +19,9 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import {
+  DEFAULT_MAX_BYTES,
   builtinCallOwnerOf,
+  formatSize,
   resolveSshHopChain,
   toExecSshHops,
   validateSshHopCredentials,
@@ -27,6 +29,7 @@ import {
   type CallOwner,
   type ExecSshClientPort
 } from '@shuvix/agent-runtime'
+import { toolResultResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import type { SshCredentialRecord, SshCredentialSafeRecord } from '@shuvix/app-storage'
 import { listSshHosts, defaultSshConfigPath, type SshHostEntry } from './sshConfig'
 import {
@@ -54,6 +57,8 @@ import type { RuntimeStatus } from '@shuvix/chat-protocol/events'
 import { getDesktopSecurityContext, resolveProjectConfig, TOOL_ABORTED } from '../toolContext'
 import { isAbsolute, posix as posixPath, resolve as resolvePath } from 'path'
 import { sanitizeBinaryOutput, collapseProgressOutput } from '../../utils/toolUtils/shell'
+import { spillFileName } from '../../utils/toolUtils/processToolOutput'
+import { isSafeSessionId } from '../../utils/paths'
 import type { DesktopBuiltinMcpScope } from './types'
 import { createLogger } from '../../logger'
 
@@ -664,19 +669,41 @@ export async function createSshMcpServer(
         const hops = await resolveSshHopChain(cred, (id) => store?.findById(id))
         validateSshHopCredentials(hops)
         const client = await getManagedExecClient()
+        const fileName = spillFileName(toolCallId || `ssh-${Date.now()}`)
+        const spillUri = isSafeSessionId(scope.sessionId)
+          ? toolResultResourceUri(fileName, scope.sessionId)
+          : undefined
         const result = await client.sshExec(
           {
             session_id: scope.sessionId,
             alias: alias.alias,
             hops: toExecSshHops(hops),
             command,
-            timeout_ms: timeoutSec * 1000
+            timeout_ms: timeoutSec * 1000,
+            ...(spillUri ? { spill_uri: spillUri, inline_max_bytes: DEFAULT_MAX_BYTES } : {})
           },
           signal
         )
         markManagedConnected(alias.alias)
         await publishConnections(alias.alias)
         if (result.aborted) return err('Aborted')
+        if (result.spilled && spillUri) {
+          const logicalUri = toolResultResourceUri(fileName)
+          const totalBytes = result.total_bytes ?? 0
+          const totalLines = result.total_lines ?? 0
+          const header =
+            `[Output truncated: ${totalLines} lines / ${formatSize(totalBytes)}]\n` +
+            `[Full output saved to: ${logicalUri}]\n` +
+            `[IMPORTANT: Use the Read or Grep tool to inspect the full output]`
+          const preview = collapseProgressOutput(
+            sanitizeBinaryOutput(result.stdout),
+            command
+          ).trim()
+          let text = preview ? `${header}\n\n${preview}` : header
+          if (result.timed_out) text += `\n\n[Command timed out after ${timeoutSec}s]`
+          else if (result.exit_code !== 0) text += `\n\n[Exit code: ${result.exit_code}]`
+          return { content: [{ type: 'text' as const, text }] }
+        }
         const raw = [result.stdout, result.stderr].filter(Boolean).join('\n')
         let text = collapseProgressOutput(sanitizeBinaryOutput(raw), command)
         if (result.timed_out) text += `\n\n[Command timed out after ${timeoutSec}s]`

@@ -1,4 +1,5 @@
 use crate::protocol::SepError;
+use crate::spill::{maybe_spill_mcp_content, resolve_spill_uri};
 use http::{HeaderName, HeaderValue};
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::{RoleClient, RunningService, ServiceExt};
@@ -108,12 +109,24 @@ pub struct McpCallToolParams {
     #[serde(default)]
     pub arguments: serde_json::Value,
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub spill_uri: Option<String>,
+    #[serde(default)]
+    pub inline_max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct McpCallToolResult {
     pub content: Vec<serde_json::Value>,
     pub is_error: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spilled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_lines: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_capped: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -431,6 +444,11 @@ impl McpManager {
         if params.server.id.is_empty() || params.tool_name.is_empty() {
             return Err(SepError::new("EINVAL", "server.id and tool_name are required"));
         }
+        let spill_path = match params.spill_uri.as_deref() {
+            Some(uri) if !uri.is_empty() => Some(resolve_spill_uri(uri)?),
+            _ => None,
+        };
+        let inline_max_bytes = params.inline_max_bytes;
         let timeout = Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_CALL_TIMEOUT_MS));
         let pool = Arc::clone(&self.pool);
         self.rt.block_on(async move {
@@ -458,13 +476,31 @@ impl McpManager {
                         }
                     };
 
-                    let content = result
+                    let content: Vec<serde_json::Value> = result
                         .content
                         .into_iter()
                         .filter_map(|c| serde_json::to_value(&c).ok())
                         .collect();
                     let is_error = result.is_error.unwrap_or(false);
-                    Ok(McpCallToolResult { content, is_error })
+                    if let Some(ref path) = spill_path {
+                        let out = maybe_spill_mcp_content(content, path, inline_max_bytes)?;
+                        return Ok(McpCallToolResult {
+                            content: out.content,
+                            is_error,
+                            spilled: if out.spilled { Some(true) } else { None },
+                            total_bytes: out.total_bytes,
+                            total_lines: out.total_lines,
+                            disk_capped: if out.disk_capped { Some(true) } else { None },
+                        });
+                    }
+                    Ok(McpCallToolResult {
+                        content,
+                        is_error,
+                        spilled: None,
+                        total_bytes: None,
+                        total_lines: None,
+                        disk_capped: None,
+                    })
                 },
                 timeout,
                 &cancel,

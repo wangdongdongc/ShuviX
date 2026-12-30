@@ -27,6 +27,7 @@ import {
   McpManager,
   STDERR_TAIL_CHARS,
   mcpContentToToolContent,
+  type ExecMcpClientPort,
   type McpToolMeta,
   type McpDiscoveredTool,
   type McpRegistrationOptions,
@@ -39,7 +40,9 @@ import {
   invokeTool,
   type InvokedToolResult
 } from '../tools/testing/invokeTool'
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from '../fileTools/truncate'
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize } from '../fileTools/truncate'
+import { wrapDurableOutput } from '../toolOutput/wrapDurableOutput'
+import type { SpillSink } from '../toolOutput/spill'
 
 // ─── 假件 ────────────────────────────────────────────────────────────────
 
@@ -3563,5 +3566,360 @@ describe('Codemode Phase 2 · McpManager callers 透传', () => {
       expect(declRegs[0]!.callers).toBeUndefined()
       expect('callers' in declRegs[0]!).toBe(false)
     }
+  })
+})
+
+describe('MCP-SP: 外部 MCP 经 execd 原地 spill_uri 零拷贝落盘', () => {
+  type ExecCallParams = Parameters<ExecMcpClientPort['mcpCallTool']>[0]
+  type ExecCallResult = Awaited<ReturnType<ExecMcpClientPort['mcpCallTool']>>
+
+  interface ExecdHarness {
+    mgr: McpManager
+    execPort: ExecMcpClientPort
+    getExecClient: Mock<(scope?: BuiltinMcpScope) => Promise<ExecMcpClientPort>>
+    createTransport: Mock<(server: McpServer, scope?: BuiltinMcpScope) => Transport>
+    createdTransports: FakeTransport[]
+    callHistory: ExecCallParams[]
+    scopesSeen: Array<BuiltinMcpScope | undefined>
+  }
+
+  function setupExecd(
+    rows: McpServer[],
+    opts?: {
+      toolsByServer?: Record<string, McpDiscoveredTool[]>
+      onCallTool?: (params: ExecCallParams, signal?: AbortSignal) => Promise<ExecCallResult>
+    }
+  ): ExecdHarness {
+    const map = new Map(rows.map((r) => [r.id, r]))
+    const store: McpStore = {
+      findById: (id) => map.get(id),
+      findEnabled: () => [...map.values()].filter((s) => s.isEnabled === 1),
+      findAll: () => [...map.values()],
+      updateCachedTools: vi.fn((id, toolsJson) => {
+        const s = map.get(id)
+        if (s) s.cachedTools = toolsJson
+      })
+    }
+
+    const callHistory: ExecCallParams[] = []
+    const scopesSeen: Array<BuiltinMcpScope | undefined> = []
+    const execPort: ExecMcpClientPort = {
+      mcpListTools: vi.fn(async ({ server }) => ({
+        tools: opts?.toolsByServer?.[server.name] ?? [tool('search')]
+      })),
+      mcpCallTool: vi.fn(async (params, signal) => {
+        callHistory.push(params)
+        if (opts?.onCallTool) return opts.onCallTool(params, signal)
+        return {
+          content: [{ type: 'text', text: 'inline ok' }],
+          is_error: false
+        }
+      }),
+      mcpDisconnect: vi.fn(async () => ({ ok: true }))
+    }
+    const getExecClient = vi.fn(async (scope?: BuiltinMcpScope) => {
+      scopesSeen.push(scope)
+      return execPort
+    })
+
+    const createdTransports: FakeTransport[] = []
+    const createTransport = vi.fn((server: McpServer, scope?: BuiltinMcpScope): Transport => {
+      const t = new FakeTransport(server, { tools: [tool('exec')] }, scope)
+      createdTransports.push(t)
+      return t
+    })
+
+    const mgr = new McpManager({ store, createTransport, getExecClient })
+    return {
+      mgr,
+      execPort,
+      getExecClient,
+      createTransport,
+      createdTransports,
+      callHistory,
+      scopesSeen
+    }
+  }
+
+  it('MCP-SP-01: 外部 stdio/http 经 getExecClient 传 spill_uri 与 inline_max_bytes，清洗 toolCallId 并以 || 兜底空串', async () => {
+    const h = setupExecd([
+      row({
+        id: 'http-1',
+        name: 'docs',
+        type: 'http',
+        url: 'http://127.0.0.1:9000/mcp'
+      }),
+      row({
+        id: 'stdio-1',
+        name: 'fs-mcp',
+        type: 'stdio',
+        command: 'node',
+        args: '["server.js"]',
+        url: ''
+      })
+    ])
+
+    // 1. HTTP 外部服务器（活连接注册项）：清洗非法字符
+    await h.mgr.connect('http-1', { sessionId: 'sess-mcp-01' })
+    const httpRegs = h.mgr.getRegistrationsByServerName('docs', 'sess-mcp-01')
+    expect(httpRegs).toHaveLength(1)
+    await executeTool(httpRegs[0]!, 'call/a:b..c?d', { q: 'hi' }, new AbortController().signal)
+    expect(h.callHistory[0]).toMatchObject({
+      server: { id: 'http-1', name: 'docs', transport: 'http', url: 'http://127.0.0.1:9000/mcp' },
+      tool_name: 'search',
+      spill_uri: 'shuvix://tool-result/sess-mcp-01/call_a_b__c_d.txt',
+      inline_max_bytes: DEFAULT_MAX_BYTES
+    })
+
+    // 2. stdio 外部服务器（声明快照注册项）：超长 toolCallId 截断至 128 字符
+    const stdioRegs = h.mgr.registrationsFromDeclarations('fs-mcp', 'sess-mcp-01', [
+      {
+        name: 'search',
+        inputSchema: { type: 'object', properties: {} },
+        trusted: false
+      }
+    ])
+    const longId = 'k'.repeat(200)
+    await executeTool(stdioRegs[0]!, longId, {}, new AbortController().signal)
+    expect(h.callHistory[1]).toMatchObject({
+      server: {
+        id: 'stdio-1',
+        name: 'fs-mcp',
+        transport: 'stdio',
+        command: 'node',
+        args: ['server.js']
+      },
+      spill_uri: `shuvix://tool-result/sess-mcp-01/${'k'.repeat(128)}.txt`,
+      inline_max_bytes: DEFAULT_MAX_BYTES
+    })
+
+    // 3. D6.5 回归：空串 toolCallId 使用 || 兜底时间戳，推进时钟后两次调用不撞名
+    vi.setSystemTime(new Date('2026-12-30T00:00:00.000Z'))
+    await executeTool(httpRegs[0]!, '', {}, new AbortController().signal)
+    vi.advanceTimersByTime(5)
+    await executeTool(httpRegs[0]!, '', {}, new AbortController().signal)
+
+    const uri1 = h.callHistory[2]!.spill_uri
+    const uri2 = h.callHistory[3]!.spill_uri
+    expect(uri1).toMatch(/^shuvix:\/\/tool-result\/sess-mcp-01\/mcp-\d+\.txt$/)
+    expect(uri2).toMatch(/^shuvix:\/\/tool-result\/sess-mcp-01\/mcp-\d+\.txt$/)
+    expect(uri1).not.toBe(uri2)
+    expect(h.createTransport).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['undefined', undefined],
+    ['empty string', ''],
+    ['single dot (D4)', '.'],
+    ['double dot', '..'],
+    ['traversal', '../escape'],
+    ['posix slash', 'a/b'],
+    ['windows backslash', 'a\\b'],
+    ['NUL byte', 's\0id'],
+    ['over 128 chars', 's'.repeat(129)]
+  ] as const)(
+    'MCP-SP-02: 不安全或缺失 sessionId（%s）不下发 spill_uri 与 inline_max_bytes',
+    async (_label, badSessionId) => {
+      const h = setupExecd([row({ id: 'http-1', name: 'docs' })], {
+        onCallTool: async () => ({
+          content: [{ type: 'text', text: 'plain result' }],
+          is_error: false,
+          // 即使底层误报 spilled: true，没有 spillUri 也不应拼 banner
+          spilled: true,
+          total_bytes: 99_999,
+          total_lines: 500
+        })
+      })
+      await h.mgr.connect('http-1')
+      const regs = h.mgr.getRegistrationsByServerName('docs', badSessionId)
+      const res = await executeTool(regs[0]!, 'tc-1', {}, new AbortController().signal)
+
+      expect(h.callHistory).toHaveLength(1)
+      expect(h.callHistory[0]).not.toHaveProperty('spill_uri')
+      expect(h.callHistory[0]).not.toHaveProperty('inline_max_bytes')
+      const textBlock = res.content.find((b) => b.type === 'text')
+      expect(textBlock?.type === 'text' ? textBlock.text : '').toBe('plain result')
+    }
+  )
+
+  it('MCP-SP-03: spilled=true 在首个 text 块前插逻辑 URI banner（不泄露 sessionId），保留非文本块顺序', async () => {
+    const h = setupExecd([row({ id: 'http-1', name: 'docs' })], {
+      onCallTool: async () => ({
+        content: [
+          { type: 'image', data: 'iVBORw0=', mimeType: 'image/png' },
+          { type: 'text', text: 'HEAD-PREVIEW\n\n... [omitted 90.0KB] ...\n\nTAIL-PREVIEW' },
+          { type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav' }
+        ],
+        is_error: false,
+        spilled: true,
+        total_bytes: 102_400,
+        total_lines: 2_500
+      })
+    })
+    await h.mgr.connect('http-1', { sessionId: 'secret-sid-abc' })
+    const regs = h.mgr.getRegistrationsByServerName('docs', 'secret-sid-abc')
+    const res = await executeTool(regs[0]!, 'call-img-1', {}, new AbortController().signal)
+
+    expect(res.isError).toBeFalsy()
+    // 第一个块仍为 image（mcpContentToToolContent 保留图片块），随后是带 banner 的文本（含 audio 说明）
+    expect(res.content[0]).toEqual({ type: 'image', data: 'iVBORw0=', mimeType: 'image/png' })
+    expect(res.content[1]?.type).toBe('text')
+    const txt = res.content[1]?.type === 'text' ? res.content[1].text : ''
+    expect(txt).toContain(`[Output truncated: 2500 lines / ${formatSize(102_400)}]`)
+    expect(txt).toContain('[Full output saved to: shuvix://tool-result/call-img-1.txt]')
+    expect(txt).toContain('[IMPORTANT: Use the Read or Grep tool to inspect the full output]')
+    expect(txt).toContain('HEAD-PREVIEW')
+    expect(txt).toContain('TAIL-PREVIEW')
+    expect(txt).toContain('[audio: audio/wav')
+    expect(txt).not.toContain('secret-sid-abc')
+  })
+
+  it('MCP-SP-04: spilled=true 且无 text 块时 unshift banner；空 text 块时不附多余空段', async () => {
+    // 1. 仅含非文本块 -> banner unshift 到索引 0，原 image 保留在索引 1
+    const hNoText = setupExecd([row({ id: 'http-1', name: 'docs' })], {
+      onCallTool: async () => ({
+        content: [{ type: 'image', data: 'iVBORw0=', mimeType: 'image/png' }],
+        is_error: false,
+        spilled: true,
+        total_bytes: 80_000,
+        total_lines: 1_000
+      })
+    })
+    await hNoText.mgr.connect('http-1', { sessionId: 's-notext' })
+    const noTextReg = hNoText.mgr.getRegistrationsByServerName('docs', 's-notext')[0]!
+    const rNoText = await executeTool(noTextReg, 'tc-notext', {}, new AbortController().signal)
+    expect(rNoText.content).toHaveLength(2)
+    expect(rNoText.content[0]?.type).toBe('text')
+    expect(rNoText.content[0]?.type === 'text' ? rNoText.content[0].text : '').toBe(
+      `[Output truncated: 1000 lines / ${formatSize(80_000)}]\n` +
+        `[Full output saved to: shuvix://tool-result/tc-notext.txt]\n` +
+        `[IMPORTANT: Use the Read or Grep tool to inspect the full output]`
+    )
+    expect(rNoText.content[1]).toEqual({ type: 'image', data: 'iVBORw0=', mimeType: 'image/png' })
+
+    // 2. 空 text 块 -> 直接替换为 banner（无尾部 "\n\n"）
+    const hEmptyText = setupExecd([row({ id: 'http-2', name: 'docs2' })], {
+      onCallTool: async () => ({
+        content: [{ type: 'text', text: '' }],
+        is_error: false,
+        spilled: true,
+        total_bytes: 60_000,
+        total_lines: 500
+      })
+    })
+    await hEmptyText.mgr.connect('http-2', { sessionId: 's-emptytext' })
+    const emptyReg = hEmptyText.mgr.getRegistrationsByServerName('docs2', 's-emptytext')[0]!
+    const rEmpty = await executeTool(emptyReg, 'tc-emptytext', {}, new AbortController().signal)
+    expect(rEmpty.content).toEqual([
+      {
+        type: 'text',
+        text:
+          `[Output truncated: 500 lines / ${formatSize(60_000)}]\n` +
+          `[Full output saved to: shuvix://tool-result/tc-emptytext.txt]\n` +
+          `[IMPORTANT: Use the Read or Grep tool to inspect the full output]`
+      }
+    ])
+  })
+
+  it('MCP-SP-05: is_error=true 且 spilled=true 保留错误标记并附带逻辑 URI banner', async () => {
+    const h = setupExecd([row({ id: 'http-1', name: 'docs' })], {
+      onCallTool: async () => ({
+        content: [{ type: 'text', text: 'STACK TRACE HEAD\n...\nSTACK TRACE TAIL' }],
+        is_error: true,
+        spilled: true,
+        total_bytes: 75_000,
+        total_lines: 900
+      })
+    })
+    await h.mgr.connect('http-1', { sessionId: 's-err' })
+    const reg = h.mgr.getRegistrationsByServerName('docs', 's-err')[0]!
+    const res = await executeTool(reg, 'tc-err-1', {}, new AbortController().signal)
+
+    expect(res.isError).toBe(true)
+    const msg = await failureText(Promise.resolve(res))
+    expect(msg).toContain('[MCP Error]')
+    expect(msg).toContain(`[Output truncated: 900 lines / ${formatSize(75_000)}]`)
+    expect(msg).toContain('[Full output saved to: shuvix://tool-result/tc-err-1.txt]')
+    expect(msg).toContain('STACK TRACE HEAD')
+    expect(msg).toContain('STACK TRACE TAIL')
+
+    // 直接通过 callTool 也保留 isError: true（即使不传 sessionId 仍保留 isError）
+    const rawRes = await h.mgr.callTool('http-1', 'search', {}, undefined, {
+      toolCallId: 'tc-err-raw'
+    })
+    expect(rawRes.isError).toBe(true)
+  })
+
+  it('MCP-SP-06: wrapDurableOutput 包装下常规大输出与 30,000 行极短行预览均零回弹不触发二次落盘', async () => {
+    const regularPreview =
+      `${Array.from({ length: 80 }, (_, i) => `row ${i}: ${'v'.repeat(40)}`).join('\n')}\n\n` +
+      '... [omitted 900.0KB from middle of 908.5KB total output] ...\n\n' +
+      Array.from({ length: 80 }, (_, i) => `tail ${i}: ${'w'.repeat(40)}`).join('\n')
+
+    // D2 回归：30,000 行 "a\n" 在 execd 经 80+80 行上限截断后的预览
+    const shortLinePreview =
+      `${Array.from({ length: 80 }, () => 'a').join('\n')}\n\n` +
+      '... [omitted 58.3KB from middle of 58.6KB total output] ...\n\n' +
+      Array.from({ length: 80 }, () => 'a').join('\n')
+
+    const scenarios = [
+      { callId: 'mcp-reg', preview: regularPreview, bytes: 930_000, lines: 12_000 },
+      { callId: 'mcp-short-30k', preview: shortLinePreview, bytes: 60_000, lines: 30_000 }
+    ]
+
+    for (const sc of scenarios) {
+      const h = setupExecd([row({ id: 'http-1', name: 'docs' })], {
+        onCallTool: async () => ({
+          content: [{ type: 'text', text: sc.preview }],
+          is_error: false,
+          spilled: true,
+          total_bytes: sc.bytes,
+          total_lines: sc.lines
+        })
+      })
+      await h.mgr.connect('http-1', { sessionId: 'sess-wrap' })
+      const reg = h.mgr.getRegistrationsByServerName('docs', 'sess-wrap')[0]!
+
+      const sinkWrite = vi.fn<SpillSink['write']>(async () => ({
+        locator: 'shuvix://tool-result/BOOMERANG.txt'
+      }))
+      const wrapped = wrapDurableOutput(reg, {
+        spill: true,
+        sink: { write: sinkWrite },
+        maxBytes: DEFAULT_MAX_BYTES,
+        maxLines: DEFAULT_MAX_LINES
+      })
+
+      const inv = await invokeTool(wrapped, {}, { callId: sc.callId })
+      expect(inv.result.isError).toBeFalsy()
+      expect(sinkWrite).not.toHaveBeenCalled()
+      expect(inv.result.diagnostics ?? []).toEqual([])
+      const text = inv.result.content[0]?.type === 'text' ? inv.result.content[0].text : ''
+      expect(text).toContain(`[Full output saved to: shuvix://tool-result/${sc.callId}.txt]`)
+      expect(text).toContain(sc.preview)
+    }
+  })
+
+  it('MCP-SP-07: inproc 内置服务器始终走 createTransport，绝不调用 getExecClient', async () => {
+    const h = setupExecd([
+      row({ id: 'ssh-id', name: 'ssh', type: 'inproc', isBuiltin: 1, url: '' })
+    ])
+
+    const connected = await h.mgr.ensureServerByName('ssh', { sessionId: 'sess-inproc' })
+    expect(connected).toEqual({ ok: true })
+    expect(h.getExecClient).not.toHaveBeenCalled()
+    expect(h.createTransport).toHaveBeenCalledTimes(1)
+
+    const regs = h.mgr.getRegistrationsByServerName('ssh', 'sess-inproc')
+    expect(regs).toHaveLength(1)
+    const res = await executeTool(regs[0]!, 'tc-inproc-1', {}, new AbortController().signal)
+
+    expect(res.isError).toBeFalsy()
+    expect(h.getExecClient).not.toHaveBeenCalled()
+    expect(h.callHistory).toHaveLength(0)
+    expect(h.createdTransports[0]!.toolCalls).toHaveLength(1)
+    expect(res.content[0]?.type === 'text' ? res.content[0].text : '').toBe(
+      'handled by sess-inproc'
+    )
   })
 })

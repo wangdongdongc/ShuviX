@@ -1,4 +1,5 @@
 use crate::protocol::SepError;
+use crate::spill::{resolve_spill_uri, SshOutputCapture};
 use russh::client::{self, AuthResult, Handle};
 use russh::keys::{decode_secret_key, PrivateKeyWithHashAlg, PublicKey};
 use russh::{ChannelMsg, Disconnect};
@@ -89,6 +90,10 @@ pub struct SshExecParams {
     pub hops: Vec<SshHopParams>,
     pub command: String,
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub spill_uri: Option<String>,
+    #[serde(default)]
+    pub inline_max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +103,14 @@ pub struct SshExecResult {
     pub exit_code: i32,
     pub timed_out: bool,
     pub aborted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spilled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_lines: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_capped: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,6 +223,11 @@ impl SshManager {
                 "session_id, alias, and command are required",
             ));
         }
+        let spill_path = match params.spill_uri.as_deref() {
+            Some(uri) if !uri.is_empty() => Some(resolve_spill_uri(uri)?),
+            _ => None,
+        };
+        let inline_max_bytes = params.inline_max_bytes;
         let timeout = Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_EXEC_TIMEOUT_MS));
         let pool = Arc::clone(&self.pool);
         self.rt.block_on(async move {
@@ -232,45 +250,51 @@ impl SshManager {
                 .await
                 .map_err(|e| SepError::new("SSH_ERROR", format!("exec request failed: {e}")))?;
 
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
+            let mut capture = SshOutputCapture::new(spill_path, inline_max_bytes);
             let mut exit_code: Option<i32> = None;
             let deadline = tokio::time::Instant::now() + timeout;
+
+            let build_result = |capture: SshOutputCapture,
+                                exit_code: i32,
+                                timed_out: bool,
+                                aborted: bool|
+             -> SshExecResult {
+                let out = capture.finish();
+                SshExecResult {
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                    exit_code,
+                    timed_out,
+                    aborted,
+                    spilled: if out.spilled { Some(true) } else { None },
+                    total_bytes: out.total_bytes,
+                    total_lines: out.total_lines,
+                    disk_capped: if out.disk_capped { Some(true) } else { None },
+                }
+            };
 
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = channel.close().await;
-                    return Ok(SshExecResult {
-                        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                        exit_code: 130,
-                        timed_out: false,
-                        aborted: true,
-                    });
+                    return Ok(build_result(capture, 130, false, true));
                 }
 
                 let now = tokio::time::Instant::now();
                 if now >= deadline {
                     let _ = channel.close().await;
-                    return Ok(SshExecResult {
-                        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                        exit_code: 124,
-                        timed_out: true,
-                        aborted: false,
-                    });
+                    return Ok(build_result(capture, 124, true, false));
                 }
 
                 let wait_step = (deadline - now).min(Duration::from_millis(200));
                 match tokio::time::timeout(wait_step, channel.wait()).await {
                     Ok(Some(ChannelMsg::Data { data })) => {
-                        stdout.extend_from_slice(&data);
+                        capture.push_stdout(&data);
                     }
                     Ok(Some(ChannelMsg::ExtendedData { data, ext })) => {
                         if ext == 1 {
-                            stderr.extend_from_slice(&data);
+                            capture.push_stderr(&data);
                         } else {
-                            stdout.extend_from_slice(&data);
+                            capture.push_stdout(&data);
                         }
                     }
                     Ok(Some(ChannelMsg::ExitStatus { exit_status })) => {
@@ -287,13 +311,7 @@ impl SshManager {
                 }
             }
 
-            Ok(SshExecResult {
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                exit_code: exit_code.unwrap_or(0),
-                timed_out: false,
-                aborted: false,
-            })
+            Ok(build_result(capture, exit_code.unwrap_or(0), false, false))
         })
     }
 
@@ -957,6 +975,8 @@ mod tests {
                     hops: vec![valid_hop()],
                     command: "id".into(),
                     timeout_ms: None,
+                    spill_uri: None,
+                    inline_max_bytes: None,
                 },
                 Arc::clone(&cancel),
             )
@@ -972,6 +992,8 @@ mod tests {
                     hops: vec![valid_hop()],
                     command: "id".into(),
                     timeout_ms: None,
+                    spill_uri: None,
+                    inline_max_bytes: None,
                 },
                 Arc::clone(&cancel),
             )
@@ -987,6 +1009,8 @@ mod tests {
                     hops: vec![valid_hop()],
                     command: String::new(),
                     timeout_ms: None,
+                    spill_uri: None,
+                    inline_max_bytes: None,
                 },
                 Arc::clone(&cancel),
             )
@@ -1002,6 +1026,8 @@ mod tests {
                     hops: vec![],
                     command: "id".into(),
                     timeout_ms: None,
+                    spill_uri: None,
+                    inline_max_bytes: None,
                 },
                 Arc::clone(&cancel),
             )

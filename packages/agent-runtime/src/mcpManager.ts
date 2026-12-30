@@ -34,6 +34,8 @@ import type { ConversationId, ToolRegistration } from '@earendil-works/pi-durabl
 import { catchToolErrors, toExecutionResult, toolErrorResult } from './tools/toolResult'
 import type { ToolContent, ToolResult } from './tools/toolResult'
 import { backstopOutputLimits } from './tools/outputLimits'
+import { DEFAULT_MAX_BYTES, formatSize } from './fileTools/truncate'
+import { toolResultResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import {
   parseMcpServerMetadata,
   type McpServer,
@@ -111,9 +113,18 @@ export interface ExecMcpClientPort {
       tool_name: string
       arguments?: Record<string, unknown>
       timeout_ms?: number
+      spill_uri?: string
+      inline_max_bytes?: number
     },
     signal?: AbortSignal
-  ): Promise<{ content: unknown[]; is_error: boolean }>
+  ): Promise<{
+    content: unknown[]
+    is_error: boolean
+    spilled?: boolean
+    total_bytes?: number
+    total_lines?: number
+    disk_capped?: boolean
+  }>
   mcpDisconnect(params: { server_id?: string }): Promise<{ ok: boolean }>
 }
 
@@ -1052,15 +1063,57 @@ export class McpManager {
           effectiveSessionId ? { sessionId: effectiveSessionId } : undefined
         )
         const spec = this.serverToExecSpec(resolved)
+        const safeSid =
+          effectiveSessionId &&
+          effectiveSessionId.length <= 128 &&
+          effectiveSessionId !== '.' &&
+          effectiveSessionId !== '..' &&
+          !effectiveSessionId.includes('/') &&
+          !effectiveSessionId.includes('\\') &&
+          !effectiveSessionId.includes('..') &&
+          !effectiveSessionId.includes('\0')
+            ? effectiveSessionId
+            : null
+        const fileName = `${
+          (meta?.toolCallId || `mcp-${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) ||
+          'mcp-call'
+        }.txt`
+        const spillUri = safeSid ? toolResultResourceUri(fileName, safeSid) : undefined
         const res = await execClient.mcpCallTool(
           {
             server: spec,
             tool_name: toolName,
             arguments: args,
-            timeout_ms: 5 * 60 * 1000
+            timeout_ms: 5 * 60 * 1000,
+            ...(spillUri ? { spill_uri: spillUri, inline_max_bytes: DEFAULT_MAX_BYTES } : {})
           },
           signal
         )
+        if (res.spilled && spillUri) {
+          const logicalUri = toolResultResourceUri(fileName)
+          const banner =
+            `[Output truncated: ${res.total_lines ?? 0} lines / ${formatSize(res.total_bytes ?? 0)}]\n` +
+            `[Full output saved to: ${logicalUri}]\n` +
+            `[IMPORTANT: Use the Read or Grep tool to inspect the full output]`
+          const content = [...res.content]
+          const firstTextIdx = content.findIndex(
+            (item) =>
+              typeof item === 'object' &&
+              item !== null &&
+              (item as { type?: unknown }).type === 'text' &&
+              typeof (item as { text?: unknown }).text === 'string'
+          )
+          if (firstTextIdx >= 0) {
+            const first = content[firstTextIdx] as { type: 'text'; text: string }
+            content[firstTextIdx] = {
+              ...first,
+              text: first.text ? `${banner}\n\n${first.text}` : banner
+            }
+          } else {
+            content.unshift({ type: 'text', text: banner })
+          }
+          return { content, isError: res.is_error }
+        }
         return { content: res.content, isError: res.is_error }
       }
     }

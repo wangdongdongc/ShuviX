@@ -258,6 +258,8 @@ export interface SshExecExecParams {
   hops: SshHopExecParams[]
   command: string
   timeout_ms?: number
+  spill_uri?: string
+  inline_max_bytes?: number
 }
 
 export interface SshExecExecResult {
@@ -266,6 +268,10 @@ export interface SshExecExecResult {
   exit_code: number
   timed_out: boolean
   aborted: boolean
+  spilled?: boolean
+  total_bytes?: number
+  total_lines?: number
+  disk_capped?: boolean
 }
 
 export interface SshTransferExecParams {
@@ -338,6 +344,8 @@ export interface ExecMcpCallToolParams {
   tool_name: string
   arguments?: Record<string, unknown>
   timeout_ms?: number
+  spill_uri?: string
+  inline_max_bytes?: number
 }
 
 export interface ExecMcpCallToolResult {
@@ -349,6 +357,10 @@ export interface ExecMcpCallToolResult {
     resource?: { text?: string; uri?: string }
   }>
   is_error: boolean
+  spilled?: boolean
+  total_bytes?: number
+  total_lines?: number
+  disk_capped?: boolean
 }
 
 export interface ExecMcpDisconnectParams {
