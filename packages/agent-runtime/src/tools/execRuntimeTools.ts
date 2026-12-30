@@ -9,7 +9,8 @@
  *  - `bash` 内置进程组 `SIGKILL` + 500ms 管道不关闭强退兜底 + 默认 120s / 上限 300s 超时，
  *    并返回 `{ type: 'bash', exitCode, cwd, truncated }` 供 `<TerminalView>` 渲染；
  *  - 只读工具（`read` / `ls` / `grep` / `glob`）均声明 `replay: 'safe'`，支持崩溃恢复安全重放；
- *  - `read` / `edit` 统一 2 MiB 上限与二进制检测，`edit` 校验唯一匹配并生成 Unified Diff 供 `<DiffViewer>` 渲染；
+ *  - `read` / `edit` 优先切到执行面原生 `fs.read_text` / `fs.edit_text`（不支持该方法的精简 client 回落本地 ≤2 MiB 处理），`edit` 校验唯一匹配并生成 Unified Diff；
+ *  - `bash` 优先用 `exec.spawn(log_path)` 让输出直接落执行端临时文件（零流式跨网），结束只读尾窗 ≤64 KiB 后清理临时文件；不支持时回落 ≤512 KiB 流采集；
  *  - 工具内部异常统一转 `isError: true` 结果（仅用户主动中止抛错，使 durable 正确记为取消）。
  */
 import type { FileChangeEvent } from './fileToolSuite'
@@ -19,11 +20,40 @@ import type { JsonValue } from '@shuvix/chat-protocol/sync'
 const DEFAULT_BASH_TIMEOUT_MS = 120_000
 const MAX_BASH_TIMEOUT_MS = 300_000
 const MAX_READ_BYTES = 2 * 1024 * 1024
+/** bash 经 log_path 原地落盘后回读的尾窗字节上限（只拉最后 64 KiB 跨网） */
+export const BASH_LOG_TAIL_BYTES = 64 * 1024
+/** 无 log_path 回落流采集时的字节上限（保持原 512 KiB 口径） */
+const BASH_STREAM_FALLBACK_BYTES = 512 * 1024
 
 /** 与 `@shuvix/exec-client` 的 `ExecClient` 结构兼容的最小执行客户端接口（零外部包耦合） */
 export interface ExecRuntimeClient {
+  readonly info?: { temp_dir?: string | null } | null
   stat(path: string): Promise<{ exists: boolean; is_dir?: boolean; size?: number }>
   readdir(path: string): Promise<Array<{ name: string; is_dir: boolean }>>
+  /** 执行面原生 fs.read_text（完整 ExecClient 均具备；精简 client 可省略，工具内部回落 readBytes） */
+  readText?(
+    path: string,
+    opts?: {
+      offset?: number
+      limit?: number
+      maxBytes?: number
+      maxLineChars?: number
+      signal?: AbortSignal
+    }
+  ): Promise<{
+    kind: 'text' | 'binary'
+    file_size: number
+    lines?: string[]
+    offset: number
+    total_lines?: number
+    truncated_by_bytes: boolean
+    has_more_lines: boolean
+  }>
+  /** 执行面原生 fs.edit_text（完整 ExecClient 均具备；精简 client 可省略，工具内部回落 readBytes+writeBytes） */
+  editText?(
+    path: string,
+    opts: { oldText: string; newText: string; signal?: AbortSignal }
+  ): Promise<{ diff: string }>
   readBytes(
     path: string,
     offset: number,
@@ -55,11 +85,12 @@ export interface ExecRuntimeClient {
     merge_stderr?: boolean
     stream_output?: boolean
     max_output_bytes?: number
+    log_path?: string
     kill_on_disconnect?: boolean
   }): Promise<{
     output?: AsyncIterable<Uint8Array>
     kill(signal?: string, processGroup?: boolean): Promise<unknown>
-    waitExit(): Promise<{ exit_code: number | null }>
+    waitExit(): Promise<{ exit_code: number | null; log_bytes?: number }>
   }>
 }
 
@@ -192,24 +223,58 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
     }
   }
 
+  let bashLogSeq = 0
   const runText = async (
     client: ExecRuntimeClient,
     command: string,
     cwd: string,
     signal?: AbortSignal,
     timeoutMs = DEFAULT_BASH_TIMEOUT_MS
-  ): Promise<{ text: string; exitCode: number; aborted?: boolean; timedOut?: boolean }> => {
+  ): Promise<{
+    text: string
+    exitCode: number
+    aborted?: boolean
+    timedOut?: boolean
+    truncated: boolean
+  }> => {
     if (signal?.aborted) {
-      return { text: 'Command aborted by user.', exitCode: 130, aborted: true }
+      return {
+        text: 'Command aborted by user.',
+        exitCode: 130,
+        aborted: true,
+        truncated: false
+      }
     }
-    const handle = await client.execSpawn({
-      argv: ['/bin/sh', '-c', command],
-      cwd,
-      merge_stderr: true,
-      stream_output: true,
-      max_output_bytes: 512 * 1024,
-      kill_on_disconnect: true
-    })
+
+    // 优先 log_path Mode A：执行端 OS 直接写文件，不经 SEP STREAM_DATA 跨网推流
+    const tempBase = (client.info?.temp_dir || '/tmp').replace(/\/+$/, '') || '/tmp'
+    bashLogSeq += 1
+    const logPath = `${tempBase}/shuvix-exec-tools/bash-${Date.now().toString(36)}-${bashLogSeq}-${Math.random().toString(36).slice(2, 8)}.log`
+    let usedLogFile = false
+    let handle: Awaited<ReturnType<ExecRuntimeClient['execSpawn']>>
+    try {
+      handle = await client.execSpawn({
+        argv: ['/bin/sh', '-c', command],
+        cwd,
+        merge_stderr: true,
+        stream_output: false,
+        log_path: logPath,
+        kill_on_disconnect: true
+      })
+      usedLogFile = true
+    } catch {
+      handle = await client.execSpawn({
+        argv: ['/bin/sh', '-c', command],
+        cwd,
+        merge_stderr: true,
+        stream_output: true,
+        max_output_bytes: BASH_STREAM_FALLBACK_BYTES,
+        kill_on_disconnect: true
+      })
+    }
+    // 真 Mode A 句柄绝不带 SEP 输出流（execSpawn 在 stream_output:false 时不建队列）；
+    // 若精简 mock 仍返回 output 流，则按兼容流模式处理，不碰临时文件路径上的 stat/readBytes/remove。
+    const modeA = usedLogFile && !handle.output
 
     let aborted = false
     let timedOut = false
@@ -235,31 +300,74 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
     signal?.addEventListener('abort', onAbort, { once: true })
     const timer = setTimeout(() => triggerKill('timeout'), timeoutMs)
 
-    const chunks: Uint8Array[] = []
-    const collect = (async (): Promise<number> => {
+    const streamChunks: Uint8Array[] = []
+    let streamBytes = 0
+    const collect = (async () => {
+      // 真机 log_path 模式 handle.output 为 undefined；仅精简 mock / 兼容 client 会返回流
       if (handle.output) {
         for await (const c of handle.output) {
-          chunks.push(c)
+          if (streamBytes < BASH_STREAM_FALLBACK_BYTES) {
+            streamChunks.push(c)
+            streamBytes += c.byteLength
+          }
           if (aborted || timedOut) break
         }
       }
       const ev = await handle.waitExit()
-      return ev.exit_code ?? -1
+      return { exit_code: ev.exit_code ?? -1, log_bytes: ev.log_bytes }
     })()
 
     try {
-      const exitCode = await Promise.race([
+      const ev = await Promise.race([
         collect,
-        forcePromise.then(() => (timedOut ? 124 : 130))
+        forcePromise.then(() => ({ exit_code: timedOut ? 124 : 130, log_bytes: undefined }))
       ])
-      const total = chunks.reduce((n, c) => n + c.byteLength, 0)
-      const merged = new Uint8Array(total)
-      let off = 0
-      for (const c of chunks) {
-        merged.set(c, off)
-        off += c.byteLength
+      const exitCode = ev.exit_code ?? -1
+      let text = ''
+      let truncated = false
+
+      if (streamBytes > 0) {
+        // 兼容流回落：直接用已采集到的输出字节
+        const merged = new Uint8Array(streamBytes)
+        let off = 0
+        for (const c of streamChunks) {
+          merged.set(c, off)
+          off += c.byteLength
+        }
+        text = decodeUtf8(merged)
+      } else if (modeA) {
+        // 只按需回读尾窗（优先用 exit 事件里的 log_bytes 省一次 stat）
+        try {
+          const size: number =
+            ev.log_bytes !== undefined
+              ? ev.log_bytes
+              : await client
+                  .stat(logPath)
+                  .then((st) => (st.exists ? (st.size ?? 0) : 0))
+                  .catch(() => 0)
+          if (size > 0) {
+            const offset = Math.max(0, size - BASH_LOG_TAIL_BYTES)
+            const length = Math.min(size, BASH_LOG_TAIL_BYTES)
+            const r = await client.readBytes(logPath, offset, length)
+            let tail = r.data
+            truncated = offset > 0
+            if (offset > 0 && tail.byteLength > 0) {
+              // 丢掉起始半行，对齐到首个换行之后
+              const nl = tail.indexOf(0x0a)
+              if (nl !== -1 && nl + 1 < tail.byteLength) tail = tail.subarray(nl + 1)
+            }
+            text = decodeUtf8(tail)
+          }
+        } catch {
+          // 临时日志已被清理或读失败：命令本身已结束，不因尾窗读取失败而判命令失败
+        }
       }
-      let text = decodeUtf8(merged)
+
+      if (truncated) {
+        text = text
+          ? `${text}\n\n[Output truncated to last ${BASH_LOG_TAIL_BYTES} bytes]`
+          : `[Output truncated to last ${BASH_LOG_TAIL_BYTES} bytes]`
+      }
       if (aborted) {
         text = text ? `${text}\n\n[Command aborted by user]` : '[Command aborted by user]'
       } else if (timedOut) {
@@ -268,11 +376,19 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
           ? `${text}\n\n[Command timed out after ${sec}s and was terminated]`
           : `[Command timed out after ${sec}s and was terminated]`
       }
-      return { text, exitCode, aborted, timedOut }
+      return { text, exitCode, aborted, timedOut, truncated }
     } finally {
       clearTimeout(timer)
       if (graceTimer) clearTimeout(graceTimer)
       signal?.removeEventListener('abort', onAbort)
+      if (modeA) {
+        // 尽力清理执行面临时日志文件（含中止/超时路径），失败不影响命令结果
+        try {
+          await client.remove(logPath)
+        } catch {
+          // 忽略清理失败
+        }
+      }
     }
   }
 
@@ -325,7 +441,7 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
               type: 'bash',
               exitCode: res.exitCode,
               cwd,
-              truncated: false
+              truncated: res.truncated
             },
             ...(res.exitCode !== 0 || res.timedOut ? { isError: true } : {})
           }
@@ -362,6 +478,44 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
               .sort()
               .join('\n')
             return { output: [{ type: 'text', text: listing || '(empty directory)' }] }
+          }
+          if (typeof client.readText === 'function') {
+            const start = Math.max(1, args.offset ?? 1)
+            const limit = args.limit ?? 500
+            const res = await client.readText(target, {
+              offset: start,
+              limit,
+              maxBytes: MAX_READ_BYTES,
+              ...(signal ? { signal } : {})
+            })
+            if (res.kind === 'binary') {
+              return {
+                output: [
+                  {
+                    type: 'text',
+                    text: `Binary file (${res.file_size} bytes): ${target} — cannot display as UTF-8 text.`
+                  }
+                ],
+                isError: true
+              }
+            }
+            const lines = res.lines ?? []
+            const shownStart = res.offset || start
+            const numbered = lines.map((l, i) => `${shownStart + i}: ${l}`).join('\n')
+            const hasMore =
+              res.has_more_lines ||
+              res.truncated_by_bytes ||
+              (lines.length > 0 &&
+                res.total_lines !== undefined &&
+                shownStart + lines.length - 1 < res.total_lines)
+            let text = numbered
+            if (hasMore) {
+              const endLine = lines.length > 0 ? shownStart + lines.length - 1 : shownStart
+              const totalPart = res.total_lines !== undefined ? ` of ${res.total_lines}` : ''
+              const capNote = res.truncated_by_bytes ? ' (byte cap reached)' : ''
+              text = `${numbered ? `${numbered}\n` : ''}[Showing lines ${shownStart}-${endLine}${totalPart}${capNote}]`
+            }
+            return { output: [{ type: 'text', text }] }
           }
           const { bytes, truncated } = await readFileBounded(client, target, signal)
           if (looksBinary(bytes)) {
@@ -434,6 +588,62 @@ export function createExecRuntimeTools(opts: CreateExecRuntimeToolsOptions): Too
         return await runTool('edit', signal, async () => {
           const client = await raceAbort(getClient(), signal)
           const target = resolvePosixPath(currentCwd(), args.path)
+          if (typeof client.editText === 'function') {
+            try {
+              const st = await raceAbort(client.stat(target), signal)
+              if (st.exists && (st.size ?? 0) > MAX_READ_BYTES) {
+                return {
+                  output: [{ type: 'text', text: `File too large to edit (>2 MiB): ${target}` }],
+                  isError: true
+                }
+              }
+              const res = await client.editText(target, {
+                oldText: args.oldText,
+                newText: args.newText,
+                ...(signal ? { signal } : {})
+              })
+              opts.onFileChange?.({ portPath: target, kind: 'edit' })
+              return {
+                output: [{ type: 'text', text: `Updated ${target}` }],
+                details: {
+                  diff: res.diff || makeSimpleUnifiedDiff(target, args.oldText, args.newText)
+                }
+              }
+            } catch (err) {
+              const code = (err as { code?: string } | null)?.code
+              const msg = err instanceof Error ? err.message : String(err)
+              if (code === 'EEDIT_NOT_FOUND') {
+                return {
+                  output: [{ type: 'text', text: `oldText not found in ${target}` }],
+                  isError: true
+                }
+              }
+              if (code === 'EEDIT_MULTIPLE') {
+                return {
+                  output: [
+                    {
+                      type: 'text',
+                      text: `oldText matches multiple locations in ${target}; provide more surrounding context.`
+                    }
+                  ],
+                  isError: true
+                }
+              }
+              if (code === 'EFBIG') {
+                return {
+                  output: [{ type: 'text', text: `File too large to edit (>2 MiB): ${target}` }],
+                  isError: true
+                }
+              }
+              if (code === 'EINVAL' && msg.includes('oldText is empty')) {
+                return {
+                  output: [{ type: 'text', text: msg }],
+                  isError: true
+                }
+              }
+              throw err
+            }
+          }
           const { bytes, truncated } = await readFileBounded(client, target, signal)
           if (truncated) {
             return {
