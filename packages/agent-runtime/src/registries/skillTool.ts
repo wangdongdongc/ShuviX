@@ -30,6 +30,8 @@ export interface SkillToolHost {
   /** 可选：执行期按需异步刷新模型可调用技能列表（缺省回落同步 findModelInvocable） */
   refreshModelInvocable?: (projectPath?: string) => Promise<SkillEntry[]>
   scanSkillFiles?: (basePath: string, source: SkillSource) => Promise<string[]>
+  /** 可选：给模型看的技能逻辑根（如内置技能的 shuvix://skill/<name>），缺省用物理 basePath */
+  skillRootUri?: (skill: SkillEntry) => string | undefined
 }
 
 export class SharedSkillTool extends BaseTool<SkillParams> {
@@ -76,10 +78,10 @@ export class SharedSkillTool extends BaseTool<SkillParams> {
         'Load a specialized skill that provides domain-specific instructions and workflows. No skills are currently available.'
     } else {
       const skillListXml = this.skills
-        .map(
-          (s) =>
-            `  <skill>\n    <name>${s.name}</name>\n    <description>${s.description}</description>\n    <location>file://${s.basePath}</location>\n  </skill>`
-        )
+        .map((s) => {
+          const loc = this.host.skillRootUri?.(s) ?? `file://${s.basePath}`
+          return `  <skill>\n    <name>${s.name}</name>\n    <description>${s.description}</description>\n    <location>${loc}</location>\n  </skill>`
+        })
         .join('\n')
 
       this.description = [
@@ -134,13 +136,14 @@ export class SharedSkillTool extends BaseTool<SkillParams> {
         ? `\n<skill_files>\n${files.map((f) => `<file>${f}</file>`).join('\n')}\n</skill_files>`
         : ''
 
+    const baseDirLabel = this.host.skillRootUri?.(skill) ?? skill.basePath
     const output = [
       `<skill_content name="${skill.name}">`,
       `# Skill: ${skill.name}`,
       '',
       skill.content.trim(),
       '',
-      `Base directory for this skill: ${skill.basePath}`,
+      `Base directory for this skill: ${baseDirLabel}`,
       'Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.',
       ...(files.length > 0 ? ['Note: file list is sampled.'] : []),
       filesXml,

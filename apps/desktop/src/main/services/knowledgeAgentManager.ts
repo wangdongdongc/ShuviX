@@ -11,11 +11,12 @@ const IDLE_TIMEOUT_MS = 30 * 60 * 1000
 
 function desktopDeps(): KnowledgeAgentManagerDeps {
   return {
-    createSession: async (bundleDir, binding, title) => {
+    createSession: async (_bundleDir, binding, title) => {
       const { sessionService } = await import('./sessionService')
+      // 管理员经 shuvix://knowledge/<base> 读写条目；工作目录用会话自己的临时目录，不把控制面 bundle 物理目录当 cwd
       return sessionService.create(
         { projectId: null, title, runtimeEnvId: 'host' },
-        { ephemeral: true, workingDirectory: bundleDir, knowledgeLibrarian: binding }
+        { ephemeral: true, knowledgeLibrarian: binding }
       ).id
     },
     afterTaskFinish: desktopAfterLibrarianTaskFinish,

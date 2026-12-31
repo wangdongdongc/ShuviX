@@ -111,6 +111,8 @@ import {
 } from './services/sandbox'
 import { setSessionTempDirResolver } from './agents/agentHost'
 import { sessionAcl, setAclBotFile, setAclSkillRoots } from './services/acl'
+import { setResourceWriteObserver } from './services/resourceWiring'
+import { observeRegistryWrite } from './services/registryNotes'
 import { skillService } from './services/skillService'
 import { mdMetaStore } from './services/mdMeta'
 import { agentService } from './services/agentService'
@@ -1280,6 +1282,8 @@ app.whenReady().then(async () => {
   setAclSkillRoots(() => skillService.enabledSkillRoots())
   // bot 会话自己那份 bot 文件的可写行（形态判定在 sessionService.ownBotFile —— 与人设注入同一个）
   setAclBotFile((sid) => sessionService.ownBotFile(sid))
+  // 本地内部资源写后的注册表/策略/bot 回执（与笔记本自动保存同一道 observeRegistryWrite）
+  setResourceWriteObserver(observeRegistryWrite)
   // md 扩展元数据：agent 档案的补缺值（模型 / 思考档位）读自 md_attrs 的内存快照。agentService 不直接依赖
   // 数据库（单测里没有库），由这里注入读口 —— 没注入就没有补缺，档案就是文件本身
   agentService.setMetaFill((objectId) => mdMetaStore.fillFor(objectId, 'agent'))

@@ -3,8 +3,18 @@
  * 并保证路径严格落在根目录内、输出中的路径全部回写为 `shuvix://` URI。
  */
 import { createReadStream } from 'node:fs'
-import { mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
-import { dirname, relative, resolve, sep } from 'node:path'
+import {
+  chmod,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import {
   ResourceError,
@@ -72,9 +82,25 @@ export async function localListDir(absPath: string): Promise<ResourceDirEntry[]>
   }
 }
 
+let writeTmpSeq = 0
+
+/** 同目录临时文件 + 原子 rename（保留既有文件权限），避免读到半截文件或打断 inode 监听 */
 export async function localWriteFile(absPath: string, content: string): Promise<string> {
-  await mkdir(dirname(absPath), { recursive: true })
-  await writeFile(absPath, content, 'utf-8')
+  const dir = dirname(absPath)
+  await mkdir(dir, { recursive: true })
+  const mode = await stat(absPath).then(
+    (s) => s.mode,
+    () => null
+  )
+  const tmpPath = join(dir, `.${basename(absPath)}.${process.pid}.${writeTmpSeq++}.tmp`)
+  try {
+    await writeFile(tmpPath, content, 'utf-8')
+    if (mode !== null) await chmod(tmpPath, mode)
+    await rename(tmpPath, absPath)
+  } catch (err) {
+    await unlink(tmpPath).catch(() => undefined)
+    throw err
+  }
   const st = await stat(absPath)
   return String(st.mtimeMs)
 }

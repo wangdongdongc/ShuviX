@@ -2,7 +2,7 @@
  * SK-TOOL-01 ~ SK-TOOL-04 —— `SkillTool` 与执行面/控制面伴随文件采样单测。
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
 import type { ExecClient, SysInfo } from '@shuvix/exec-client'
 import { executeTool, resultText } from '@shuvix/agent-runtime/tools/testing/invokeTool'
@@ -200,12 +200,14 @@ describe('SK-TOOL: SkillTool 执行面加载与伴随文件采样', () => {
     expect(res.isError).toBeFalsy()
     const text = resultText(res)
     expect(text).toContain('Draw cleanly')
+    expect(text).toContain('Base directory for this skill: shuvix://skill/drawing')
 
     const fileMatches = [...text.matchAll(/<file>([^<]+)<\/file>/g)].map((m) => m[1])
     expect(fileMatches).toEqual([
-      resolve(join(drawingDir, 'examples', 'chart.svg')),
-      resolve(join(drawingDir, 'palette.md'))
+      'shuvix://skill/drawing/examples/chart.svg',
+      'shuvix://skill/drawing/palette.md'
     ])
+    expect(text).not.toContain(drawingDir)
     expect(fileMatches.some((f) => f.endsWith('SKILL.md'))).toBe(false)
 
     // 严禁向 execClient 发任何 RPC
@@ -305,7 +307,7 @@ describe('SK-TOOL: SkillTool 执行面加载与伴随文件采样', () => {
       env.listFilesSpy.mockClear()
       const builtinRes = await executeTool(enabledTool, 'st-01-bi', { name: 'builtin:drawing' })
       expect(builtinRes.isError).toBeFalsy()
-      expect(resultText(builtinRes)).toContain(resolve(join(drawingDir, 'palette.md')))
+      expect(resultText(builtinRes)).toContain('shuvix://skill/drawing/palette.md')
       expect(env.listFilesSpy).not.toHaveBeenCalled()
 
       // 2. shelf={ known } 透传 envId='uk-1' 给 findAllAsync

@@ -117,8 +117,8 @@ describe('resourceUri', () => {
       })
     })
 
-    it('RESOURCE_URI_KINDS 与 isResourceUriKind 覆盖全部 11 种', () => {
-      expect(RESOURCE_URI_KINDS).toHaveLength(11)
+    it('RESOURCE_URI_KINDS 与 isResourceUriKind 覆盖全部 12 种', () => {
+      expect(RESOURCE_URI_KINDS).toHaveLength(12)
       for (const kind of RESOURCE_URI_KINDS) {
         expect(isResourceUriKind(kind)).toBe(true)
       }
@@ -129,8 +129,8 @@ describe('resourceUri', () => {
   describe('U-02: 列根目录意图与 trailingSlash', () => {
     const rootListable = RESOURCE_URI_KINDS.filter((k) => k !== 'file')
 
-    it('除 file 外的 10 种均接受 shuvix://<kind> 与 shuvix://<kind>/', () => {
-      expect(rootListable).toHaveLength(10)
+    it('除 file 外的 11 种均接受 shuvix://<kind> 与 shuvix://<kind>/', () => {
+      expect(rootListable).toHaveLength(11)
       for (const kind of rootListable) {
         expect(parseResourceUri(`shuvix://${kind}`)).toEqual({
           uri: `shuvix://${kind}`,
@@ -188,7 +188,10 @@ describe('resourceUri', () => {
   describe('U-04: 未知种类与非资源协议拒绝', () => {
     it('parseResourceUri 拒绝未知种类与非资源协议', () => {
       expect(parseResourceUri('shuvix://unknown/x')).toBeNull()
-      expect(parseResourceUri('shuvix://skill/foo')).toBeNull()
+      expect(parseResourceUri('shuvix://skill/foo')).toMatchObject({
+        kind: 'skill',
+        target: 'foo'
+      })
       expect(parseResourceUri('shuvix://session/s1')).toBeNull()
       expect(parseResourceUri('shuvix://project/p1')).toBeNull()
       expect(parseResourceUri('shuvix://')).toBeNull()

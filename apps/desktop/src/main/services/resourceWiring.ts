@@ -14,6 +14,7 @@ import {
   dailyResourceUri,
   knowledgeResourceUri,
   registryResourceUri,
+  skillResourceUri,
   toolResultResourceUri,
   trackingResourceUri,
   widgetResourceUri,
@@ -23,6 +24,7 @@ import { WIDGET_ID_REGEX } from '@shuvix/chat-protocol/widgetServers'
 import { SepError, type ExecClient } from '@shuvix/exec-client'
 import {
   builtinMdFileNames,
+  isResourceError,
   ResourceError,
   reviewShuvixMdWrite,
   type ResourceCallContext,
@@ -38,6 +40,7 @@ import {
   getBuiltinAgentsDir,
   getBuiltinHooksDir,
   getBuiltinPoliciesDir,
+  getBuiltinSkillsDir,
   getDefaultAgentsDir,
   getDefaultBotsDir,
   getDefaultDailyDir,
@@ -131,6 +134,23 @@ function loadWidgetServiceMod(): Promise<typeof import('./widget/widgetService')
     throw err
   })
   return widgetServiceMod
+}
+
+/**
+ * 本地资源写后观察钩子（main 启动时注入 `observeRegistryWrite`）：
+ * 策略缓存标脏、注册表变更广播与 bot 改名绑定迁移对所有调用方（agent 工具与 UI）一致生效。
+ * 未注入时（如单测）直接透传写操作。
+ */
+export type ResourceWriteObserver = <T>(absPath: string, write: () => Promise<T>) => Promise<T>
+
+let resourceWriteObserver: ResourceWriteObserver = (_abs, write) => write()
+
+export function setResourceWriteObserver(observer: ResourceWriteObserver | null): void {
+  resourceWriteObserver = observer ?? ((_abs, write) => write())
+}
+
+function withRegistryWrite<T>(abs: string, write: () => Promise<T>): Promise<T> {
+  return resourceWriteObserver(abs, write)
 }
 
 function localToday(): string {
@@ -868,22 +888,21 @@ function createBotProvider(): ResourceProvider {
         throw new ResourceError('VALIDATION', uri.uri, `Bot write requires a bot name: ${uri.uri}`)
       }
       const abs = await resolveBotPath(uri.target, uri.uri)
-      let version = await localWriteFile(abs, content)
       const notes: string[] = []
+      let finalContent = content
       try {
         const reviewed = reviewShuvixMdWrite(content, `${uri.target}.md`, {
           sessionId: ctx.sessionId,
           today: localToday()
         })
         if (reviewed) {
-          if (reviewed.content !== null) {
-            version = await localWriteFile(abs, reviewed.content)
-          }
+          if (reviewed.content !== null) finalContent = reviewed.content
           if (reviewed.note) notes.push(reviewed.note)
         }
       } catch {
         /* 校验回执异常不影响已完成的写入 */
       }
+      const version = await withRegistryWrite(abs, () => localWriteFile(abs, finalContent))
       try {
         const { botScheduleHint } = await loadBotScheduleHint()
         const hint = botScheduleHint(abs, content)
@@ -899,7 +918,7 @@ function createBotProvider(): ResourceProvider {
         throw new ResourceError('VALIDATION', uri.uri, `Cannot delete bots root: ${uri.uri}`)
       }
       const abs = await resolveBotPath(uri.target, uri.uri)
-      await localDelete(abs)
+      await withRegistryWrite(abs, () => localDelete(abs))
     }
   }
 }
@@ -969,7 +988,7 @@ function createFlatMdFolderProvider(
         throw new ResourceError('VALIDATION', uri.uri, `Write requires a file name: ${uri.uri}`)
       }
       const abs = safeSubPath(getDir(), uri.target, uri.uri)
-      let version = await localWriteFile(abs, content)
+      let finalContent = content
       let note: string | null = null
       try {
         const reviewed = reviewShuvixMdWrite(content, uri.target, {
@@ -977,14 +996,13 @@ function createFlatMdFolderProvider(
           today: localToday()
         })
         if (reviewed) {
-          if (reviewed.content !== null) {
-            version = await localWriteFile(abs, reviewed.content)
-          }
+          if (reviewed.content !== null) finalContent = reviewed.content
           note = reviewed.note
         }
       } catch {
         /* 校验回执异常不影响已完成的写入 */
       }
+      const version = await withRegistryWrite(abs, () => localWriteFile(abs, finalContent))
       return { version, note }
     },
 
@@ -993,10 +1011,9 @@ function createFlatMdFolderProvider(
         throw new ResourceError('VALIDATION', from.uri, `Move requires source and target names.`)
       }
       const root = getDir()
-      await localMove(
-        safeSubPath(root, from.target, from.uri),
-        safeSubPath(root, to.target, to.uri),
-        to.uri
+      const fromAbs = safeSubPath(root, from.target, from.uri)
+      await withRegistryWrite(fromAbs, () =>
+        localMove(fromAbs, safeSubPath(root, to.target, to.uri), to.uri)
       )
     },
 
@@ -1005,7 +1022,7 @@ function createFlatMdFolderProvider(
         throw new ResourceError('VALIDATION', uri.uri, `Cannot delete root directory: ${uri.uri}`)
       }
       const abs = safeSubPath(getDir(), uri.target, uri.uri)
-      await localDelete(abs)
+      await withRegistryWrite(abs, () => localDelete(abs))
     }
   }
 }
@@ -1171,22 +1188,21 @@ function createRegistryProvider(
         )
       }
       const abs = safeSubPath(getUserDir(), `${uri.target}.md`, uri.uri)
-      let version = await localWriteFile(abs, content)
       const notes: string[] = []
+      let finalContent = content
       try {
         const reviewed = reviewShuvixMdWrite(content, `${uri.target}.md`, {
           sessionId: ctx.sessionId,
           today: localToday()
         })
         if (reviewed) {
-          if (reviewed.content !== null) {
-            version = await localWriteFile(abs, reviewed.content)
-          }
+          if (reviewed.content !== null) finalContent = reviewed.content
           if (reviewed.note) notes.push(reviewed.note)
         }
       } catch {
         /* 校验回执异常不影响已完成的写入 */
       }
+      const version = await withRegistryWrite(abs, () => localWriteFile(abs, finalContent))
       if (kind === 'policy') {
         try {
           const [{ policyCheckHint }, { policyBotAccessHint }] = await Promise.all([
@@ -1219,7 +1235,7 @@ function createRegistryProvider(
         )
       }
       const abs = safeSubPath(getUserDir(), `${uri.target}.md`, uri.uri)
-      await localDelete(abs)
+      await withRegistryWrite(abs, () => localDelete(abs))
     }
   }
 }
@@ -1428,7 +1444,128 @@ function createWidgetResourceProvider(): ResourceProvider {
   }
 }
 
-/** 幂等注册桌面端全部内部资源 Provider（Knowledge / Artifact / File / Bot / Daily / Tracking / Agent / Policy / Hook / Widget） */
+// ─── Builtin Skill Provider（随包内置技能：控制面只读、纯 Markdown 文档，无需暴露物理路径） ────
+
+function createBuiltinSkillProvider(): ResourceProvider {
+  const notFound = (uri: string): ResourceError =>
+    new ResourceError('NOT_FOUND', uri, `Builtin skill resource not found: ${uri}`)
+
+  const skillRootAbs = (dirName: string, relPath: string | undefined, uri: string): string => {
+    if (!dirName || dirName.startsWith('.') || dirName.includes(':') || /[/\\]/.test(dirName)) {
+      throw new ResourceError('INVALID_URI', uri, `Invalid skill resource path: ${uri}`)
+    }
+    const abs = safeSubPath(
+      getBuiltinSkillsDir(),
+      [dirName, ...(relPath ? [relPath] : [])].join('/'),
+      uri
+    )
+    if (!isInsideRootResolved(abs, getBuiltinSkillsDir())) {
+      throw new ResourceError('INVALID_URI', uri, `Invalid skill resource path: ${uri}`)
+    }
+    return abs
+  }
+
+  const skillDirExists = async (dirName: string, uri: string): Promise<string> => {
+    const dir = skillRootAbs(dirName, undefined, uri)
+    const st = await localStat(dir, true)
+    if (!st?.isDirectory) throw notFound(uri)
+    return dir
+  }
+
+  return {
+    kind: 'skill',
+
+    describe: async (uri): Promise<ResourceSecurityFacts | null> => {
+      if (!uri.target) {
+        return {
+          kind: 'skill',
+          uri: 'shuvix://skill',
+          target: '',
+          readonly: true,
+          owned: false,
+          enabled: true,
+          displayLabel: 'Builtin skills'
+        }
+      }
+      try {
+        await skillDirExists(uri.target, uri.uri)
+      } catch {
+        return null
+      }
+      return {
+        kind: 'skill',
+        uri: skillResourceUri(uri.target, uri.relPath),
+        target: uri.target,
+        ...(uri.relPath ? { relPath: uri.relPath } : {}),
+        readonly: true,
+        owned: false,
+        enabled: true,
+        displayLabel: uri.relPath
+          ? `builtin skill ${uri.target} / ${uri.relPath}`
+          : `builtin skill ${uri.target}`
+      }
+    },
+
+    stat: async (uri): Promise<ResourceStat | null> => {
+      if (!uri.target) return { isDirectory: true, size: 0, version: '0', readonly: true }
+      try {
+        const skillDir = skillRootAbs(uri.target, undefined, uri.uri)
+        if (!(await localStat(skillDir, true))?.isDirectory) return null
+        return await localStat(skillRootAbs(uri.target, uri.relPath, uri.uri), true)
+      } catch (err) {
+        if (isResourceError(err) && err.code !== 'NOT_FOUND') throw err
+        return null
+      }
+    },
+
+    readTextLines: async function* (uri) {
+      await skillDirExists(uri.target, uri.uri)
+      yield* localReadTextLines(skillRootAbs(uri.target, uri.relPath, uri.uri))
+    },
+
+    readBytes: async (uri) => {
+      await skillDirExists(uri.target, uri.uri)
+      return await localReadBytes(skillRootAbs(uri.target, uri.relPath, uri.uri))
+    },
+
+    list: async (uri): Promise<ResourceDirEntry[]> => {
+      if (!uri.target) {
+        return (await localListDir(getBuiltinSkillsDir())).filter((e) => e.isDirectory)
+      }
+      await skillDirExists(uri.target, uri.uri)
+      const abs = skillRootAbs(uri.target, uri.relPath, uri.uri)
+      const entries = await localListDir(abs)
+      // localListDir 对不存在路径回 []：非根目录需区分不存在（NOT_FOUND）与空目录
+      if (entries.length === 0 && uri.relPath && !(await localStat(abs, true))) {
+        throw notFound(uri.uri)
+      }
+      return entries
+    },
+
+    grep: async (uri, opts): Promise<ResourceGrepResult> => {
+      const rootDir = getBuiltinSkillsDir()
+      if (!uri.target) {
+        return await localGrep(
+          rootDir,
+          rootDir,
+          (rel) => {
+            const slash = rel.indexOf('/')
+            return slash > 0
+              ? skillResourceUri(rel.slice(0, slash), rel.slice(slash + 1))
+              : skillResourceUri(rel)
+          },
+          opts
+        )
+      }
+      const skillDir = await skillDirExists(uri.target, uri.uri)
+      const abs = skillRootAbs(uri.target, uri.relPath, uri.uri)
+      if (!(await localStat(abs, true))) return { matches: [], truncated: false }
+      return await localGrep(skillDir, abs, (rel) => skillResourceUri(uri.target, rel), opts)
+    }
+  }
+}
+
+/** 幂等注册桌面端全部内部资源 Provider（Knowledge / Artifact / File / Bot / Daily / Tracking / Agent / Policy / Hook / Widget / Skill） */
 export function ensureDesktopResourcesRegistered(): void {
   if (wired) return
   wired = true
@@ -1438,6 +1575,7 @@ export function ensureDesktopResourcesRegistered(): void {
   resourceRegistry.register(createFileLibraryProvider())
   resourceRegistry.register(createBotProvider())
   resourceRegistry.register(createWidgetResourceProvider())
+  resourceRegistry.register(createBuiltinSkillProvider())
   resourceRegistry.register(
     createFlatMdFolderProvider('daily', getDefaultDailyDir, 'diary', dailyResourceUri)
   )

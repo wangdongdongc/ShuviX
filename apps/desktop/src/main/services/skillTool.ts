@@ -1,12 +1,14 @@
 /**
  * 桌面 Skill 工具 —— 复用 `@shuvix/agent-runtime` 的 `SharedSkillTool`（与 iOS 单一真源），
  * 只注入桌面 `skillService` 与文件采样：
- * - 内置技能（`source === 'builtin'`）位于控制面随包目录，走控制面本机 `node:fs/promises` 采样；
+ * - 内置技能（`source === 'builtin'`）位于控制面随包目录，走控制面本机 `node:fs/promises` 采样，
+ *   并以只读 `shuvix://skill/<dir>/...` 逻辑地址暴露给模型（不暴露控制面物理路径）；
  * - 用户 / 共用 / 外部 / 项目级技能位于执行面，经 `shuvix-execd`（`rgFiles`）采样，返回执行面真实路径。
  */
 import { readdir } from 'node:fs/promises'
-import { join, posix as posixPath, resolve } from 'node:path'
+import { basename, join, posix as posixPath, relative, resolve } from 'node:path'
 import { SharedSkillTool, type SkillShelf, type SkillSource } from '@shuvix/agent-runtime'
+import { skillResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import type { ExecClient } from '@shuvix/exec-client'
 import { isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
 import { rgFiles } from '../utils/toolUtils/ripgrep'
@@ -19,9 +21,10 @@ export type { SkillShelf }
 
 const MAX_SAMPLED_FILES = 10
 
-/** 控制面随包内置技能目录的轻量递归采样（绝不把控制面路径发给外部执行容器） */
+/** 控制面随包内置技能目录的轻量递归采样：返回 shuvix://skill/<dir>/<rel> 逻辑 URI，不暴露物理路径 */
 async function scanControlPlaneSkillFiles(basePath: string): Promise<string[]> {
   const result: string[] = []
+  const skillDirName = basename(basePath)
   async function walk(dir: string): Promise<void> {
     if (result.length >= MAX_SAMPLED_FILES) return
     let entries
@@ -39,7 +42,7 @@ async function scanControlPlaneSkillFiles(basePath: string): Promise<string[]> {
         await walk(full)
       } else if (entry.isFile()) {
         if (entry.name === 'SKILL.md') continue
-        result.push(resolve(full))
+        result.push(skillResourceUri(skillDirName, relative(basePath, full).replace(/\\/g, '/')))
       }
     }
   }
@@ -92,7 +95,9 @@ export class SkillTool extends SharedSkillTool {
           typeof skillService.findModelInvocableAsync === 'function'
             ? skillService.findModelInvocableAsync(p, opts?.execClient, opts?.envId)
             : Promise.resolve(skillService.findModelInvocable(p)),
-        scanSkillFiles: (basePath, source) => scanSkillFiles(basePath, source, opts?.execClient)
+        scanSkillFiles: (basePath, source) => scanSkillFiles(basePath, source, opts?.execClient),
+        skillRootUri: (skill) =>
+          skill.source === 'builtin' ? skillResourceUri(basename(skill.basePath)) : undefined
       },
       shelf,
       projectPath

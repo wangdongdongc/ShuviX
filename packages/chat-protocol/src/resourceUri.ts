@@ -23,7 +23,8 @@ export const RESOURCE_URI_KINDS = [
   'agent',
   'policy',
   'hook',
-  'widget'
+  'widget',
+  'skill'
 ] as const
 
 export type ResourceUriKind = (typeof RESOURCE_URI_KINDS)[number]
@@ -44,7 +45,8 @@ const ROOT_LISTABLE_KINDS = new Set<ResourceUriKind>([
   'agent',
   'policy',
   'hook',
-  'widget'
+  'widget',
+  'skill'
 ])
 
 export interface ParsedResourceUri {
@@ -56,6 +58,7 @@ export interface ParsedResourceUri {
    * - knowledge: 逻辑库名（project / bot / shuvix / 用户库名 / project:<id>）
    * - artifact: 当前会话产物名，或跨会话引用时的 <sessionId>（此时 relPath 为 <name>）
    * - widget: 组件 id（源码根 `shuvix://widget/<widgetId>`，列根目录 `shuvix://widget` 时为空串）
+   * - skill: 内置技能目录名（只读，根 `shuvix://skill/<skillName>`）
    * - file: 文件库 itemId（UUID）
    * - bot / agent / policy / hook: 规范条目名（无 .md 后缀，内置项如 builtin:coding）
    * - daily / tracking: 文件名（或列根目录时为空串）
@@ -212,6 +215,20 @@ export function parseResourceUri(raw: string): ParsedResourceUri | null {
     }
   }
 
+  // skill（内置只读技能）：shuvix://skill/<skillDirName>[/<relPath...>]
+  if (kind === 'skill') {
+    const [skillName, ...relParts] = segments
+    if (!skillName || skillName.startsWith('.') || skillName.includes(':')) return null
+    const relPath = relParts.length > 0 ? relParts.join('/') : undefined
+    return {
+      uri: skillResourceUri(skillName, relPath),
+      kind: 'skill',
+      target: skillName,
+      ...(relPath ? { relPath } : {}),
+      ...(trailingSlash ? { trailingSlash: true } : {})
+    }
+  }
+
   // widget: shuvix://widget/<widgetId>[/<relPath...>]（id 须为合法 kebab-case）
   if (kind === 'widget') {
     const [widgetId, ...relParts] = segments
@@ -255,6 +272,21 @@ export function knowledgeResourceUri(base: string, relPath?: string): string {
   return parts.length > 0
     ? `${SHUVIX_RESOURCE_SCHEME}knowledge/${b}/${parts.join('/')}`
     : `${SHUVIX_RESOURCE_SCHEME}knowledge/${b}`
+}
+
+/** 构造内置技能只读资源 URI（`shuvix://skill/<skillDirName>[/<relPath>]`） */
+export function skillResourceUri(skillName: string, relPath?: string): string {
+  const name = encodeSegment(skillName.normalize('NFC'))
+  if (!relPath) return `${SHUVIX_RESOURCE_SCHEME}skill/${name}`
+  const parts = relPath
+    .normalize('NFC')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .map(encodeSegment)
+  return parts.length > 0
+    ? `${SHUVIX_RESOURCE_SCHEME}skill/${name}/${parts.join('/')}`
+    : `${SHUVIX_RESOURCE_SCHEME}skill/${name}`
 }
 
 /** 构造组件源码资源 URI（`shuvix://widget/<widgetId>[/<relPath>]`） */
