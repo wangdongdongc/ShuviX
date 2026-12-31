@@ -193,4 +193,48 @@ describe('controlPlaneFsPort（D-01）', () => {
       }
     }
   )
+
+  it('CP-WD-01 外部 execd 模式下 <config>/widgets 及内部路径返回 false，兄弟前缀与其余控制面目录仍 true，且不建目录', () => {
+    const configDir = join(roots.base, 'config')
+    const widgetsDir = join(configDir, 'widgets')
+    const prev = roots.externalExecd
+    try {
+      roots.externalExecd = true
+      expect(existsSync(widgetsDir)).toBe(false)
+
+      expect(isControlPlanePath(widgetsDir)).toBe(false)
+      expect(isControlPlanePath(join(widgetsDir, 'my-w'))).toBe(false)
+      expect(isControlPlanePath(join(widgetsDir, 'my-w', 'src', 'a.ts'))).toBe(false)
+
+      expect(isControlPlanePath(join(configDir, 'widgets-data', 'alpha-tool', 'data.sqlite'))).toBe(
+        true
+      )
+      expect(isControlPlanePath(join(configDir, 'widgets-old', 'a.ts'))).toBe(true)
+      expect(isControlPlanePath(join(configDir, 'widgets2', 'a.ts'))).toBe(true)
+      expect(isControlPlanePath(join(configDir, 'agents', 'work.md'))).toBe(true)
+      expect(isControlPlanePath(configDir)).toBe(true)
+
+      expect(existsSync(widgetsDir)).toBe(false)
+    } finally {
+      roots.externalExecd = prev
+    }
+  })
+
+  it('CP-WD-02 本机模式下 <config>/widgets 及内部路径仍返回 true 且不建目录', () => {
+    const configDir = join(roots.base, 'config')
+    const widgetsDir = join(configDir, 'widgets')
+    const prev = roots.externalExecd
+    try {
+      roots.externalExecd = false
+      expect(existsSync(widgetsDir)).toBe(false)
+
+      expect(isControlPlanePath(widgetsDir)).toBe(true)
+      expect(isControlPlanePath(join(widgetsDir, 'my-w'))).toBe(true)
+      expect(isControlPlanePath(join(widgetsDir, 'my-w', 'src', 'a.ts'))).toBe(true)
+
+      expect(existsSync(widgetsDir)).toBe(false)
+    } finally {
+      roots.externalExecd = prev
+    }
+  })
 })

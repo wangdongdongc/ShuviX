@@ -11,6 +11,7 @@ import {
   dailyResourceUri,
   trackingResourceUri,
   registryResourceUri,
+  widgetResourceUri,
   matchesResourcePrefix
 } from '../resourceUri'
 import { isAclKind, resourceAclView } from '../sessionAcl'
@@ -116,8 +117,8 @@ describe('resourceUri', () => {
       })
     })
 
-    it('RESOURCE_URI_KINDS 与 isResourceUriKind 覆盖全部 10 种', () => {
-      expect(RESOURCE_URI_KINDS).toHaveLength(10)
+    it('RESOURCE_URI_KINDS 与 isResourceUriKind 覆盖全部 11 种', () => {
+      expect(RESOURCE_URI_KINDS).toHaveLength(11)
       for (const kind of RESOURCE_URI_KINDS) {
         expect(isResourceUriKind(kind)).toBe(true)
       }
@@ -128,8 +129,8 @@ describe('resourceUri', () => {
   describe('U-02: 列根目录意图与 trailingSlash', () => {
     const rootListable = RESOURCE_URI_KINDS.filter((k) => k !== 'file')
 
-    it('除 file 外的 9 种均接受 shuvix://<kind> 与 shuvix://<kind>/', () => {
-      expect(rootListable).toHaveLength(9)
+    it('除 file 外的 10 种均接受 shuvix://<kind> 与 shuvix://<kind>/', () => {
+      expect(rootListable).toHaveLength(10)
       for (const kind of rootListable) {
         expect(parseResourceUri(`shuvix://${kind}`)).toEqual({
           uri: `shuvix://${kind}`,
@@ -520,5 +521,145 @@ describe('resourceUri', () => {
         matchesResourcePrefix('shuvix://tool-result/sess1', 'shuvix://tool-result/sess10/a.log')
       ).toBe(false)
     })
+  })
+})
+
+describe('widgetResourceUri / widget kind 解析', () => {
+  it('WURI-01: 根、组件根、多级路径解析与 widgetResourceUri 往返', () => {
+    expect(parseResourceUri('SHUVIX://WIDGET/json-formatter/src/pages/a%20b.ts')).toEqual({
+      kind: 'widget',
+      target: 'json-formatter',
+      relPath: 'src/pages/a b.ts',
+      uri: 'shuvix://widget/json-formatter/src/pages/a%20b.ts'
+    })
+    const upper = parseResourceUri('SHUVIX://WIDGET/json-formatter/src/pages/a%20b.ts')
+    expect(upper?.uri.startsWith('shuvix://widget/')).toBe(true)
+    expect(upper?.uri.startsWith('shuvix://knowledge/')).toBe(false)
+
+    expect(parseResourceUri('shuvix://widget/json-formatter')).toEqual({
+      kind: 'widget',
+      target: 'json-formatter',
+      uri: 'shuvix://widget/json-formatter'
+    })
+    expect(parseResourceUri('shuvix://widget/json-formatter/README.md')).toEqual({
+      kind: 'widget',
+      target: 'json-formatter',
+      relPath: 'README.md',
+      uri: 'shuvix://widget/json-formatter/README.md'
+    })
+    expect(parseResourceUri('shuvix://widget/json-formatter/notes')).toEqual({
+      kind: 'widget',
+      target: 'json-formatter',
+      relPath: 'notes',
+      uri: 'shuvix://widget/json-formatter/notes'
+    })
+    expect(widgetResourceUri('json-formatter')).toBe('shuvix://widget/json-formatter')
+    expect(widgetResourceUri('json-formatter', 'src/pages/a b.ts')).toBe(
+      'shuvix://widget/json-formatter/src/pages/a%20b.ts'
+    )
+
+    expect(parseResourceUri('shuvix://widget/json-formatter/src/')).toEqual({
+      kind: 'widget',
+      target: 'json-formatter',
+      relPath: 'src',
+      uri: 'shuvix://widget/json-formatter/src',
+      trailingSlash: true
+    })
+    expect(parseResourceUri('shuvix://widget/json-formatter/')).toEqual({
+      kind: 'widget',
+      target: 'json-formatter',
+      uri: 'shuvix://widget/json-formatter',
+      trailingSlash: true
+    })
+
+    for (const id of ['json-formatter', 'a-1', '0-x-9']) {
+      expect(parseResourceUri(`shuvix://widget/${id}`)).toMatchObject({
+        kind: 'widget',
+        target: id
+      })
+      expect(parseResourceUri(widgetResourceUri(id))).toMatchObject({
+        kind: 'widget',
+        target: id
+      })
+    }
+  })
+
+  it('WURI-02: 非法 widgetId 返回 null（以 WIDGET_ID_REGEX 为准，a--b 不匹配），根返回 target 空串', () => {
+    for (const id of [
+      'nodash',
+      '-lead',
+      'trail-',
+      'a--b',
+      'UPPER-x',
+      'a_b-c',
+      'a%20b-c',
+      '..',
+      '%2e%2e'
+    ]) {
+      expect(parseResourceUri(`shuvix://widget/${id}`), id).toBeNull()
+    }
+
+    expect(parseResourceUri('shuvix://widget')).toEqual({
+      kind: 'widget',
+      target: '',
+      uri: 'shuvix://widget'
+    })
+    expect(parseResourceUri('shuvix://widget/')).toEqual({
+      kind: 'widget',
+      target: '',
+      uri: 'shuvix://widget',
+      trailingSlash: true
+    })
+  })
+
+  const invalidWidgetUris = [
+    'shuvix://widget/my-w/a/.',
+    'shuvix://widget/my-w/a/..',
+    'shuvix://widget/my-w/a/%2e',
+    'shuvix://widget/my-w/%2e%2e/x',
+    'shuvix://widget/my-w/a/../b',
+    'shuvix://widget/my-w/%2E%2E',
+    'shuvix://widget/my-w/a%2fb',
+    'shuvix://widget/my-w/a%5cb',
+    'shuvix://widget/my-w/a\\b',
+    'shuvix://widget/my-w/a\0b',
+    'shuvix://widget/my-w/a%00b',
+    'shuvix://widget//src/a.ts',
+    'shuvix://widget/my-w/src//a.ts',
+    'shuvix://widget/my-w/src/a.ts?x=1',
+    'shuvix://widget/my-w/src/a.ts#frag',
+    'shuvix://widget/my-w/src/%ZZ',
+    'shuvix://widget/my-w/src/%E0%A4%A'
+  ]
+
+  it.each(invalidWidgetUris)('WURI-03: 通用非法语法拒绝 %s', (input) => {
+    expect(parseResourceUri(input)).toBeNull()
+  })
+
+  it('WURI-04: NFC 归一、字面 % 编码往返与反斜杠归一', () => {
+    const nfc = 'caf\u00e9.txt'
+    const nfd = 'cafe\u0301.txt'
+    expect(nfc).not.toBe(nfd)
+
+    const pNfc = parseResourceUri(`shuvix://widget/my-w/docs/${nfc}`)
+    const pNfd = parseResourceUri(`shuvix://widget/my-w/docs/${nfd}`)
+    const pEncoded = parseResourceUri(`shuvix://widget/my-w/docs/${encodeURIComponent(nfd)}`)
+    expect(pNfc).not.toBeNull()
+    expect(pNfd).toEqual(pNfc)
+    expect(pEncoded).toEqual(pNfc)
+    expect(widgetResourceUri('my-w', `docs/${nfd}`)).toBe(widgetResourceUri('my-w', `docs/${nfc}`))
+
+    const literalPct = widgetResourceUri('my-w', 'dir/100%2Fdone.txt')
+    expect(literalPct).toBe('shuvix://widget/my-w/dir/100%252Fdone.txt')
+    expect(parseResourceUri(literalPct)).toEqual({
+      kind: 'widget',
+      target: 'my-w',
+      relPath: 'dir/100%2Fdone.txt',
+      uri: literalPct
+    })
+
+    const winUri = widgetResourceUri('my-w', 'src\\子目录\\cafe\u0301.txt')
+    expect(winUri).not.toContain('\\')
+    expect(parseResourceUri(winUri)?.relPath).toBe('src/子目录/café.txt')
   })
 })

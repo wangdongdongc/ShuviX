@@ -679,11 +679,12 @@ describe('SessionAclSection 的组件访问', () => {
     expect(container.querySelectorAll('section')).toHaveLength(3)
   })
 
-  it('WT4-UI-09 widgetDir 路径行：前排、「Widget folder <id>」、不能删也不能切换', async () => {
+  it('WT4-UI-09 widgetDir 资源行：前排、「Widget folder <id>」、不能删也不能切换', async () => {
     seq = 0
     hoisted.entries = [
       row('system', '/tmp/s1', { sourceKey: 'tmp' }),
-      row('widgetDir', '/Users/u/.shuvix/widgets/reading-list', {
+      row('widgetDir', 'shuvix://widget/reading-list', {
+        kind: 'resource',
         sourceKey: 'reading-list',
         access: 'write'
       }),
@@ -701,7 +702,7 @@ describe('SessionAclSection 的组件访问', () => {
       i18n.t('sessionAcl.source.widgetDir', { name: 'reading-list' })
     )
     expect(dir.textContent).toContain('Widget folder reading-list')
-    expect(dir.textContent).toContain('/Users/u/.shuvix/widgets/reading-list')
+    expect(dir.textContent).toContain('shuvix://widget/reading-list')
     // 访问方式只写着，没有切换、没有删除
     expect(dir.querySelectorAll('button')).toHaveLength(0)
     expect(dir.querySelector('[data-acl-remove]')).toBeNull()
@@ -969,7 +970,10 @@ describe('useSessionAclCounts', () => {
     hoisted.entries = [
       row('workdir', '/Users/u/proj'),
       row('user', '/data'),
-      row('widgetDir', '/w/reading-list', { sourceKey: 'reading-list' }),
+      row('widgetDir', 'shuvix://widget/reading-list', {
+        kind: 'resource',
+        sourceKey: 'reading-list'
+      }),
       row('knowledge', '/kb/notes', { sourceKey: 'notes' }),
       row('skill', '/skills', { access: 'read' }),
       row('system', '/tmp/s1', { sourceKey: 'tmp' }),
@@ -1076,5 +1080,61 @@ describe('useSessionAclCounts', () => {
     expect(counts()).toEqual({ paths: 2, sessions: 1, widgets: 0 })
     await act(async () => old.resolve(paths(7)))
     expect(counts()).toEqual({ paths: 2, sessions: 1, widgets: 0 })
+  })
+
+  it('ACL-UI-WD-02 条数统计只把 path 行与 widgetDir resource 行算 paths，其余 resource 不计', async () => {
+    hoisted.entries = [
+      row('user', '/data'),
+      row('widgetDir', '/widgets/reading-list', { kind: 'path', sourceKey: 'reading-list' }),
+      row('widgetDir', 'shuvix://widget/reading-list', {
+        kind: 'resource',
+        sourceKey: 'reading-list'
+      }),
+      row('knowledge', 'shuvix://knowledge/notes', { kind: 'resource', sourceKey: 'notes' }),
+      row('bot', 'shuvix://bot/assistant', { kind: 'resource' }),
+      row('system', 'shuvix://artifact/s1', { kind: 'resource', sourceKey: 'artifacts' }),
+      row('user', 'sess-a', { kind: 'session', access: 'read' }),
+      row('user', 'reading-list', { kind: 'widget', access: 'read' })
+    ]
+    await mountProbe()
+    expect(counts()).toEqual({ paths: 3, sessions: 1, widgets: 1 })
+  })
+})
+
+describe('SessionAclSection 组件源码资源行与其它资源行的展示边界', () => {
+  it('ACL-UI-WD-01 [data-session-acl] 只含普通路径行与 widgetDir resource 行，其它 resource 行不在 DOM 中', async () => {
+    const p1 = row('user', '/data')
+    const wd = row('widgetDir', 'shuvix://widget/reading-list', {
+      kind: 'resource',
+      sourceKey: 'reading-list'
+    })
+    const resBot = row('bot', 'shuvix://bot/assistant', { kind: 'resource' })
+    const resKb = row('knowledge', 'shuvix://knowledge/notes', {
+      kind: 'resource',
+      sourceKey: 'notes'
+    })
+    const resSys = row('system', 'shuvix://artifact/s1', {
+      kind: 'resource',
+      sourceKey: 'artifacts'
+    })
+    hoisted.entries = [p1, wd, resBot, resKb, resSys]
+
+    await render({ defaultExpanded: true })
+    const section = container.querySelector<HTMLElement>('[data-session-acl]')!
+    expect(section).not.toBeNull()
+    const idsInSection = new Set(
+      [...section.querySelectorAll<HTMLElement>('[data-acl-entry]')].map(
+        (el) => el.dataset.aclEntry!
+      )
+    )
+    expect(idsInSection).toEqual(new Set([p1.id, wd.id]))
+    for (const other of [resBot, resKb, resSys]) {
+      expect(container.querySelector(`[data-acl-entry="${other.id}"]`)).toBeNull()
+    }
+
+    act(() => root.unmount())
+    root = createRoot(container)
+    await render()
+    expect(container.querySelector('[data-acl-toggle]')).toBeNull()
   })
 })

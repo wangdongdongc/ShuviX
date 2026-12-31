@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
+import type { AclEntry } from '@shuvix/chat-protocol/sessionAcl'
 import {
   AsyncSessionAclService,
   InMemorySessionAclDao,
   SessionAclSqliteDao,
   migrateAppDatabase,
+  planDerivedAclReconcile,
   type AsyncSessionAclHostDeps,
   type DerivedPathEntry
 } from '../index'
@@ -262,5 +264,197 @@ describe('AsyncSessionAclService ephemeral sessions (in-memory ACL only)', () =>
     expect(deleteBySession).toHaveBeenCalledWith('norm')
     expect(await dao.findBySession('norm')).toEqual([])
     expect(service.entries('norm')).toEqual([])
+  })
+})
+
+describe('planDerivedAclReconcile widgetDir 旧路径行清理与 resource 派生行', () => {
+  const SID = 's1'
+  const WIDGET_URI = 'shuvix://widget/my-w'
+  const derivedResource: DerivedPathEntry = {
+    kind: 'resource',
+    source: 'widgetDir',
+    sourceKey: 'my-w',
+    target: WIDGET_URI,
+    access: 'write'
+  }
+
+  const makeRow = (over: Partial<AclEntry> & Pick<AclEntry, 'id'>): AclEntry => ({
+    sessionId: SID,
+    kind: 'path',
+    source: 'widgetDir',
+    sourceKey: 'my-w',
+    target: '/widgets/my-w',
+    access: 'write',
+    createdAt: 100,
+    updatedAt: 100,
+    ...over
+  })
+
+  const fixtureRows = (): {
+    L1: AclEntry
+    L2: AclEntry
+    G1: AclEntry
+    G2: AclEntry
+    U1: AclEntry
+    existing: AclEntry[]
+  } => {
+    const L1 = makeRow({ id: 'L1', kind: 'path', source: 'widgetDir' })
+    const L2 = makeRow({ id: 'L2', kind: 'path', source: 'widget' })
+    const G1 = makeRow({
+      id: 'G1',
+      kind: 'widget',
+      source: 'user',
+      sourceKey: '',
+      target: 'my-w',
+      access: 'read'
+    })
+    const G2 = makeRow({
+      id: 'G2',
+      kind: 'widget',
+      source: 'widget',
+      sourceKey: 'my-w',
+      target: 'my-w'
+    })
+    const U1 = makeRow({
+      id: 'U1',
+      kind: 'resource',
+      source: 'user',
+      sourceKey: '',
+      target: WIDGET_URI
+    })
+    return { L1, L2, G1, G2, U1, existing: [L1, L2, G1, G2, U1] }
+  }
+
+  const applyPlanToList = (
+    rows: AclEntry[],
+    plan: ReturnType<typeof planDerivedAclReconcile>
+  ): AclEntry[] => {
+    const deleted = new Set(plan.toDelete)
+    const updated = new Map(plan.toUpdate.map((u) => [u.id, u]))
+    const next: AclEntry[] = []
+    for (const row of rows) {
+      if (deleted.has(row.id)) continue
+      const u = updated.get(row.id)
+      next.push(u ? { ...row, access: u.access, updatedAt: u.updatedAt } : row)
+    }
+    next.push(...plan.toInsert)
+    return next
+  }
+
+  it('REC-WD-01 旧 path widgetDir / path widget 行被删，新 resource 行插入，G1/G2/U1 原样保留', () => {
+    const { L1, L2, G1, G2, U1, existing } = fixtureRows()
+    const plan = planDerivedAclReconcile(existing, SID, [derivedResource], 5000, () => 'new-id-1')
+
+    expect(plan.toDelete).toEqual([L1.id, L2.id])
+    expect(plan.toUpdate).toEqual([])
+    expect(plan.toInsert).toEqual([
+      {
+        id: 'new-id-1',
+        sessionId: SID,
+        kind: 'resource',
+        target: WIDGET_URI,
+        access: 'write',
+        source: 'widgetDir',
+        sourceKey: 'my-w',
+        createdAt: 5000,
+        updatedAt: 5000
+      }
+    ])
+
+    const applied = applyPlanToList(existing, plan)
+    expect(applied).toContainEqual(G1)
+    expect(applied).toContainEqual(G2)
+    expect(applied).toContainEqual(U1)
+  })
+
+  it('REC-WD-02 已正确的 resource 派生行幂等；access 漂移原地改回 write；derived 空只删 R1 不碰 G1', () => {
+    const G1 = makeRow({
+      id: 'G1',
+      kind: 'widget',
+      source: 'user',
+      sourceKey: '',
+      target: 'my-w',
+      access: 'read'
+    })
+    const R1 = makeRow({
+      id: 'R1',
+      kind: 'resource',
+      source: 'widgetDir',
+      sourceKey: 'my-w',
+      target: WIDGET_URI,
+      access: 'write'
+    })
+
+    expect(planDerivedAclReconcile([R1, G1], SID, [derivedResource], 5000, () => 'x')).toEqual({
+      toDelete: [],
+      toUpdate: [],
+      toInsert: []
+    })
+
+    const drifted = { ...R1, access: 'read' as const }
+    const driftPlan = planDerivedAclReconcile(
+      [drifted, G1],
+      SID,
+      [derivedResource],
+      5000,
+      () => 'x'
+    )
+    expect(driftPlan.toDelete).toEqual([])
+    expect(driftPlan.toInsert).toEqual([])
+    expect(driftPlan.toUpdate).toEqual([{ id: R1.id, access: 'write', updatedAt: 5000 }])
+    expect(applyPlanToList([drifted, G1], driftPlan)).toContainEqual({ ...R1, updatedAt: 5000 })
+
+    const emptyDerived = planDerivedAclReconcile([R1, G1], SID, [], 5000, () => 'x')
+    expect(emptyDerived.toDelete).toEqual([R1.id])
+    expect(emptyDerived.toUpdate).toEqual([])
+    expect(emptyDerived.toInsert).toEqual([])
+    expect(applyPlanToList([R1, G1], emptyDerived)).toEqual([G1])
+  })
+
+  it('REC-WD-03 真内存 SQLite 应用 reconcile：旧 path 行删除、新 resource 行落库、G1 保留、二次 plan 为空', async () => {
+    const raw = new DatabaseSync(':memory:')
+    const db = new NodeSqliteDb(raw)
+    try {
+      await migrateAppDatabase(db)
+      raw
+        .prepare(
+          'INSERT INTO sessions (id, title, projectId, parentId, settings, storageKind, createdAt, updatedAt, lastActiveAt) VALUES (?, ?, NULL, NULL, ?, ?, 1000, 1000, 1000)'
+        )
+        .run(SID, 'Session 1', '{}', 'durable-sqlite-1')
+
+      const { G1, existing } = fixtureRows()
+      const dao = new SessionAclSqliteDao(db)
+      await dao.insertBatch(existing)
+
+      const plan1 = planDerivedAclReconcile(
+        await dao.findBySession(SID),
+        SID,
+        [derivedResource],
+        5000,
+        () => 'rec-res-1'
+      )
+      await dao.applyReconcile(SID, plan1)
+
+      const stored = await dao.findBySession(SID)
+      const ids = stored.map((r) => r.id)
+      expect(ids).not.toContain('L1')
+      expect(ids).not.toContain('L2')
+      expect(ids).toContain('G1')
+      expect(ids).toContain('rec-res-1')
+      expect(stored.find((r) => r.id === 'G1')).toEqual(G1)
+      expect(stored.find((r) => r.id === 'rec-res-1')).toEqual(
+        expect.objectContaining({
+          kind: 'resource',
+          source: 'widgetDir',
+          target: WIDGET_URI,
+          access: 'write'
+        })
+      )
+
+      const plan2 = planDerivedAclReconcile(stored, SID, [derivedResource], 6000, () => 'unused-id')
+      expect(plan2).toEqual({ toDelete: [], toUpdate: [], toInsert: [] })
+    } finally {
+      await db.close()
+    }
   })
 })

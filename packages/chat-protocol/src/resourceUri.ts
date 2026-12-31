@@ -7,6 +7,7 @@
  * 设计文档见 docs/internal-resource-uri-design.md。
  */
 import { parseLibraryLink } from './fileLibrary'
+import { WIDGET_ID_REGEX } from './widgetServers'
 
 export const SHUVIX_RESOURCE_SCHEME = 'shuvix://'
 
@@ -21,7 +22,8 @@ export const RESOURCE_URI_KINDS = [
   'tracking',
   'agent',
   'policy',
-  'hook'
+  'hook',
+  'widget'
 ] as const
 
 export type ResourceUriKind = (typeof RESOURCE_URI_KINDS)[number]
@@ -41,7 +43,8 @@ const ROOT_LISTABLE_KINDS = new Set<ResourceUriKind>([
   'tracking',
   'agent',
   'policy',
-  'hook'
+  'hook',
+  'widget'
 ])
 
 export interface ParsedResourceUri {
@@ -52,6 +55,7 @@ export interface ParsedResourceUri {
    * 第一段逻辑标识：
    * - knowledge: 逻辑库名（project / bot / shuvix / 用户库名 / project:<id>）
    * - artifact: 当前会话产物名，或跨会话引用时的 <sessionId>（此时 relPath 为 <name>）
+   * - widget: 组件 id（源码根 `shuvix://widget/<widgetId>`，列根目录 `shuvix://widget` 时为空串）
    * - file: 文件库 itemId（UUID）
    * - bot / agent / policy / hook: 规范条目名（无 .md 后缀，内置项如 builtin:coding）
    * - daily / tracking: 文件名（或列根目录时为空串）
@@ -208,6 +212,20 @@ export function parseResourceUri(raw: string): ParsedResourceUri | null {
     }
   }
 
+  // widget: shuvix://widget/<widgetId>[/<relPath...>]（id 须为合法 kebab-case）
+  if (kind === 'widget') {
+    const [widgetId, ...relParts] = segments
+    if (!widgetId || !WIDGET_ID_REGEX.test(widgetId)) return null
+    const relPath = relParts.length > 0 ? relParts.join('/') : undefined
+    return {
+      uri: widgetResourceUri(widgetId, relPath),
+      kind: 'widget',
+      target: widgetId,
+      ...(relPath ? { relPath } : {}),
+      ...(trailingSlash ? { trailingSlash: true } : {})
+    }
+  }
+
   // knowledge: shuvix://knowledge/<base>[/<relPath...>]
   const [target, ...relParts] = segments
   const relPath = relParts.length > 0 ? relParts.join('/') : undefined
@@ -237,6 +255,21 @@ export function knowledgeResourceUri(base: string, relPath?: string): string {
   return parts.length > 0
     ? `${SHUVIX_RESOURCE_SCHEME}knowledge/${b}/${parts.join('/')}`
     : `${SHUVIX_RESOURCE_SCHEME}knowledge/${b}`
+}
+
+/** 构造组件源码资源 URI（`shuvix://widget/<widgetId>[/<relPath>]`） */
+export function widgetResourceUri(widgetId: string, relPath?: string): string {
+  const id = encodeSegment(widgetId.normalize('NFC'))
+  if (!relPath) return `${SHUVIX_RESOURCE_SCHEME}widget/${id}`
+  const parts = relPath
+    .normalize('NFC')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .map(encodeSegment)
+  return parts.length > 0
+    ? `${SHUVIX_RESOURCE_SCHEME}widget/${id}/${parts.join('/')}`
+    : `${SHUVIX_RESOURCE_SCHEME}widget/${id}`
 }
 
 /** 构造会话 artifact 资源 URI（省略 sessionId 时表示当前会话） */

@@ -1540,3 +1540,35 @@ describe('添加的文件随消息授权', () => {
     expect(sessionAcl.entries('no-such')).toEqual([])
   })
 })
+
+describe('sessionAcl —— 组件源码资源派生行（widgetDir resource）', () => {
+  it('SACL-WD-01 kind:resource 的 widgetDir 行只进 resourceView，不进 pathView/sandboxEntries，不可改不可删', () => {
+    addSession('s-wd')
+    holder.derived.set('s-wd', [
+      {
+        kind: 'resource',
+        source: 'widgetDir',
+        sourceKey: 'my-w',
+        target: 'shuvix://widget/my-w',
+        access: 'write'
+      }
+    ])
+    sessionAcl.initialize('s-wd')
+
+    expect(sessionAcl.resourceView('s-wd')).toEqual({
+      read: ['shuvix://widget/my-w'],
+      write: ['shuvix://widget/my-w']
+    })
+    expect(sessionAcl.pathView('s-wd')).toEqual({ read: [], write: [] })
+    expect(sessionAcl.sandboxEntries('s-wd')).toEqual([])
+
+    const row = sessionAcl.entries('s-wd').find((e) => e.source === 'widgetDir')!
+    expect(row).toMatchObject({ kind: 'resource', access: 'write' })
+    expect(sessionAcl.setAccess('s-wd', row.id, 'read')).toBe(false)
+    expect(sessionAcl.remove('s-wd', row.id)).toBe(false)
+    expect(sessionAcl.entries('s-wd')).toContainEqual(
+      expect.objectContaining({ id: row.id, kind: 'resource', access: 'write' })
+    )
+    expect(sessionAcl.resourceView('s-wd').write).toEqual(['shuvix://widget/my-w'])
+  })
+})

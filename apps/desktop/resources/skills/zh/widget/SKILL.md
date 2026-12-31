@@ -25,7 +25,7 @@ description: "如何构建、修改、导出和调试 ShuviX 小组件（widget�
    const root = document.getElementById('root')
    if (root) createRoot(root).render(<App />)
    ```
-4. **只待在小组件自己的目录里。** 绝不编辑或删除 `widget.json`：它是小组件的身份，ShuviX 会自己重写它。
+4. **只待在小组件自己的源码根里。** 源码一律按逻辑资源地址 `shuvix://widget/<id>/` 用 `read`、`write`、`edit`、`ls`、`grep` 读写（例如 `shuvix://widget/<id>/index.tsx`），绝不拼物理路径或用 shell 改源码。绝不编辑或删除 `widget.json`：它是小组件的身份，ShuviX 会自己重写它（文件工具对它只读）。
 5. **记录存在小组件的数据库里，只通过它的 API 改动**（`references/api.md`、`references/data.md`）。界面用 `shuvix/widget` 的 `createClient` 调用 API；它通过 `fs/file` 和 `fs/list` 读取用户电脑上的文件（`references/files.md`）。绝不写 `shuvix-media://`、`file://` 或 `http://127.0.0.1:<port>`：它们只在桌面端有效，小组件从浏览器打开时就坏了。
 6. **持久状态放进数据库**（通过一个操作），不放 `localStorage`、`IndexedDB` 或 cookie：从浏览器打开时小组件运行在沙箱里、没有自己的源（origin），这些都不可用。
 7. **在面板、宽窗口和手机上都要能用。** 同一个小组件会在右侧面板（300–420px 宽）、它自己的窗口或浏览器标签页（可能全屏）以及手机浏览器（触屏）里打开。**颜色跟随应用的主题**：只用主题颜色名，不用固定色板。 怎么为这三处排版，以及其余外观要求，都在 `references/design.md`：写 UI 之前先读它。
@@ -34,7 +34,7 @@ description: "如何构建、修改、导出和调试 ShuviX 小组件（widget�
 ## 新建小组件
 
 1. **Id**：小写 ASCII kebab-case，至少带一个连字符（`/^[a-z0-9]+(-[a-z0-9]+)+$/`），例如 `json-formatter`，不管用户用什么语言。**`name` 和 `description`** 用用户的语言写；它们会原样显示在小组件的卡片和窗口标题上。
-2. 用 `create`，带上 `widget`、`name` 和 `description`。在它返回的文件夹里工作；入口文件是 `index.tsx`。本次对话从此可以修改并使用这个小组件。
+2. 用 `create`，带上 `widget`、`name` 和 `description`。在它返回的资源根 `shuvix://widget/<id>` 下工作（入口文件是 `shuvix://widget/<id>/index.tsx`）。本次对话从此可以修改并使用这个小组件。
 3. **写代码之前**，先决定它是否存储记录。如果存，写好 `schema.sql` 并用 `sql` 建表（`references/data.md`），然后写 `api.ts`（`references/api.md`）。再决定它是否读取用户的文件（`references/files.md`）。
 4. 按 `references/design.md` 实现界面。
 5. 用 `name` 的语言写一份简短的 `README.md`：它做什么、主要交互、它的操作和表、读取哪些文件、扩展点。
@@ -44,10 +44,10 @@ description: "如何构建、修改、导出和调试 ShuviX 小组件（widget�
 
 ## 修改已有的小组件
 
-1. 用 `list` 找到它的 id 和文件夹。
+1. 用 `list` 找到它的 id 和源码资源根（`shuvix://widget/<id>`）。
 2. **动任何东西之前**先用 `build`，带上 `message: "chore: baseline before <task>"`。在一次对话里第一次这样做时，它会请用户允许修改这个小组件；获准之后，这个文件夹就归你编辑。它能看出这个小组件能否构建，并且（构建成功时）把已有的东西提交掉，让你的改动落成一个独立的提交。
-3. 读 `README.md`、`api.ts` 和你要改的每一个文件，遵循它们的约定。没有 `api.ts`、却读写 `/db/…` 的小组件早于 API：读 `references/maintenance.md`。
-4. 用有针对性的 `edit` 来改，并在 README 的更新日志里加一行，用 README 的语言。没被要求就不要重命名或删除操作：别的会话和用户的 bot 可能在用它。
+3. 读 `shuvix://widget/<id>/README.md`、`shuvix://widget/<id>/api.ts` 和同一资源根下你要改的每一个文件，遵循它们的约定。没有 `api.ts`、却读写 `/db/…` 的小组件早于 API：读 `references/maintenance.md`。
+4. 用有针对性的 `edit`（`path` 用 `shuvix://widget/<id>/...`）来改，并在 README 的更新日志里加一行，用 README 的语言。没被要求就不要重命名或删除操作：别的会话和用户的 bot 可能在用它。
 5. 用 `build`，`message` 写改了什么，修掉所有错误；有操作消失或者它的输入变了时，`build` 会给出警告。如果改了它的样子，用 `preview` 预览一次。然后汇报（规则 8）。
 
 绝不重命名、改作他用、归档或删除用户没问到的小组件。

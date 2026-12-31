@@ -184,6 +184,7 @@ vi.mock('../../services/skillService', () => ({
 
 import { wrapDurableOutput } from '@shuvix/agent-runtime'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
+import { parseResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { WIDGET_DESCRIPTION, WidgetParamsSchema, WidgetTool } from '../widget'
 import { SkillTool } from '../../services/skillTool'
 import type { ToolContext } from '../../services/toolContext'
@@ -581,7 +582,7 @@ describe('WT4-TL-08..09 list', () => {
   it('WT4-TL-08 每个活跃的组件都列（没有 API 的、老组件也在），都带源码目录，纯界面操作标出来；不过门；老组件不读快照', async () => {
     const tool = new WidgetTool(ctx)
     const inv = await run(tool, { action: 'list' })
-    const dir = (id: string): string => state.dir(id)
+    const dir = (id: string): string => `shuvix://widget/${id}`
     expect(textOf(inv)).toBe(
       [
         '<widgets>',
@@ -632,13 +633,13 @@ describe('WT4-TL-08..09 list', () => {
     expect(state.pickSession).not.toHaveBeenCalled()
   })
 
-  it('WT4-TL-09 name / dir 属性里的 " & < 转义', async () => {
+  it('WT4-TL-09 name 属性里的 " & < 转义；dir 恒为规范 shuvix:// URI 不取物理路径', async () => {
     state.widgets.clear()
     putWidget('odd-name', { name: 'A "quoted" & <b>', ops: [LIST_BOOKS] })
     state.getWidgetDir.mockReturnValue('/home/u/R&D "x"/<odd-name>')
     const text = textOf(await run(new WidgetTool(ctx), { action: 'list' }))
     expect(text).toContain(
-      '<widget id="odd-name" name="A &quot;quoted&quot; &amp; &lt;b>" access="none" dir="/home/u/R&amp;D &quot;x&quot;/&lt;odd-name>">'
+      '<widget id="odd-name" name="A &quot;quoted&quot; &amp; &lt;b>" access="none" dir="shuvix://widget/odd-name">'
     )
   })
 
@@ -971,8 +972,8 @@ describe('WT4-TL-17..18 create', () => {
     )
     expect(textOf(inv)).toBe(
       [
-        'Created widget "my-widget" in /home/u/.shuvix/widgets/my-widget.',
-        'Files: index.html, src/App.tsx',
+        'Created widget "my-widget" in shuvix://widget/my-widget.',
+        'Files: shuvix://widget/my-widget/index.html, shuvix://widget/my-widget/src/App.tsx',
         'First build: OK.'
       ].join('\n')
     )
@@ -1006,8 +1007,8 @@ describe('WT4-TL-17..18 create', () => {
     )
     expect(textOf(inv)).toBe(
       [
-        'Created widget "my-widget" in /d/my-widget.',
-        'Files: index.html',
+        'Created widget "my-widget" in shuvix://widget/my-widget.',
+        'Files: shuvix://widget/my-widget/index.html',
         'First build failed:',
         '- src/App.tsx: unexpected token',
         '- api.ts: missing export'
@@ -1414,7 +1415,7 @@ describe('WC-S40..S44 sql 的 legacy 与换过存储的组件', () => {
     const text = textOf(await run(new WidgetTool(ctx), { action: 'list' }, { caller: 'build' }))
 
     expect(text).toContain(
-      `<widget id="switched" name="Switched" access="none" old-data="legacy-postgres" dir="${state.dir('switched')}">`
+      `<widget id="switched" name="Switched" access="none" old-data="legacy-postgres" dir="shuvix://widget/switched">`
     )
     expect(text).not.toContain('storage="legacy-postgres"')
   })
@@ -1905,7 +1906,7 @@ describe('TL-L 记下「这条会话用过这个组件」', () => {
     opReturns({ ok: true, value: [{ title: 'Dune' }] })
     const normalCall = await runUse(useOf('test'))
     const normalCreate = await runUse(useOf('create'))
-    expect(textOf(normalCreate)).toContain('Files: index.html')
+    expect(textOf(normalCreate)).toContain('Files: shuvix://widget/my-widget/index.html')
     state.noteSessionUse.mockClear()
 
     breakIt()
@@ -1972,5 +1973,80 @@ describe('WT4-TL-29 注册元数据', () => {
     const made = (meta!.factory as (c: ToolContext) => unknown)({ sessionId: 's1' })
     expect(made).toBeInstanceOf(WidgetTool)
     expect((made as WidgetTool).label).toBe('tool.widgetLabel')
+  })
+})
+
+// ─── 构建 / 初始化报错路径改写为 shuvix://widget ─────────────────────────────
+
+describe('widget 工具报错中的组件物理路径回写为资源 URI', () => {
+  it('WTOOL-01 create 首次构建失败：Win/POSIX projectDir 改写为 shuvix://widget，非本组件路径不动', async () => {
+    state.init.mockResolvedValue({
+      id: 'my-widget',
+      projectDir: 'C:\\cfg\\widgets\\my-widget',
+      url: '',
+      buildSuccess: false,
+      files: ['index.html', 'src/App.tsx'],
+      buildErrors: [
+        'Cannot write bundle in C:\\cfg\\widgets\\my-widget (EACCES)',
+        'SyntaxError at C:\\cfg\\widgets\\my-widget\\src\\App.tsx:3:1',
+        'Hint: check src/other.ts and /other/project/keep.ts',
+        'Posix at C:/cfg/widgets/my-widget/src/B.tsx:2:1 bad'
+      ]
+    })
+    const inv = await run(
+      new WidgetTool(ctx),
+      { action: 'create', widget: 'my-widget', name: 'Books' },
+      { caller: 'build' }
+    )
+
+    expect(inv.result.isError).not.toBe(true)
+    const text = textOf(inv)
+    expect(text).not.toContain('C:\\cfg')
+    expect(text).not.toContain('C:/cfg')
+    expect(text).toContain('- Cannot write bundle in shuvix://widget/my-widget (EACCES)')
+    expect(text).toContain('- SyntaxError at shuvix://widget/my-widget/src/App.tsx:3:1')
+    expect(text).toContain('- Hint: check src/other.ts and /other/project/keep.ts')
+    expect(text).toContain('- Posix at shuvix://widget/my-widget/src/B.tsx:2:1 bad')
+
+    const tokens = text.match(/shuvix:\/\/widget\/[^\s]+/g) ?? []
+    expect(tokens.length).toBeGreaterThanOrEqual(3)
+    for (const token of tokens) {
+      expect(token).not.toContain('\\')
+      const clean = token.replace(/:\d+:\d+$/, '').replace(/\.$/, '')
+      expect(parseResourceUri(clean), clean).toMatchObject({
+        kind: 'widget',
+        target: 'my-widget'
+      })
+    }
+    expect(state.grantWidget).toHaveBeenCalledTimes(1)
+  })
+
+  it('WTOOL-02 build 失败：isError + details，buildErrors 里的物理路径改写为逻辑 URI', async () => {
+    state.getWidgetDir.mockReturnValue('C:\\cfg\\widgets\\reading-list')
+    state.build.mockResolvedValue({
+      id: 'reading-list',
+      url: '',
+      buildSuccess: false,
+      buildErrors: [
+        'TS at C:\\cfg\\widgets\\reading-list\\src\\a.ts:9:1 bad',
+        'Posix C:/cfg/widgets/reading-list/src/b.ts:2: bad',
+        'Link failed from C:\\cfg\\widgets\\reading-list: exit 1'
+      ],
+      warnings: ['w-keep']
+    })
+    const inv = await run(
+      new WidgetTool(ctx),
+      { action: 'build', widget: 'reading-list' },
+      { caller: 'build' }
+    )
+
+    expect(inv.result.isError).toBe(true)
+    expect(inv.result.details).toEqual({ action: 'build', widget: 'reading-list' })
+    const text = resultText(inv.result)
+    expect(text).toContain('shuvix://widget/reading-list/src/a.ts:9:1 bad')
+    expect(text).toContain('shuvix://widget/reading-list/src/b.ts:2: bad')
+    expect(text).toContain('Link failed from shuvix://widget/reading-list: exit 1')
+    expect(text).not.toContain('C:\\cfg')
+    expect(text).not.toContain('C:/cfg')
   })
 })

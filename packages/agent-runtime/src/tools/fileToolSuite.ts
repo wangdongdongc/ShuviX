@@ -150,6 +150,13 @@ export interface ReadDecoders {
     fileSize: number,
     signal?: AbortSignal
   ): Promise<ReadResult>
+  /** 由内部资源 Provider 直接给出图片字节时的宿主本地解码（不经 execd、不暴露物理路径） */
+  readImageBytes?(
+    bytes: Uint8Array,
+    displayPath: string,
+    ext: string,
+    signal?: AbortSignal
+  ): Promise<ReadResult>
   /** 已知二进制扩展名(直接拒绝) */
   knownBinaryExtensions?: Set<string>
   /**

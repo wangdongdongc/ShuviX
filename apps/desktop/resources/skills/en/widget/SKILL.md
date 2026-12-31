@@ -25,7 +25,7 @@ This file is the whole workflow. The references hold the details; each row of th
    const root = document.getElementById('root')
    if (root) createRoot(root).render(<App />)
    ```
-4. **Stay inside the widget's own directory.** Never edit or delete `widget.json`: it is the widget's identity, and ShuviX rewrites it itself.
+4. **Stay inside the widget's own source root.** Address source files by their logical URIs under `shuvix://widget/<id>/` and read or change them with `read`, `write`, `edit`, `ls` and `grep` (for example `shuvix://widget/<id>/index.tsx`); never construct physical paths or edit source through the shell. Never edit or delete `widget.json`: it is the widget's identity, ShuviX rewrites it itself, and file tools treat it as read-only.
 5. **Records live in the widget's database and change only through its API** (`references/api.md`, `references/data.md`). The screen calls the API with `createClient` from `shuvix/widget`; it reads files on the user's computer through `fs/file` and `fs/list` (`references/files.md`). Never write `shuvix-media://`, `file://` or `http://127.0.0.1:<port>`: they only work on the desktop, and the widget breaks when it is opened from a browser.
 6. **Persistent state goes in the database** (through an operation), not `localStorage`, `IndexedDB` or cookies: opened from a browser, the widget runs sandboxed without an origin of its own, where those are unavailable.
 7. **It works in the panel, a wide window and on a phone.** The same widget opens in the right panel (300–420px wide), in its own window or a browser tab (up to full screen), and in a phone's browser (touch). **Colors follow the app's theme**: only the theme color names, never a fixed palette. How to lay it out for all three, and the rest of the look, are in `references/design.md`: read it before writing UI.
@@ -34,7 +34,7 @@ This file is the whole workflow. The references hold the details; each row of th
 ## A new widget
 
 1. **Id**: lowercase ASCII kebab-case with at least one dash (`/^[a-z0-9]+(-[a-z0-9]+)+$/`), e.g. `json-formatter`, whatever the user's language. **`name` and `description`** in the user's language; they show verbatim on the widget's card and in its window title.
-2. `create` with `widget`, `name` and `description`. Work in the folder it returns; the entry file is `index.tsx`. This conversation may now change the widget and use it.
+2. `create` with `widget`, `name` and `description`. Work under the resource root `shuvix://widget/<id>` it returns (the entry file is `shuvix://widget/<id>/index.tsx`). This conversation may now change the widget and use it.
 3. **Before writing code**, decide whether it keeps records. If it does, write `schema.sql` and create the tables with `sql` (`references/data.md`), then write `api.ts` (`references/api.md`). Decide whether it reads the user's files (`references/files.md`).
 4. Implement the screen, following `references/design.md`.
 5. Write a short `README.md` in the language of `name`: what it does, its main interactions, its operations and tables, the files it reads, its extension points.
@@ -44,10 +44,10 @@ This file is the whole workflow. The references hold the details; each row of th
 
 ## Changing an existing widget
 
-1. `list` to find its id and folder.
+1. `list` to find its id and source resource root (`shuvix://widget/<id>`).
 2. `build` with `message: "chore: baseline before <task>"` **before touching anything**. The first time in a conversation this asks the user to let it change the widget; once allowed, the folder is yours to edit. It shows whether the widget builds and, if it does, commits whatever was already there, so your change lands as its own commit.
-3. Read `README.md`, `api.ts` and every file you are about to change, and follow their conventions. A widget without `api.ts` that reads or writes `/db/…` predates the API: read `references/maintenance.md`.
-4. Change it with targeted `edit`s and add one line to the README's changelog, in the README's language. Do not rename or remove an operation unless asked: other sessions and the user's bots may use it.
+3. Read `shuvix://widget/<id>/README.md`, `shuvix://widget/<id>/api.ts` and every file under that resource root you are about to change, and follow their conventions. A widget without `api.ts` that reads or writes `/db/…` predates the API: read `references/maintenance.md`.
+4. Change it with targeted `edit`s (`path` = `shuvix://widget/<id>/...`) and add one line to the README's changelog, in the README's language. Do not rename or remove an operation unless asked: other sessions and the user's bots may use it.
 5. `build` with a `message` saying what changed, and fix any errors; `build` warns when an operation disappeared or its input changed. If you changed what it looks like, `preview` it. Then report (rule 8).
 
 Never rename, repurpose, archive or delete a widget the user did not ask about.

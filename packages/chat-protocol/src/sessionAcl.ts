@@ -9,7 +9,8 @@
  *     只有「允许并记住」与权限表的界面写这种行（来源恒为 user）；自己的子会话不需要行。
  *   - **组件**（`kind: 'widget'`，target = 组件 id）：这条会话的智能体可以经 `widget` 工具用这个组件 ——
  *     read = 调它的读操作（并预览它），write = 读写操作都能调，也能改它（构建、跑 SQL）。「允许并记住」写下
- *     （来源 user），或会话自己 `create` 了它（来源 widget）。读写行派生出组件源码目录的可写行（widgetDir）。
+ *     （来源 user），或会话自己 `create` 了它（来源 widget）。读写行派生出组件源码根 URI（shuvix://widget/<id>）
+ *     的可写资源行（widgetDir）。
  * 表是按「客体种类 + 目标 + 访问方式」通用设计的 —— 以后的网络权限之类再加一个 kind 即可，不改表结构；
  * 认不出的 kind 读的一侧跳过（旧版本读到新版本写下的行不出错）。
  *
@@ -26,7 +27,8 @@
  *       system    会话自己的目录：临时目录（sourceKey 'tmp'）、artifacts（'artifacts'）、工具大结果（'toolResults'）
  *       knowledge 会话勾选的知识库（sourceKey = 库名；内置库只读）
  *       skill     技能目录（只读；sourceKey = 目录）
- *       widgetDir 会话有读写授权的组件的源码目录（可写；sourceKey = 组件 id）—— 改组件的代码与写它的数据同一道授权
+ *       widgetDir 会话有读写授权的组件的源码资源根（`kind: 'resource'`，target = `shuvix://widget/<id>`；
+ *                 可写；sourceKey = 组件 id）—— 改组件的代码与写它的数据同一道授权
  *   - 授予的两种由用户（或用户触发的宿主动作）写下，可以改、可以删：
  *       user      询问卡片上「允许并记住」、或在权限表里手动添加（会话 / 组件种类的行只来自前者）
  *       widget    会话 `create` 了一个组件时宿主授予的那个组件（组件种类，sourceKey = 组件 id）。旧版本里

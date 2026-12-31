@@ -6,11 +6,11 @@
  * 跟着会话里勾的东西走，不是要人维护的白名单。读不到（库扫描失败之类）就少给 —— 多问，不放行。
  */
 import { basename } from 'path'
-import { botResourceUri } from '@shuvix/chat-protocol/resourceUri'
+import { botResourceUri, widgetResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import type { AclKind, DerivedAclSource, PathAccess } from '@shuvix/chat-protocol/sessionAcl'
 import { createLogger } from '../../logger'
 import { WIDGET_ID_REGEX } from '../widget/widgetRegistry'
-import { getBuiltinSkillsDir, widgetDirPath } from '../../utils/paths'
+import { getBuiltinSkillsDir } from '../../utils/paths'
 import { resolveToCwd } from '../../utils/toolUtils/pathUtils'
 import { enabledTargets } from '../knowledge/sessionBundle'
 import { knowledgeAclDerivedEntries } from '@shuvix/agent-runtime'
@@ -124,15 +124,21 @@ export function derivePathEntries(
     log.warn(`skill dirs unavailable: ${(err as Error).message}`)
   }
 
-  // 有读写授权的组件：它的源码目录可写（改组件的代码与写它的数据是同一道授权，见 chat-protocol sessionAcl.ts）
+  // 有读写授权的组件：它的源码资源根可写（kind: 'resource'，不再进物理路径 ACL 与本机 bash 沙箱可写根；
+  // 改组件的代码与写它的数据是同一道授权，见 chat-protocol sessionAcl.ts）
   try {
     for (const widgetId of writableWidgets) {
       if (!WIDGET_ID_REGEX.test(widgetId)) continue
-      const dir = settingDirForAcl(widgetDirPath(widgetId))
-      if (dir) out.push({ source: 'widgetDir', sourceKey: widgetId, target: dir, access: 'write' })
+      out.push({
+        kind: 'resource',
+        source: 'widgetDir',
+        sourceKey: widgetId,
+        target: widgetResourceUri(widgetId),
+        access: 'write'
+      })
     }
   } catch (err) {
-    log.warn(`widget dirs unavailable: ${(err as Error).message}`)
+    log.warn(`widget resources unavailable: ${(err as Error).message}`)
   }
 
   // 同一来源的同一行只留一份（唯一索引的口径）

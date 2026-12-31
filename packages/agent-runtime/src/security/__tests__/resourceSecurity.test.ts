@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { resourceAclView } from '@shuvix/chat-protocol/sessionAcl'
 import type {
   AskInputRequest,
   InputRequest,
@@ -585,5 +586,125 @@ describe('resourceSecurity', () => {
         })
       ).rejects.toThrow(/use another resource instead/)
     })
+  })
+})
+
+describe('widget 源码资源 ACL 策略矩阵（aclResourceRead / aclResourceWrite）', () => {
+  const evaluateWithLang = (
+    language: 'en' | 'zh' | 'ja',
+    action: 'read' | 'write',
+    overrides: Parameters<typeof makeResourceRequest>[1],
+    vars: Record<string, PolicyVarValue>
+  ): ReturnType<typeof evaluate> => {
+    const provider: SecurityHostProvider = {
+      host: 'desktop',
+      pathSep: '/',
+      getLanguage: () => language,
+      getVars: () => vars,
+      readBuiltinPolicyMd: INLINE_POLICY_MD
+    }
+    return evaluate(assembleRules(provider), makeResourceRequest(action, overrides), { vars })
+  }
+
+  it('WSEC-01 resourceAclView 产出的 write 前缀同时放行 widget 根与子路径的读和写（三语一致）', () => {
+    const aclRows = [
+      {
+        kind: 'resource' as const,
+        source: 'widgetDir' as const,
+        sourceKey: 'my-w',
+        target: 'shuvix://widget/my-w',
+        access: 'write' as const
+      }
+    ]
+    const view = resourceAclView(aclRows)
+    const vars: Record<string, PolicyVarValue> = {
+      aclResourceRead: view.read,
+      aclResourceWrite: view.write
+    }
+
+    for (const language of ['en', 'zh', 'ja'] as const) {
+      for (const [uri, relPath] of [
+        ['shuvix://widget/my-w', ''],
+        ['shuvix://widget/my-w/src/a.ts', 'src/a.ts']
+      ] as const) {
+        const base = {
+          uri,
+          kind: 'widget',
+          target: 'my-w',
+          relPath,
+          readonly: false,
+          owned: false,
+          enabled: false
+        }
+        expect(
+          evaluateWithLang(language, 'read', base, vars).effect,
+          `${language} read ${uri}`
+        ).toBe('allow')
+        expect(
+          evaluateWithLang(language, 'write', base, vars).effect,
+          `${language} write ${uri}`
+        ).toBe('allow')
+      }
+    }
+  })
+
+  it('WSEC-02 无 aclResource vars → ask；仅读授权 → 读 allow 写 ask；my-w2 前缀粘连不放行（三语一致）', () => {
+    const myW = { kind: 'widget', target: 'my-w', readonly: false, owned: false, enabled: false }
+
+    for (const language of ['en', 'zh', 'ja'] as const) {
+      const noVars: Record<string, PolicyVarValue> = {}
+      expect(
+        evaluateWithLang(
+          language,
+          'read',
+          { ...myW, uri: 'shuvix://widget/my-w/src/a.ts', relPath: 'src/a.ts' },
+          noVars
+        ).effect
+      ).toBe('ask')
+      expect(
+        evaluateWithLang(
+          language,
+          'write',
+          { ...myW, uri: 'shuvix://widget/my-w/src/a.ts', relPath: 'src/a.ts' },
+          noVars
+        ).effect
+      ).toBe('ask')
+
+      const readOnlyVars: Record<string, PolicyVarValue> = {
+        aclResourceRead: ['shuvix://widget/my-w']
+      }
+      expect(
+        evaluateWithLang(
+          language,
+          'read',
+          { ...myW, uri: 'shuvix://widget/my-w/src/a.ts', relPath: 'src/a.ts' },
+          readOnlyVars
+        ).effect
+      ).toBe('allow')
+      expect(
+        evaluateWithLang(
+          language,
+          'write',
+          { ...myW, uri: 'shuvix://widget/my-w/src/a.ts', relPath: 'src/a.ts' },
+          readOnlyVars
+        ).effect
+      ).toBe('ask')
+
+      const bothVars: Record<string, PolicyVarValue> = {
+        aclResourceRead: ['shuvix://widget/my-w'],
+        aclResourceWrite: ['shuvix://widget/my-w']
+      }
+      const sibling = {
+        uri: 'shuvix://widget/my-w2/src/a.ts',
+        kind: 'widget',
+        target: 'my-w2',
+        relPath: 'src/a.ts',
+        readonly: false,
+        owned: false,
+        enabled: false
+      }
+      expect(evaluateWithLang(language, 'read', sibling, bothVars).effect).toBe('ask')
+      expect(evaluateWithLang(language, 'write', sibling, bothVars).effect).toBe('ask')
+    }
   })
 })

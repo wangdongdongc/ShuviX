@@ -5,7 +5,8 @@
  * 严格遵守 eslint-plugin-boundaries：services/resources/ 子目录不反向依赖平铺服务，
  * 所有与 knowledge / artifacts / fileLibrary 的衔接都在本文件完成。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import i18next from 'i18next'
 import {
   artifactResourceUri,
@@ -15,8 +16,10 @@ import {
   registryResourceUri,
   toolResultResourceUri,
   trackingResourceUri,
+  widgetResourceUri,
   type ParsedResourceUri
 } from '@shuvix/chat-protocol/resourceUri'
+import { WIDGET_ID_REGEX } from '@shuvix/chat-protocol/widgetServers'
 import { SepError, type ExecClient } from '@shuvix/exec-client'
 import {
   builtinMdFileNames,
@@ -24,6 +27,7 @@ import {
   reviewShuvixMdWrite,
   type ResourceCallContext,
   type ResourceDirEntry,
+  type ResourceGrepResult,
   type ResourceGateway,
   type ResourceProvider,
   type ResourceSecurityFacts,
@@ -41,8 +45,10 @@ import {
   getDefaultPoliciesDir,
   getDefaultTrackingDir,
   getSessionArtifactsDir,
-  isSafeSessionId
+  isSafeSessionId,
+  widgetDirPath
 } from '../utils/paths'
+import { isInsideRootResolved } from '../utils/toolUtils/controlPlaneFsPort'
 import type { SessionBundleTarget } from './knowledge'
 import { withStandaloneCsp } from './artifacts/store'
 import {
@@ -116,6 +122,15 @@ function loadPolicyBotAccessHint(): Promise<typeof import('./botAccessHint')> {
     throw err
   })
   return policyBotAccessHintMod
+}
+
+let widgetServiceMod: Promise<typeof import('./widget/widgetService')> | null = null
+function loadWidgetServiceMod(): Promise<typeof import('./widget/widgetService')> {
+  widgetServiceMod ??= import('./widget/widgetService').catch((err: unknown) => {
+    widgetServiceMod = null
+    throw err
+  })
+  return widgetServiceMod
 }
 
 function localToday(): string {
@@ -1209,7 +1224,211 @@ function createRegistryProvider(
   }
 }
 
-/** 幂等注册桌面端全部内部资源 Provider（Phase 1–3: Knowledge / Artifact / File / Bot / Daily / Tracking / Agent / Policy / Hook） */
+// ─── Widget Source Provider（组件源码树：只映射源码目录，不含 widgets-data） ────
+
+const WIDGET_MANIFEST_REL = 'widget.json'
+
+async function resolveWidgetResourceTarget(widgetId: string): Promise<{ id: string } | null> {
+  if (!widgetId || !WIDGET_ID_REGEX.test(widgetId)) return null
+  const { widgetService } = await loadWidgetServiceMod()
+  const widget = widgetService.getById(widgetId)
+  return widget && !widget.archivedAt ? widget : null
+}
+
+function isWidgetGitRel(relPath: string | undefined): boolean {
+  // 任意层级的 .git 段都隐藏（与 list 在各层级过滤 .git 保持一致）
+  return Boolean(relPath?.split('/').includes('.git'))
+}
+
+function isWidgetProtectedRel(relPath: string | undefined): boolean {
+  return !relPath || relPath === WIDGET_MANIFEST_REL || isWidgetGitRel(relPath)
+}
+
+/**
+ * 组件源码目录内的真实路径解析：词法 safeSubPath + realpath containment（含最近存在祖先的 realpath），
+ * 写路径另拒绝对符号链接本身落笔，防止组件目录内的链接把读写引到目录之外。
+ */
+function widgetResourceAbs(
+  widgetId: string,
+  relPath: string | undefined,
+  uri: string,
+  forWrite = false
+): string {
+  const root = widgetDirPath(widgetId)
+  const abs = safeSubPath(root, relPath, uri)
+  if (!isInsideRootResolved(abs, root)) {
+    throw new ResourceError('INVALID_URI', uri, `Invalid widget resource path: ${uri}`)
+  }
+  if (forWrite) {
+    try {
+      if (lstatSync(abs).isSymbolicLink()) {
+        throw new ResourceError(
+          'INVALID_URI',
+          uri,
+          `Symbolic links cannot be modified as widget source files: ${uri}`
+        )
+      }
+    } catch (err) {
+      if (err instanceof ResourceError) throw err
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
+  }
+  return abs
+}
+
+function createWidgetResourceProvider(): ResourceProvider {
+  const notFound = (uri: string): ResourceError =>
+    new ResourceError('NOT_FOUND', uri, `Widget resource not found: ${uri}`)
+  const readOnlyError = (uri: string): ResourceError =>
+    new ResourceError(
+      'READ_ONLY',
+      uri,
+      `Widget manifest, root and .git cannot be modified through source editing: ${uri}`
+    )
+
+  return {
+    kind: 'widget',
+
+    describe: async (uri): Promise<ResourceSecurityFacts | null> => {
+      if (!uri.target) {
+        return {
+          kind: 'widget',
+          uri: 'shuvix://widget',
+          target: '',
+          readonly: true,
+          owned: false,
+          enabled: false,
+          displayLabel: 'Widgets'
+        }
+      }
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget || isWidgetGitRel(uri.relPath)) return null
+      const canonicalUri = widgetResourceUri(widget.id, uri.relPath)
+      return {
+        kind: 'widget',
+        uri: canonicalUri,
+        target: widget.id,
+        ...(uri.relPath ? { relPath: uri.relPath } : {}),
+        readonly: isWidgetProtectedRel(uri.relPath),
+        // 免询问读/写完全由 widgetDir 派生的 resource ACL 行（vars.aclResourceRead/Write）决定：
+        // 不把只读组件授权换算成 enabled/owned，避免悄悄放宽源码读取
+        owned: false,
+        enabled: false,
+        displayLabel: uri.relPath ? `widget ${widget.id} / ${uri.relPath}` : `widget ${widget.id}`
+      }
+    },
+
+    stat: async (uri): Promise<ResourceStat | null> => {
+      if (!uri.target) return { isDirectory: true, size: 0, version: '0', readonly: true }
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget || isWidgetGitRel(uri.relPath)) return null
+      const abs = widgetResourceAbs(widget.id, uri.relPath, uri.uri)
+      const st = await localStat(abs, isWidgetProtectedRel(uri.relPath))
+      if (!st && !uri.relPath) {
+        return { isDirectory: true, size: 0, version: '0', readonly: true }
+      }
+      return st
+    },
+
+    readTextLines: async function* (uri) {
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget || isWidgetGitRel(uri.relPath)) throw notFound(uri.uri)
+      const abs = widgetResourceAbs(widget.id, uri.relPath, uri.uri)
+      yield* localReadTextLines(abs)
+    },
+
+    readBytes: async (uri) => {
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget || isWidgetGitRel(uri.relPath)) throw notFound(uri.uri)
+      const abs = widgetResourceAbs(widget.id, uri.relPath, uri.uri)
+      return await localReadBytes(abs)
+    },
+
+    list: async (uri): Promise<ResourceDirEntry[]> => {
+      if (!uri.target) {
+        const { widgetService } = await loadWidgetServiceMod()
+        return widgetService
+          .listActive()
+          .map((w) => ({ name: w.id, isDirectory: true }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      }
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget || isWidgetGitRel(uri.relPath)) throw notFound(uri.uri)
+      const abs = widgetResourceAbs(widget.id, uri.relPath, uri.uri)
+      try {
+        const entries = await readdir(abs, { withFileTypes: true })
+        return (
+          entries
+            .filter((e) => e.name !== '.git')
+            // 保留 .gitignore 等点开头的源码文件（只隐藏 .git）
+            .map((e) => ({ name: e.name, isDirectory: e.isDirectory() }))
+        )
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw notFound(uri.uri)
+        throw err
+      }
+    },
+
+    grep: async (uri, opts): Promise<ResourceGrepResult> => {
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget || isWidgetGitRel(uri.relPath)) return { matches: [], truncated: false }
+      const root = widgetDirPath(widget.id)
+      const abs = widgetResourceAbs(widget.id, uri.relPath, uri.uri)
+      const res = await localGrep(root, abs, (rel) => widgetResourceUri(widget.id, rel), opts)
+      return {
+        ...res,
+        matches: res.matches.filter((m) => !m.uri.includes('/.git/'))
+      }
+    },
+
+    write: async (uri, content): Promise<ResourceWriteReceipt> => {
+      if (!uri.target || !uri.relPath || isWidgetProtectedRel(uri.relPath)) {
+        throw readOnlyError(uri.uri)
+      }
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget) throw notFound(uri.uri)
+      const abs = widgetResourceAbs(widget.id, uri.relPath, uri.uri, true)
+      const version = await localWriteFile(abs, content)
+      return { version }
+    },
+
+    move: async (from, to): Promise<void> => {
+      if (
+        from.kind !== 'widget' ||
+        to.kind !== 'widget' ||
+        !from.target ||
+        from.target !== to.target ||
+        !from.relPath ||
+        !to.relPath ||
+        isWidgetProtectedRel(from.relPath) ||
+        isWidgetProtectedRel(to.relPath)
+      ) {
+        throw new ResourceError(
+          'VALIDATION',
+          from.uri,
+          `Widget source move must stay within the same widget (excluding widget.json and .git).`
+        )
+      }
+      const widget = await resolveWidgetResourceTarget(from.target)
+      if (!widget) throw notFound(from.uri)
+      const fromAbs = widgetResourceAbs(widget.id, from.relPath, from.uri, true)
+      const toAbs = widgetResourceAbs(widget.id, to.relPath, to.uri, true)
+      await localMove(fromAbs, toAbs, to.uri)
+    },
+
+    delete: async (uri): Promise<void> => {
+      if (!uri.target || !uri.relPath || isWidgetProtectedRel(uri.relPath)) {
+        throw readOnlyError(uri.uri)
+      }
+      const widget = await resolveWidgetResourceTarget(uri.target)
+      if (!widget) throw notFound(uri.uri)
+      const abs = widgetResourceAbs(widget.id, uri.relPath, uri.uri, true)
+      await localDelete(abs)
+    }
+  }
+}
+
+/** 幂等注册桌面端全部内部资源 Provider（Knowledge / Artifact / File / Bot / Daily / Tracking / Agent / Policy / Hook / Widget） */
 export function ensureDesktopResourcesRegistered(): void {
   if (wired) return
   wired = true
@@ -1218,6 +1437,7 @@ export function ensureDesktopResourcesRegistered(): void {
   resourceRegistry.register(createToolResultProvider())
   resourceRegistry.register(createFileLibraryProvider())
   resourceRegistry.register(createBotProvider())
+  resourceRegistry.register(createWidgetResourceProvider())
   resourceRegistry.register(
     createFlatMdFolderProvider('daily', getDefaultDailyDir, 'diary', dailyResourceUri)
   )

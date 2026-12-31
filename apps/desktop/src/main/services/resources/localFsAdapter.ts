@@ -14,6 +14,7 @@ import {
   type ResourceStat
 } from '@shuvix/agent-runtime'
 import { rgSearch } from '../../utils/toolUtils/ripgrep'
+import { getLocalExecClient } from '../../utils/execd/localExecDriver'
 
 /** 将相对路径安全拼到 rootDir 下；任何逃逸 rootDir 的路径直接抛 ResourceError */
 export function safeSubPath(rootDir: string, relPath: string | undefined, uri: string): string {
@@ -123,12 +124,16 @@ export async function localGrep(
   const cwd = isFile ? dirname(searchAbs) : searchAbs
   const target = isFile ? relative(cwd, searchAbs) : undefined
 
+  // 本适配器只服务控制面本地资源：必须显式用控制面本机 execd 客户端，
+  // 不能用 rgSearch 缺省的 getDefaultExecClient()（双容器下是远端执行面 execd，没有 /config 路径）。
   const res = await rgSearch({
     cwd,
     ...(target ? { target } : {}),
     pattern: opts.pattern,
     ...(opts.include ? { include: opts.include } : {}),
-    limit: opts.limit
+    limit: opts.limit,
+    client: await getLocalExecClient(),
+    isRemote: false
   })
 
   for (const hit of res.matches) {

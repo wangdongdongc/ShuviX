@@ -334,8 +334,6 @@ const script = (
     { text: done, when: step, usage: USAGE }
   )
 
-const widgetDir = (): string => join(app.home, '.shuvix', 'widgets', WIDGET)
-
 /** 发一条用户消息、不等它（这一轮可能停在卡片上） */
 const sendPrompt = (sid: string, text: string): Promise<unknown> =>
   app.main.eval(
@@ -435,7 +433,6 @@ const buildScript = (
   prefix: string,
   options: { create: boolean; api: string }
 ): Array<{ id: string; name: string; args: string }> => {
-  const dir = widgetDir()
   const write = (
     id: string,
     file: string,
@@ -444,7 +441,11 @@ const buildScript = (
     id: string
     name: string
     args: string
-  } => ({ id, name: 'write', args: JSON.stringify({ path: join(dir, file), content }) })
+  } => ({
+    id,
+    name: 'write',
+    args: JSON.stringify({ path: `shuvix://widget/${WIDGET}/${file}`, content })
+  })
   return [
     ...(options.create
       ? [
@@ -527,7 +528,6 @@ describe('widget API: built with the tool, used as an MCP server', () => {
       provider.reset()
       await events.clear()
       const A1 = `${A_MARK} build me a notes widget`
-      const dir = widgetDir()
       const step = stepA(A1)
       script(
         step,
@@ -551,7 +551,9 @@ describe('widget API: built with the tool, used as an MCP server', () => {
       await waitAssistant(aSid, 'WA-A1-DONE')
 
       // create：A 得到读写（来源 widget），组件目录
-      expect(await okText(aSid, 'call_a_create')).toContain(`Created widget "${WIDGET}" in ${dir}.`)
+      expect(await okText(aSid, 'call_a_create')).toContain(
+        `Created widget "${WIDGET}" in shuvix://widget/${WIDGET}.`
+      )
       expect(widgetRows(aSid)).toEqual([
         { kind: 'widget', target: WIDGET, access: 'write', source: 'widget', sourceKey: WIDGET }
       ])

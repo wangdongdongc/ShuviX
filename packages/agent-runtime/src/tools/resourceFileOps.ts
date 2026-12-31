@@ -172,12 +172,19 @@ export async function readResourceContent(
   const ext = extOfUri(parsed.uri)
   const localPath =
     dec && resources.resolveLocalPath ? await resources.resolveLocalPath(parsed, call) : null
-  if (dec?.imageMimeByExt && ext in dec.imageMimeByExt && dec.readImage) {
-    if (localPath) {
+  if (dec?.imageMimeByExt && ext in dec.imageMimeByExt) {
+    if (dec.readImage && localPath) {
       return await dec.readImage(localPath, parsed.uri, ext, st.size, signal)
     }
-    if (parsed.kind === 'tool-result') {
+    if (dec.readImage && parsed.kind === 'tool-result') {
       return await dec.readImage(parsed.uri, parsed.uri, ext, st.size, signal)
+    }
+    if (dec.readImageBytes) {
+      const bytes = await resources.readBytes(parsed, call)
+      const res = await dec.readImageBytes(bytes, parsed.uri, ext, signal)
+      deps.recordResourceVersion?.(parsed.uri, st.version)
+      deps.guards.recordRead(parsed.uri)
+      return res
     }
   }
 

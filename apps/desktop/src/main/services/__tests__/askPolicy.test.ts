@@ -1298,8 +1298,8 @@ describe('桌面安全 provider — 会话交互（ask-on-session-access，「�
  *             {widget, X, write, user, ''}；vars 两张表都有 X；之后读写都不问；s2 读 X 照问、不写行
  *   WT4-AC-19 允许一次 → 不写行、下次照问；拒绝 → User denied changing data in widget "N" (X)、不写行；记住读 →
  *             读免问、写照问（#1）；读卡记成读写 → 一行读写；没有询问通道 → no way to ask、不写行
- *   WT4-AC-20 源码目录跟着读写授权：读写行 → 目录里读写都不问；只有读行 → 目录里的写问（ask-on-external-path#1）；
- *             删掉行 → 又问；别的组件的目录一直问
+ *   WT4-AC-20 源码资源跟着读写授权：读写行 → shuvix://widget/<id> 下读写都不问；只有读行 → 读写照问
+ *             （ask-on-resource-access#0/#1）；删掉行 → 又问；别的组件的源码资源一直问
  *   WT4-AC-21 停用 ask-on-widget-access / 同名覆盖规则清空 → 组件读写放行（default:widget、零命中、不弹卡）；路径门照问
  *   WT4-AC-22 judgeGate（预览页面的判定，main/index.ts 注入的那个）：从不弹卡；没有行 → {allowed:false,
  *             downgraded:true}；读行 → 读放行、写不；读写行 → 都放行
@@ -1470,37 +1470,65 @@ describe('桌面安全 provider — 组件使用（ask-on-widget-access，「允
     expect(widgetRows('s1')).toEqual([])
   })
 
-  it('WT4-AC-20 源码目录跟着读写授权：读写行 → 目录里读写不问；只有读行 → 写问；删掉 → 又问；别的组件的目录一直问', async () => {
-    const dir = join(homedir(), '.shuvix', 'widgets', WIDGET_ID)
-    const file = join(dir, 'src', 'App.tsx')
-    const otherFile = join(homedir(), '.shuvix', 'widgets', 'expense-log', 'src', 'App.tsx')
-    // 前提：没有授权时目录里的读写都问（家目录里、权限表外）
-    expect(verdict(context().evaluate('read', { type: 'path', path: file }))).toEqual(ASK_READ)
-    expect(verdict(context().evaluate('write', { type: 'path', path: file }))).toEqual(ASK_WRITE)
-
-    const row = sessionAcl.grantWidget('s1', WIDGET_ID, 'write')!
-    expect(verdict(context().evaluate('write', { type: 'path', path: file }))).toEqual(ALLOW)
-    expect(verdict(context().evaluate('read', { type: 'path', path: file }))).toEqual(ALLOW)
-    // 真的过一次写门：没有询问通道也直接过
-    await expect(
-      context().enforcePath('write', file, { toolCallId: 'wt4-20-1', toolName: 'write' })
-    ).resolves.toBeUndefined()
-    expect(verdict(context().evaluate('write', { type: 'path', path: otherFile }))).toEqual(
-      ASK_WRITE
+  it('WT4-AC-20 源码资源跟着读写授权：读写行 → shuvix://widget 下读写不问；只有读行 → 读写问；删掉 → 又问；别的组件一直问', async () => {
+    const src = (
+      widgetId: string
+    ): {
+      kind: 'widget'
+      uri: string
+      target: string
+      relPath: string
+      readonly: boolean
+      owned: boolean
+      enabled: boolean
+    } => ({
+      kind: 'widget' as const,
+      uri: `shuvix://widget/${widgetId}/src/App.tsx`,
+      target: widgetId,
+      relPath: 'src/App.tsx',
+      readonly: false,
+      owned: false,
+      enabled: false
+    })
+    const file = src(WIDGET_ID)
+    const otherFile = src('expense-log')
+    const RES_ALLOW = { effect: 'allow', winning: 'default:resource' }
+    const RES_ASK_READ = { effect: 'ask', winning: 'ask-on-resource-access#0' }
+    const RES_ASK_WRITE = { effect: 'ask', winning: 'ask-on-resource-access#1' }
+    // 前提：没有授权时源码资源的读写都问（owned/enabled 为 false，不在 aclResourceRead/Write 里）
+    expect(verdict(context().evaluate('read', { type: 'resource', ...file }))).toEqual(RES_ASK_READ)
+    expect(verdict(context().evaluate('write', { type: 'resource', ...file }))).toEqual(
+      RES_ASK_WRITE
     )
 
-    // 降成只读：目录的写又问（只读授权不派生目录行）
+    const row = sessionAcl.grantWidget('s1', WIDGET_ID, 'write')!
+    expect(verdict(context().evaluate('write', { type: 'resource', ...file }))).toEqual(RES_ALLOW)
+    expect(verdict(context().evaluate('read', { type: 'resource', ...file }))).toEqual(RES_ALLOW)
+    // 真的过一次资源写门：没有询问通道也直接过
+    await expect(
+      context().enforceResource('write', file, { toolCallId: 'wt4-20-1', toolName: 'write' })
+    ).resolves.toBeUndefined()
+    expect(verdict(context().evaluate('write', { type: 'resource', ...otherFile }))).toEqual(
+      RES_ASK_WRITE
+    )
+
+    // 降成只读：源码读写都问（只读授权不派生 widgetDir 资源行，也不把 owned/enabled 置真）
     expect(sessionAcl.setAccess('s1', row.id, 'read')).toBe(true)
-    expect(verdict(context().evaluate('write', { type: 'path', path: file }))).toEqual(ASK_WRITE)
+    expect(verdict(context().evaluate('write', { type: 'resource', ...file }))).toEqual(
+      RES_ASK_WRITE
+    )
+    expect(verdict(context().evaluate('read', { type: 'resource', ...file }))).toEqual(RES_ASK_READ)
 
     // 再放宽、然后删掉那一行：先不问、再问
     expect(sessionAcl.setAccess('s1', row.id, 'write')).toBe(true)
-    expect(verdict(context().evaluate('write', { type: 'path', path: file }))).toEqual(ALLOW)
+    expect(verdict(context().evaluate('write', { type: 'resource', ...file }))).toEqual(RES_ALLOW)
     expect(sessionAcl.remove('s1', row.id)).toBe(true)
-    expect(verdict(context().evaluate('write', { type: 'path', path: file }))).toEqual(ASK_WRITE)
-    expect(verdict(context().evaluate('read', { type: 'path', path: file }))).toEqual(ASK_READ)
-    expect(verdict(context().evaluate('write', { type: 'path', path: otherFile }))).toEqual(
-      ASK_WRITE
+    expect(verdict(context().evaluate('write', { type: 'resource', ...file }))).toEqual(
+      RES_ASK_WRITE
+    )
+    expect(verdict(context().evaluate('read', { type: 'resource', ...file }))).toEqual(RES_ASK_READ)
+    expect(verdict(context().evaluate('write', { type: 'resource', ...otherFile }))).toEqual(
+      RES_ASK_WRITE
     )
   })
 

@@ -489,6 +489,14 @@ const makeReadDecoders = (ctx: ToolContext): ReadDecoders => ({
   imageMimeByExt: IMAGE_MIME_BY_EXT,
   readImage: (portPath, displayPath, ext, _fileSize, signal) =>
     readImage(portPath, displayPath, ext, ctx.sessionId, signal),
+  readImageBytes: (bytes, displayPath, ext) =>
+    controlPlaneImageResult({
+      buffer: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      label: displayPath,
+      ext,
+      mimeType: IMAGE_MIME_BY_EXT[ext] ?? 'image/png',
+      sessionId: ctx.sessionId
+    }),
   knownBinaryExtensions: KNOWN_BINARY_EXTENSIONS,
   readText: (portPath, displayPath, params, fileSize, signal) =>
     readText(portPath, displayPath, params, fileSize, ctx.sessionId, signal),

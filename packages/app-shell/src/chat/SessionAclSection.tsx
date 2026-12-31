@@ -3,7 +3,7 @@
  * chat-protocol 的 sessionAcl.ts）。桌面与手机共用同一个组件。会话种类的行（它免询问查看 / 对话的别的会话）
  * 另起一卡「会话访问」，有行才出现 —— 那些行只来自询问卡片上的「允许并记住」，可以在查看与对话之间切换、删掉。
  * 组件种类的行（它免询问只读 / 读写的组件）同样另起一卡「组件访问」：来自「允许并记住」或会话自己建了那个组件；
- * 读写行派生出的组件文件夹（widgetDir）是路径行，摆在「文件访问」里。
+ * 读写行派生出的组件源码资源行（widgetDir，target 为 shuvix://widget/<id>）摆在「文件访问」里。
  *
  * 行的排法：工作目录、笔记本文档、bot 文件、你授予的、widget 目录在前，总是摆出来；知识库、技能目录与会话自己的目录
  * （临时目录、产物、工具结果）来自会话设置、用户不用管，收在「显示另外 N 项」后面。
@@ -360,6 +360,11 @@ export interface SessionAclSectionProps {
   only?: 'paths' | 'sessions' | 'widgets'
 }
 
+/** 「文件访问」卡里的行：普通路径行 + 组件源码资源行（widgetDir，逻辑 URI） */
+function isFileAccessEntry(e: AclEntry): boolean {
+  return e.kind === 'path' || (e.kind === 'resource' && e.source === 'widgetDir')
+}
+
 /** 权限表里各种行的条数（会话详情页的行尾数字）；还没取回来 → null。跟着 `session.configChanged` 重取 */
 export function useSessionAclCounts(
   sessionId: string
@@ -376,7 +381,7 @@ export function useSessionAclCounts(
       .then((list) => {
         if (request !== latest.current) return
         setCounts({
-          paths: list.filter((e) => e.kind === 'path').length,
+          paths: list.filter(isFileAccessEntry).length,
           sessions: list.filter((e) => e.kind === 'session').length,
           widgets: list.filter((e) => e.kind === 'widget').length
         })
@@ -412,7 +417,7 @@ export function SessionAclSection({
 
   if (!entries) return null
 
-  const paths = entries.filter((e) => e.kind === 'path')
+  const paths = entries.filter(isFileAccessEntry)
   const sessions = entries.filter((e) => e.kind === 'session')
   const widgets = entries.filter((e) => e.kind === 'widget')
   const prominent = paths.filter((e) => PROMINENT.includes(e.source))

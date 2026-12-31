@@ -2,7 +2,7 @@
 
 ## Finding it
 
-- `list` gives the id, the folder and what this conversation may do with it. An archived widget is not listed: tell the user to restore it from Settings → Archived first.
+- `list` gives the id, the source resource root (`dir="shuvix://widget/<id>"`) and what this conversation may do with it. An archived widget is not listed: tell the user to restore it from Settings → Archived first.
 - If its folder exists but it is not listed, its `widget.json` is missing or corrupt: report that instead of repairing it.
 - Ask which widget the user means when the request fits more than one.
 
@@ -10,13 +10,13 @@
 
 `build` with `message: "chore: baseline before <task>"`:
 
-- the first time in a conversation it asks the user to let this conversation change the widget; allowed, you may edit its folder too;
+- the first time in a conversation it asks the user to let this conversation change the widget; allowed, you may also edit source under `shuvix://widget/<id>/` with file tools;
 - it tells you whether the widget builds as it stands, so you do not take the blame for a break that was already there;
 - if it builds, it commits whatever was already in the folder (the user's own edits, a half-finished earlier session), so your change lands as a commit of its own. A widget that predates version control gets its repository here.
 
 If that build fails, nothing is committed and the widget was already broken. Fixing it is part of the job only when the user asked for it or your change cannot land without it; otherwise say so.
 
-Then read `README.md`, `api.ts` and every file you are about to change, and follow their conventions: naming, file layout, how state is held.
+Then read `shuvix://widget/<id>/README.md`, `shuvix://widget/<id>/api.ts` and every file under that resource root you are about to change, and follow their conventions: naming, file layout, how state is held.
 
 ## Making the change
 

@@ -15,8 +15,8 @@
  *         给的写法），排在工作目录 / 文档之后、会话目录之前；来源收到的是会话 id；工作目录不适合时照样有
  *   DR-9  来源给 null / settingDirForAcl 拒了 / 来源抛错（warn `bot file unavailable: …`，其余行不变）：没有 bot 行；
  *         会话目录算不出（坏 id）：一行都没有，来源也不被问
- *   WT4-AC-13 有读写授权的组件（第二个参数）各派生一行可写的源码目录（widgetDir，sourceKey = 组件 id，目标 =
- *         settingDirForAcl(~/.shuvix/widgets/<id>)），排在技能之后、按传入顺序；不传 → 没有 widgetDir 行
+ *   WT4-AC-13 有读写授权的组件（第二个参数）各派生一行可写的源码资源行（widgetDir，kind: 'resource'，
+ *         sourceKey = 组件 id，target = shuvix://widget/<id>），排在技能之后、按传入顺序；不传 → 没有 widgetDir 行
  *   WT4-AC-14 不合规的 id 跳过；settingDirForAcl 拒了的那个跳过；取目录抛错 → warn `widget dirs unavailable: …`、
  *         别的来源照常；重复的 id 只留一行；会话目录算不出 → 一行都没有（组件的也没有）；派生不在家目录里建目录
  */
@@ -75,6 +75,12 @@ vi.mock('../../knowledge/sessionBundle', () => ({
   }
 }))
 
+import {
+  canChangeAclAccess,
+  canRemoveAclEntry,
+  pathAclView,
+  resourceAclView
+} from '@shuvix/chat-protocol/sessionAcl'
 import { derivePathEntries, setAclBotFile, setAclSkillRoots } from '../derive'
 
 // 用户启用的技能目录由主进程注入（acl 不反向依赖 skillService）
@@ -264,25 +270,27 @@ describe('derivePathEntries —— bot 文件（bot）', () => {
   })
 })
 
-describe('derivePathEntries —— 组件源码目录（widgetDir）', () => {
+describe('derivePathEntries —— 组件源码资源（widgetDir）', () => {
   const widgetRows = (widgets?: readonly string[]): string[] =>
     derivePathEntries('s1', widgets)
       .filter((e) => e.source === 'widgetDir')
       .map((e) => `${e.sourceKey}:${e.target}:${e.access}`)
 
-  it('WT4-AC-13 每个有读写授权的组件一行可写的源码目录，排在技能之后、按传入顺序；不传 → 没有', () => {
+  it('WT4-AC-13 每个有读写授权的组件一行可写的 shuvix:// 源码资源行，排在技能之后、按传入顺序；不传 → 没有', () => {
     const all = derivePathEntries('s1', ['w-a', 'w-b'])
     expect(all.slice(-2)).toEqual([
       {
+        kind: 'resource',
         source: 'widgetDir',
         sourceKey: 'w-a',
-        target: 'real:/Users/u/.shuvix/widgets/w-a',
+        target: 'shuvix://widget/w-a',
         access: 'write'
       },
       {
+        kind: 'resource',
         source: 'widgetDir',
         sourceKey: 'w-b',
-        target: 'real:/Users/u/.shuvix/widgets/w-b',
+        target: 'shuvix://widget/w-b',
         access: 'write'
       }
     ])
@@ -291,40 +299,23 @@ describe('derivePathEntries —— 组件源码目录（widgetDir）', () => {
       all.slice(0, -2).map((e) => `${e.source}:${e.sourceKey}:${e.target}:${e.access}`)
     ).toEqual(rows())
     expect(widgetRows(['w-b', 'w-a'])).toEqual([
-      'w-b:real:/Users/u/.shuvix/widgets/w-b:write',
-      'w-a:real:/Users/u/.shuvix/widgets/w-a:write'
+      'w-b:shuvix://widget/w-b:write',
+      'w-a:shuvix://widget/w-a:write'
     ])
     expect(widgetRows()).toEqual([])
     expect(widgetRows([])).toEqual([])
     expect(state.warns).toEqual([])
   })
 
-  it('WT4-AC-14 不合规的 id 跳过；settingDirForAcl 拒了的跳过；重复的只留一行', () => {
-    state.rejected = new Set(['/Users/u/.shuvix/widgets/w-b'])
+  it('WT4-AC-14 不合规的 id 跳过；重复的只留一行；不派生物理路径行', () => {
     expect(widgetRows(['nodash', 'w-a', '../x-y', 'A-b', '', 'w-b', 'w-a', 'w-c'])).toEqual([
-      'w-a:real:/Users/u/.shuvix/widgets/w-a:write',
-      'w-c:real:/Users/u/.shuvix/widgets/w-c:write'
+      'w-a:shuvix://widget/w-a:write',
+      'w-b:shuvix://widget/w-b:write',
+      'w-c:shuvix://widget/w-c:write'
     ])
+    const widgetEntries = derivePathEntries('s1', ['w-a']).filter((e) => e.source === 'widgetDir')
+    expect(widgetEntries.every((e) => e.kind === 'resource')).toBe(true)
     expect(state.warns).toEqual([])
-  })
-
-  it('WT4-AC-14 取目录抛错 → warn、组件那一类没有，别的来源照常', () => {
-    state.throwing = new Set(['/Users/u/.shuvix/widgets/w-a'])
-    const all = derivePathEntries('s1', ['w-a'])
-    expect(all.some((e) => e.source === 'widgetDir')).toBe(false)
-    expect(all.map((e) => `${e.source}:${e.sourceKey}:${e.target}:${e.access}`)).toEqual(rows())
-    expect(state.warns).toEqual([
-      'widget dirs unavailable: cannot resolve /Users/u/.shuvix/widgets/w-a'
-    ])
-
-    state.throwing = new Set()
-    state.warns = []
-    state.widgetDirPath = () => {
-      throw new Error('no home')
-    }
-    expect(widgetRows(['w-a'])).toEqual([])
-    expect(state.warns).toEqual(['widget dirs unavailable: no home'])
-    expect(rows()).toHaveLength(10)
   })
 
   it('WT4-AC-14 会话目录算不出：一行都不派生，组件的也没有', () => {
@@ -332,14 +323,40 @@ describe('derivePathEntries —— 组件源码目录（widgetDir）', () => {
     expect(derivePathEntries('s1', ['w-a', 'w-b'])).toEqual([])
   })
 
-  it('WT4-AC-14 派生只拼路径：用真的 widgetDirPath，家目录里不建任何目录', async () => {
-    const actual =
-      await vi.importActual<typeof import('../../../utils/paths')>('../../../utils/paths')
-    state.widgetDirPath = actual.widgetDirPath
+  it('WT4-AC-14 派生只拼逻辑 URI：不碰文件系统目录，家目录里不建任何目录', async () => {
     const id = `wt4-derive-${process.pid}-${Date.now()}`
     const dir = join(homedir(), '.shuvix', 'widgets', id)
     expect(existsSync(dir)).toBe(false)
-    expect(widgetRows([id])).toEqual([`${id}:real:${dir}:write`])
+    expect(widgetRows([id])).toEqual([`${id}:shuvix://widget/${id}:write`])
     expect(existsSync(dir)).toBe(false)
+  })
+
+  it('DRV-WD-01 widgetDir 派生为 resource 行：只进 resourceAclView，不进 pathAclView，不可改不可删', () => {
+    const all = derivePathEntries('s1', ['my-w', 'w-b']).map((e) => ({
+      ...e,
+      kind: e.kind ?? ('path' as const)
+    }))
+    const wd = all.filter((e) => e.source === 'widgetDir')
+    expect(wd.map((e) => e.kind)).toEqual(['resource', 'resource'])
+
+    const pv = pathAclView(all)
+    for (const view of [pv.read, pv.write]) {
+      expect(view).not.toContain('shuvix://widget/my-w')
+      expect(view).not.toContain('shuvix://widget/w-b')
+      expect(view.some((t) => t.startsWith('shuvix://widget') || t.includes('/widgets/'))).toBe(
+        false
+      )
+    }
+
+    const rv = resourceAclView(wd)
+    expect(rv.read).toContain('shuvix://widget/my-w')
+    expect(rv.read).toContain('shuvix://widget/w-b')
+    expect(rv.write).toContain('shuvix://widget/my-w')
+    expect(rv.write).toContain('shuvix://widget/w-b')
+
+    for (const row of wd) {
+      expect(canChangeAclAccess(row)).toBe(false)
+      expect(canRemoveAclEntry(row)).toBe(false)
+    }
   })
 })

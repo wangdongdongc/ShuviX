@@ -24,6 +24,7 @@ import { arr, bool, map, obj, opt, str, unknown } from '@earendil-works/pi-schem
 import type { ToolCallScope, ToolResult } from '@shuvix/agent-runtime'
 import { BaseTool, callOwnerOf } from '@shuvix/agent-runtime'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
+import { widgetResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { WIDGET_SKILL, WIDGET_TOOL_NAME } from '@shuvix/chat-protocol/widgetServers'
 import { registerBuiltinTool } from '../services/toolRegistry'
 import {
@@ -180,6 +181,30 @@ function textResult(action: WidgetAction, text: string, widget?: string): Result
   }
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 构建/初始化报错里的物理源码目录统一回写成逻辑资源 URI（URI 内分隔符统一为正斜杠），不把控制面路径递给模型当编辑路径 */
+function rewriteWidgetPaths(text: string, projectDir: string, widgetId: string): string {
+  const uriRoot = widgetResourceUri(widgetId)
+  const variants = Array.from(new Set([projectDir, projectDir.replace(/\\/g, '/')]))
+    .filter(Boolean)
+    .map((p) => p.replace(/[/\\]+$/, ''))
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+  let out = text
+  for (const from of variants) {
+    // 捕获 projectDir 后紧跟的相对路径段（到空白或冒号前为止），把其中的反斜杠一并转为正斜杠；
+    // projectDir 后面直接是空格、冒号（如 :3:1）或结尾时只替换目录前缀本身
+    const re = new RegExp(`${escapeRegExp(from)}(?:[/\\\\]([^\\s:]*))?`, 'g')
+    out = out.replace(re, (_match, rel: string | undefined) =>
+      rel ? `${uriRoot}/${rel.replace(/\\/g, '/')}` : uriRoot
+    )
+  }
+  return out
+}
+
 export class WidgetTool extends BaseTool<typeof WidgetParamsSchema> {
   readonly name = WIDGET_TOOL_NAME
   readonly label: string
@@ -286,7 +311,7 @@ export class WidgetTool extends BaseTool<typeof WidgetParamsSchema> {
     for (const widget of widgetService.listActive()) {
       const snapshot = widgetStorageOf(widget.id) === 'sqlite' ? readApiSnapshot(widget.id) : null
       const access = ACCESS_LABEL[sessionAcl.widgetAccess(this.ctx.sessionId, widget.id)]
-      const dir = attr(widgetService.getWidgetDir(widget.id))
+      const dir = attr(widgetResourceUri(widget.id))
       // 存储：还在共用 PostgreSQL 上的老组件；换成了 SQLite、旧数据还留着的（`sql` 的 legacy 读得到）
       const storage =
         widgetStorageOf(widget.id) !== 'sqlite'
@@ -353,10 +378,10 @@ export class WidgetTool extends BaseTool<typeof WidgetParamsSchema> {
     sessionAcl.grantWidget(this.ctx.sessionId, id, 'write', 'widget')
     this.noteUse(id)
     const lines = [
-      `Created widget "${id}" in ${result.projectDir}.`,
-      `Files: ${result.files.join(', ')}`,
+      `Created widget "${id}" in ${widgetResourceUri(id)}.`,
+      `Files: ${result.files.map((f) => widgetResourceUri(id, f)).join(', ')}`,
       result.buildSuccess ? 'First build: OK.' : 'First build failed:',
-      ...(result.buildErrors ?? []).map((e) => `- ${e}`)
+      ...(result.buildErrors ?? []).map((e) => `- ${rewriteWidgetPaths(e, result.projectDir, id)}`)
     ]
     return textResult('create', lines.join('\n'), id)
   }
@@ -378,7 +403,10 @@ export class WidgetTool extends BaseTool<typeof WidgetParamsSchema> {
       lines.push(`Built "${widget.id}".${built.commit ? ` Committed ${built.commit}.` : ''}`)
     } else {
       lines.push(`The build of "${widget.id}" failed:`)
-      for (const error of built.buildErrors ?? []) lines.push(`- ${error}`)
+      const projectDir = widgetService.getWidgetDir(widget.id)
+      for (const error of built.buildErrors ?? []) {
+        lines.push(`- ${rewriteWidgetPaths(error, projectDir, widget.id)}`)
+      }
     }
     if (built.api?.length) {
       lines.push(
