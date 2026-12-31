@@ -6,9 +6,9 @@ import {
   unwatchSessionFile
 } from '../services/filesWatcherService'
 import {
-  previewSessionFile,
-  resolveSessionFilePath,
-  writeSessionFile
+  previewSessionTarget,
+  resolveSessionFileTarget,
+  writeSessionTarget
 } from '../services/filePreviewService'
 import { openFileInWindow, type OpenFileParams } from '../services/previewWindowService'
 import { copyImageFile, saveImageFile, type ImageFileParams } from '../services/imageFileActions'
@@ -39,18 +39,19 @@ export function registerFilesHandlers(): void {
   defineHandler('files:unwatch', (_ctx, params: { sessionId: string; path: string }) => {
     unwatchSessionFile(params.sessionId, params.path)
   })
-  // 网络客户端读的位置另过安全策略的 path 点位（宿主本身不限路径；桌面窗口不判）
-  defineHandler('files:read', (ctx, params: { sessionId: string; path: string }) => {
-    const verdict = networkPathVerdict(
-      ctx,
-      'read',
-      () => resolveSessionFilePath(params.sessionId, params.path),
-      { name: 'files', operation: 'read' }
-    )
+  // 网络客户端读的位置另过安全策略的 path 点位（宿主本身不限路径；桌面窗口不判）。
+  // 与 HTTP /files/preview 同一原则：目标只解析一次，策略判的 policyPath 与后续 IO 消费的 target 同源。
+  defineHandler('files:read', async (ctx, params: { sessionId: string; path: string }) => {
+    const target = await resolveSessionFileTarget(params.sessionId, params.path)
+    if (target.kind === 'unavailable') return previewSessionTarget(target)
+    const verdict = networkPathVerdict(ctx, 'read', () => target.policyPath, {
+      name: 'files',
+      operation: 'read'
+    })
     if (verdict && !verdict.allowed) {
       return { kind: 'not-allowed' as const, path: params.path, reason: verdict.message ?? '' }
     }
-    return previewSessionFile(params.sessionId, params.path)
+    return previewSessionTarget(target)
   })
   // 在独立窗口里打开文件（md → 协作编辑窗口；其余可预览的 → 预览窗口；不支持预览的不响应）
   defineHandler('files:open', (_ctx, params: OpenFileParams) => openFileInWindow(params))
@@ -61,17 +62,17 @@ export function registerFilesHandlers(): void {
   )
   defineHandler(
     'files:write',
-    (ctx, params: { sessionId: string; path: string; content: string }) => {
-      const verdict = networkPathVerdict(
-        ctx,
-        'write',
-        () => resolveSessionFilePath(params.sessionId, params.path),
-        { name: 'files', operation: 'write' }
-      )
+    async (ctx, params: { sessionId: string; path: string; content: string }) => {
+      const target = await resolveSessionFileTarget(params.sessionId, params.path)
+      if (target.kind === 'unavailable') return writeSessionTarget(target, params.content)
+      const verdict = networkPathVerdict(ctx, 'write', () => target.policyPath, {
+        name: 'files',
+        operation: 'write'
+      })
       if (verdict && !verdict.allowed) {
         return { ok: false as const, error: verdict.message ?? 'Refused by a security policy.' }
       }
-      return writeSessionFile(params.sessionId, params.path, params.content)
+      return writeSessionTarget(target, params.content)
     }
   )
   // 会话 Artifact 按**名字**取内容 —— ```artifact 引用围栏的数据通道。
