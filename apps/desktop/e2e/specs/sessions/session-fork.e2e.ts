@@ -7,7 +7,7 @@
  *       `agent.init(fork).created` 为 true（fork 沿用源会话的锁，提示词缓存不丢，2026-11-06）；在 fork 里发一条，
  *       假提供商收到的是抄来的历史 + 新消息，
  *       源会话照旧只有它自己的两轮
- *   E-2 回复：第一轮一次 `ls`（项目目录）+ 终答、第二轮纯文本；点第一张卡的 [data-fork-reply] → 活动会话
+ *   E-2 回复：第一轮一次 `read`（项目文件）+ 终答、第二轮纯文本；点第一张卡的 [data-fork-reply] → 活动会话
  *       切到 fork，只有那一张卡（工具块带结果）；fork 的下一次请求带着工具结果、没有第二轮；源会话两张卡
  *       都在。IPC 给一个不存在的回复 id → `invalid_target`，会话列表不变
  *   E-3 旧格式（只读，`harness-v3-jsonl`）项目会话：行菜单里没有 fork-session、IPC 回 `not_forkable`、
@@ -17,7 +17,7 @@
  *   E-5 临时会话（不属于任何项目）的 fork 与源会话**共用工作目录**（源会话的 `temp_workspace/<源 id>`）：
  *       临时组的行菜单里 fork-session 可点 → fork 落在临时组、成为活动会话，`settings.workingDirectory` 与
  *       `getById().workingDirectory` 都是源会话的目录；源会话的回复上有分支按钮；fork 里按抄来的历史里的
- *       绝对路径、按相对路径读那个文件都不问、不报错，相对路径写的文件落在源会话的目录里；沙箱可用时
+ *       绝对路径、按相对路径读内容标记都不问、不报错，相对路径写的文件落在源会话的目录里；沙箱可用时
  *       受限的 `cat` 也读得到（不问）；fork 的系统提示里写的工作目录就是源会话的目录。删源会话：目录与
  *       文件都留着，fork 照样读得到；再删 fork：目录没了，也没有 `temp_workspace/<fork id>`
  *
@@ -60,7 +60,7 @@ import {
 
 const MODEL = 'e2e-model'
 const PROJ = 'ForkProj'
-/** ls 的结果里要能认出来的那个文件 */
+/** read 的结果里要能认出来的内容标记 */
 const MARKER = 'fork-marker-file.txt'
 const FORK_LABELS = [en.sidebar.forkSession, zh.sidebar.forkSession, ja.sidebar.forkSession]
 
@@ -201,7 +201,7 @@ beforeAll(async () => {
 
   projDir = join(app.home, 'proj-fork')
   mkdirSync(projDir, { recursive: true })
-  writeFileSync(join(projDir, MARKER), 'marker\n')
+  writeFileSync(join(projDir, 'source.txt'), `${MARKER}\n`)
   projectId = (await createProject(app.main, { name: PROJ, path: projDir })).id
 
   // E-3 的旧格式行最先种：建了、从没打开过，改库要赶在第一次打开之前；之后的每一次 create 都广播列表变化，
@@ -221,11 +221,17 @@ beforeAll(async () => {
   await prompt(sid.e1, Q.e1a)
   await prompt(sid.e1, Q.e1b)
 
-  // E-2：第一轮 ls + 终答，第二轮纯文本
+  // E-2：第一轮 read + 终答，第二轮纯文本
   sid.e2 = await createSession({ title: T.e2, projectId })
   provider.script(
     {
-      toolCalls: [{ id: 'call_e2_ls', name: 'ls', args: JSON.stringify({ path: projDir }) }],
+      toolCalls: [
+        {
+          id: 'call_e2_read',
+          name: 'read',
+          args: JSON.stringify({ path: join(projDir, 'source.txt') })
+        }
+      ],
       when: byUserText(Q.e2a),
       usage: { prompt: 80, completion: 5 }
     },
@@ -337,10 +343,10 @@ describe('session fork', () => {
       'user',
       'assistant'
     ])
-    const lsBlock = srcMsgs[1].blocks?.find((b) => b.toolName === 'ls')
-    expect(lsBlock?.isError).not.toBe(true)
-    expect(lsBlock?.result).toContain(MARKER)
-    // 第一张卡 = [ls 那条, 终答]；卡的 data-msg-id 是它的最后一条
+    const readBlock = srcMsgs[1].blocks?.find((b) => b.toolName === 'read')
+    expect(readBlock?.isError).not.toBe(true)
+    expect(readBlock?.result).toContain(MARKER)
+    // 第一张卡 = [read 那条, 终答]；卡的 data-msg-id 是它的最后一条
     const firstCardLast = srcMsgs[2]
     expect(firstCardLast.content).toBe(A.e2a)
 
@@ -362,15 +368,15 @@ describe('session fork', () => {
     expect(await getSession(forkId)).toMatchObject({ title: forkTitle, projectId, parentId: null })
     await waitActive(forkTitle)
 
-    // fork 里只有第一轮：用户消息 + 那一张卡（ls 带着结果）
+    // fork 里只有第一轮：用户消息 + 那一张卡（read 带着结果）
     const forkMsgs = await listMessages(forkId)
     expect(shapeOf(forkMsgs)).toEqual(shapeOf(srcMsgs.slice(0, 3)))
-    expect(forkMsgs[1].blocks?.find((b) => b.toolName === 'ls')?.result).toContain(MARKER)
+    expect(forkMsgs[1].blocks?.find((b) => b.toolName === 'read')?.result).toContain(MARKER)
     await until(async () => {
       const ids = (await chat.settledItems()).map((i) => i.id)
       return ids.length === 2 && ids[0] === srcMsgs[0].id && ids[1] === firstCardLast.id
     }, 'the fork shows one user message and one card')
-    expect(await chat.toolRows()).toEqual([{ name: 'ls', status: 'done' }])
+    expect(await chat.toolRows()).toEqual([{ name: 'read', status: 'done' }])
 
     // 源会话两张卡都在
     expect(await listMessages(sid.e2)).toEqual(srcMsgs)
@@ -488,7 +494,7 @@ describe('session fork', () => {
       }
     } as const
     const USAGE = { prompt: 90, completion: 5 }
-    /** 源会话 S、它的工作目录（`<userData>/temp_workspace/<S>`）、写进去的那个文件的绝对路径、fork F */
+    /** 源会话 S、它的工作目录（`<userData>/temp_workspace/<S>`）、写进去的内容标记的绝对路径、fork F */
     let sId = ''
     let sDir = ''
     let sharedAbs = ''

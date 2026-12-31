@@ -781,7 +781,7 @@ describe('network access phase D: what the web client does instead of the deskto
       const first = await exportOnce(1)
       expect(first.click.download).toBe(`${WIDGET_ID}.zip`)
       expect(first.click.rel).toBe('noopener')
-      expect(first.click.href).toBe(`/files/download?path=${encodeURIComponent(first.zip)}`)
+      expect(first.click.href).toBe(`/files/download?path=${encodeURIComponent(first.zip)}&local=1`)
       expect(dirname(dirname(first.zip))).toBe(exportsRoot)
       expect(dirname(first.zip).split('/').pop()).toMatch(/^export-/)
       expect(first.zip.endsWith(`/${WIDGET_ID}.zip`)).toBe(true)

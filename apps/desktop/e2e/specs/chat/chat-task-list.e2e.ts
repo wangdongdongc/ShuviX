@@ -10,12 +10,12 @@
  *   TLE-2 什么扩展都没勾的会话：选择器里没有 `mcp:plan`；发一条消息，请求里带着 `update_plan`，模型不调它列表就不出现
  *   TLE-3 同一种会话，三轮脚本（列表与第一次真调用同一条消息 → 推进 → 终答）：
  *         a 第二轮挂着时列表在跑、各步状态（列表只有步骤行，没有标题行、不折叠）；列表在对话的滚动区里，不在输入框卡片里；
- *         b 同一时刻卡片里：第一轮的列表调用和 ls 并成一个合并行（摘要里有第一步），第二轮正在流式生成的
+ *         b 同一时刻卡片里：第一轮的列表调用和 read 并成一个合并行（摘要里有第一步），第二轮正在流式生成的
  *           那次是一条 generating 的列表行；
  *         c 两次调用的结果是 `Plan shown (3 steps).` / `Plan updated: step 2 of 3 is in progress.` —— 后一句
  *           证明读者接上了（没接上就是「这个请求里还没有列表」）；第三轮的请求里带着这两句；
  *         d 跑完：完成，每一步都是完成；
- *         e 卡片里三步（列表、ls、推进）并成一个合并行，展开后两条列表行一条 ls 行
+ *         e 卡片里三步（列表、read、推进）并成一个合并行，展开后两条列表行一条 read 行
  *   TLE-4 同一会话发新请求、第一轮只推进：新请求的消息一出现旧列表就让位；推进失败成一条红行，结果是
  *         「这个请求里还没有列表」，列表一直不出现
  *   TLE-5 中止（S1）：发过列表、终答流到一半被中止 → 最后一张卡带 `stopped`，列表是「已停止」、状态照实，
@@ -228,7 +228,7 @@ describe('列表的一生', () => {
       {
         toolCalls: [
           { id: 'p1', name: PLAN, args: JSON.stringify({ items: ITEMS }) },
-          { id: 'l1', name: 'ls', args: JSON.stringify({ path: projDir }) }
+          { id: 'l1', name: 'read', args: JSON.stringify({ path: join(projDir, 'alpha.txt') }) }
         ],
         usage: { prompt: 90, completion: 10 }
       },
@@ -257,7 +257,7 @@ describe('列表的一生', () => {
       [3, 'pending', STEPS[2]]
     ])
 
-    // TLE-3b 同一时刻：第一轮成功的列表调用、ls 与第二轮正在生成的列表调用直接并成一个步骤组（size=3），
+    // TLE-3b 同一时刻：第一轮成功的列表调用、read 与第二轮正在生成的列表调用直接并成一个步骤组（size=3），
     // 展开后可见 p2 为 generating 状态
     const heldGroup = await until(async () => {
       const groups = await chat.stepGroupShots()
@@ -298,15 +298,15 @@ describe('列表的一生', () => {
       [3, 'completed', STEPS[2]]
     ])
 
-    // TLE-3e 卡片里三步（列表、ls、推进）并成一个合并行；折叠摘要跳过流程型 update_plan，展示实质工具 ls 的目录；展开后各是一行
+    // TLE-3e 卡片里三步（列表、read、推进）并成一个合并行；折叠摘要跳过流程型 update_plan，展示实质工具 read 的文件名；展开后各是一行
     const groups = await chat.stepGroupShots()
     expect(groups.map((g) => [g.state, g.size, g.count])).toEqual([['collapsed', 3, 3]])
-    expect(groups[0].detail).toContain('proj-task-list')
+    expect(groups[0].detail).toContain('alpha.txt')
     expect(groups[0].detail).not.toContain(STEPS[0])
     await chat.expandGroups()
     expect(await chat.toolRows()).toEqual([
       { name: PLAN, status: 'done' },
-      { name: 'ls', status: 'done' },
+      { name: 'read', status: 'done' },
       { name: PLAN, status: 'done' }
     ])
   }, 120_000)

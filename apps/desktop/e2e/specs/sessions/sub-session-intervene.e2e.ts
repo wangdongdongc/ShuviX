@@ -20,7 +20,7 @@
  *     那一步都挂着（于是恒为 `started`）；要 `wait` 握着它的，先等视图里那次 wait 在跑（`waitArmed`）再放。
  *
  * **不装 `installAutoAllow`**（刻意）：它对任何挂着的询问都回「允许 + 空选」，会抢在父会话前面把选择题答掉。
- * 除 WP6-06 那张故意的权限卡外，脚本只碰免询问的路径（项目目录里的 ls / read、ask）。
+ * 除 WP6-06 那张故意的权限卡外，脚本只碰免询问的路径（项目目录里的 read、ask）。
  *
  * 每个 describe 一对新会话（IPC 直建，显式标题 —— 自动标题不跑）；读法 IPC 优先，DOM 只两处（任务面板行、
  * 代答标签），都经 pages.ts。
@@ -260,8 +260,9 @@ beforeAll(async () => {
 
   projDir = join(app.home, 'proj-intervene')
   mkdirSync(projDir, { recursive: true })
-  // 只会出现在 ls 的结果里的文件名（WP6-09 / 10：大纲不给工具结果、搜索覆盖它）
+  // 只在工具结果中出现的标记（WP6-09 / 10：大纲不给工具结果、搜索覆盖它）
   writeFileSync(join(projDir, `${SEED_FILE}.txt`), 'seed\n')
+  writeFileSync(join(projDir, 'index.txt'), `${SEED_FILE}\n`)
   mkdirSync(join(app.home, 'outside-d'), { recursive: true })
   secretPath = join(app.home, 'outside-d', 'secret.txt')
   writeFileSync(secretPath, `${SECRET}\n`)
@@ -1169,7 +1170,13 @@ describe('steer 落进跑着的一轮；inspect 的大纲 / 展开 / 搜索', ()
         },
         { text: 'steered.', when: isParent },
         {
-          toolCalls: [{ id: 'call_f_ls', name: 'ls', args: JSON.stringify({ path: projDir }) }],
+          toolCalls: [
+            {
+              id: 'call_f_seed',
+              name: 'read',
+              args: JSON.stringify({ path: join(projDir, 'index.txt') })
+            }
+          ],
           when: isChild,
           holdMs: HOLD_MS,
           holdKey: 'child'
@@ -1236,7 +1243,7 @@ describe('steer 落进跑着的一轮；inspect 的大纲 / 展开 / 搜索', ()
       expect(steer.result).toContain('status="running"')
       expect(steer.result).toContain('Steer delivered — it reads it at its next step')
 
-      // 2. 子会话下一步就看到：ls 的结果之后紧跟父会话的引导（不是新开一轮的首条消息）
+      // 2. 子会话下一步就看到：成功 read 的结果之后紧跟父会话的引导（不是新开一轮的首条消息）
       const next = provider.requests().find(childSteered)
       expect(next).toBeDefined()
       const seen = messageTextsOf(next!)
@@ -1309,7 +1316,7 @@ describe('steer 落进跑着的一轮；inspect 的大纲 / 展开 / 搜索', ()
     const finalAt = outline.indexOf('F8-CHILD-FINAL')
     expect(finalAt).toBeGreaterThan(open)
     expect(finalAt).toBeLessThan(close)
-    // ls 的结果不进大纲
+    // 成功 read 的结果不进大纲
     expect(outline).not.toContain(SEED_FILE)
     // 围栏外是用法提示
     const outside = outline.slice(outline.indexOf('</session>'))
@@ -1337,11 +1344,14 @@ describe('steer 落进跑着的一轮；inspect 的大纲 / 展开 / 搜索', ()
     expect(resultAt).toBeGreaterThan(-1)
     expect(lines.slice(resultAt + 1).join('\n')).toContain('File not found')
 
-    // 2. 搜索覆盖大纲里隐藏的结果：ls 列出文件，失败的 read 也在同目录提示中列出它。
+    // 2. 搜索覆盖大纲里隐藏的结果：第一次 read 读出标记，失败的 read 也在同目录提示中列出它。
     const match = (await resultOf(pair.parent, 'call_f_match')).result
     expect(match).toContain(`<transcript match="${SEED_FILE}" hits="2" shown="2">`)
     const hits = match.split('\n').filter((l) => l.startsWith('#'))
-    expect(hits).toEqual([expect.stringMatching(/^#\S+ ls /), expect.stringMatching(/^#\S+ read /)])
+    expect(hits).toEqual([
+      expect.stringMatching(/^#\S+ read .*index\.txt/),
+      expect.stringMatching(/^#\S+ read /)
+    ])
     expect(hits[1].startsWith(`${failedRef} read `)).toBe(true)
     for (const hit of hits) {
       const [line, ...snippet] = hit.split('  … ')
