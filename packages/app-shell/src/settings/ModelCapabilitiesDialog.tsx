@@ -1,6 +1,11 @@
 import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  tokenLimitError
+} from '@shuvix/chat-protocol/utils/tokenLimits'
 import { useDialogClose } from '@shuvix/chat-ui'
 import { SettingsSection, SettingsRow, Toggle, InlineInput } from './SettingsPrimitives'
 
@@ -48,6 +53,12 @@ export function ModelCapabilitiesDialog({
   // 编辑副本
   const [caps, setCaps] = useState<Record<string, unknown>>({ ...capabilities })
 
+  const input = caps.maxInputTokens ?? DEFAULT_CONTEXT_WINDOW
+  const output = caps.maxOutputTokens
+  const error = tokenLimitError(input, output)
+  const equal = !error && output === input
+  const manual = caps.manualTokenLimits === true
+
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') handleClose()
@@ -61,11 +72,18 @@ export function ModelCapabilitiesDialog({
   }
 
   const setNumber = (key: string, value: string): void => {
-    const num = value === '' ? undefined : Number(value)
-    setCaps((prev) => ({ ...prev, [key]: num }))
+    const num = value === '' ? null : Number(value)
+    setCaps((prev) => {
+      const next = { ...prev, [key]: num }
+      return {
+        ...next,
+        manualTokenLimits: next.maxInputTokens != null || next.maxOutputTokens != null
+      }
+    })
   }
 
   const handleSubmit = async (): Promise<void> => {
+    if (saving || error) return
     setSaving(true)
     try {
       await onSave(caps)
@@ -82,7 +100,7 @@ export function ModelCapabilitiesDialog({
     unit: string
   ): React.JSX.Element => (
     <div className="flex items-center gap-2">
-      <InlineInput type="number" value={value ?? ''} onChange={onChange} width={120} />
+      <InlineInput min={1} type="number" value={value ?? ''} onChange={onChange} width={120} />
       <span className="text-[10px] text-text-tertiary tabular-nums whitespace-nowrap">{unit}</span>
     </div>
   )
@@ -147,6 +165,37 @@ export function ModelCapabilitiesDialog({
               )}
             />
           </SettingsSection>
+          <div className="text-xs leading-relaxed text-text-secondary">
+            {error ? (
+              <p role="alert" className="text-error">
+                {error === 'invalid'
+                  ? t('settings.capTokensInvalid')
+                  : t('settings.capTokensExceed', { limit: input })}
+              </p>
+            ) : equal ? (
+              <div role="status">
+                <p>{t('settings.capTokensEqual')}</p>
+                {!manual && (
+                  <button
+                    type="button"
+                    className="mt-1 text-accent hover:underline"
+                    onClick={() => setCaps((prev) => ({ ...prev, manualTokenLimits: true }))}
+                  >
+                    {t('settings.capTokensConfirm')}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p>{t('settings.capTokensHint')}</p>
+            )}
+            {manual && (caps.maxInputTokens == null || output == null) && (
+              <p>
+                {caps.maxInputTokens == null
+                  ? t('settings.capDefaultWindow', { limit: DEFAULT_CONTEXT_WINDOW })
+                  : t('settings.capDefaultOutput', { limit: DEFAULT_MAX_TOKENS })}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* 按钮 */}
@@ -159,7 +208,7 @@ export function ModelCapabilitiesDialog({
           </button>
           <button
             onClick={handleSubmit}
-            disabled={saving}
+            disabled={saving || !!error}
             className="px-4 py-1.5 rounded-lg text-xs font-medium bg-accent text-white hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {saving ? t('common.saving') : t('common.save')}

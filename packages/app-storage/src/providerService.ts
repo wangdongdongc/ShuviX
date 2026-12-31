@@ -2,9 +2,11 @@ import type { SqliteDatabase } from '@earendil-works/chord/sqlite'
 import type {
   AvailableModel,
   ModelCapabilities,
+  ModelCapabilitiesPatch,
   ProviderInfo,
   ProviderModelInfo
 } from '@shuvix/chat-protocol/types/provider'
+import { tokenLimitError } from '@shuvix/chat-protocol/utils/tokenLimits'
 import { parseOAuthCredentialJson, piProviderIdOf } from '@shuvix/chat-protocol/providerIdentity'
 import { ProviderAuthError, toSafeProviderAuthError } from '@shuvix/chat-protocol/providerErrors'
 import {
@@ -838,7 +840,7 @@ export class ProviderService {
 
   async patchProviderModelCapabilities(
     id: string,
-    patch: Partial<ModelCapabilities> | Record<string, unknown>
+    patch: ModelCapabilitiesPatch | Record<string, unknown>
   ): Promise<boolean> {
     return this.enqueue(async () => {
       const outcome = await this.options.repository.transaction(async (tx) => {
@@ -847,7 +849,22 @@ export class ProviderService {
         const current = parseCapabilitiesObject(row.capabilities)
         const next: Record<string, unknown> = { ...current }
         for (const [key, value] of Object.entries(patch ?? {})) {
-          if (value !== undefined) next[key] = value
+          // null survives JSON transports and explicitly clears an optional limit.
+          if (value === null && (key === 'maxInputTokens' || key === 'maxOutputTokens')) {
+            delete next[key]
+          } else if (value !== undefined) next[key] = value
+        }
+        if (
+          next.manualTokenLimits === true &&
+          tokenLimitError(next.maxInputTokens, next.maxOutputTokens)
+        ) {
+          throw new ProviderValidationError('Invalid manual token limits')
+        }
+        if (
+          next.manualTokenLimits === false ||
+          (next.maxInputTokens == null && next.maxOutputTokens == null)
+        ) {
+          delete next.manualTokenLimits
         }
         const nextJson = JSON.stringify(next)
         if (nextJson === JSON.stringify(current)) return { found: true, changed: false } as const
@@ -1026,13 +1043,28 @@ export class ProviderService {
       }
       for (let i = 0; i < rows.length; i += 1) {
         const row = rows[i]
-        if (row.sortOrder === index && row.capabilities === capabilities) continue
+        // Sync catalog features without overwriting the user's token limits.
+        let nextCapabilities = capabilities
+        try {
+          const current = parseCapabilitiesObject(row.capabilities)
+          if (current.manualTokenLimits === true) {
+            nextCapabilities = JSON.stringify({
+              ...builtinModelCapabilities(catalogModel),
+              maxInputTokens: current.maxInputTokens,
+              maxOutputTokens: current.maxOutputTokens,
+              manualTokenLimits: true
+            })
+          }
+        } catch (error) {
+          this.report('capabilities-parse', error, provider.id)
+        }
+        if (row.sortOrder === index && row.capabilities === nextCapabilities) continue
         const affected = await tx.updateModel(row.id, {
           sortOrder: index,
-          capabilities
+          capabilities: nextCapabilities
         })
         if (affected !== 1) throw new ProviderWriteNotAppliedError(row.id)
-        rows[i] = { ...row, sortOrder: index, capabilities }
+        rows[i] = { ...row, sortOrder: index, capabilities: nextCapabilities }
         changed = true
       }
     }

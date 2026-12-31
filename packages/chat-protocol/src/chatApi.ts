@@ -25,7 +25,8 @@ import type {
   ProviderModelInfo,
   AvailableModel,
   ApiProtocol,
-  ModelCapabilities
+  ModelCapabilities,
+  ModelCapabilitiesPatch
 } from './types/provider'
 import type { ThinkingLevel } from './types/thinking'
 import type {
@@ -526,7 +527,7 @@ export interface ProviderAddModelParams {
 
 export interface ProviderUpdateModelCapabilitiesParams {
   id: string
-  capabilities: ModelCapabilities
+  capabilities: ModelCapabilitiesPatch
 }
 
 export interface ProjectAgentOption {

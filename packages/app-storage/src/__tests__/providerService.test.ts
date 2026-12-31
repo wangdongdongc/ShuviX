@@ -1454,6 +1454,30 @@ describe('ProviderService · incremental sync / builtin catalog / capabilities /
     expect(h.notifyChanged).not.toHaveBeenCalled()
   })
 
+  it('PRV-SYNC-03 preserves manual limits across catalog sync and clears stored limits on null', async () => {
+    const catalog = [{ id: 'gpt-5', contextWindow: 400000, maxTokens: 128000 }]
+    const getBuiltinModels = async (): Promise<typeof catalog> => catalog
+    harness?.close()
+    const h = createHarness({ options: { getBuiltinModels } })
+    harness = h
+    await h.service.initialize()
+    await h.service.syncBuiltinProviderModels('openai', 'openai')
+    const [{ id }] = h.service.listModels('openai')
+    const readCaps = (): Record<string, unknown> =>
+      JSON.parse(h.service.getModelById(id)!.capabilities)
+    const manual = { manualTokenLimits: true, maxInputTokens: 500000, maxOutputTokens: 500000 }
+    await h.service.patchProviderModelCapabilities(id, manual)
+    await h.service.syncBuiltinProviderModels('openai', 'openai')
+    expect(readCaps()).toMatchObject(manual)
+
+    await h.service.patchProviderModelCapabilities(id, { maxOutputTokens: null })
+    expect(readCaps()).not.toHaveProperty('maxOutputTokens')
+    expect(readCaps()).toMatchObject({ manualTokenLimits: true, maxInputTokens: 500000 })
+    await h.service.patchProviderModelCapabilities(id, { maxInputTokens: null })
+    expect(readCaps()).not.toHaveProperty('maxInputTokens')
+    expect(readCaps()).not.toHaveProperty('manualTokenLimits')
+  })
+
   it('PRV-FILL-01 capability resolver fills only empty capabilities and never overwrites existing values; add uses resolver', async () => {
     const resolver = new LiteLLMResolver()
     resolver.loadRaw(

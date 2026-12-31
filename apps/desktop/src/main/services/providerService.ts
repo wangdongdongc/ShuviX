@@ -22,7 +22,7 @@ import { registerDesktopSharedProviderService } from './models/providerServiceSl
 import type {
   ApiProtocol,
   AvailableModel,
-  ModelCapabilities,
+  ModelCapabilitiesPatch,
   Provider,
   ProviderModel
 } from '../types'
@@ -184,7 +184,7 @@ export class ProviderService {
     return this.shared.deleteProviderModel(id)
   }
 
-  async patchCapabilities(id: string, patch: Partial<ModelCapabilities>): Promise<boolean> {
+  async patchCapabilities(id: string, patch: ModelCapabilitiesPatch): Promise<boolean> {
     return this.shared.patchProviderModelCapabilities(id, patch)
   }
 

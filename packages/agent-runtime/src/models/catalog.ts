@@ -4,8 +4,7 @@
  * Two shapes, both registered under the id the session's model ref will carry:
  *
  *  - **Builtin rows** wrap pi's own builtin provider (`builtinProviders()`), id = the pi slug.
- *    Catalog models are pi's, untouched — URL, protocol, headers, limits and pricing all come
- *    from the catalog and a `provider_models` row can never override them. Model rows pi does
+ *    Catalog models retain pi defaults except for explicit user token limits. Model rows pi does
  *    not know (a model newer than the catalog) become **overlay** models built from a template
  *    (see `overlayTemplate`) and are served by the builtin provider's own implementation, auth
  *    (env keys, OAuth) included.
@@ -31,6 +30,12 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
 import { BUILTIN_PROVIDERS, isClassifierOnlyProvider } from '@shuvix/chat-protocol/providerCatalog'
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  isTokenCount,
+  tokenLimitError
+} from '@shuvix/chat-protocol/utils/tokenLimits'
 import type { ApiProtocol, ModelCapabilities } from '@shuvix/chat-protocol/types/provider'
 import {
   customProviderLabel,
@@ -65,33 +70,17 @@ export interface BuiltProvider {
 
 // ─────────────────────────── token limits ───────────────────────────
 
-const DEFAULT_CONTEXT_WINDOW = 128000
-const DEFAULT_MAX_TOKENS = 16384
-
-/**
- * contextWindow / maxTokens from capability data (custom models and overlay models; catalog
- * models keep the catalog's numbers).
- *
- * An output cap is trusted only when it is positive and strictly below the window. litellm's
- * catalog has a whole class of entries that copy the window into max_output_tokens (751 of the
- * 1976 bundled chat models, every xai/* entry among them — xAI never published such a cap), and
- * a few with output > input. A cap at or above the window can never be honoured by any request,
- * so it is treated like a missing one; 0 and negatives likewise (the capability dialog stores a
- * typed 0, and pi would send it as max_tokens: 0). A missing window compares against the default.
- *
- * Normalised here rather than at the litellm intake: capability rows are already in the
- * database (fillMissingCapabilities never overwrites) and the user can type values by hand.
- */
+// LiteLLM often copies the context window into an unknown output limit. Only
+// trust equality when the user explicitly confirmed it in model settings.
 function resolveTokenLimits(caps: ModelCapabilities): { contextWindow: number; maxTokens: number } {
-  const window = caps.maxInputTokens
-  const contextWindow =
-    typeof window === 'number' && Number.isFinite(window) && window > 0
-      ? window
-      : DEFAULT_CONTEXT_WINDOW
-  const maxOutput = caps.maxOutputTokens
+  const contextWindow = isTokenCount(caps.maxInputTokens)
+    ? caps.maxInputTokens
+    : DEFAULT_CONTEXT_WINDOW
+  const output = caps.maxOutputTokens
   const maxTokens =
-    typeof maxOutput === 'number' && maxOutput > 0 && maxOutput < contextWindow
-      ? maxOutput
+    isTokenCount(output) &&
+    (output < contextWindow || (caps.manualTokenLimits === true && output === contextWindow))
+      ? output
       : DEFAULT_MAX_TOKENS
   return { contextWindow, maxTokens }
 }
@@ -244,15 +233,27 @@ function overlayModel(
  * model listings add the overlay — `Models` routes requests by `model.provider`, so overlay
  * models reach the builtin's own implementation and auth.
  */
-function withOverlay(base: Provider, overlay: readonly Model<Api>[]): Provider {
+function withOverlay(
+  base: Provider,
+  overlay: readonly Model<Api>[],
+  overrides: ReadonlyMap<string, ReturnType<typeof resolveTokenLimits>>
+): Provider {
+  const applyLimits = <T extends { id: string }>(model: T): T => {
+    if (!('contextWindow' in model)) return model
+    const limits = overrides.get(model.id)
+    return limits ? { ...model, ...limits } : model
+  }
   const wrapped: Provider = {
     id: base.id,
     name: base.name,
     baseUrl: base.baseUrl,
     headers: base.headers,
     auth: base.auth,
-    getModels: () => [...base.getModels(), ...overlay],
-    getAllModels: () => [...(base.getAllModels?.() ?? base.getModels()), ...overlay],
+    getModels: () => [...base.getModels().map(applyLimits), ...overlay],
+    getAllModels: () => [
+      ...(base.getAllModels?.() ?? base.getModels()).map(applyLimits),
+      ...overlay
+    ],
     stream: (model, context, options) => base.stream(model, context, options),
     streamSimple: (model, context, options) => base.streamSimple(model, context, options)
   }
@@ -287,10 +288,22 @@ function buildBuiltin(
 ): BuiltProvider {
   const catalog = base.getModels()
   const known = new Set(catalog.map((model) => model.id))
+  const rows = modelRowsOf(models, row.id)
+  const overrides = new Map<string, ReturnType<typeof resolveTokenLimits>>()
+  for (const entry of rows) {
+    if (!known.has(entry.modelId)) continue
+    const caps = parseCapabilities(entry.capabilities)
+    if (
+      caps.manualTokenLimits === true &&
+      !tokenLimitError(caps.maxInputTokens, caps.maxOutputTokens)
+    ) {
+      overrides.set(entry.modelId, resolveTokenLimits(caps))
+    }
+  }
   // 只提供分类模型的提供商（TypeSafe）不能聊天：库里就算有它的模型行，也不造 overlay 聊天模型
   const unknownRows = isClassifierOnlyProvider(slug)
     ? []
-    : modelRowsOf(models, row.id).filter((m) => !known.has(m.modelId))
+    : rows.filter((m) => !known.has(m.modelId))
   const template = unknownRows.length > 0 ? overlayTemplate(slug, catalog) : undefined
   const overlay = template
     ? unknownRows.map((m) =>
@@ -301,8 +314,8 @@ function buildBuiltin(
     id: slug,
     rowId: row.id,
     isBuiltin: true,
-    provider: withOverlay(base, overlay),
-    fingerprint: JSON.stringify(['builtin', slug, overlay])
+    provider: withOverlay(base, overlay, overrides),
+    fingerprint: JSON.stringify(['builtin', slug, overlay, [...overrides]])
   }
 }
 

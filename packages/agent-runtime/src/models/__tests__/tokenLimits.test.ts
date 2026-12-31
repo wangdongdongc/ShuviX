@@ -1,17 +1,8 @@
 /**
- * contextWindow / maxTokens normalisation for the models ShuviX builds itself — custom rows and
- * overlay models (unknown model ids on builtin providers). Ported from modelResolver.test.ts.
- *
- * Why it matters: capability data comes from litellm's catalog or the capability dialog, and a
- * whole class of maxOutputTokens values is untrustworthy — 751 of the 1976 bundled litellm chat
- * models carry max_output == max_input (every xai/* entry; xAI never published such a cap), a
- * few max_output > max_input. A cap at or above the window can never be honoured: pi would send
- * it as max_tokens, some providers reject it, and compaction's output reserve eats the window.
- * Rule: contextWindow = maxInputTokens ?? 128000; maxTokens = maxOutputTokens only when it is
- * > 0 and strictly below the window, else 16384.
- *
- * The threshold cases run on both construction paths (custom and overlay). Catalog models take
- * the catalog's numbers and never this rule (D group). pi-ai is not mocked.
+ * Automatic caps from LiteLLM can report max_output == max_input even when no limit
+ * was published. Custom and overlay models fall back to 16384 in that case, while
+ * known models retain pi-ai's catalog values. Manual limits explicitly opt in to
+ * the user's numbers, including an output equal to the context window.
  */
 import { describe, expect, it } from 'vitest'
 import type { Api, Model } from '@earendil-works/pi-ai'
@@ -161,7 +152,7 @@ describe('token limits — E non-positive output caps', () => {
   })
 })
 
-describe('token limits — D catalog models ignore capability data', () => {
+describe('token limits — D catalog models ignore automatic limits', () => {
   it('TL-D2 xai/grok-4.5 keeps the catalog’s numbers, even its maxTokens ≥ window shape', () => {
     const registry = catalogEntry('xai', KNOWN_XAI)
     expect(registry).toBeDefined()
@@ -187,5 +178,38 @@ describe('token limits — D catalog models ignore capability data', () => {
         builtModel(builtinRow('openai'), 'gpt-5', { maxInputTokens: 500, maxOutputTokens: 100 })
       )
     ).toEqual({ contextWindow: 400000, maxTokens: 128000 })
+  })
+})
+
+describe('token limits — manual overrides', () => {
+  it.each(DUAL_PATHS)('[%s] accepts a manual output equal to the window', (shape) => {
+    expect(
+      limitsOf(shape, {
+        manualTokenLimits: true,
+        maxInputTokens: 500000,
+        maxOutputTokens: 500000
+      })
+    ).toEqual({ contextWindow: 500000, maxTokens: 500000 })
+  })
+
+  it('overrides the built-in gpt-5 output cap', () => {
+    expect(
+      limitsFrom(
+        builtModel(builtinRow('openai'), 'gpt-5', {
+          manualTokenLimits: true,
+          maxInputTokens: 400000,
+          maxOutputTokens: 32000
+        })
+      )
+    ).toEqual({ contextWindow: 400000, maxTokens: 32000 })
+  })
+
+  it('accepts a manual output equal to the default window when input is blank', () => {
+    expect(
+      limitsOf('custom', {
+        manualTokenLimits: true,
+        maxOutputTokens: 128000
+      })
+    ).toEqual({ contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: 128000 })
   })
 })

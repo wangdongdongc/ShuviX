@@ -65,4 +65,15 @@ export interface ModelCapabilities {
   pdfInput?: boolean
   maxInputTokens?: number
   maxOutputTokens?: number
+  /** Explicitly confirmed limits, distinct from inferred catalog metadata. */
+  manualTokenLimits?: boolean
+}
+
+/** null explicitly clears a stored token limit across JSON transports. */
+export type ModelCapabilitiesPatch = Omit<
+  ModelCapabilities,
+  'maxInputTokens' | 'maxOutputTokens'
+> & {
+  maxInputTokens?: number | null
+  maxOutputTokens?: number | null
 }
