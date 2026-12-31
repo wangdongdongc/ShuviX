@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react'
 import {
+  FollowUpQueue,
   InputArea,
   PendingInputsDrawer,
   TaskListPanel,
@@ -106,6 +107,7 @@ export function NotebookSession({
                 <ThreadDrawer sessionId={sessionId} />
                 {/* 任务列表跟着对话待在卡片里：在对话抽屉之下、询问之上 */}
                 <TaskListPanel placement="composer" />
+                <FollowUpQueue inComposer />
               </>
             }
             accessory={<PendingInputsDrawer onResponse={handleInputResponse} />}

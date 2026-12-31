@@ -7,7 +7,8 @@
  *
  * 只有真的被截断才出现开关：量 scrollHeight 与 clientHeight，宽度变了（窗口缩放、侧栏开合）再量一次。
  */
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { useClampedOverflow } from '../../../hooks/useClampedOverflow'
 import { useTranslation } from 'react-i18next'
 
 /** 盖在行尾的开关左边那段渐变：被截的字从这里淡出 */
@@ -28,18 +29,7 @@ export function ClampedText({
   const { t } = useTranslation()
   const ref = useRef<HTMLParagraphElement>(null)
   const [expanded, setExpanded] = useState(false)
-  const [overflowing, setOverflowing] = useState(false)
-
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el || expanded) return
-    const measure = (): void => setOverflowing(el.scrollHeight > el.clientHeight + 1)
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [text, expanded])
+  const overflowing = useClampedOverflow(ref, text, !expanded)
 
   // 字号、行高随段落（className 给的），开关只换颜色与字重
   const toggleClass = 'font-normal text-accent hover:underline'

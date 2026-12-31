@@ -75,6 +75,7 @@ export {
 export type { InputRequestFormProps } from './components/chat/InputRequestForm'
 export { PendingInputsDrawer } from './components/chat/PendingInputsDrawer'
 export { ThreadDrawer } from './components/chat/ThreadDrawer'
+export { FollowUpQueue } from './components/chat/FollowUpQueue'
 export { TaskListPanel, TaskListSteps } from './components/chat/TaskListPanel'
 export { SlashCommandPopover } from './components/chat/SlashCommandPopover'
 

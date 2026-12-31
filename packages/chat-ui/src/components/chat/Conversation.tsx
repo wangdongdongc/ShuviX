@@ -35,6 +35,7 @@ import { useUnreadStore } from '../../stores/unreadStore'
 import { SuggestionContext } from './SuggestionCards'
 import { suggestionStatesOf } from '@shuvix/chat-protocol/suggestions'
 import { StreamingFooter } from './StreamingFooter'
+import { FollowUpQueue } from './FollowUpQueue'
 import { TaskListPanel } from './TaskListPanel'
 import { PendingInputsCard, pendingCardOnScreen } from './PendingInputsCard'
 import { InputArea } from './InputArea'
@@ -66,7 +67,7 @@ interface ListContext {
 }
 
 /**
- * Virtuoso Footer：流式指示器 + 任务列表 + 等人回答的询问卡片 + 底部留白（高度 = 悬浮输入卡片实高，经 --chat-input-h 变量传递）。
+ * Virtuoso Footer：流式指示器 + 任务列表 + 待处理的追加消息 + 等人回答的询问卡片 + 底部留白（高度 = 悬浮输入卡片实高，经 --chat-input-h 变量传递）。
  * 询问排在对话的最末尾，而不是发起它的工具行旁边：工具行常被折进步骤组，派生 agent 的询问在这条对话里也没有工具行，
  * 几个工具并行时还会同时有几张。任务列表同理钉在最新内容之下，排在询问卡片之上（询问更急，要紧挨着输入框）
  */
@@ -78,6 +79,7 @@ function ConversationFooter({ context }: ContextProp<ListContext>): React.JSX.El
     >
       <StreamingFooter />
       <TaskListPanel />
+      <FollowUpQueue />
       <PendingInputsCard onResponse={context.onInputResponse} />
       <div aria-hidden style={{ height: 'var(--chat-input-h, 0px)' }} />
     </div>
@@ -243,6 +245,7 @@ interface MessageListProps {
   messages: readonly ChatMessage[]
   /** 当前上下文的项（压缩前历史由列表自己接在它们上面） */
   items: VisibleItem[]
+  queuedCount: number
   /**
    * 画一项。`index` 是它在 `items`（当前上下文）里的下标；`compacted` = 接上来的压缩前历史（只读），那时 index 为 -1；
    * `highlighted` = 历史定位跳转落定的短时脉冲高亮
@@ -274,6 +277,7 @@ function MessageList({
   sessionId,
   messages,
   items: currentItems,
+  queuedCount,
   renderItem,
   running,
   newContentIdx,
@@ -566,10 +570,6 @@ function MessageList({
 
   // 排队气泡露面（运行中发出一条，列表末尾多一条占位气泡）：同新询问 —— 人在底部就跟到底（刚发的那句与它下面的
   // 询问卡片都还露着），人在翻历史就不动。只看变多：放下 / 撤回让末尾变矮，不需要跟
-  const queuedCount = useMemo(
-    () => items.reduce((count, item) => count + (item.queued ? 1 : 0), 0),
-    [items]
-  )
   const prevQueuedCount = useRef(queuedCount)
   useEffect(() => {
     const grew = queuedCount > prevQueuedCount.current
@@ -1131,9 +1131,16 @@ export function Conversation({
   )
   const onFork = forkAvailable && chatHost.openSession && forkable ? handleFork : undefined
 
+  // 立即输入留在消息流末尾，追加输入跟在当前计划后面，消费后由正式消息接替。
   // 预构建可见消息列表，messages 不变时复用缓存。视图只有活上下文：压缩掉的历史原地换成一行压缩摘要
   const visibleItems = useMemo(
-    () => buildVisibleItems(messages, isStreaming, pendingPrompt, queue),
+    () =>
+      buildVisibleItems(
+        messages,
+        isStreaming,
+        pendingPrompt,
+        queue.filter((entry) => entry.mode === 'steer')
+      ),
     [messages, isStreaming, pendingPrompt, queue]
   )
 
@@ -1163,7 +1170,12 @@ export function Conversation({
   // 空态只在**真的什么都没有**时才顶上：乐观占位也算内容 —— 漏掉它，「新会话第一条消息」
   // 与「只有一轮时点重新生成」这两条路上，刚发出的那句话会被整片空态盖住（回退清空了
   // messages，而这两条路上流式态都没开着），正是占位要解决的那个毛病
-  const isEmpty = messages.length === 0 && !isStreaming && !pendingPrompt && !hasPendingInputs
+  const isEmpty =
+    messages.length === 0 &&
+    !isStreaming &&
+    !pendingPrompt &&
+    !hasPendingInputs &&
+    queue.length === 0
   // 有没有历史要等，进度条只为它出现。视图到了看消息；视图没到只能看别的：正发着第一句话（乐观占位）是刚建的会话，
   // 会话行的 lastActiveAt 还停在建行那一刻则是没发过消息，等来的也是空态。fork、内存会话、Chrome 标签页会话
   // 有历史也可能停在那一刻：这几种视图迟到时是一段没有进度条的空白
@@ -1260,6 +1272,7 @@ export function Conversation({
                   sessionId={sessionId}
                   messages={messages}
                   items={visibleItems}
+                  queuedCount={queue.length}
                   renderItem={renderItem}
                   running={isStreaming}
                   newContentIdx={dividerIndex}

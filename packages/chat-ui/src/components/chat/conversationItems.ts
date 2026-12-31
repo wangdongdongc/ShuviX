@@ -190,7 +190,7 @@ export const QUEUED_ITEM_PREFIX = 'queued:'
  */
 const queuedItemCache = new Map<number, VisibleItem>()
 
-function queuedItem(sessionId: string, entry: QueuedInputView): VisibleItem {
+export function queuedItem(sessionId: string, entry: QueuedInputView): VisibleItem {
   const cached = queuedItemCache.get(entry.submissionId)
   const q = cached?.queued
   if (

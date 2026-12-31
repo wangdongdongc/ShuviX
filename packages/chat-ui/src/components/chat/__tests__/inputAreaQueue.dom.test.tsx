@@ -215,7 +215,7 @@ async function mountInput(props: InputAreaProps = {}): Promise<void> {
   await flush()
 }
 
-/** 对话流里只画排队的那几项（与 Conversation 同一条路：视图的 queue → buildVisibleItems → MessageRenderer） */
+/** 对话流里只画排队的那几项（单测气泡本身，Conversation 中的分区和次序另测） */
 function QueueItems(): React.JSX.Element {
   const queue = useChatStore(selectSessionQueueItems)
   return createElement(
@@ -626,6 +626,44 @@ describe('P3-11-16..19 排队气泡', () => {
     expect(row(4).querySelector('[data-queue-images]')).toBeNull()
     expect(row(5).querySelector('[data-user-bubble]')!.textContent).toBe('(images only)')
     expect(row(5).querySelector('[data-queue-images]')!.textContent).toBe('2 image(s)')
+  })
+
+  it('Q2/Q5 追加内容换行超出三行时，逐条独立展开、收起；立即不截断', async () => {
+    const wrapped = '内容随容器宽度自动换行。'.repeat(20)
+    const lines = 'one\ntwo\nthree\nfour'
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(80)
+    const visible = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(60)
+    try {
+      busy({ queue: [q(1, 'followUp', wrapped), q(2, 'followUp', lines), q(3, 'steer', wrapped)] })
+      await mountQueue()
+      const toggle = (id: number): HTMLButtonElement =>
+        row(id).querySelector('button[aria-expanded]')!
+      const preview = (id: number): Element | null => row(id).querySelector('.line-clamp-3')
+      expect(preview(1)?.textContent).toBe(wrapped)
+      expect(preview(2)?.textContent).toBe(lines)
+      expect(preview(3)).toBeNull()
+      expect(toggle(1).getAttribute('aria-expanded')).toBe('false')
+      await click(toggle(1))
+      expect(toggle(1).getAttribute('aria-expanded')).toBe('true')
+      expect(preview(1)).toBeNull()
+      expect(row(1).textContent).toContain(wrapped)
+      expect(toggle(2).getAttribute('aria-expanded')).toBe('false')
+      expect(preview(2)).not.toBeNull()
+      await click(toggle(1))
+      expect(toggle(1).getAttribute('aria-expanded')).toBe('false')
+      expect(preview(1)?.textContent).toBe(wrapped)
+    } finally {
+      height.mockRestore()
+      visible.mockRestore()
+    }
+  })
+
+  it('Q4 追加短文本无需展开按钮，仍可撤回', async () => {
+    busy({ queue: [q(1, 'followUp', 'short')] })
+    await mountQueue()
+    expect(row(1).querySelector('[data-user-bubble]')?.textContent).toBe('short')
+    expect(row(1).querySelector('button[aria-expanded]')).toBeNull()
+    expect(withdrawButton(1)).not.toBeNull()
   })
 
   it('P3-11-17 一条离开队列：其余气泡的 DOM 节点不换（按 submissionId 作 key）', async () => {

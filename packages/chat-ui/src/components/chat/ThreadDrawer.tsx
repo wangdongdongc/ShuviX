@@ -93,10 +93,16 @@ export function ThreadDrawer({ sessionId }: { sessionId: string }): React.JSX.El
     else if (pendingFell && isStreaming) setThreadOpen(sessionId, true)
   }, [isStreaming, hasPending, sessionId, setThreadOpen])
 
-  // 运行中发出、还排着的输入：与普通会话一样画成末尾的占位气泡
+  // 立即输入留在抽屉里，追加输入显示在抽屉外的计划下方
   const queue = useChatStore(selectSessionQueueItems)
   const visibleItems = useMemo(
-    () => buildVisibleItems(messages, isStreaming, null, queue),
+    () =>
+      buildVisibleItems(
+        messages,
+        isStreaming,
+        null,
+        queue.filter((entry) => entry.mode === 'steer')
+      ),
     [messages, isStreaming, queue]
   )
   // 仅当最后一条消息是助手消息时才允许重新生成（与 Conversation 同口径）

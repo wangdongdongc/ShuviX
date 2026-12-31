@@ -2,7 +2,7 @@
  * QueuedBubble — 运行中发出、还排着等边界的一条输入，画成对话流末尾的一条占位气泡。
  *
  * 样子与「发送后、受理前」的乐观占位同源（UserBubble 压淡一档）：它还不是会话里的条目，放下之后视图
- * 带来真实的用户消息，同一句话在原地换成真的那条。气泡右上方标档位（立即 / 追加），下方操作行常驻一个
+ * 带来真实的用户消息，占位气泡消失，正式消息进入会话。气泡右上方标档位（立即 / 追加），下方操作行常驻一个
  * **撤回**（`agent.withdrawQueued`）：撤回成功，那句话（连同内联 Token 与图片）回到输入框。撤回从不乐观移除 —— 气泡跟着下一帧视图走（撤回了 / 已经放下了，
  * 视图的 `queue` 里都不再有它）。在途时按钮禁用，连点只发一次。已经放下（撤不回）与出错时在气泡下
  * 就地给一句、约 3 秒后消失；`settled` / `not_found` 不出声（那条气泡反正要没了）。渠道端（Chrome
@@ -133,6 +133,7 @@ export const QueuedBubble = memo(function QueuedBubble({
       <UserBubble
         msg={msg}
         pending
+        compactPreview={entry.mode === 'followUp'}
         metaSlot={meta}
         actionSlot={actions}
         emptyText={t('queue.emptyText')}

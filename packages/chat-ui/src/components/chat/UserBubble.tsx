@@ -1,4 +1,5 @@
-import { memo, useState } from 'react'
+import { memo, useRef, useState } from 'react'
+import { useClampedOverflow } from '../../hooks/useClampedOverflow'
 import { useTranslation } from 'react-i18next'
 import { Copy, Check, RotateCcw, ChevronDown, ChevronUp } from 'lucide-react'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -20,6 +21,8 @@ interface UserBubbleProps {
   onRollback?: () => void
   /** 乐观占位：正在发送、后端还没落库 —— 压淡一档，落库后换成真实那条时恢复 */
   pending?: boolean
+  /** 追加消息按实际排版预览前三行。 */
+  compactPreview?: boolean
   /** 气泡右上方那一行的附加内容（排队气泡的档位标记） */
   metaSlot?: React.ReactNode
   /** 操作行末尾的附加内容，常驻显示（排队气泡的撤回） */
@@ -53,6 +56,7 @@ export const UserBubble = memo(function UserBubble({
   msg,
   onRollback,
   pending = false,
+  compactPreview = false,
   metaSlot,
   actionSlot,
   emptyText,
@@ -79,8 +83,13 @@ export const UserBubble = memo(function UserBubble({
   const segments = segmentContent(msg.content, msg.metadata?.inlineTokens)
 
   const lineCount = msg.content.split('\n').length
-  const isLong = lineCount > COLLAPSE_LINE_THRESHOLD || msg.content.length > COLLAPSE_CHAR_THRESHOLD
-  const collapsed = isLong && !expanded
+  const textRef = useRef<HTMLDivElement>(null)
+  const previewClamped = compactPreview && !expanded
+  const overflowing = useClampedOverflow(textRef, msg.content, previewClamped)
+  const isLong = compactPreview
+    ? overflowing
+    : lineCount > COLLAPSE_LINE_THRESHOLD || msg.content.length > COLLAPSE_CHAR_THRESHOLD
+  const collapsed = !compactPreview && isLong && !expanded
   // 折叠态把 3+ 连续换行压成 2（仅影响显示，展开/复制/发送均为原文）
   const displaySegments = collapsed
     ? segments.map((seg) =>
@@ -173,7 +182,8 @@ export const UserBubble = memo(function UserBubble({
           data-origin-tone={origin && showOrigin ? origin.kind : undefined}
         >
           <div
-            className="whitespace-pre-wrap break-words leading-relaxed"
+            ref={compactPreview ? textRef : undefined}
+            className={`whitespace-pre-wrap break-words leading-relaxed${previewClamped ? ' line-clamp-3' : ''}`}
             style={{
               fontSize: 'var(--app-font-size, 14px)',
               ...(collapsed
@@ -207,13 +217,20 @@ export const UserBubble = memo(function UserBubble({
         {isLong && (
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
             className={`${
-              !touch && !showActions ? 'opacity-0 group-hover:opacity-100 ' : ''
+              !touch && !showActions
+                ? 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 '
+                : ''
             }mr-1 flex items-center gap-1 text-xs hover:text-text-secondary transition-all`}
           >
             {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-            {expanded ? t('message.collapseLines') : t('message.expandLines', { lines: lineCount })}
+            {expanded
+              ? t('message.collapseLines')
+              : compactPreview
+                ? t('pendingInputs.showFullText')
+                : t('message.expandLines', { lines: lineCount })}
           </button>
         )}
         {/* 复制 */}

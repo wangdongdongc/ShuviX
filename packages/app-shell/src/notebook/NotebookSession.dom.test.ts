@@ -31,6 +31,7 @@ vi.mock('@shuvix/chat-ui', () => ({
   InputArea: () => null,
   PendingInputsDrawer: () => null,
   TaskListPanel: () => null,
+  FollowUpQueue: () => null,
   ThreadDrawer: () => null,
   useChatActions: () => ({ handleInputResponse: () => {} }),
   useChatStore: (selector: (s: typeof store) => unknown) => selector(store),

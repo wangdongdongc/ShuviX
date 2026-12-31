@@ -1457,26 +1457,89 @@ describe('询问卡片', () => {
     virt.panelOnResponse!('r1', { kind: 'ask', allowed: true })
     expect(virt.handleInputResponse).toHaveBeenCalledWith('r1', { kind: 'ask', allowed: true })
   })
+  const withList = (): ChatMessage[] => [
+    ...history(S1),
+    user('u-plan', 'go', S1),
+    assistant(
+      'a-plan',
+      [
+        toolBlock(
+          'p1',
+          TASK_LIST_TOOL_NAME,
+          { items: [{ content: 'Read the code', status: 'in_progress' }] },
+          { result: 'Plan shown (1 step).' }
+        )
+      ],
+      S1
+    )
+  ]
+
+  it.each([true, false])(
+    'Q1 立即留在消息流，追加按原序只在 Footer 出现一次（有计划：%s）',
+    (hasPlan) => {
+      settledAtBottom()
+      const messages = hasPlan ? withList() : history(S1)
+      act(() =>
+        applySessionView(
+          S1,
+          V(S1, {
+            messages,
+            run: { state: 'busy' },
+            queue: [
+              { submissionId: 1, mode: 'followUp', text: 'later', imageCount: 0 },
+              { submissionId: 2, mode: 'steer', text: 'now', imageCount: 0 },
+              { submissionId: 3, mode: 'followUp', text: 'last', imageCount: 0 }
+            ]
+          })
+        )
+      )
+      const rows = [...container.querySelectorAll<HTMLElement>('[data-stub-item^="queued:"]')]
+      expect(rows.map((row) => row.dataset.stubItem)).toEqual(['queued:2', 'queued:1', 'queued:3'])
+      const footer = container.querySelector('[data-conversation-footer]')!
+      expect(footer.contains(rows[0])).toBe(false)
+      expect(footer.contains(rows[1])).toBe(true)
+      expect(footer.contains(rows[2])).toBe(true)
+      const plan = footer.querySelector('[data-task-list]')
+      if (hasPlan)
+        expect(
+          plan!.compareDocumentPosition(rows[1]) & Node.DOCUMENT_POSITION_FOLLOWING
+        ).toBeTruthy()
+      else expect(plan).toBeNull()
+      expect(
+        rows[2].compareDocumentPosition(container.querySelector('[data-stub-input]')!) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    }
+  )
+
+  it('Q3 追加被消费后，Footer 占位由消息流中唯一一条正式用户消息接替', () => {
+    settledAtBottom()
+    const messages = history(S1)
+    act(() =>
+      applySessionView(
+        S1,
+        V(S1, {
+          messages,
+          run: { state: 'busy' },
+          queue: [{ submissionId: 1, mode: 'followUp', text: 'later', imageCount: 0 }]
+        })
+      )
+    )
+    expect(
+      container.querySelector('[data-conversation-footer] [data-stub-item="queued:1"]')
+    ).not.toBeNull()
+    loadView(S1, [...messages, user('u-next', 'later', S1)], true)
+    expect(container.querySelector('[data-stub-item^="queued:"]')).toBeNull()
+    expect(container.querySelectorAll('[data-stub-item="u-next"]')).toHaveLength(1)
+    const placed = virt.props!.data.find((item) => item.msg.id === 'u-next')
+    expect(placed?.msg).toMatchObject({ role: 'user', content: 'later' })
+    expect(placed).not.toHaveProperty('queued')
+  })
+
   it('CS-17 任务列表在 Footer 里：排在询问卡片之前；输入框里不再有它', () => {
     settledAtBottom()
-    const withList: ChatMessage[] = [
-      ...history(S1),
-      user('u-plan', 'go', S1),
-      assistant(
-        'a-plan',
-        [
-          toolBlock(
-            'p1',
-            TASK_LIST_TOOL_NAME,
-            { items: [{ content: 'Read the code', status: 'in_progress' }] },
-            { result: 'Plan shown (1 step).' }
-          )
-        ],
-        S1
-      )
-    ]
     act(() =>
-      applySessionView(S1, V(S1, { messages: withList, run: { state: 'busy' }, asks: [ASK] }))
+      applySessionView(S1, V(S1, { messages: withList(), run: { state: 'busy' }, asks: [ASK] }))
     )
     const list = container.querySelector('[data-task-list]')
     const card = container.querySelector('[data-pending-card]')
