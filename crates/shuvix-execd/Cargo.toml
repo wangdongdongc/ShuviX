@@ -9,6 +9,10 @@ license = "MIT"
 name = "shuvix-execd"
 path = "src/main.rs"
 
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+shuvix-ripgrep-cli = { path = "vendor/ripgrep-cli" }
+tempfile = "3"
+
 [dependencies]
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }

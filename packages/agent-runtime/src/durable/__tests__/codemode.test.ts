@@ -99,6 +99,104 @@ async function storedLockOf(session: DurableSession): Promise<LockRecord | undef
   return parseLockRecord(doc?.lock)
 }
 
+describe('命令工具与文件检索工具的可见性', () => {
+  const search = ['grep', 'glob', 'ls']
+  const tools = ['bash', 'powershell', 'read', ...search]
+
+  it.each([
+    ['darwin', 'bash'],
+    ['win32', 'powershell']
+  ] as const)(
+    '%s 上模型直调 %s，重开后 codemode 仍能调用全部检索工具',
+    async (platform, shell) => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ tools })
+      const t = await makeHost({
+        agentConfig: config,
+        toolHost: { scenario: 'w', platform },
+        codemode: { sandbox: makeSandbox() }
+      })
+      const session = await t.open(SID)
+      t.kit.queue(answer('ready'))
+      expect(await session.submitUser('init')).toEqual({})
+      expect((await storedLockOf(session))?.toolNames).toEqual(expect.arrayContaining(search))
+
+      await t.host.close(SID)
+      const reopened = await t.open(SID)
+      const code = 'return [await tools.grep({}), await tools.glob({}), await tools.ls({})]'
+      t.kit.queue(callTool('codemode', { code }, 'search'), answer('done'))
+      expect(await reopened.submitUser('search')).toEqual({})
+      for (const index of [0, 1]) {
+        const names = requestTools(t.kit, index).map((tool) => tool.name)
+        expect(names).toEqual(expect.arrayContaining([shell, 'read', 'codemode']))
+        for (const name of search) {
+          expect(names).not.toContain(name)
+          expect(t.kit.requests[index]!.systemPrompt).toContain('`' + name + '`')
+        }
+      }
+      const [result] = await toolResultEntries(reopened)
+      for (const name of search) expect(toolResultText(result!)).toContain(`${name} ok`)
+      const preview = await reopened.previewAgentChange(config)
+      expect(preview.locked).toBe(true)
+      expect(preview.reasons).not.toContain('tools')
+    },
+    TIMEOUT
+  )
+
+  it('档案里仅有当前平台不提供的命令时，仍可直调获授权的 grep', async () => {
+    const config = defaultAgentConfig()
+    config.profile = testProfile({ tools: ['powershell', 'read', 'grep'] })
+    const t = await makeHost({
+      ephemeral: [SID],
+      agentConfig: config,
+      toolHost: { scenario: 'w', platform: 'darwin' },
+      codemode: { sandbox: makeSandbox() }
+    })
+    const session = await t.open(SID)
+    t.kit.queue(answer('done'))
+    expect(await session.submitUser('init')).toEqual({})
+    expect(
+      requestTools(t.kit, 0)
+        .map((tool) => tool.name)
+        .sort()
+    ).toEqual(['codemode', 'grep', 'read'])
+  })
+
+  it(
+    '根与派生 agent 各自按实际命令权限决定检索工具可见性',
+    async () => {
+      const config = defaultAgentConfig()
+      config.profile = testProfile({ tools })
+      const t = await makeHost({
+        ephemeral: [SID],
+        agentConfig: config,
+        toolHost: { scenario: 'w', platform: 'darwin' },
+        codemode: { sandbox: makeSandbox() }
+      })
+      const session = await t.open(SID)
+      t.kit.queue(answer('root'), answer('explore'), answer('coding'), answer('done'))
+      expect(await session.submitUser('init')).toEqual({})
+      for (const profile of [
+        testProfile({ name: 'explore', tools: ['read', ...search] }),
+        testProfile({ name: 'coding', tools })
+      ]) {
+        const outcome = await session.agents.spawn(
+          { owner: { anchor: true }, profile, prompt: 'inspect repo', description: 'inspect' },
+          BG
+        )
+        expect(outcome.error).toBeUndefined()
+      }
+      expect(await session.submitUser('continue')).toEqual({})
+      for (const index of [0, 1, 2, 3]) {
+        const names = requestTools(t.kit, index).map((tool) => tool.name)
+        expect(names.includes('bash')).toBe(index !== 1)
+        for (const name of search) expect(names.includes(name)).toBe(index === 1)
+      }
+    },
+    TIMEOUT
+  )
+})
+
 describe('Codemode Phase 1 · A. Runtime 集成与配置生命周期', () => {
   it(
     'CM-RT-01 启用 codemode：模型拿到 codemode 工具与系统提示词区块，执行 JS 子调用并完整记录 details.calls',

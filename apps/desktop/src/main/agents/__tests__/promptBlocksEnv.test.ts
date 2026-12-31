@@ -2,7 +2,7 @@
  * 桌面提示词块里的**环境清单**（`desktopPromptBlocks` 的 `environment`：工作目录 / Git 仓库 / 日期 / 临时目录几行）
  * 与「Git repository」一行的取值（`gitRepoLine`）。
  *
- * 清单一行一项，**给了才有那一行**：工作目录与临时目录两行只给手里有文件工具的 agent，Git / Shell / OS 三行只给
+ * 清单一行一项，**给了才有那一行**：工作目录与临时目录两行只给手里有文件工具的 agent，Git / Shell / File search / OS 四行只给
  * 有 bash / powershell 的；所以下面每条用例的名单都带着它要看的那一行所需的工具。
  *
  *  1. 派生 agent 的 ctx 里 `sessionId` 是 agentId、`cwd` 是 ''：工作目录按 `rootSessionId`（根会话）查 ——
@@ -109,6 +109,7 @@ const ENV_LABELS = [
   'Git repository',
   'Platform',
   'Shell',
+  'File search',
   'OS',
   'Current date',
   'User language',
@@ -529,6 +530,7 @@ describe('desktopPromptBlocks —— 本会话临时目录那一行（TMP-1…7�
     'Git repository',
     'Platform',
     'Shell',
+    'File search',
     'OS',
     'Current date',
     'User language',
@@ -541,7 +543,7 @@ describe('desktopPromptBlocks —— 本会话临时目录那一行（TMP-1…7�
     // 文件工具：多出工作目录与临时目录两行，临时目录那一行没有 commands 半句
     [['doc_read'], FILE_LABELS, false],
     [['read'], FILE_LABELS, false],
-    // 命令工具：九行全有（命令工具本身就算文件工具），临时目录那一行带 commands 半句
+    // 命令工具：十行全有（命令工具本身就算文件工具），临时目录那一行带 commands 半句
     [['bash'], ALL_LABELS, true],
     [['edit', 'powershell', 'mcp:x'], ALL_LABELS, true]
   ] as Array<[string[], string[], boolean | null]>)(
@@ -550,6 +552,7 @@ describe('desktopPromptBlocks —— 本会话临时目录那一行（TMP-1…7�
       setSessionTempDirResolver(resolver)
       rows('sess-1')
       const env = await envOf({ ...ROOT, cwd: '/w', toolNames })
+      expect(lineOf(env, 'File search')).toBe(commands ? 'rg (ripgrep)' : undefined)
       const lines = env.split('\n')
       const tempLine =
         commands === null

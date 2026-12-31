@@ -20,6 +20,7 @@ import {
   DECL_DOCS,
   DECL_RESOLVE,
   E_W,
+  MODEL_W,
   scenarioConfig,
   scenarioToolHost
 } from './support/agentConfig'
@@ -36,21 +37,21 @@ registerHostCleanup()
 const names = (tools: readonly { name: string }[]): string[] => tools.map((tool) => tool.name)
 
 describe('lock · tools', () => {
-  it('LT-01 pi.agent.tools = lock.toolNames = request tools = E_W; on win32 powershell takes the shell slot', async () => {
+  it('LT-01 pi.agent.tools = lock.toolNames = E_W, request tools = MODEL_W; on win32 powershell takes the shell slot', async () => {
     const { t } = await scenarioW()
     const session = await t.open()
     t.kit.queue(answer('ok'))
     expect(await session.submitUser('hi')).toEqual({})
     expect(session.lock!.toolNames).toEqual(E_W)
     expect(await piAgent(session)).toMatchObject({ tools: E_W })
-    expect(names(requestTools(t.kit, 0))).toEqual(E_W)
+    expect(names(requestTools(t.kit, 0))).toEqual(MODEL_W)
 
     const win = await scenarioW({ toolHost: scenarioToolHost({ platform: 'win32' }) })
     const other = await win.t.open()
     win.t.kit.queue(answer('ok'))
     expect(await other.submitUser('hi')).toEqual({})
     expect(other.lock!.toolNames).toEqual(['powershell', ...E_W.slice(1)])
-    expect(names(requestTools(win.t.kit, 0))).toEqual(['powershell', ...E_W.slice(1)])
+    expect(names(requestTools(win.t.kit, 0))).toEqual(['powershell', ...MODEL_W.slice(1)])
   })
 
   it('LT-02 an installed builtin the profile does not name (git) is not offered; a name with no builtin on this platform (powershell on darwin) is skipped silently', async () => {
@@ -378,13 +379,13 @@ describe('lock · tool order on re-lock (2026-11-06)', () => {
       await sendOne(t, session, 'u2')
       await sendOne(t, session, 'u3')
       const previous = t.kit.requests.at(-1)!.tools.map((tool) => tool.name)
-      expect(previous).toEqual([...E_W, 'mcp__new__fresh'])
+      expect(previous).toEqual([...MODEL_W, 'mcp__new__fresh'])
       const previousTools = t.kit.requests.at(-1)!.tools
 
       // 对照：同一份设置的新会话是 K6 的次序（new 在 ctx 前）
       const canonical = await t.open('fresh')
       await canonical.createAgent()
-      expect(canonical.lock!.toolNames).not.toEqual(previous)
+      expect(canonical.lock!.toolNames).not.toEqual([...E_W, 'mcp__new__fresh'])
       expect(canonical.lock!.toolNames.indexOf('mcp__new__fresh')).toBeLessThan(
         canonical.lock!.toolNames.indexOf('mcp__ctx__resolve')
       )
@@ -405,7 +406,7 @@ describe('lock · tool order on re-lock (2026-11-06)', () => {
       const request = next.kit.requests.at(-1)!
       expect(request.tools.map((tool) => tool.name)).toEqual(previous)
       expect(request.tools).toEqual(previousTools)
-      expect(target.lock!.toolNames).toEqual(previous)
+      expect(target.lock!.toolNames).toEqual([...E_W, 'mcp__new__fresh'])
     },
     20000
   )

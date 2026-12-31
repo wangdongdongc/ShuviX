@@ -3,6 +3,7 @@
 
 pub mod crypto;
 pub mod exec_ops;
+pub mod rg_path;
 pub mod fs_ops;
 pub mod http_ops;
 pub mod mcp_ops;

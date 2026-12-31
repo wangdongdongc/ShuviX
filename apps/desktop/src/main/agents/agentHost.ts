@@ -820,6 +820,7 @@ export async function desktopPromptBlocks(ctx: PromptBlocksCtx): Promise<PromptB
         : {}),
       ...(hasShell
         ? {
+            fileSearch: 'rg (ripgrep)',
             isGitRepo: isRemoteEnv ? undefined : gitRepoLine(workingDirectory),
             // Shell 一行说的是**命令工具**跑在哪个 shell 里，不是用户的登录 shell：模型据此选语法。
             shell:

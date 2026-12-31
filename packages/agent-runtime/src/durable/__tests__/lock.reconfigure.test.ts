@@ -27,6 +27,8 @@ import {
   DECL_DOCS,
   DECL_RESOLVE,
   E_W,
+  MODEL_W,
+  offeredInW,
   markerPersona,
   scenarioConfig,
   scenarioToolHost,
@@ -174,7 +176,7 @@ describe('lock · reconfigure: what changes and how it is committed', () => {
     expect(t.toolHost.mcp('new').connects).toBe(1)
 
     await sendNext(t, session)
-    expect(offered(t, 1)).toEqual([...E_W, 'mcp__new__fresh'])
+    expect(offered(t, 1)).toEqual([...MODEL_W, 'mcp__new__fresh'])
     expect(await lastDelta(session)).toEqual({
       sections: [],
       toolsAdded: ['mcp__new__fresh'],
@@ -268,7 +270,7 @@ describe('lock · reconfigure: what changes and how it is committed', () => {
     )
 
     await sendNext(t, session)
-    expect(offered(t, 1)).toEqual(lock.toolNames)
+    expect(offered(t, 1)).toEqual(offeredInW(lock.toolNames))
     expect(await lastDelta(session)).toEqual({
       sections: [],
       toolsAdded: ['mcp__new__fresh'],
@@ -298,7 +300,7 @@ describe('lock · reconfigure: what changes and how it is committed', () => {
         normalizeToolNames('root', W_PROFILE_TOOLS, OVERLAY)
       )
       await sendNext(t, session)
-      expect(offered(t, 1)).toEqual(E_W)
+      expect(offered(t, 1)).toEqual(MODEL_W)
       expect(await toolDeltaCount(await session.currentConversation())).toBe(1)
     }
   )
@@ -1027,7 +1029,7 @@ describe('lock · reconfigure: reopen and restart', () => {
       expect(reopened.lock).toEqual(record)
       await sendNext(t, reopened, 'u3')
       expect(offered(t, 2)).toEqual(offered(t, 1))
-      expect(offered(t, 2)).toEqual(record.toolNames)
+      expect(offered(t, 2)).toEqual(offeredInW(record.toolNames))
       expect(await toolDeltaCount(await reopened.currentConversation())).toBe(deltas)
     },
     TIMEOUT
@@ -1121,7 +1123,7 @@ describe('lock · reconfigure: reopen and restart', () => {
         expect((await reconfigure(session, `reconfigure ${index}`)).applied).toBe(true)
         await sendNext(t, session, `u${index}`)
         const now = requestTools(t.kit, index + 1)
-        expect(names(now)).toEqual(session.lock!.toolNames)
+        expect(names(now)).toEqual(offeredInW(session.lock!.toolNames))
         const unchanged = previous
           .filter((tool) => {
             const next = now.find((candidate) => candidate.name === tool.name)

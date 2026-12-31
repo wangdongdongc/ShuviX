@@ -56,6 +56,15 @@ fn main() -> ExitCode {
         libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
 
+    // Dispatch before parsing SEP flags or reading authentication material.
+    #[cfg(not(target_os = "ios"))]
+    if env::args_os().next().is_some_and(|arg| {
+        let name = Path::new(&arg).file_name().and_then(|s| s.to_str());
+        name == Some("rg") || (cfg!(windows) && name.is_some_and(|s| s.eq_ignore_ascii_case("rg.exe")))
+    }) {
+        return shuvix_ripgrep_cli::main();
+    }
+
     let mut mode = Mode::Stdio;
     let mut auth_token_env: Option<String> = None;
     let mut psk_env: Option<String> = None;
@@ -181,6 +190,10 @@ fn main() -> ExitCode {
             }
         }
     }
+
+    #[cfg(not(target_os = "ios"))]
+    let _rg_dir = shuvix_execd::rg_path::install()
+        .inspect_err(|e| eprintln!("[shuvix-execd] embedded rg unavailable: {e}"));
 
     match mode {
         Mode::Stdio => {

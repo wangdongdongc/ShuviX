@@ -146,7 +146,8 @@ function collectNamespacedToolNames(extensions: readonly Extension[]): Set<strin
  */
 export function renderCompactCodemodeSection(
   callableTools: readonly ToolRegistration[],
-  extensions: readonly Extension[]
+  extensions: readonly Extension[],
+  modelTools: readonly ToolRegistration[] = callableTools.filter(isModelVisible)
 ): string | undefined {
   const tools = callableTools.filter(
     (tool) => !tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) && tool.deferred !== true
@@ -155,8 +156,10 @@ export function renderCompactCodemodeSection(
   if (tools.length === 0 && namespaces.length === 0) return undefined
 
   const namespacedTools = collectNamespacedToolNames(extensions)
+  // modelTools 还会按对话收起部分入口，仅看注册项的 callers 无法识别。
+  const offered = new Set(modelTools.map((tool) => tool.name))
   const ungroupedHiddenTools = tools.filter(
-    (tool) => !namespacedTools.has(tool.name) && !isModelVisible(tool)
+    (tool) => !namespacedTools.has(tool.name) && !offered.has(tool.name)
   )
 
   const blocks: string[] = [
@@ -189,7 +192,11 @@ export function createCompactCodemodeExtension(options: CodemodeToolOptions): Ex
     ...base,
     sections: [
       section('codemode', (input) =>
-        renderCompactCodemodeSection(input.agent.callable, input.agent.extensions)
+        renderCompactCodemodeSection(
+          input.agent.callable,
+          input.agent.extensions,
+          input.agent.tools
+        )
       )
     ]
   })

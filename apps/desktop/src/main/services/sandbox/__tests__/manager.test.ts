@@ -57,6 +57,9 @@ const mocks = vi.hoisted(() => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
 }))
 
+vi.mock('../../../utils/execd/execdBinary', () => ({
+  resolveHostExecdPath: () => '/Users/u/dev/bin/shuvix-execd'
+}))
 vi.mock('electron', () => ({ app: mocks.app }))
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>()
@@ -342,6 +345,7 @@ describe('MG-2 后端选择 + 探测缓存 + 宿主路径', () => {
       cliSocket: `${SHUVIX}/cli.sock`,
       cliToken: `${SHUVIX}/cli-token`,
       appPaths: expectedAppPaths(),
+      execdFile: '/Users/u/dev/bin/shuvix-execd',
       tmpRoot: TMP_ROOT
     })
   })
@@ -469,7 +473,10 @@ describe('MG-4 planFor 正常路径', () => {
       '/Volumes/data/out',
       `${HOME}/ref`
     ])
-    expect(plan.spec.readableFiles).toEqual([`${SHUVIX}/cli-token`])
+    expect(plan.spec.readableFiles).toEqual([
+      `${SHUVIX}/cli-token`,
+      '/Users/u/dev/bin/shuvix-execd'
+    ])
     expect(plan.spec.home).toBe(HOME)
   })
 

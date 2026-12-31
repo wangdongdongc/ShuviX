@@ -20,6 +20,7 @@ import { homedir, tmpdir } from 'os'
 import { basename, dirname, join, resolve } from 'path'
 import { app } from 'electron'
 import { createLogger } from '../../logger'
+import { resolveHostExecdPath } from '../../utils/execd/execdBinary'
 import { getShuvixCliEnv, getToolResultsBase, isSafeSessionId } from '../../utils/paths'
 import type { ShellInvocation } from '../../utils/toolUtils/shell'
 import { createSeatbeltBackend } from './backends/seatbelt'
@@ -150,6 +151,16 @@ function shuvixAppPaths(): string[] {
   }
 }
 
+// Embedded rg is a symlink to execd. Seatbelt resolves the link, which in
+// development can point inside the home directory, outside this workspace.
+function localExecdFile(): string | undefined {
+  try {
+    return resolveHostExecdPath()
+  } catch {
+    return undefined
+  }
+}
+
 function hostPaths(): SandboxHostPaths {
   const home = homedir()
   const uid = currentUid()
@@ -164,6 +175,7 @@ function hostPaths(): SandboxHostPaths {
     cliSocket: join(home, '.shuvix', 'cli.sock'),
     cliToken: join(home, '.shuvix', 'cli-token'),
     appPaths: shuvixAppPaths(),
+    execdFile: localExecdFile(),
     tmpRoot: tmpRootPath()
   }
 }

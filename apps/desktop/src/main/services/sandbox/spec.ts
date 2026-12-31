@@ -203,6 +203,7 @@ export function buildSandboxSpec(
 
   const readableRoots = dedupe([...usable.map((e) => e.path), own.tmp, ...paths.appPaths.map(real)])
   const readableFiles = [real(paths.cliToken)]
+  if (paths.execdFile) readableFiles.push(real(paths.execdFile))
   const cliSocket = real(paths.cliSocket)
   // 家目录里的可读根，它们的上级目录要能 stat（node 的 realpath、shell 的 getcwd 逐级走）；
   // CLI 的 socket 与 token 在 ~/.shuvix 里，同理

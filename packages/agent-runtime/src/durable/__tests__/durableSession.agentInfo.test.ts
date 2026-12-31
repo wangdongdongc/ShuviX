@@ -34,7 +34,8 @@ import {
   markerPersona,
   markerVars,
   scenarioToolHost,
-  testProfile
+  testProfile,
+  offeredInW
 } from './support/agentConfig'
 import { recordPublications } from './support/commits'
 import { crashWith } from './support/crash'
@@ -256,7 +257,7 @@ describe('P3-06 A · agentInfo content', () => {
     const info = (await session.agentInfo(ROOT))!
     const request = t.kit.requests[0]!
 
-    expect(names(info.tools)).toEqual(session.lock!.toolNames)
+    expect(names(info.tools)).toEqual(offeredInW(session.lock!.toolNames))
     expect(names(info.tools)).toEqual(names(request.tools))
     expect(names(info.tools)).toEqual(
       expect.arrayContaining(['agent', 'skill', 'mcp__ctx__resolve'])

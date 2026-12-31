@@ -34,7 +34,7 @@ function bashParamsSchema(sandboxed: boolean): ShellCommandParamsSchema {
 }
 
 const BASH_DESCRIPTION =
-  'Run a bash command in the working directory. Where a built-in tool fits, use it instead: `ls` for `find`/`ls`, `grep` for `grep`/`rg`, `glob` for `find -name`, `read` for `cat`/`head`/`tail`, `write` for `echo >`, `edit` for `sed`/`awk`.'
+  'Run a bash command in the working directory. Use `rg -n PATTERN` to search contents, `rg --files -g "*.ts"` to find files and `ls` to list a directory. Prefer `read`, `write` and `edit` for file I/O when available.'
 
 /**
  * 沙箱启用时追加的说明。写给模型：沙箱只给简单命令用，稍复杂的直接到沙箱外跑、交给自动审查。

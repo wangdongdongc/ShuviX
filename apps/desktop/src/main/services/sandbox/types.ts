@@ -31,6 +31,7 @@ export interface SandboxHostPaths {
    * 读得到它们。开发态它们在仓库里（常在家目录内），打包后在应用包里。
    */
   appPaths: string[]
+  execdFile?: string
   /** 每会话临时目录的父目录（短路径：AF_UNIX 路径上限 104 字节） */
   tmpRoot: string
 }

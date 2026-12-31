@@ -26,6 +26,8 @@ extraResources:
   # 统一独立工具执行单元（Rust 静态二进制：本机目标 + Unkernel linux-arm64）
   - from: resources/execd
     to: execd
+  - from: ../../crates/shuvix-execd/vendor/ripgrep-cli/LICENSE-MIT
+    to: licenses/ripgrep/LICENSE-MIT
   # 内置 agent 档案（work / chat / coding … 的 md，一个 agent 一语言一文件）：**运行时就读这一份**
   # （agentService 按当前语言现读，见 getBuiltinAgentsDir），侧栏点内置行开的只读笔记本读的也是它 ——
   # 不再 ?raw 内联，避免「跑的是内联字符串、看的是另一份文件」

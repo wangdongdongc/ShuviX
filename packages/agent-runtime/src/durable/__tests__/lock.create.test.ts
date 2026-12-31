@@ -12,6 +12,7 @@ import { AgentStateDoc, SessionStateDoc } from '../docs'
 import { AgentCreationError, lockRecordJson, parseLockRecord, withoutOmittedTools } from '../lock'
 import {
   E_W,
+  MODEL_W,
   markerPersona,
   scenarioConfig,
   scenarioToolHost,
@@ -43,7 +44,7 @@ registerHostCleanup()
 const names = (tools: readonly { name: string }[]): string[] => tools.map((tool) => tool.name)
 
 describe('lock · create', () => {
-  it('LC-01 the first send creates the agent once: one config read, one tool resolution, the lock, the mirror, agent_created, and request 0 on faux-1 with E_W', async () => {
+  it('LC-01 the first send creates the agent once: one config read, one tool resolution, the lock, the mirror, agent_created, and request 0 on faux-1 with MODEL_W', async () => {
     const { t } = await scenarioW()
     const session = await t.open()
     const mirrorAtOpen = t.mirror.length
@@ -56,7 +57,7 @@ describe('lock · create', () => {
     expect(t.mirror.slice(mirrorAtOpen)).toEqual([['s1', true]])
     expect(t.broadcastsOf('agent_created')).toEqual([{ type: 'agent_created', sessionId: 's1' }])
     expect(t.kit.requests[0]!.modelId).toBe('faux-1')
-    expect(names(requestTools(t.kit, 0))).toEqual(E_W)
+    expect(names(requestTools(t.kit, 0))).toEqual(MODEL_W)
   })
 
   it('LC-02 createAgent() alone commits the lock without starting the scheduler; a second call returns the same record and touches nothing', async () => {
@@ -158,6 +159,7 @@ describe('lock · create', () => {
       thinkingLevel: 'low',
       extensions: wExtensions(),
       tools: E_W,
+      modelTools: { remove: ['ls', 'grep', 'glob'] },
       cwd: W_CWD
     })
 
@@ -446,7 +448,7 @@ describe('lock · create', () => {
     t.kit.queue(answer('hello'))
     expect(await session.submitUser('hi')).toEqual({})
     expect(session.lock).toEqual(lockW())
-    expect(names(requestTools(t.kit, 0))).toEqual(E_W)
+    expect(names(requestTools(t.kit, 0))).toEqual(MODEL_W)
     expect(t.broadcastsOf('agent_created')).toHaveLength(1)
   })
 
@@ -642,7 +644,7 @@ describe('lock · omitBuiltin', () => {
 
     expect(t.toolHost.resolveCalls[0]!.names).toContain(OMITTED)
     expect(session.lock!.toolNames).toEqual(E_W.filter((name) => name !== OMITTED))
-    expect(names(requestTools(t.kit, 0))).toEqual(E_W.filter((name) => name !== OMITTED))
+    expect(names(requestTools(t.kit, 0))).toEqual(MODEL_W.filter((name) => name !== OMITTED))
     expect(seen).toHaveLength(1)
     expect(seen[0]).not.toContain(OMITTED)
     expect(extensionTools(t, 'shuvix.builtin')).toContain(OMITTED)

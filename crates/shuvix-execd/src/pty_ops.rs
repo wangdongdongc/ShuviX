@@ -85,7 +85,7 @@ impl PtyManager {
     pub fn open(
         self: &Arc<Self>,
         stream_id: u32,
-        params: PtyOpenParams,
+        mut params: PtyOpenParams,
         tx: SyncSender<Frame>,
         streams: Arc<StreamRegistry>,
     ) -> Result<PtyOpenResult, SepError> {
@@ -98,6 +98,7 @@ impl PtyManager {
         let cols = params.cols.max(1);
         let rows = params.rows.max(1);
 
+        crate::rg_path::add_fallback(&mut params.env, false);
         let spawned = spawn_native_pty(&argv, &cwd, &params.env, cols, rows)?;
         let pid = spawned.pid;
         let pty_id = self.next_id.fetch_add(1, Ordering::Relaxed);

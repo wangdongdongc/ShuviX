@@ -69,7 +69,7 @@ function powershellDescription(): string {
     "- A program whose path contains spaces needs the call operator: `& 'C:\\Program Files\\app\\app.exe' --flag`.",
     '- Commands that would ask for confirmation fail instead of waiting; pass `-Force` or `-Confirm:$false` when you mean it.',
     '- The exit code is 0 when the last statement succeeded and 1 otherwise; the exit code of a native program is in `$LASTEXITCODE` (end with `exit $LASTEXITCODE` when the exact code matters).',
-    'Where a built-in tool fits, use it instead: `ls` for `Get-ChildItem`/`dir`, `grep` for `Select-String`, `glob` for `Get-ChildItem -Recurse -Filter`, `read` for `Get-Content`/`cat`, `write` for `Set-Content`/`Out-File`, `edit` for `-replace` rewrites.'
+    'Use `rg -n PATTERN` to search contents, `rg --files -g "*.ts"` to find files and `Get-ChildItem` to list a directory. Prefer `read`, `write` and `edit` for file I/O when available.'
   ].join('\n')
 }
 

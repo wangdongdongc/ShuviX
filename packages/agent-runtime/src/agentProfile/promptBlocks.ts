@@ -105,6 +105,7 @@ export interface EnvironmentFacts {
   isGitRepo?: string
   platform?: string
   shell?: string
+  fileSearch?: string
   os?: string
   date?: string
   language?: string
@@ -119,6 +120,7 @@ const ENVIRONMENT_LABELS: Record<'en' | 'zh' | 'ja', Record<EnvLabel, string>> =
     isGitRepo: 'Git repository',
     platform: 'Platform',
     shell: 'Shell',
+    fileSearch: 'File search',
     os: 'OS',
     date: 'Current date',
     language: 'User language',
@@ -129,6 +131,7 @@ const ENVIRONMENT_LABELS: Record<'en' | 'zh' | 'ja', Record<EnvLabel, string>> =
     isGitRepo: 'Git 仓库',
     platform: 'Platform',
     shell: 'Shell',
+    fileSearch: '文件搜索',
     os: 'OS',
     date: '当前日期',
     language: '用户语言',
@@ -139,6 +142,7 @@ const ENVIRONMENT_LABELS: Record<'en' | 'zh' | 'ja', Record<EnvLabel, string>> =
     isGitRepo: 'Git リポジトリ',
     platform: 'Platform',
     shell: 'Shell',
+    fileSearch: 'ファイル検索',
     os: 'OS',
     date: '現在の日付',
     language: 'ユーザー言語',
@@ -157,6 +161,7 @@ export function renderEnvironment(language: string | undefined, facts: Environme
     line('isGitRepo'),
     line('platform'),
     line('shell'),
+    line('fileSearch'),
     line('os'),
     line('date'),
     line('language'),

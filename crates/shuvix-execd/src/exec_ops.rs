@@ -101,7 +101,7 @@ impl ExecManager {
     pub fn spawn(
         self: &Arc<Self>,
         stream_id: u32,
-        params: ExecSpawnParams,
+        mut params: ExecSpawnParams,
         tx: SyncSender<Frame>,
         streams: Arc<StreamRegistry>,
     ) -> Result<ExecSpawnResult, SepError> {
@@ -117,6 +117,7 @@ impl ExecManager {
         if params.clear_env {
             cmd.env_clear();
         }
+        crate::rg_path::add_fallback(&mut params.env, params.clear_env);
         for (k, v) in &params.env {
             cmd.env(k, v);
         }

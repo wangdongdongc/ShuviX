@@ -109,6 +109,8 @@ import {
   agentExtension,
   agentExtensionName,
   composeAgentTools,
+  searchToolFilter,
+  promptToolNames,
   withoutOmittedTools
 } from './lock'
 import { computeFrozenAgentPrompt, freezePersona } from './prompt/persona'
@@ -600,6 +602,7 @@ export class SpawnCoordinatorImpl implements SpawnCoordinator {
           thinkingLevel,
           extensions,
           tools: composed.tools,
+          modelTools: searchToolFilter(composed.tools),
           instructions: null,
           cwd: null
         })
@@ -641,6 +644,8 @@ export class SpawnCoordinatorImpl implements SpawnCoordinator {
     const { sessionId, logger } = host
     let names = input.names
     let resolved: Awaited<ReturnType<ToolHost['resolveAgentTools']>>
+    let builtin: Prepared['builtin']
+    let composed: Prepared['composed']
     let frozen: Awaited<ReturnType<typeof computeFrozenAgentPrompt>>
     const extraTools = resultContractTools(contract)
     try {
@@ -664,6 +669,14 @@ export class SpawnCoordinatorImpl implements SpawnCoordinator {
         { signal: context.abortSignal ?? new AbortController().signal }
       )
       names = withoutOmittedTools(names, resolved.omitBuiltin)
+      builtin = host.registry.snapshot().extension(SHUVIX_BUILTIN_EXTENSION)
+      composed = composeAgentTools({
+        names,
+        builtin: builtin?.tools ?? [],
+        set: resolved,
+        extraTools: resolved.extraTools
+      })
+      names = promptToolNames(names, composed.tools)
       frozen = await computeFrozenAgentPrompt(
         { promptBlocks: host.promptBlocks, logger },
         {
@@ -686,13 +699,6 @@ export class SpawnCoordinatorImpl implements SpawnCoordinator {
       }
     }
 
-    const builtin = host.registry.snapshot().extension(SHUVIX_BUILTIN_EXTENSION)
-    const composed = composeAgentTools({
-      names,
-      builtin: builtin?.tools ?? [],
-      set: resolved,
-      extraTools: resolved.extraTools
-    })
     const promptExtensions = host.promptExtensions.select({
       kind: 'spawned',
       profile,
@@ -808,6 +814,7 @@ export class SpawnCoordinatorImpl implements SpawnCoordinator {
           thinkingLevel,
           extensions,
           tools: composed.tools,
+          modelTools: searchToolFilter(composed.tools),
           instructions: null,
           cwd: null
         })

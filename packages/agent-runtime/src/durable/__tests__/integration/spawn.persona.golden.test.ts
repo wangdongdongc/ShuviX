@@ -155,7 +155,15 @@ describe('P2-11 · J8 per-conversation persona golden', () => {
       const C = await childOfCall(session, 'r-agent', 1)
       const A = (await recordOf(session, C))!.agentId
       expect(contexts.filter((ctx) => ctx.kind === 'spawned')).toEqual([
-        { ...SPAWNED.observed.promptBlocksCtx, sessionId: A, rootSessionId: SID }
+        {
+          ...SPAWNED.observed.promptBlocksCtx,
+          sessionId: A,
+          rootSessionId: SID,
+          // 此测试宿主没有安装任一平台的命令工具。
+          toolNames: SPAWNED.observed.promptBlocksCtx.toolNames.filter(
+            (name) => name !== 'bash' && name !== 'powershell'
+          )
+        }
       ])
       expect(childSeamCalls(seamCalls)).toEqual(SPAWNED.observed.resolverCalls)
       expect(seamCalls.some(([name]) => name === 'resolveBotContext')).toBe(false)

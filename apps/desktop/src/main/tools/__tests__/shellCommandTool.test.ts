@@ -422,6 +422,13 @@ describe('PowerShell 的命令行长度上限（询问之前）', () => {
   })
 })
 
+it.each(['bash', 'powershell'] as const)('%s 描述用 rg 指引内容与文件名搜索', (shell) => {
+  const { description } = makeTool(shell)
+  expect(description).toContain('rg -n')
+  expect(description).toContain('rg --files')
+  expect(description).not.toMatch(/`(?:grep|glob)`/)
+})
+
 describe('PowerShell 的描述按版本说', () => {
   /** 三个版本都该有的规则（不论哪一版，都是模型在 Windows 上最常犯的错） */
   const COMMON = ['$env:', 'The escape character is the backtick', 'powershell -Command']

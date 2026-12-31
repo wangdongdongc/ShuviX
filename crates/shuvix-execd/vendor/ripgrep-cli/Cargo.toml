@@ -1,0 +1,42 @@
+[package]
+name = "shuvix-ripgrep-cli"
+version = "16.0.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Unlicense OR MIT"
+publish = false
+autobins = false
+
+[lib]
+path = "src/main.rs"
+
+[features]
+pcre2 = ["grep/pcre2"]
+
+[dependencies.anyhow]
+version = "1.0.75"
+
+[dependencies.bstr]
+version = "1.7.0"
+
+[dependencies.grep]
+version = "0.4.2"
+
+[dependencies.ignore]
+version = "0.4.35"
+
+[dependencies.lexopt]
+version = "0.3.0"
+
+[dependencies.log]
+version = "0.4.5"
+
+[dependencies.serde_json]
+version = "1.0.23"
+
+[dependencies.termcolor]
+version = "1.4.0"
+
+[dependencies.textwrap]
+version = "0.16.0"
+default-features = false

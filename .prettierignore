@@ -32,3 +32,6 @@ apps/desktop/src/main/agents/__tests__/fixtures
 # 日报 bot 的旧版种子原文（升级测试的输入）—— 逐字节就是 v0.2.27（daily-v0.2.27.*.md）与 v0.2.29（daily-v0.2.29.*.md）
 # 种下的文件，prettier 一改就不再是「当年写下的那份」
 packages/agent-runtime/src/bot/__tests__/fixtures
+
+# Vendored ripgrep CLI (see UPSTREAM.md)
+crates/shuvix-execd/vendor/ripgrep-cli

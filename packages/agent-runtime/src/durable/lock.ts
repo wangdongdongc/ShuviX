@@ -264,6 +264,48 @@ export function composeAgentTools(input: {
   return { toolNames, tools, agentTools }
 }
 
+function isDirectShell(tool: ToolRegistration): boolean {
+  return (
+    (tool.name === 'bash' || tool.name === 'powershell') &&
+    !tool.deferred &&
+    (tool.callers === undefined || tool.callers.includes('model'))
+  )
+}
+
+// 只收起模型的直接入口。保留锁里的授权与共享 builtin，让 codemode 和无命令的子 agent 仍可调用。
+export function searchToolFilter(
+  tools: readonly ToolRegistration[]
+): { remove: ToolRegistration[] } | null {
+  const shell = tools.some(isDirectShell)
+  if (!shell) return null
+  const remove = tools.filter((tool) => ['grep', 'glob', 'ls'].includes(tool.name))
+  return remove.length ? { remove } : null
+}
+
+// 历史声明里没有隐藏项。只重排可见的槽位，避免在首次重配时把隐藏项挪到锁尾，误判锁发生了变化。
+function orderAgentTools(
+  messages: readonly Message[],
+  tools: ToolRegistration[]
+): ToolRegistration[] {
+  const hidden = searchToolFilter(tools)?.remove ?? []
+  const visible = tools.filter((tool) => !hidden.includes(tool))
+  const ordered = orderForMinimalDiff(getCurrentTools(messages), visible)
+  let index = 0
+  return tools.map((tool) => (hidden.includes(tool) ? tool : ordered[index++]!))
+}
+
+export function promptToolNames(
+  names: readonly string[],
+  tools: readonly ToolRegistration[]
+): string[] {
+  const hidden = searchToolFilter(tools)?.remove ?? []
+  return names.filter((name) => {
+    if (name === 'bash' || name === 'powershell')
+      return tools.some((tool) => tool.name === name && isDirectShell(tool))
+    return !hidden.some((tool) => tool.name === name)
+  })
+}
+
 /**
  * 内置扩展：内置工具 + 宿主的 generation hook（空回复追问）。每个对话都选中它（根对话的锁、派生 agent
  * 的记录），所以 hook 对根对话与派生 agent 一并生效
@@ -715,6 +757,15 @@ export class AgentLock {
         'A session root agent cannot carry extra tools (they could not be rebuilt on reopen)'
       )
     }
+    const builtin = await toolHost.buildBuiltinTools({
+      sessionId,
+      sandboxed: resolved.sandboxed,
+      skills: resolved.skills
+    })
+    cancelled()
+
+    const composed = composeAgentTools({ names, builtin, set: resolved })
+    const promptNames = promptToolNames(names, composed.tools)
     // 系统提示词冻结（2026-11-06，用户裁决「历史状态不变」）：这个对话已经冻结过 → 人设与其余段落原样沿用，
     // 不重新渲染 —— 日期、版本、CLAUDE.md、项目提示词变了都不改它；来源变了只提醒用户（`promptStatus`），用户点
     // 重建（`rebuildSystemPrompt` 删掉冻结的那份）之后，下一次上锁才按此刻的来源重新渲染。人设在提交之外算
@@ -724,7 +775,7 @@ export class AgentLock {
       sessionId,
       rootSessionId: sessionId,
       cwd,
-      toolNames: names,
+      toolNames: promptNames,
       profile
     }
     const personaKey = personaKeyOf({ kind, cwd, profile, toolNames: requested })
@@ -750,7 +801,7 @@ export class AgentLock {
     const pendingKeys = new Set(stored?.unfrozenSections ?? [])
     const promptExtensions =
       frozenSections === undefined
-        ? this.deps.promptExtensions.select({ kind, profile, toolNames: names })
+        ? this.deps.promptExtensions.select({ kind, profile, toolNames: promptNames })
         : PROMPT_EXTENSION_ORDER.filter((name) => {
             if (name === PROMPT_EXTENSION.persona) return true
             const key = sectionKeyOf(name)
@@ -791,14 +842,6 @@ export class AgentLock {
       )
     }
     cancelled()
-    const builtin = await toolHost.buildBuiltinTools({
-      sessionId,
-      sandboxed: resolved.sandboxed,
-      skills: resolved.skills
-    })
-    cancelled()
-
-    const composed = composeAgentTools({ names, builtin, set: resolved })
     // 对话里已经有模型见过的工具（重启后空闲清了锁、回退 / 分支之后重新上锁）：按它们的次序排，与重配同一条
     // 规则 —— durable 见到次序变了就整份重声明工具，不支持中途改工具的模型上缓存整段打穿（2026-11-06）。
     // 新对话里没有见过的工具，次序就是上面拼出来的那份（K6）
@@ -812,7 +855,7 @@ export class AgentLock {
     for (const tool of codemodeTools) {
       if (!composedTools.some((t) => t.name === tool.name)) composedTools.push(tool)
     }
-    const tools = orderForMinimalDiff(getCurrentTools(seenMessages), composedTools)
+    const tools = orderAgentTools(seenMessages, composedTools)
     const builtinExt = builtinExtension(builtin, this.hooks)
     const mcpExts: Extension[] = codemodeActive
       ? (resolved.mcp ?? [])
@@ -874,6 +917,7 @@ export class AgentLock {
           thinkingLevel: thinkingLevel ?? null,
           extensions,
           tools,
+          modelTools: searchToolFilter(tools),
           instructions: null,
           cwd: cwd.length > 0 ? cwd : null
         })
@@ -944,6 +988,7 @@ export class AgentLock {
       signal: new AbortController().signal
     })
     const nextModel = resolution.model
+    const hidden = searchToolFilter(plan.tools)?.remove ?? []
     const impact = predictCacheImpact({
       messages: plan.messages,
       nextModel,
@@ -951,7 +996,7 @@ export class AgentLock {
         nextModel.provider,
         nextModel.modelId
       ),
-      tools: plan.tools,
+      tools: plan.tools.filter((tool) => !hidden.includes(tool)),
       pendingServers: plan.resolved.pending ?? [],
       sectionsChange: false
     })
@@ -1069,6 +1114,7 @@ export class AgentLock {
         await configure(tx, lock.conversationId, {
           model: record.model,
           tools: plan.tools,
+          modelTools: searchToolFilter(plan.tools),
           ...(nextExtensionObjects === undefined ? {} : { extensions: nextExtensionObjects })
         })
         const state = await tx.doc(SessionStateDoc)
@@ -1181,7 +1227,7 @@ export class AgentLock {
     const conversation = await this.deps.harness.conversation(lock.conversationId, BG)
     const messages: readonly Message[] =
       conversation === undefined ? [] : (await conversation.context(BG)).messages
-    const tools = orderForMinimalDiff(getCurrentTools(messages), unordered)
+    const tools = orderAgentTools(messages, unordered)
 
     const mcp: LockRecord['mcp'] = {}
     for (const [server, declarations] of Object.entries(lock.mcp)) {

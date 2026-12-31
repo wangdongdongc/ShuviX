@@ -104,7 +104,7 @@ export const W_CWD = '/work/acme'
 export const DECL_RESOLVE: McpToolDeclaration = mcpDecl('resolve', 'Resolve a library id')
 export const DECL_DOCS: McpToolDeclaration = mcpDecl('docs', 'Fetch library docs')
 
-/** E_W：场景 W 里提供给模型的工具，按次序 */
+/** E_W：场景 W 里授权的工具，按次序 */
 export const E_W = [
   'bash',
   'read',
@@ -122,6 +122,11 @@ export const E_W = [
   'mcp__ctx__resolve',
   'mcp__ctx__docs'
 ]
+
+/** 场景 W 的模型直接可见工具 */
+export const offeredInW = (names: readonly string[]): string[] =>
+  names.filter((name) => !['ls', 'grep', 'glob'].includes(name))
+export const MODEL_W = offeredInW(E_W)
 
 /** 场景 W 的会话配置（新对象，可随意改） */
 export function scenarioConfig(): AgentConfig {

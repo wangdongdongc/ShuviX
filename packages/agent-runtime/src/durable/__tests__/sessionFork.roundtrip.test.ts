@@ -34,7 +34,7 @@ import { backgroundContext as BG } from '../context'
 import { AgentStateDoc, SessionStateDoc } from '../docs'
 import type { DrivenSettledEvent, DurableSession } from '../durableSession'
 import type { PromptHost } from '../seams'
-import { E_W, scenarioConfig } from './support/agentConfig'
+import { E_W, MODEL_W, scenarioConfig } from './support/agentConfig'
 import { answer } from './support/faux'
 import { copyStorageFile, forkStorage } from './support/fork'
 import { makeHost, primeRoot, registerHostCleanup, type TestHost } from './support/host'
@@ -302,7 +302,7 @@ describe('session fork · copy, reset, open', () => {
 
       expect(fromFork.systemPrompt).toBe(fromSource.systemPrompt)
       expect(fromFork.tools).toEqual(fromSource.tools)
-      expect(fromFork.tools.map((tool) => tool.name)).toEqual([...E_W, 'mcp__new__fresh'])
+      expect(fromFork.tools.map((tool) => tool.name)).toEqual([...MODEL_W, 'mcp__new__fresh'])
       expect(fromFork.modelId).toBe(fromSource.modelId)
       expect(vars.state.calls).toBe(calls)
       expect(s2.lock).toEqual(s1.lock)
@@ -332,9 +332,9 @@ describe('session fork · copy, reset, open', () => {
       expect(t.broadcastsOf('agent_created').length).toBe(created + 1)
       expect(vars.state.calls).toBe(calls)
       expect(request.systemPrompt).toBe(atBranch.systemPrompt)
-      // 分支点之前模型见过的是 E_W（重配在那之后）：原样打头，此刻勾选里新加的追加在后
-      expect(request.tools.slice(0, E_W.length)).toEqual(atBranch.tools)
-      expect(request.tools.map((tool) => tool.name)).toEqual([...E_W, 'mcp__new__fresh'])
+      // 分支点之前模型见过的是 MODEL_W（重配在那之后）：原样打头，此刻勾选里新加的追加在后
+      expect(request.tools.slice(0, MODEL_W.length)).toEqual(atBranch.tools)
+      expect(request.tools.map((tool) => tool.name)).toEqual([...MODEL_W, 'mcp__new__fresh'])
       expect(s2.lock!.toolNames).toEqual([...E_W, 'mcp__new__fresh'])
     },
     TIMEOUT
@@ -569,7 +569,10 @@ async function sourceWithHistory(): Promise<{
   state.date = '2026-11-07'
   t.kit.queue(answer('A3'))
   expect(await s1.submitUser('U3')).toEqual({})
-  expect(t.kit.requests.at(-1)!.tools.map((tool) => tool.name)).toEqual([...E_W, 'mcp__new__fresh'])
+  expect(t.kit.requests.at(-1)!.tools.map((tool) => tool.name)).toEqual([
+    ...MODEL_W,
+    'mcp__new__fresh'
+  ])
   expect(state.calls).toBe(1)
   const entries = (await allEntries(await s1.currentConversation())).filter(
     (entry) => entry.kind === 'pi.user' || entry.kind === 'pi.assistant'
