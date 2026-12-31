@@ -7,7 +7,8 @@ import { networkDownloadUrl } from '../../../shared/networkRoutes'
  */
 export function downloadServerFile(absolutePath: string): void {
   const link = document.createElement('a')
-  link.href = networkDownloadUrl(absolutePath)
+  // 调用方（widget:exportForDownload）产出的是服务端控制面暂存文件：显式声明 local，避免双容器去 execd 取
+  link.href = networkDownloadUrl(absolutePath, { local: true })
   link.download = absolutePath.split(/[\\/]/).pop() || 'download'
   link.rel = 'noopener'
   link.style.display = 'none'

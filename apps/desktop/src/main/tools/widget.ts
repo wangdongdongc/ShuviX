@@ -24,6 +24,7 @@ import { arr, bool, map, obj, opt, str, unknown } from '@earendil-works/pi-schem
 import type { ToolCallScope, ToolResult } from '@shuvix/agent-runtime'
 import { BaseTool, callOwnerOf } from '@shuvix/agent-runtime'
 import { BUILTIN_TOOL_PRESENTATIONS } from '@shuvix/chat-protocol/builtinToolPresentations'
+import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { widgetResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { WIDGET_SKILL, WIDGET_TOOL_NAME } from '@shuvix/chat-protocol/widgetServers'
 import { registerBuiltinTool } from '../services/toolRegistry'
@@ -37,10 +38,12 @@ import {
 import { agentActorOf, withCallAgent } from '../services/toolAgent'
 import { sessionAcl } from '../services/acl'
 import {
+  buildWidgetExportArchive,
   exportWidget,
   hasLegacyWidgetData,
   readApiSnapshot,
   resolveAgentOp,
+  resolveExecExportZipPath,
   resolveExportZipPath,
   runWidgetDbQuery,
   runWidgetOpForAgent,
@@ -48,6 +51,12 @@ import {
   widgetService,
   widgetStorageOf
 } from '../services/widget'
+import {
+  expectedToolRemoteCwd,
+  isToolRemoteExecEnv,
+  resolveToolExecEnv,
+  toolRuntimeEnvId
+} from './toolExecEnv'
 import { noteWidgetUse } from '../services/widget/noteUse'
 import { WIDGET_ID_REGEX } from '../services/widget/widgetRegistry'
 import * as widgetWindowService from '../services/widgetWindowService'
@@ -493,6 +502,45 @@ export class WidgetTool extends BaseTool<typeof WidgetParamsSchema> {
     const raw = params.path?.trim()
     if (!raw) throw new Error('`path` is required for "export": a folder or a .zip path.')
     const config = resolveProjectConfig(this.ctx.sessionId)
+    if (isToolRemoteExecEnv(this.ctx.sessionId)) {
+      // 远端执行面：控制面只生成 ZIP 字节，目标文件由会话 ExecClient 写入执行端，不写控制面本机磁盘
+      const sid = this.ctx.sessionId
+      const env = await resolveToolExecEnv(sid)
+      const mounted = toolRuntimeEnvId(sid) !== HOST_ENVIRONMENT_ID
+      const baseCwd =
+        env.remoteCwd || (mounted ? expectedToolRemoteCwd(sid) : config.workingDirectory)
+      const targetPath = resolveExecExportZipPath(widget.id, raw, baseCwd)
+      const policyPath = mounted ? env.mapGuestPath(targetPath) : targetPath
+      await this.authorize('read', widget, 'export', 'export', toolCallId, call, signal)
+      await assertWriteAllowed(
+        withCallAgent(this.ctx, call),
+        config,
+        toolCallId,
+        WIDGET_TOOL_NAME,
+        policyPath,
+        undefined,
+        callOwnerOf(call)
+      )
+      if (signal?.aborted) throw new Error(TOOL_ABORTED)
+      this.noteUse(widget.id)
+      try {
+        const { archive } = await buildWidgetExportArchive(widget.id)
+        const existing = await env.client.stat(targetPath)
+        if (existing.exists) {
+          throw new WidgetExportError(
+            'TARGET_EXISTS',
+            `A file already exists at ${targetPath}. Pick another path or remove it first.`
+          )
+        }
+        await env.client.writeBytes(targetPath, archive, { createDirs: true, atomic: true })
+        return textResult('export', `Exported "${widget.id}" to ${targetPath}.`, widget.id)
+      } catch (e) {
+        if (e instanceof WidgetExportError) throw new Error(`[${e.code}] ${e.message}`)
+        throw e
+      }
+    }
+
+    // 本机执行环境（同机桌面）：控制面本机路径即目标路径，沿用本地写盘
     // 先归一化成最终 zip 路径再过门 —— 门判的必须是真正写入的那个文件
     const zipPath = resolveExportZipPath(
       widget.id,

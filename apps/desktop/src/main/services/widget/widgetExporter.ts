@@ -17,7 +17,7 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'fs'
-import { dirname, join, resolve, sep } from 'path'
+import { dirname, join, posix as posixPath, resolve, sep } from 'path'
 import { zipSync, strToU8, strFromU8 } from 'fflate'
 import { writeFileAtomic } from '../../utils/atomicWrite'
 import { getShuvixConfigRoot } from '../../utils/paths'
@@ -159,32 +159,37 @@ export function resolveExportZipPath(widgetId: string, requestedTarget: string):
 }
 
 /**
- * 导出 widget 为独立 Vite 工程 zip。
- * 约定：调用方已完成目标路径的外部授权（UI 走 dialog、CLI 走准入校验）
+ * 远端执行面（POSIX）导出目标归一化：相对路径按执行端工作目录 baseCwd 解析，
+ * 目录形态补 `<widgetId>.zip`。不能用控制面本机 `resolve`/`join`（Windows 控制面会混入反斜杠）。
  */
-export async function exportWidget(params: {
-  id: string
-  targetPath: string
-  /**
-   * 调用方已就"归一化后的这个路径"征得用户同意。UI 仅在保存对话框返回的路径就是最终
-   * 写入路径时才置 true（用户输了不带 .zip 的名字时最终路径是别的文件，对话框没问过它）；
-   * CLI 无确认通道，恒为 false。
-   */
-  overwrite?: boolean
-}): Promise<ExportWidgetResult> {
-  const widget = widgetService.getById(params.id)
-  if (!widget) {
-    throw new WidgetExportError('WIDGET_NOT_FOUND', `Widget "${params.id}" not found.`)
+export function resolveExecExportZipPath(
+  widgetId: string,
+  requestedTarget: string,
+  baseCwd: string
+): string {
+  if (!requestedTarget || requestedTarget.includes('\0')) {
+    throw new WidgetExportError('INVALID_PATH', 'Export target path is invalid.')
   }
+  const abs = posixPath.isAbsolute(requestedTarget)
+    ? posixPath.normalize(requestedTarget)
+    : posixPath.resolve(baseCwd, requestedTarget)
+  return /\.zip$/i.test(abs) ? abs : posixPath.join(abs, `${widgetId}.zip`)
+}
 
-  const zipPath = resolveExportZipPath(widget.id, params.targetPath)
-  validateZipPath(zipPath)
+/** 控制面内存打包结果（不含任何目标侧落盘） */
+export interface WidgetExportArchive {
+  archive: Uint8Array
+  entryCount: number
+}
 
-  if (!params.overwrite && existsSync(zipPath)) {
-    throw new WidgetExportError(
-      'TARGET_EXISTS',
-      `A file already exists at ${zipPath}. Pick another path or remove it first.`
-    )
+/**
+ * 只负责在控制面读模板与 widget 源、生成 ZIP 字节，不写目标路径（不写盘、不查目标存在性）。
+ * 供本地导出与远端执行端导出两条写路径共用；调用方负责目标路径授权、覆盖策略与写入。
+ */
+export async function buildWidgetExportArchive(widgetId: string): Promise<WidgetExportArchive> {
+  const widget = widgetService.getById(widgetId)
+  if (!widget) {
+    throw new WidgetExportError('WIDGET_NOT_FOUND', `Widget "${widgetId}" not found.`)
   }
 
   try {
@@ -208,20 +213,60 @@ export async function exportWidget(params: {
     }
 
     const archive = zipSync(files, { level: 6 })
-    mkdirSync(dirname(zipPath), { recursive: true })
-    // 原子写：中途失败不会在用户报告到的路径上留下一个截断的 zip
-    writeFileAtomic(zipPath, archive)
-
-    const entryCount = Object.keys(files).length
-    log.info(
-      `Exported widget "${widget.id}" → ${zipPath} (${entryCount} entries, ${archive.byteLength} bytes)`
-    )
-    return { zipPath, entryCount, byteSize: archive.byteLength }
+    return { archive, entryCount: Object.keys(files).length }
   } catch (err) {
     if (err instanceof WidgetExportError) throw err
     const msg = err instanceof Error ? err.message : String(err)
     throw new WidgetExportError('PACK_FAILED', `Export failed: ${msg}`)
   }
+}
+
+/**
+ * 导出 widget 为独立 Vite 工程 zip 并写入控制面本机文件系统。
+ * 供桌面 UI 本机导出（widget:exportAsVite）与 Web 导出的控制面暂存文件（widget:exportForDownload）使用；
+ * 远端执行面目标的 agent `widget export` 走 buildWidgetExportArchive + 会话 ExecClient 写入。
+ * 约定：调用方已完成目标路径的外部授权（UI 走 dialog）
+ */
+export async function exportWidget(params: {
+  id: string
+  targetPath: string
+  /**
+   * 调用方已就"归一化后的这个路径"征得用户同意。UI 仅在保存对话框返回的路径就是最终
+   * 写入路径时才置 true（用户输了不带 .zip 的名字时最终路径是别的文件，对话框没问过它）；
+   * 无确认通道时恒为 false。
+   */
+  overwrite?: boolean
+}): Promise<ExportWidgetResult> {
+  const widget = widgetService.getById(params.id)
+  if (!widget) {
+    throw new WidgetExportError('WIDGET_NOT_FOUND', `Widget "${params.id}" not found.`)
+  }
+
+  const zipPath = resolveExportZipPath(widget.id, params.targetPath)
+  validateZipPath(zipPath)
+
+  if (!params.overwrite && existsSync(zipPath)) {
+    throw new WidgetExportError(
+      'TARGET_EXISTS',
+      `A file already exists at ${zipPath}. Pick another path or remove it first.`
+    )
+  }
+
+  const { archive, entryCount } = await buildWidgetExportArchive(widget.id)
+  try {
+    mkdirSync(dirname(zipPath), { recursive: true })
+    // 原子写：中途失败不会在用户报告到的路径上留下一个截断的 zip
+    writeFileAtomic(zipPath, archive)
+  } catch (err) {
+    if (err instanceof WidgetExportError) throw err
+    const msg = err instanceof Error ? err.message : String(err)
+    throw new WidgetExportError('PACK_FAILED', `Export failed: ${msg}`)
+  }
+
+  log.info(
+    `Exported widget "${widget.id}" → ${zipPath} (${entryCount} entries, ${archive.byteLength} bytes)`
+  )
+  return { zipPath, entryCount, byteSize: archive.byteLength }
 }
 
 /** 禁止把归档写进 ShuviX 数据目录（widget 源目录本身也在其中） */

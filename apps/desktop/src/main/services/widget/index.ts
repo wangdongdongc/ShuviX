@@ -17,7 +17,14 @@
 export { widgetService } from './widgetService'
 export { widgetServer, setWidgetPreviewJudge } from './widgetServer'
 export { setWidgetThemeReader } from './widgetTheme'
-export { exportWidget, resolveExportZipPath, WidgetExportError } from './widgetExporter'
+export {
+  buildWidgetExportArchive,
+  exportWidget,
+  resolveExecExportZipPath,
+  resolveExportZipPath,
+  WidgetExportError,
+  type WidgetExportArchive
+} from './widgetExporter'
 export { EXPORTED_VERSIONS } from './exportedVersions'
 export type { ExportedPackageName } from './exportedVersions'
 export { runWidgetDbQuery, WidgetDbError } from './widgetDb'

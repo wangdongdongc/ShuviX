@@ -169,10 +169,14 @@ export async function serveFileRoute(
         const path = absolutePathParam(url)
         if (path === undefined) return plain(res, 400, 'Bad request.')
         const sessionParam = url.searchParams.get('session') ?? undefined
-        const target = deps.resolveStreamTarget?.(path, sessionParam) ?? {
-          kind: 'local' as const,
-          absolutePath: path
-        }
+        // 调用方显式声明 local=1（仅 download）：文件在控制面本机磁盘（如导出暂存 zip），不委派给 execd
+        const forceLocal = route === 'download' && url.searchParams.get('local') === '1'
+        const target: PreviewRouteTarget = forceLocal
+          ? { kind: 'local', absolutePath: path }
+          : (deps.resolveStreamTarget?.(path, sessionParam) ?? {
+              kind: 'local',
+              absolutePath: path
+            })
         const policyPath = target.kind === 'exec' ? target.policyPath : target.absolutePath
         if (!admitPath(res, deps, policyPath, route)) return
         const extra =

@@ -50,9 +50,9 @@ describe('SD-1 一个临时锚点', () => {
     expect(clicked).toHaveLength(1)
     const [click] = clicked
     expect(click.href).toBe(
-      '/files/download?path=%2Fu%2Fx%2Fwidget-exports%2Fexport-1%2Fdemo%20widget.zip'
+      '/files/download?path=%2Fu%2Fx%2Fwidget-exports%2Fexport-1%2Fdemo%20widget.zip&local=1'
     )
-    expect(click.href).toBe(networkDownloadUrl(path))
+    expect(click.href).toBe(networkDownloadUrl(path, { local: true }))
     expect(click.download).toBe('demo widget.zip')
     expect(click.rel).toBe('noopener')
     expect(click.connected).toBe(true)
@@ -66,7 +66,7 @@ describe('SD-2 文件名', () => {
     downloadServerFile('C:\\a\\b.zip')
     downloadServerFile('/a/')
     expect(clicked.map((c) => c.download)).toStrictEqual(['b.zip', 'download'])
-    expect(clicked[0].href).toBe(networkDownloadUrl('C:\\a\\b.zip'))
+    expect(clicked[0].href).toBe(networkDownloadUrl('C:\\a\\b.zip', { local: true }))
     expect(document.querySelectorAll('a')).toHaveLength(0)
   })
 })

@@ -70,9 +70,14 @@ export function networkLibraryFileUrl(itemId: string): string {
   return `${NETWORK_LIBRARY_FILE_PATH}?id=${encodeURIComponent(itemId)}`
 }
 
-/** 服务端的文件 → 附件下载地址 */
-export function networkDownloadUrl(absolutePath: string): string {
-  return `${NETWORK_DOWNLOAD_PATH}?path=${encodeURIComponent(absolutePath)}`
+/**
+ * 服务端的文件 → 附件下载地址。
+ * `opts.local` 表示文件已确定在控制面本机磁盘（如 widget:exportForDownload 写的暂存 zip）：
+ * 双容器下直接由控制面 node:fs 流式返回，不再经 resolveStreamTarget 误判去远端 execd 取。
+ */
+export function networkDownloadUrl(absolutePath: string, opts?: { local?: boolean }): string {
+  const base = `${NETWORK_DOWNLOAD_PATH}?path=${encodeURIComponent(absolutePath)}`
+  return opts?.local ? `${base}&local=1` : base
 }
 
 /** 页面的 origin → 沙箱库的基址（`<origin>/lib/`，后面直接接库名） */
