@@ -167,16 +167,15 @@ export async function readResourceContent(
     return await readDirContent(port, parsed.uri, displayParams)
   }
 
-  // 图片分支：优先复用本地物理路径；远端执行面上的 `shuvix://tool-result/...` 直接把 URI 交给 execd 原生解码
+  // 图片分支：
+  // - 远端执行面上的 `shuvix://tool-result/...` 直接把 URI 交给 execd 原生解码（大图不跨网整拉，保留优化）；
+  // - 其余内部资源（知识库、内置技能、组件、artifacts、注册表等）统一经 Provider `readBytes` 取字节，
+  //   交给宿主 `readImageBytes` 本地解码，绝不把控制面物理路径发给会话执行端 `readImage`；
+  // - 仅在宿主未提供 `readImageBytes` 时才回退 `resolveLocalPath` + `readImage`。
   const dec = deps.decoders
   const ext = extOfUri(parsed.uri)
-  const localPath =
-    dec && resources.resolveLocalPath ? await resources.resolveLocalPath(parsed, call) : null
   if (dec?.imageMimeByExt && ext in dec.imageMimeByExt) {
-    if (dec.readImage && localPath) {
-      return await dec.readImage(localPath, parsed.uri, ext, st.size, signal)
-    }
-    if (dec.readImage && parsed.kind === 'tool-result') {
+    if (parsed.kind === 'tool-result' && dec.readImage) {
       return await dec.readImage(parsed.uri, parsed.uri, ext, st.size, signal)
     }
     if (dec.readImageBytes) {
@@ -185,6 +184,12 @@ export async function readResourceContent(
       deps.recordResourceVersion?.(parsed.uri, st.version)
       deps.guards.recordRead(parsed.uri)
       return res
+    }
+    if (dec.readImage && resources.resolveLocalPath) {
+      const localPath = await resources.resolveLocalPath(parsed, call)
+      if (localPath) {
+        return await dec.readImage(localPath, parsed.uri, ext, st.size, signal)
+      }
     }
   }
 
