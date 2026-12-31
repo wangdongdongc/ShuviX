@@ -583,7 +583,7 @@ describe('Control-plane local routing in dual-container & Unkernel modes (DT-CP-
   const LIB_TXT_ID = '0199d3a2-7b3e-7c4d-9a1f-2e5b8c7d6f11'
   const LIB_IMG_ID = '0199d3a2-7b3e-7c4d-9a1f-2e5b8c7d6f22'
 
-  it('DT-CP-01: dual-container control-plane /config text and shuvix://file/<id> text stay on controlPlaneFileSystemPort and never call remote execClient', async () => {
+  it('DT-CP-01: dual-container 下物理 /config 文本走执行面 readText（无前缀特判），shuvix://file/<id> 文本仍留控制面本地', async () => {
     envState.isRemote = true
     envState.envId = HOST_ENVIRONMENT_ID
     envState.controlPlaneRoots = [CONFIG_DIR]
@@ -592,21 +592,31 @@ describe('Control-plane local routing in dual-container & Unkernel modes (DT-CP-
     mkdirSync(join(CONFIG_DIR, 'agents'), { recursive: true })
     writeFileSync(cpDocPath, '# Agent Profile\nLocal control-plane doc\n')
 
+    execClientMock.readText.mockResolvedValue({
+      kind: 'text',
+      file_size: 34,
+      encoding: 'UTF-8',
+      lines: ['# Agent Profile', 'On execution plane view'],
+      offset: 1,
+      total_lines: 2,
+      truncated_by_bytes: false,
+      has_more_lines: false
+    })
+
     const libTxtPath = join(LIB_DIR, 'note.txt')
     writeFileSync(libTxtPath, 'Library text line 1\nLibrary text line 2\n')
     libraryMap.set(LIB_TXT_ID, { name: 'note.txt', linked: true, path: libTxtPath })
 
     const tool = makeReadTool(makeCtx())
 
-    // 1. /config path
+    // 1. 非逻辑资源的物理 /config 路径 → 执行面原生 readText
     const r1 = await executeTool(tool, 'dt-cp-01-cfg', { path: cpDocPath })
-    expect(resultText(r1)).toContain('Local control-plane doc')
-    expect(cpPortSpy.stat).toHaveBeenCalledWith(cpDocPath)
-    expect(execClientMock.readText).not.toHaveBeenCalled()
-    expect(execClientMock.stat).not.toHaveBeenCalled()
-    expect(execClientMock.readdir).not.toHaveBeenCalled()
+    expect(r1.isError).toBeFalsy()
+    expect(resultText(r1)).toContain('On execution plane view')
+    expect(execClientMock.readText).toHaveBeenCalledWith(cpDocPath, expect.anything())
 
-    // 2. shuvix://file/<id> text
+    vi.clearAllMocks()
+    // 2. shuvix://file/<id> text → 仍走控制面本地文件库端口，不碰执行端 readText
     const r2 = await executeTool(tool, 'dt-cp-01-lib', {
       path: `shuvix://file/${LIB_TXT_ID}/note.txt`
     })
@@ -705,18 +715,16 @@ describe('suggestSimilar routing & dependency/description guards (DT-SIM-01, DT-
     expect(remoteErr).not.toContain('\\')
     expect(cpPortSpy.readdir).not.toHaveBeenCalled()
 
-    // (b) Dual-container control-plane local missing file -> controlPlaneFileSystemPort.readdir, never execClient.readdir
+    // (b) 双容器下物理 /config 前缀的缺失文件不再特判本地 readdir，同样向执行端 readdir 要候选
     vi.clearAllMocks()
     const cpSubDir = join(CONFIG_DIR, 'sim-test')
-    mkdirSync(cpSubDir, { recursive: true })
-    writeFileSync(join(cpSubDir, 'policy.md'), 'p')
-    writeFileSync(join(cpSubDir, 'policy-v2.md'), 'p2')
+    execClientMock.readdir.mockResolvedValue([{ name: 'policy.md', is_dir: false }])
 
     const cpErr = await failureText(
       executeTool(tool, 'dt-sim-cp', { path: join(cpSubDir, 'policy') })
     )
-    expect(cpPortSpy.readdir).toHaveBeenCalledWith(cpSubDir)
-    expect(execClientMock.readdir).not.toHaveBeenCalled()
+    expect(execClientMock.readdir).toHaveBeenCalledTimes(1)
+    expect(cpPortSpy.readdir).not.toHaveBeenCalled()
     expect(cpErr).toContain('Did you mean:')
     expect(cpErr).toContain('policy.md')
   })

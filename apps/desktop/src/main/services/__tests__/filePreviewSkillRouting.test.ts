@@ -5,6 +5,8 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } f
 import { join } from 'node:path'
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
 import type { ExecClient, SysInfo } from '@shuvix/exec-client'
+import { SKILL_BUILTIN_PROJECT_ID } from '@shuvix/chat-protocol/skillNotes'
+import { REGISTRY_NOTE_PROJECT_IDS } from '@shuvix/chat-protocol/registryNotes'
 
 const { ROOT, CONFIG_ROOT, DEFAULT_SKILLS_DIR, BUILTIN_SKILLS_DIR, DATA_DIR, state, mockPublish } =
   vi.hoisted(() => {
@@ -21,7 +23,15 @@ const { ROOT, CONFIG_ROOT, DEFAULT_SKILLS_DIR, BUILTIN_SKILLS_DIR, DATA_DIR, sta
       DATA_DIR: path.join(root, 'data'),
       state: {
         externalMode: true,
-        sessions: new Map<string, { workingDirectory: string; envId?: string }>(),
+        sessions: new Map<
+          string,
+          {
+            workingDirectory: string
+            envId?: string
+            projectId?: string
+            settings?: { notebookPath?: string }
+          }
+        >(),
         execClient: null as ExecClient | null,
         envClients: new Map<string, ExecClient>()
       },
@@ -101,6 +111,31 @@ vi.mock('../toolContext', () => ({
 vi.mock('../fileLibrary', () => ({
   recordNoteLinks: vi.fn(async () => undefined)
 }))
+
+vi.mock('../resourceWiring', async () => {
+  const { parseResourceUri } = await import('@shuvix/chat-protocol/resourceUri')
+  return {
+    getDesktopResourceGateway: () => ({
+      parse: parseResourceUri,
+      describe: async (uri: { uri: string; kind: string; target: string }) => ({
+        kind: uri.kind,
+        uri: uri.uri,
+        target: uri.target,
+        readonly: uri.kind === 'skill',
+        owned: false,
+        enabled: false,
+        displayLabel: uri.uri
+      }),
+      resolveLocalPath: async (uri: { kind: string; target: string; relPath?: string }) => {
+        if (uri.kind === 'skill') {
+          return join(BUILTIN_SKILLS_DIR, uri.target, ...(uri.relPath ? [uri.relPath] : []))
+        }
+        if (uri.kind === 'agent') return join(CONFIG_ROOT, 'agents', `${uri.target}.md`)
+        return null
+      }
+    })
+  }
+})
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} })
@@ -218,12 +253,16 @@ describe('SK-NB-02 & SK-NB-04: previewSessionFile / writeSessionFile 路由与�
     const builtinSkillFile = join(BUILTIN_SKILLS_DIR, 'drawing', 'SKILL.md')
     mkdirSync(join(BUILTIN_SKILLS_DIR, 'drawing'), { recursive: true })
     writeFileSync(builtinSkillFile, '---\nname: drawing\n---\nCONTROL PLANE BUILTIN', 'utf8')
-    state.sessions.set('sess-builtin', { workingDirectory: BUILTIN_SKILLS_DIR })
+    state.sessions.set('sess-builtin', {
+      workingDirectory: BUILTIN_SKILLS_DIR,
+      projectId: SKILL_BUILTIN_PROJECT_ID,
+      settings: { notebookPath: 'drawing/SKILL.md' }
+    })
 
     const previewBuiltin = await previewSessionFile('sess-builtin', 'drawing/SKILL.md')
     expect(previewBuiltin).toMatchObject({
       kind: 'text',
-      path: builtinSkillFile,
+      path: 'drawing/SKILL.md',
       content: '---\nname: drawing\n---\nCONTROL PLANE BUILTIN'
     })
 
@@ -231,12 +270,16 @@ describe('SK-NB-02 & SK-NB-04: previewSessionFile / writeSessionFile 路由与�
     const agentFile = join(agentsDir, 'custom.md')
     mkdirSync(agentsDir, { recursive: true })
     writeFileSync(agentFile, '# Old Agent\n', 'utf8')
-    state.sessions.set('sess-agent', { workingDirectory: agentsDir })
+    state.sessions.set('sess-agent', {
+      workingDirectory: agentsDir,
+      projectId: REGISTRY_NOTE_PROJECT_IDS.agent,
+      settings: { notebookPath: 'custom.md' }
+    })
 
     const previewAgent = await previewSessionFile('sess-agent', 'custom.md')
     expect(previewAgent).toMatchObject({
       kind: 'text',
-      path: agentFile,
+      path: 'custom.md',
       content: '# Old Agent\n'
     })
 

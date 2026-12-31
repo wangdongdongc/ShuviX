@@ -123,6 +123,7 @@ import {
   type AgentProfile
 } from '@shuvix/agent-runtime'
 import type { ShuvixFileKind } from '@shuvix/chat-protocol/shuvixFileNotes'
+import { notebookDocumentResourceUri } from '@shuvix/chat-protocol/notebookResources'
 import { createInlineMdReader } from '@shuvix/agent-runtime/builtinAgents/inlineSources'
 import { desktopPromptBlocks, setSessionTempDirResolver } from '../agentHost'
 
@@ -718,9 +719,10 @@ describe('desktopPromptBlocks —— 打开的文档与它是哪种 ShuviX 文�
   /** 只有「打开的文档」一行、没有种类说明的块 */
   const OPEN_ONLY = renderDocumentBlock('en', { path: PATH })
   /** 块里「打开的文档」那一行之后的部分（种类说明） */
-  const kindGuideOf = (document: string): string => {
-    expect(document.startsWith(`${OPEN_ONLY}\n\n`), '应当以「打开的文档」一行开头').toBe(true)
-    return document.slice(OPEN_ONLY.length + 2)
+  const kindGuideOf = (document: string, path = PATH): string => {
+    const openLine = renderDocumentBlock('en', { path })
+    expect(document.startsWith(`${openLine}\n\n`), '应当以「打开的文档」一行开头').toBe(true)
+    return document.slice(openLine.length + 2)
   }
 
   it.each(CARRIERS)(
@@ -728,13 +730,14 @@ describe('desktopPromptBlocks —— 打开的文档与它是哪种 ShuviX 文�
     async (projectId, kind, files) => {
       mocks.pick.mockReturnValue({ projectId })
       const { document } = await blocksFor({ kind: 'root', toolNames: WITH_READ })
-      const guide = kindGuideOf(document!)
+      const expectedPath = notebookDocumentResourceUri(projectId, PATH) ?? PATH
+      const guide = kindGuideOf(document!, expectedPath)
       expect(guide.startsWith('## ')).toBe(true)
       for (const file of files) expect(guide).toContain(`\`/${file}\``)
       expect(document).not.toContain(MANUAL)
       expect(document).toBe(
         renderDocumentBlock('en', {
-          path: PATH,
+          path: expectedPath,
           kindGuide: renderDocumentKind('en', { kind, manual: true, knowledge: true })
         })
       )
@@ -1095,5 +1098,39 @@ describe('desktopPromptBlocks —— 本会话临时目录那一行（PBW-T）',
       renderTempDirectory('en', { dir: '/fixture/tmp/sess-root', commands: true })
     )
     expect(resolver.mock.calls.map((call) => call[0])).toEqual(['sess-root'])
+  })
+})
+
+describe('desktopPromptBlocks —— 资源型笔记本 document URI（PBW-URI）', () => {
+  it('PBW-URI-1 资源型笔记本 document 用逻辑 URI，environment 不泄露物理工作目录', async () => {
+    await inLanguage('en', async () => {
+      mocks.pick.mockReturnValue({ projectId: '__agents__' })
+      mocks.pickSettings.mockReturnValue({ notebookPath: 'my-agent.md' })
+      mocks.projectPick.mockReturnValue({ name: 'Agents', path: '/config/agents' })
+      const { document, environment } = await blocksFor({
+        kind: 'root',
+        cwd: '/config/agents',
+        toolNames: ['read']
+      })
+      expect(document).toContain('shuvix://agent/my-agent')
+      expect(environment).not.toContain('/config/agents')
+      expect(environment).not.toContain('Working directory:')
+    })
+  })
+
+  it('PBW-URI-2 普通项目笔记本 document 保持相对路径，environment 含物理工作目录', async () => {
+    await inLanguage('en', async () => {
+      mocks.pick.mockReturnValue({ projectId: 'proj-1' })
+      mocks.pickSettings.mockReturnValue({ notebookPath: 'notes/a.md' })
+      const { document, environment } = await blocksFor({
+        kind: 'root',
+        cwd: '/ws/phys',
+        toolNames: ['read']
+      })
+      expect(document).toContain('`notes/a.md`')
+      expect(document).not.toContain('shuvix://')
+      expect(environment).toContain('/ws/phys')
+      expect(environment).toContain('Working directory:')
+    })
   })
 })

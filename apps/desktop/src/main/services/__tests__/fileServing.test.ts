@@ -157,14 +157,11 @@ describe('resolvePreviewTarget：local / exec 分流', () => {
     expect(t2.absolutePath).toBe(posix.resolve('', '/posix/abs.png'))
   })
 
-  it('FS-07 host + 外部 execd + 控制面路径 → local，isControlPlanePath 收到绝对路径', () => {
+  it('FS-07 host + 外部 execd + 非资源物理路径（含 /config 前缀）→ exec，默认 execd 懒加载', async () => {
     fx.resolveProjectConfig.mockReturnValue({ workingDirectory: '/config/work' })
     fx.isExternalDefaultExecd.mockReturnValue(true)
-    fx.isControlPlanePath.mockReturnValue(true)
     const t = resolvePreviewTarget('s1', 'note.md')
-    expect(t).toEqual({ kind: 'local', absolutePath: '/config/work/note.md' })
-    expect(fx.isControlPlanePath).toHaveBeenCalledTimes(1)
-    expect(fx.isControlPlanePath).toHaveBeenCalledWith('/config/work/note.md')
+    expect(t).toMatchObject({ kind: 'exec', absolutePath: '/config/work/note.md' })
     expect(fx.getDefaultExecClient).not.toHaveBeenCalled()
     expect(fx.resolveSessionExecEnv).not.toHaveBeenCalled()
   })
@@ -240,17 +237,15 @@ describe('resolveAbsoluteStreamTarget 分流矩阵', () => {
     expect(t2).toMatchObject({ kind: 'local', absolutePath: '/remote/dir/a.bin' })
     expect(fx.sessionRuntimeEnvId).not.toHaveBeenCalled()
 
-    // ③ 无 sessionId + 外部 execd + 控制面路径 → local
+    // ③ 无 sessionId + 外部 execd + 物理路径（含 /config 前缀）→ 统一 exec 且 sessionId 回退 ''
     fx.getById.mockClear()
     fx.isExternalDefaultExecd.mockReturnValue(true)
-    fx.isControlPlanePath.mockReturnValue(true)
     const t3 = resolveAbsoluteStreamTarget('/config/a.bin', undefined)
-    expect(t3).toMatchObject({ kind: 'local', absolutePath: '/config/a.bin' })
+    expect(t3).toMatchObject({ kind: 'exec', absolutePath: '/config/a.bin', sessionId: '' })
     expect(fx.sessionRuntimeEnvId).not.toHaveBeenCalled()
     expect(fx.getById).not.toHaveBeenCalled()
 
-    // ④ 同③但非控制面路径 → exec 且 sessionId 回退 ''
-    fx.isControlPlanePath.mockReturnValue(false)
+    // ④ 同③另一物理路径 → exec 且 sessionId 回退 ''
     const t4 = resolveAbsoluteStreamTarget('/remote/a.bin', undefined)
     expect(t4).toMatchObject({
       kind: 'exec',

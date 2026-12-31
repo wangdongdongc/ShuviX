@@ -3,14 +3,13 @@
  *
  * - DT-RT-01: 本机 / 双容器远端 / Unkernel 挂载三态下的 `editText` 路由与 `skipPostAskMtimeCheck` 行为
  *   （含 `preview`/`apply` 参数透传、`remoteCwd`/`mapGuestPath` 缓存、预取消 `signal` 直接抛 `TOOL_ABORTED`）。
- * - DT-RT-02: 修复 #1 验证 — 使用真实 `isControlPlanePath`：本机与双容器下控制面路径（`bots/*.md`、
- *   `policies/*.md`、`knowledge/**\/*.md`）统一返回 `null` 走本地 `applyEdit` 并经 `onWritten` 复用内存文本给
- *   `writtenNote`；执行面路径（工作区及外部 execd 下的 `~/.shuvix/skills`）直通 `execClient.editText`。
+ * - DT-RT-02: 物理路径不再按控制面前缀特判本地回落（统一交 editText 驱动）；shuvix:// 资源写走
+ *   ResourceGateway，不进入物理 editText / port。
  * - DT-RT-03: `rethrowEditSepError` 全量错误码映射（`CANCELLED`/`ECANCELED`/`signal.aborted`/`ENOENT`/
  *   `EISDIR`/`ECONFLICT`/`EEDIT_NOOP`/`EINVAL`/`EEDIT_NOT_FOUND`/`EEDIT_MULTIPLE`/未映射错原样透传）。
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
@@ -105,7 +104,6 @@ vi.mock('../../logger', () => ({
 }))
 
 import { makeDesktopFileToolDeps } from '../fileToolDeps'
-import { controlPlaneFileSystemPort } from '../../utils/toolUtils/controlPlaneFsPort'
 import { _resetAll } from '../../utils/toolUtils/fileTime'
 import type { ToolContext } from '../../services/toolContext'
 
@@ -306,102 +304,82 @@ describe('fileToolDeps editText 路由与控制面回落（DT-RT-01 ~ DT-RT-03�
     }
   })
 
-  it('DT-RT-02 修复 #1：本机与双容器下控制面路径返回 null 走本地回落并复用内存给 writtenNote，非控制面（含外部 execd skills）直通 execd', async () => {
-    const botFile = join(state.configDir, 'bots', 'daily.md')
+  it('DT-RT-02 物理路径 editText 不再按 /config 前缀特判回落；shuvix:// 资源写走 ResourceGateway 而不碰 editText', async () => {
     const policyFile = join(state.configDir, 'policies', 'allow.md')
-    const kbFile = join(state.configDir, 'knowledge', 'default', 'note.md')
     const skillFile = join(state.configDir, 'skills', 'demo', 'SKILL.md')
     const wsFile = join(state.workspaceDir, 'main.ts')
-
-    writeFileSync(botFile, '# Bot\nschedule: 20:00\n', 'utf8')
     writeFileSync(policyFile, '# Policy\nOLD_RULE\n', 'utf8')
-    writeFileSync(kbFile, '# KB\nhello\n', 'utf8')
     writeFileSync(skillFile, '# Skill\nbody\n', 'utf8')
 
-    // 1. 本机模式（isRemote=false, isExternalDefaultExecd=false）：
-    //    bots / policies / knowledge 均返回 null，不触发 execClient.editText；工作区直通 execd
-    {
-      state.isRemote = false
-      state.isExternalDefaultExecd = false
-      const deps = makeDeps('sess-cp-local')
-
-      for (const cpPath of [botFile, policyFile, kbFile]) {
-        const preview = await deps.editText!.preview(cpPath, {
-          path: cpPath,
-          oldText: 'a',
-          newText: 'b'
-        })
-        expect(preview, `local control-plane fallback for ${cpPath}`).toBeNull()
-      }
-      expect(state.resolveToolExecEnvMock).not.toHaveBeenCalled()
-      expect(state.editTextMock).not.toHaveBeenCalled()
-
-      // 工作区文件仍直通 execd
-      const wsPreview = await deps.editText!.preview(wsFile, {
-        path: 'main.ts',
-        oldText: 'old',
-        newText: 'next'
-      })
-      expect(wsPreview).not.toBeNull()
-      expect(state.editTextMock).toHaveBeenCalledTimes(1)
-    }
-
-    // 2. 双容器模式（isRemote=true, isExternalDefaultExecd=true, runtimeEnvId='host'）：
-    //    - bots / policies / knowledge 返回 null 走 controlPlaneFileSystemPort 本地 applyEdit
-    //    - 外部 execd 下的 ~/.shuvix/skills/demo/SKILL.md 属于执行面，直通 execClient.editText！
-    {
+    // 1. 物理路径 preview 一律走会话执行环境的 editText 驱动（本机或双容器都不再用控制面前缀特判返回 null）
+    for (const [isRemote, ext] of [
+      [false, false],
+      [true, true]
+    ] as const) {
       vi.clearAllMocks()
-      state.isRemote = true
-      state.isExternalDefaultExecd = true
+      state.isRemote = isRemote
+      state.isExternalDefaultExecd = ext
       state.runtimeEnvId = HOST_ENVIRONMENT_ID
-      state.policyCheckHintMock.mockImplementation((_p, text) =>
-        text.includes('NEW_RULE') ? 'RUN shuvix policy check' : null
-      )
-
-      const deps = makeDeps('sess-cp-dual')
-      for (const cpPath of [botFile, policyFile, kbFile]) {
-        const preview = await deps.editText!.preview(cpPath, {
-          path: cpPath,
-          oldText: 'a',
-          newText: 'b'
-        })
-        expect(preview, `dual-container control-plane fallback for ${cpPath}`).toBeNull()
+      const deps = makeDeps('sess-rt2')
+      for (const p of [wsFile, policyFile, skillFile]) {
+        const preview = await deps.editText!.preview(p, { path: p, oldText: 'a', newText: 'b' })
+        expect(preview).not.toBeNull()
       }
-      expect(state.editTextMock).not.toHaveBeenCalled()
-
-      // 端到端走 createFileToolSuite(deps).edit 编辑控制面 policyFile：
-      // 落盘到控制面本地 fs，仅读盘 1 次（reviewWrittenMd/writtenNote 复用 onWritten 内存文本）
-      const cpReadSpy = vi.spyOn(controlPlaneFileSystemPort, 'readFile')
-      try {
-        const { edit } = createFileToolSuite(deps)
-        const res = await executeTool(edit, 'tc-cp-policy', {
-          path: policyFile,
-          oldText: 'OLD_RULE',
-          newText: 'NEW_RULE'
-        })
-        expect(res.isError).toBeFalsy()
-        expect(resultText(res)).toContain('RUN shuvix policy check')
-        expect(readFileSync(policyFile, 'utf8')).toBe('# Policy\nNEW_RULE\n')
-        expect(cpReadSpy).toHaveBeenCalledTimes(1)
-        expect(state.editTextMock).not.toHaveBeenCalled()
-      } finally {
-        cpReadSpy.mockRestore()
-      }
-
-      // 外部 execd 下的 ~/.shuvix/skills/... 归属执行面，不回落本地，直通 execClient.editText
-      const skillPreview = await deps.editText!.preview(skillFile, {
-        path: skillFile,
-        oldText: 'body',
-        newText: 'updated'
-      })
-      expect(skillPreview).not.toBeNull()
-      expect(state.editTextMock).toHaveBeenCalledWith(skillFile, {
-        oldText: 'body',
-        newText: 'updated',
-        dryRun: true,
-        signal: undefined
-      })
+      expect(state.editTextMock).toHaveBeenCalledTimes(3)
     }
+
+    // 2. shuvix://policy/<name> 资源写：走 ResourceGateway 写（Provider 回执 note 透传），editText 零调用
+    vi.clearAllMocks()
+    state.isRemote = true
+    state.isExternalDefaultExecd = true
+    state.runtimeEnvId = HOST_ENVIRONMENT_ID
+    const { parseResourceUri } = await import('@shuvix/chat-protocol/resourceUri')
+    let stored = '# Policy\nOLD_RULE\n'
+    const resourcesWrite = vi.fn(async (_u: unknown, content: string) => {
+      stored = content
+      return { version: '200', note: 'RUN shuvix policy check' }
+    })
+    const deps = makeDeps('sess-rt2-res')
+    deps.resources = {
+      parse: (raw: string) => parseResourceUri(raw),
+      hasKind: () => true,
+      describe: async (u: { uri: string; kind: string; target: string }) => ({
+        kind: 'policy',
+        uri: u.uri,
+        target: u.target,
+        readonly: false,
+        owned: false,
+        enabled: true,
+        displayLabel: u.uri
+      }),
+      stat: async () => ({
+        isDirectory: false,
+        size: stored.length,
+        version: '100',
+        readonly: false
+      }),
+      readTextLines: async function* () {
+        for (const l of stored.split('\n')) yield l
+      },
+      readBytes: async () => new TextEncoder().encode(stored),
+      list: async () => [],
+      grep: async () => ({ matches: [], truncated: false }),
+      write: resourcesWrite,
+      move: async () => undefined,
+      delete: async () => undefined,
+      refuseUnreadOverwrite: () => false
+    } as unknown as NonNullable<typeof deps.resources>
+
+    const { write } = createFileToolSuite(deps)
+    const res = await executeTool(write, 'tc-res-write', {
+      path: 'shuvix://policy/allow',
+      content: '# Policy\nNEW_RULE\n'
+    })
+    expect(res.isError).toBeFalsy()
+    expect(resultText(res)).toContain('RUN shuvix policy check')
+    expect(stored).toBe('# Policy\nNEW_RULE\n')
+    expect(resourcesWrite).toHaveBeenCalledTimes(1)
+    expect(state.editTextMock).not.toHaveBeenCalled()
   })
 
   it('DT-RT-03 rethrowEditSepError 全部错误码映射（preview 与 apply 两条路径均一致）', async () => {

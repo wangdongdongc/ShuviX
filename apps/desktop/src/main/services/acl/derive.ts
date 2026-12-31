@@ -7,6 +7,7 @@
  */
 import { basename } from 'path'
 import { botResourceUri, widgetResourceUri } from '@shuvix/chat-protocol/resourceUri'
+import { notebookDocumentResourceUri } from '@shuvix/chat-protocol/notebookResources'
 import type { AclKind, DerivedAclSource, PathAccess } from '@shuvix/chat-protocol/sessionAcl'
 import { createLogger } from '../../logger'
 import { WIDGET_ID_REGEX } from '../widget/widgetRegistry'
@@ -70,8 +71,26 @@ export function derivePathEntries(
   // 工作目录以外（侧栏里打开的 agent / 策略 md），所以单列一行，用户能在权限表里改成只读
   const notebookPath = sessionRecords.pickSettings(sessionId, ['notebookPath'])?.notebookPath
   if (notebookPath) {
-    const doc = settingDirForAcl(resolveToCwd(notebookPath, workingDirectory))
-    if (doc) out.push({ source: 'document', sourceKey: '', target: doc, access: 'write' })
+    let docResourceUri: string | null = null
+    try {
+      const projectId = sessionRecords.pick(sessionId, ['projectId'])?.projectId
+      docResourceUri = notebookDocumentResourceUri(projectId, notebookPath)
+    } catch {
+      docResourceUri = null
+    }
+    if (docResourceUri) {
+      // 控制面逻辑资源型笔记本：以 resource 行派生（不进物理路径 ACL 与沙箱白名单）
+      out.push({
+        kind: 'resource',
+        source: 'document',
+        sourceKey: '',
+        target: docResourceUri,
+        access: 'write'
+      })
+    } else {
+      const doc = settingDirForAcl(resolveToCwd(notebookPath, workingDirectory))
+      if (doc) out.push({ source: 'document', sourceKey: '', target: doc, access: 'write' })
+    }
   }
 
   // bot 会话自己的 bot 档案：以逻辑资源 URI 派生（不再放进物理路径白名单与 bash 沙箱），缺省可写，

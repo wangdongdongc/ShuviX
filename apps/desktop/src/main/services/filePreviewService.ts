@@ -19,10 +19,23 @@ import { observeRegistryWrite } from './registryNotes'
 import { skillService } from './skillService'
 import { isPathWriteAllowed, resolveProjectConfig } from './toolContext'
 import { resolveReadPath } from '../utils/toolUtils/pathUtils'
-import {
-  controlPlaneFileSystemPort,
-  isControlPlanePath
-} from '../utils/toolUtils/controlPlaneFsPort'
+import { controlPlaneFileSystemPort } from '../utils/toolUtils/controlPlaneFsPort'
+import { resourceUriForSessionPath } from '@shuvix/chat-protocol/notebookResources'
+
+function sessionResourceUriForPath(sessionId: string, path: string): string | null {
+  try {
+    return resourceUriForSessionPath(sessionService.getById(sessionId), path)
+  } catch {
+    return null
+  }
+}
+
+async function resourceGatewayFor(
+  sessionId: string
+): Promise<import('@shuvix/agent-runtime').ResourceGateway> {
+  const { getDesktopResourceGateway } = await import('./resourceWiring')
+  return getDesktopResourceGateway(sessionId)
+}
 import {
   createDesktopExecFileSystemPort,
   nodeFileSystemPort
@@ -57,6 +70,34 @@ export function resolveSessionFilePath(sessionId: string, path: string): string 
  * 只剩本地一种调用方，分档随之取消。
  */
 export async function previewSessionFile(sessionId: string, path: string): Promise<FileReadResult> {
+  // 逻辑资源目标（含笔记本自身文档与周边相对路径）：经 ResourceProvider 显式定位，不按物理路径猜归属
+  const resourceUri = sessionResourceUriForPath(sessionId, path)
+  if (resourceUri) {
+    try {
+      const gateway = await resourceGatewayFor(sessionId)
+      const parsed = gateway.parse(resourceUri)
+      const localPath =
+        parsed && gateway.resolveLocalPath ? await gateway.resolveLocalPath(parsed) : null
+      if (!parsed || !localPath) {
+        return {
+          kind: 'not-allowed',
+          path,
+          reason: `Resource preview is not supported: ${resourceUri}`
+        }
+      }
+      // displayPath 保留调用方传入的原 path（相对 notebookPath 或 URI），媒体 URL 回来时仍按逻辑资源解析
+      return await previewFile(controlPlaneFileSystemPort, localPath, path, {
+        inlineBinaryBytes: false
+      })
+    } catch (err) {
+      return {
+        kind: 'not-allowed',
+        path,
+        reason: err instanceof Error ? err.message : String(err)
+      }
+    }
+  }
+
   const session = sessionService.getById(sessionId)
   const workingDirectory = session?.workingDirectory
   const envId = sessionRuntimeEnvId(sessionId)
@@ -69,7 +110,7 @@ export async function previewSessionFile(sessionId: string, path: string): Promi
   }
 
   const absolutePath = resolveEnvFilePath(path, workingDirectory ?? '', isNonHostEnv)
-  // 非默认运行环境拥有独立文件系统命名空间，绝不套用宿主机控制面路径判定
+  // 非默认运行环境拥有独立文件系统命名空间
   if (isNonHostEnv) {
     const envPort = createDesktopExecFileSystemPort(
       async () => (await resolveSessionExecEnv(sessionId)).client
@@ -79,11 +120,10 @@ export async function previewSessionFile(sessionId: string, path: string): Promi
       maxTextBytes: REMOTE_PREVIEW_TEXT_MAX_BYTES
     })
   }
-  const isRemoteDefaultExec = isExternalDefaultExecd() && !isControlPlanePath(absolutePath)
+  // 走到这里的物理路径都是执行面路径：外部默认 execd 模式读执行端，纯本机模式读控制面本机盘
+  const isRemoteDefaultExec = isExternalDefaultExecd()
   const port = isRemoteDefaultExec ? nodeFileSystemPort : controlPlaneFileSystemPort
 
-  // 桌面 port 操作绝对路径；结果里的 path 也用绝对路径 —— 渲染端图片/Office/PDF/媒体拼
-  // shuvix-preview://...&path=<abs> 交给 customProtocols 流式拉取（需要绝对路径）。
   return previewFile(port, absolutePath, absolutePath, {
     inlineBinaryBytes: false,
     ...(isRemoteDefaultExec ? { maxTextBytes: REMOTE_PREVIEW_TEXT_MAX_BYTES } : {})
@@ -98,11 +138,80 @@ export async function previewSessionFile(sessionId: string, path: string): Promi
  * 内置防护只作用于 agent，故这里默认放行，想约束就写 subject.kind: [user] 的策略
  * （安全模块迁移前这里是 workspace 硬边界；用户主权原则下已放宽）。
  */
+/** 本机原子写：同目录临时文件 + rename（保留权限）；前后包 observeRegistryWrite 回执 */
+async function writeLocalAtomicWithRegistryHooks(
+  absPath: string,
+  content: string,
+  envId?: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  // 原子写：同目录临时文件 + rename。直接 writeFile 是「先截断后写」，并发读取方
+  // （agent 的 read 工具、files.changed 触发的自读）存在读到空/半截文件的窗口 ——
+  // 笔记本每 200ms 防抖自动保存，这个窗口是常态而非极端情况。同目录保证同一文件系统
+  // （跨设备 rename 不是原子的），watcher 监听父目录按 basename 过滤，本就为原子保存
+  // 而设计（见 filesWatcherService 头注释）。
+  const tmpPath = join(dirname(absPath), `.${basename(absPath)}.${process.pid}.tmp`)
+  // 注册表 md（bot / agent 文件）写入前后告知它的注册表：改名迁移会话绑定 + bot/agent.changed；
+  // 技能的 SKILL.md 落在技能根的子目录里，回执归技能自己（skillService.noteFileWritten）
+  try {
+    const result = await observeRegistryWrite(
+      absPath,
+      async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+        try {
+          await writeFile(tmpPath, content, 'utf8')
+          // 保住原文件权限（rename 会把 tmp 的默认权限一并带过去）
+          const mode = await stat(absPath).then(
+            (st) => st.mode,
+            () => null
+          )
+          if (mode !== null) await chmod(tmpPath, mode)
+          await rename(tmpPath, absPath)
+          return { ok: true }
+        } catch (err) {
+          await unlink(tmpPath).catch(() => undefined)
+          return { ok: false, error: err instanceof Error ? err.message : String(err) }
+        }
+      }
+    )
+    // 笔记里引用了哪些库文件（`embedded` 关联，docs/file-library-design.md §6）：按刚写下的正文重算
+    if (result.ok) void recordNoteLinks(absPath, content).catch(() => undefined)
+    return result
+  } finally {
+    // 与 bot / agent 的回执同口径：失败的一笔也回执（半途失败但其实已落盘的那一笔不该漏掉）
+    if (envId === undefined) skillService.noteFileWritten(absPath)
+    else skillService.noteFileWritten(absPath, envId)
+  }
+}
+
 export async function writeSessionFile(
   sessionId: string,
   path: string,
   content: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const resourceUri = sessionResourceUriForPath(sessionId, path)
+  if (resourceUri) {
+    try {
+      const gateway = await resourceGatewayFor(sessionId)
+      const parsed = gateway.parse(resourceUri)
+      const facts = parsed ? await gateway.describe(parsed) : null
+      const localPath =
+        parsed && gateway.resolveLocalPath ? await gateway.resolveLocalPath(parsed) : null
+      if (!parsed || !facts || facts.readonly || !localPath) {
+        return { ok: false, error: `Resource is not writable: ${resourceUri}` }
+      }
+      const config = resolveProjectConfig(sessionId)
+      if (!isPathWriteAllowed(config, localPath)) {
+        return { ok: false, error: 'Path is not writable (outside workspace)' }
+      }
+      return await writeLocalAtomicWithRegistryHooks(
+        localPath,
+        content,
+        sessionRuntimeEnvId(sessionId)
+      )
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
   const session = sessionService.getById(sessionId)
   const workingDirectory = session?.workingDirectory
   if (!workingDirectory) return { ok: false, error: 'No active workspace for this session' }
@@ -115,9 +224,8 @@ export async function writeSessionFile(
     return { ok: false, error: 'Path is not writable (outside workspace)' }
   }
 
-  // 非默认运行环境拥有独立文件系统命名空间（绝不套用宿主机控制面路径判定）；
-  // 外部默认执行环境下的执行面文件同样经对应 shuvix-execd 原子写入
-  if (isNonHostEnv || (isExternalDefaultExecd() && !isControlPlanePath(absolutePath))) {
+  // 非默认运行环境与外部默认执行环境下的物理路径均为执行面文件，经对应 shuvix-execd 原子写入
+  if (isNonHostEnv || isExternalDefaultExecd()) {
     try {
       const client = isNonHostEnv
         ? (await resolveSessionExecEnv(sessionId)).client
@@ -135,39 +243,5 @@ export async function writeSessionFile(
     }
   }
 
-  // 原子写：同目录临时文件 + rename。直接 writeFile 是「先截断后写」，并发读取方
-  // （agent 的 read 工具、files.changed 触发的自读）存在读到空/半截文件的窗口 ——
-  // 笔记本每 200ms 防抖自动保存，这个窗口是常态而非极端情况。同目录保证同一文件系统
-  // （跨设备 rename 不是原子的），watcher 监听父目录按 basename 过滤，本就为原子保存
-  // 而设计（见 filesWatcherService 头注释）。
-  const tmpPath = join(dirname(absolutePath), `.${basename(absolutePath)}.${process.pid}.tmp`)
-  // 注册表 md（bot / agent 文件）写入前后告知它的注册表：改名迁移会话绑定 + bot/agent.changed；
-  // 技能的 SKILL.md 落在技能根的子目录里，回执归技能自己（skillService.noteFileWritten）
-  try {
-    const result = await observeRegistryWrite(
-      absolutePath,
-      async (): Promise<{ ok: true } | { ok: false; error: string }> => {
-        try {
-          await writeFile(tmpPath, content, 'utf8')
-          // 保住原文件权限（rename 会把 tmp 的默认权限一并带过去）
-          const mode = await stat(absolutePath).then(
-            (st) => st.mode,
-            () => null
-          )
-          if (mode !== null) await chmod(tmpPath, mode)
-          await rename(tmpPath, absolutePath)
-          return { ok: true }
-        } catch (err) {
-          await unlink(tmpPath).catch(() => undefined)
-          return { ok: false, error: err instanceof Error ? err.message : String(err) }
-        }
-      }
-    )
-    // 笔记里引用了哪些库文件（`embedded` 关联，docs/file-library-design.md §6）：按刚写下的正文重算
-    if (result.ok) void recordNoteLinks(absolutePath, content).catch(() => undefined)
-    return result
-  } finally {
-    // 与 bot / agent 的回执同口径：失败的一笔也回执（半途失败但其实已落盘的那一笔不该漏掉）
-    skillService.noteFileWritten(absolutePath)
-  }
+  return writeLocalAtomicWithRegistryHooks(absolutePath, content)
 }

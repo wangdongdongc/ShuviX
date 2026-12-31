@@ -18,8 +18,16 @@ import type { ExecClient } from '@shuvix/exec-client'
 import { sessionService } from './sessionService'
 import { resolveProjectConfig } from './toolContext'
 import { resolveReadPath } from '../utils/toolUtils/pathUtils'
-import { isControlPlanePath } from '../utils/toolUtils/controlPlaneFsPort'
 import { getDefaultExecClient, isExternalDefaultExecd } from '../utils/execd/defaultExecClient'
+import { resourceUriForSessionPath } from '@shuvix/chat-protocol/notebookResources'
+
+function sessionResourceUriForPath(sessionId: string, rawPath: string): string | null {
+  try {
+    return resourceUriForSessionPath(sessionService.getById(sessionId), rawPath)
+  } catch {
+    return null
+  }
+}
 import { sessionRuntimeEnvId, resolveSessionExecEnv } from './sessionExecEnv'
 import { getSandboxLibsDir } from '../utils/paths'
 import { shownImagePathOfRef } from './shownImages'
@@ -85,7 +93,7 @@ export function resolvePreviewTarget(sessionId: string, rawPath: string): Previe
     }
   }
   const absolutePath = resolveEnvFilePath(rawPath, workingDirectory, false)
-  if (isExternalDefaultExecd() && !isControlPlanePath(absolutePath)) {
+  if (isExternalDefaultExecd()) {
     return {
       kind: 'exec',
       absolutePath,
@@ -95,6 +103,27 @@ export function resolvePreviewTarget(sessionId: string, rawPath: string): Previe
     }
   }
   return { kind: 'local', absolutePath }
+}
+
+/**
+ * 带 `shuvix://` 逻辑资源支持的预览目标解析（customProtocols / 网络 `/files/preview` 用）：
+ * 逻辑资源经 ResourceGateway 的 `resolveLocalPath` 显式定位到控制面本机文件；非资源路径走普通分流。
+ */
+export async function resolvePreviewTargetAsync(
+  sessionId: string,
+  rawPath: string
+): Promise<PreviewFileTarget> {
+  const resourceUri = sessionResourceUriForPath(sessionId, rawPath)
+  if (resourceUri) {
+    const { getDesktopResourceGateway } = await import('./resourceWiring')
+    const gateway = getDesktopResourceGateway(sessionId)
+    const parsed = gateway.parse(resourceUri)
+    const localPath =
+      parsed && gateway.resolveLocalPath ? await gateway.resolveLocalPath(parsed) : null
+    if (!localPath) throw new Error(`Resource has no local file path: ${resourceUri}`)
+    return { kind: 'local', absolutePath: localPath }
+  }
+  return resolvePreviewTarget(sessionId, rawPath)
 }
 
 /**
@@ -119,7 +148,7 @@ export function resolveAbsoluteStreamTarget(
       }
     }
   }
-  if (isExternalDefaultExecd() && !isControlPlanePath(absolutePath)) {
+  if (isExternalDefaultExecd()) {
     return {
       kind: 'exec',
       absolutePath,

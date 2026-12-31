@@ -222,23 +222,21 @@ describe('previewSessionFile：本机与控制面 / 双容器分流', () => {
     expect(fx.localPort.readBytes).not.toHaveBeenCalled()
   })
 
-  it('FPS-06 host 本机 6 MiB .log 与 host+外部 execd 控制面 6 MiB 文本不受 5 MiB 上限限制', async () => {
+  it('FPS-06 host 本机 6 MiB .log 不受 5 MiB 上限限制；host+外部 execd 非资源物理路径走 execPort 5 MiB 封顶', async () => {
     const size = 6 * MiB
     fx.localPort.files.set('/ws/a.log', { size, bytes: new Uint8Array(8192).fill(0x61) })
     const r1 = await previewSessionFile('s1', '/ws/a.log')
     expect(r1.kind).toBe('text')
     expect(fx.localPort.readBytes.mock.calls.some((c) => c[2] === size)).toBe(true)
 
-    // host + 外部 execd + isControlPlanePath(abs) === true → localPort
+    // host + 外部 execd：非逻辑资源的物理路径统一走执行面 execPort，不再按 /config 前缀特判本地
     fx.localPort.readBytes.mockClear()
     fx.isExternalDefaultExecd.mockReturnValue(true)
-    fx.isControlPlanePath.mockImplementation((p: string) => p === '/config/note.log')
-    fx.localPort.files.set('/config/note.log', { size, bytes: new Uint8Array(8192).fill(0x61) })
+    fx.execPort.files.set('/config/note.log', { size, bytes: new Uint8Array(8192).fill(0x61) })
     const r2 = await previewSessionFile('s1', '/config/note.log')
-    expect(r2.kind).toBe('text')
-    expect(fx.isControlPlanePath).toHaveBeenCalledWith('/config/note.log')
-    expect(fx.localPort.readBytes.mock.calls.some((c) => c[2] === size)).toBe(true)
-    expect(fx.localPort.stat).toHaveBeenCalledWith('/config/note.log')
+    expect(r2).toMatchObject({ kind: 'too-large', cap: 5 * MiB, size })
+    expect(fx.execPort.stat).toHaveBeenCalledWith('/config/note.log')
+    expect(fx.localPort.stat).not.toHaveBeenCalledWith('/config/note.log')
   })
 
   it('FPS-07 host + 外部 execd + 非控制面路径 → 走 execPort（nodeFileSystemPort）且文本 5 MiB 封顶、图片流式', async () => {

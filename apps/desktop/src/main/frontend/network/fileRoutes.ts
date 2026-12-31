@@ -59,8 +59,11 @@ export type PreviewRouteTarget =
 export interface FileRouteDeps {
   /** 预览资源的路径解析（相对路径按会话的工作目录）；解析不了可以抛 */
   readonly resolvePreviewPath: (sessionId: string, path: string) => string
-  /** 带执行面分流的预览目标解析（提供时优先于 resolvePreviewPath，支持执行面流式透传） */
-  readonly resolvePreviewTarget?: (sessionId: string, path: string) => PreviewRouteTarget
+  /** 带执行面分流的预览目标解析（提供时优先于 resolvePreviewPath，支持执行面流式透传与异步资源解析） */
+  readonly resolvePreviewTarget?: (
+    sessionId: string,
+    path: string
+  ) => PreviewRouteTarget | Promise<PreviewRouteTarget>
   /** 带执行面分流的绝对路径目标解析（media / download；可选 sessionId 指向非宿主执行环境） */
   readonly resolveStreamTarget?: (absolutePath: string, sessionId?: string) => PreviewRouteTarget
   /** 沙箱库的字节：不在白名单 → undefined；读失败可以抛 */
@@ -189,7 +192,7 @@ export async function serveFileRoute(
         }
         let target: PreviewRouteTarget
         try {
-          target = deps.resolvePreviewTarget?.(sessionId, rawPath) ?? {
+          target = (await deps.resolvePreviewTarget?.(sessionId, rawPath)) ?? {
             kind: 'local',
             absolutePath: deps.resolvePreviewPath(sessionId, rawPath)
           }

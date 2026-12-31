@@ -44,6 +44,7 @@ import {
   type LiveDocUserContext
 } from '@shuvix/chat-protocol/liveDocument'
 import { detectShuvixMarker } from '@shuvix/chat-protocol/shuvixMdContract'
+import { isShuvixUri, parseResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import { isParsedShuvixFileKind, type ShuvixFileKind } from '@shuvix/chat-protocol/shuvixFileNotes'
 import { registerBuiltinTool } from '../services/toolRegistry'
 import {
@@ -57,12 +58,9 @@ import { requestLiveDocument } from '../services/liveDocumentBridge'
 import { agentActorOf, withCallAgent } from '../services/toolAgent'
 import { botFileNoteFor } from '../services/botScheduleHint'
 import { policyBotAccessNoteFor } from '../services/botAccessHint'
-import {
-  controlPlaneFileSystemPort,
-  isControlPlanePath
-} from '../utils/toolUtils/controlPlaneFsPort'
 import { nodeFileSystemPort } from '../utils/toolUtils/nodeFileSystemPort'
-import { recordRead } from '../utils/toolUtils/fileTime'
+import { recordRead, recordReadVersion } from '../utils/toolUtils/fileTime'
+import { getDesktopResourceGateway } from '../services/resourceWiring'
 import { bundleRelOf, makeDesktopFileToolDeps } from './fileToolDeps'
 import { t } from '../i18n'
 
@@ -188,7 +186,7 @@ function judgeDocument(
   doc: string,
   text: string
 ): { text: string; clean: boolean } {
-  const validation = validateShuvixMdText(kind, text, basename(doc).replace(MARKDOWN_RE, ''))
+  const validation = validateShuvixMdText(kind, text, docStem(doc))
   const reasons = (messages: string[]): string =>
     (messages.length ? messages : ['(the parser gave no reason)']).map((m) => `- ${m}`).join('\n')
   if (validation.status === 'invalid') {
@@ -216,7 +214,7 @@ function judgeDocument(
  * 也可能暂时没了），不是 ShuviX 文件的载体再看文件自己的 `shuvix:` 标记。校验的是全文（读回的正文可能被截断）。
  */
 export function parseVerdictOf(sessionId: string, doc: string, text: string): string | null {
-  if (!MARKDOWN_RE.test(doc)) return null
+  if (!isMarkdownDoc(doc)) return null
   const kind = sessionDocumentKind(sessionId) ?? detectShuvixMarker(text)?.type ?? null
   if (!isParsedShuvixFileKind(kind)) return null
   return joinNotes(judgeDocument(kind, doc, text).text, contractNoteOf(kind, doc, text))
@@ -230,7 +228,9 @@ export function parseVerdictOf(sessionId: string, doc: string, text: string): st
 function contractNoteOf(kind: string | null, doc: string, text: string): string | null {
   try {
     if (kind === 'bot') return botFileNoteFor(text, doc)
-    if (kind === 'policy') return policyBotAccessNoteFor(text, basename(doc))
+    if (kind === 'policy') {
+      return policyBotAccessNoteFor(text, isShuvixUri(doc) ? `${docStem(doc)}.md` : basename(doc))
+    }
     return null
   } catch {
     return null
@@ -267,7 +267,7 @@ function receiptForCarrier(
 ): string | null {
   try {
     const kind = sessionDocumentKind(sessionId)
-    if (!isParsedShuvixFileKind(kind) || !MARKDOWN_RE.test(doc)) return note
+    if (!isParsedShuvixFileKind(kind) || !isMarkdownDoc(doc)) return note
     if (detectShuvixMarker(text)?.type === kind) return note
     const verdict = judgeDocument(kind, doc, text)
     return joinNotes(verdict.clean ? null : verdict.text, contractNoteOf(kind, doc, text))
@@ -289,11 +289,28 @@ function formatWriteResult(
   return note ? `${text}\n\n${note}` : text
 }
 
-/** 这条会话的文档；不是笔记本会话就抛（doc_* 只认这一份） */
+/** 这条会话的文档（逻辑资源 URI 或绝对路径）；不是笔记本会话就抛（doc_* 只认这一份） */
 function sessionDocument(ctx: ToolContext): string {
   const doc = resolveSessionDocument(ctx.sessionId)
   if (!doc) throw new Error('This session has no document to read or change.')
   return doc
+}
+
+/** 控制面资源型笔记本的 `doc` 是 `shuvix://` URI（对应文件均为 md）；普通文档按扩展名判 */
+function isMarkdownDoc(doc: string): boolean {
+  return isShuvixUri(doc) ? true : MARKDOWN_RE.test(doc)
+}
+
+/** 文档文件名 stem（去 .md 或内置 .<lang>.md 后缀），供契约解析器 defaultName 用 */
+function docStem(doc: string): string {
+  if (isShuvixUri(doc)) {
+    const parsed = parseResourceUri(doc)
+    const raw = parsed?.relPath ?? parsed?.target ?? ''
+    const seg = raw.split('/').filter(Boolean).pop() ?? ''
+    const stem = seg.replace(/\.(?:zh|en|ja)\.md$/i, '').replace(MARKDOWN_RE, '')
+    return stem || 'document'
+  }
+  return basename(doc).replace(MARKDOWN_RE, '')
 }
 
 /**
@@ -306,12 +323,12 @@ function liveDiagnostics(
   call: ToolCallScope | undefined
 ): string | null {
   const doc = resolveSessionDocument(ctx.sessionId)
-  if (!doc || !MARKDOWN_RE.test(doc)) return null
+  if (!doc || !isMarkdownDoc(doc)) return null
   try {
-    const rel = bundleRelOf(doc)
+    const rel = isShuvixUri(doc) ? null : bundleRelOf(doc)
     const now = new Date()
     const review =
-      reviewShuvixMdWrite(text, basename(doc).replace(MARKDOWN_RE, ''), {
+      reviewShuvixMdWrite(text, docStem(doc), {
         sessionId: ctx.sessionId,
         today: now.toISOString().slice(0, 10),
         knowledge:
@@ -333,8 +350,14 @@ async function readDocumentFile(
 ): Promise<{ text: string; bom: string; eol: '\r\n' | '\n' }> {
   let raw: string
   try {
-    const port = isControlPlanePath(doc) ? controlPlaneFileSystemPort : nodeFileSystemPort
-    raw = await port.readFile(doc)
+    if (isShuvixUri(doc)) {
+      const parsed = parseResourceUri(doc)
+      if (!parsed) throw new Error(`Invalid internal resource URI: ${doc}`)
+      const bytes = await getDesktopResourceGateway(ctx.sessionId).readBytes(parsed)
+      raw = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+    } else {
+      raw = await nodeFileSystemPort.readFile(doc)
+    }
   } catch (err) {
     throw new Error(
       `Could not read the document file ${doc}: ${err instanceof Error ? err.message : String(err)}`
@@ -368,14 +391,33 @@ abstract class DocTool<
    * 这份文档的读 / 写过会话权限表（经安全策略）：笔记本会话的文档是权限表里一行（来源 document，缺省可写，
    * 用户可改成只读），在表里就不问；改成只读或被用户策略拦下就问 / 拒。
    */
-  protected gate(
+  protected async gate(
     mode: 'read' | 'write',
     toolCallId: string,
     signal: AbortSignal | undefined,
     call: ToolCallScope | undefined
   ): Promise<void> {
     const doc = sessionDocument(this.ctx)
-    return getDesktopSecurityContext(this.ctx).enforcePath(mode, doc, {
+    if (isShuvixUri(doc)) {
+      const gateway = getDesktopResourceGateway(this.ctx.sessionId)
+      const parsed = gateway.parse(doc)
+      if (!parsed) throw new Error(`Invalid document resource URI: ${doc}`)
+      const facts = await gateway.describe(parsed, call)
+      if (!facts) throw new Error(`Document resource not found: ${doc}`)
+      if (mode === 'write' && facts.readonly) {
+        throw new Error(`Cannot modify read-only resource: ${doc}`)
+      }
+      await getDesktopSecurityContext(this.ctx).enforceResource(mode, facts, {
+        toolCallId,
+        ...callOwnerOf(call),
+        toolName: this.name,
+        displayPath: doc,
+        abortError: TOOL_ABORTED,
+        ...(signal ? { signal } : {})
+      })
+      return
+    }
+    await getDesktopSecurityContext(this.ctx).enforcePath(mode, doc, {
       toolCallId,
       ...callOwnerOf(call),
       toolName: this.name,
@@ -435,6 +477,29 @@ abstract class DocTool<
     // 读盘期间被中止：不写（没有询问可等时，写入流程里没有别的地方会看 signal）
     if (signal?.aborted) throw new Error('Aborted.')
     const after = file.text.slice(0, plan.from) + plan.insert + file.text.slice(plan.to)
+    if (isShuvixUri(doc)) {
+      const parsed = parseResourceUri(doc)
+      if (!parsed) throw new Error(`Invalid document resource URI: ${doc}`)
+      await this.gate('write', toolCallId, signal, call)
+      const nextText = file.bom + restoreLineEndings(after, file.eol)
+      const receipt = await getDesktopResourceGateway(this.ctx.sessionId).write(
+        parsed,
+        nextText,
+        call
+      )
+      if (receipt.version) recordReadVersion(this.ctx.sessionId, doc, receipt.version)
+      recordRead(this.ctx.sessionId, doc)
+      return {
+        result: {
+          ok: true as const,
+          kind: op.kind as 'edit' | 'insert',
+          ...describeDocChange(after, plan),
+          waitedMs: 0,
+          text: after
+        },
+        note: receipt.note ?? liveDiagnostics(this.ctx, after, call)
+      }
+    }
     const { note } = await writeFileContent(makeDesktopFileToolDeps(this.ctx), {
       toolCallId,
       toolName: this.name,

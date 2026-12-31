@@ -27,7 +27,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import en from '@shuvix/chat-protocol/i18n/locales/en.json'
-import type { AclEntry } from '@shuvix/chat-protocol/sessionAcl'
+import { canChangeAclAccess, type AclEntry } from '@shuvix/chat-protocol/sessionAcl'
 
 const hoisted = vi.hoisted(() => ({
   entries: [] as AclEntry[],
@@ -1136,5 +1136,108 @@ describe('SessionAclSection 组件源码资源行与其它资源行的展示边�
     root = createRoot(container)
     await render()
     expect(container.querySelector('[data-acl-toggle]')).toBeNull()
+  })
+})
+
+describe('SessionAclSection document 资源行展示与条数', () => {
+  function Probe({ sessionId }: { sessionId: string }): React.JSX.Element {
+    const counts = useSessionAclCounts(sessionId)
+    return createElement('output', { 'data-counts': counts ? JSON.stringify(counts) : 'null' })
+  }
+  async function mountProbe(): Promise<void> {
+    await act(async () => {
+      root.render(createElement(Probe, { sessionId: SID }))
+    })
+  }
+  const counts = (): unknown => {
+    const raw = container.querySelector('[data-counts]')!.getAttribute('data-counts')!
+    return raw === 'null' ? null : JSON.parse(raw)
+  }
+  const excludedResources = (): AclEntry[] => [
+    row('bot', 'shuvix://bot/assistant', { kind: 'resource' }),
+    row('knowledge', 'shuvix://knowledge/notes', {
+      kind: 'resource',
+      sourceKey: 'notes'
+    }),
+    row('system', 'shuvix://artifact/s1', { kind: 'resource', sourceKey: 'artifacts' }),
+    row('skill', 'shuvix://skill/drawing', { kind: 'resource', access: 'read' }),
+    row('knowledge', 'shuvix://knowledge/shuvix', {
+      kind: 'resource',
+      sourceKey: 'shuvix'
+    })
+  ]
+
+  it('SAS-D1 文件访问卡只含 path、document resource 与 widgetDir resource 行', async () => {
+    const p = row('workdir', '/ws/a')
+    const doc = row('document', 'shuvix://agent/a1', { kind: 'resource' })
+    const wd = row('widgetDir', 'shuvix://widget/my-w', {
+      kind: 'resource',
+      sourceKey: 'my-w'
+    })
+    const excluded = excludedResources()
+    hoisted.entries = [p, doc, wd, ...excluded]
+
+    await render({ defaultExpanded: true })
+    const section = container.querySelector<HTMLElement>('[data-session-acl]')!
+    const ids = [...section.querySelectorAll<HTMLElement>('[data-acl-entry]')].map(
+      (el) => el.dataset.aclEntry
+    )
+    expect(new Set(ids)).toEqual(new Set([p.id, doc.id, wd.id]))
+    for (const other of excluded) {
+      expect(container.querySelector(`[data-acl-entry="${other.id}"]`)).toBeNull()
+    }
+  })
+
+  it('SAS-D2 仅 1 条 workdir path 与 5 条排除 resource 行：无展开按钮且 counts.paths=1', async () => {
+    const wd = row('workdir', '/ws/a')
+    hoisted.entries = [wd, ...excludedResources()]
+    await render()
+    expect(container.querySelector('[data-acl-toggle]')).toBeNull()
+
+    await mountProbe()
+    expect(counts()).toEqual({ paths: 1, sessions: 0, widgets: 0 })
+  })
+
+  it('SAS-D3 counts 计 3 path + 2 document/widgetDir resource 为 5，其余 resource 不计', async () => {
+    const threePaths = [
+      row('workdir', '/ws/a'),
+      row('user', '/data/a'),
+      row('system', '/tmp/s1', { sourceKey: 'tmp' })
+    ]
+    const twoDocResources = [
+      row('document', 'shuvix://agent/a1', { kind: 'resource' }),
+      row('widgetDir', 'shuvix://widget/my-w', {
+        kind: 'resource',
+        sourceKey: 'my-w'
+      })
+    ]
+    hoisted.entries = [
+      ...threePaths,
+      ...twoDocResources,
+      ...excludedResources().slice(0, 4),
+      row('user', 'sess-a', { kind: 'session', access: 'read' }),
+      row('user', 'my-w', { kind: 'widget', access: 'read' })
+    ]
+    await mountProbe()
+    expect(counts()).toEqual({ paths: 5, sessions: 1, widgets: 1 })
+  })
+
+  it('SAS-D4 document 资源行排在 workdir 之后，有访问切换按钮且无删除按钮', async () => {
+    const doc = row('document', 'shuvix://agent/a1', { kind: 'resource', access: 'write' })
+    const wd = row('workdir', '/ws/a')
+    hoisted.entries = [doc, wd]
+
+    expect(canChangeAclAccess(doc)).toBe(true)
+    await render({ defaultExpanded: true })
+    const domIds = [
+      ...container.querySelectorAll<HTMLElement>('[data-session-acl] [data-acl-entry]')
+    ].map((el) => el.dataset.aclEntry)
+    expect(domIds.indexOf(wd.id)).toBeGreaterThanOrEqual(0)
+    expect(domIds.indexOf(doc.id)).toBeGreaterThan(domIds.indexOf(wd.id))
+
+    const docEl = container.querySelector<HTMLElement>(`[data-acl-entry="${doc.id}"]`)!
+    expect(buttonText(docEl, en.sessionAcl.read)).toBeTruthy()
+    expect(buttonText(docEl, en.sessionAcl.write)).toBeTruthy()
+    expect(docEl.querySelector('[data-acl-remove]')).toBeNull()
   })
 })

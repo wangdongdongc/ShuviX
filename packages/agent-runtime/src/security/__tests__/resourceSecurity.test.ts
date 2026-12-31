@@ -708,3 +708,102 @@ describe('widget 源码资源 ACL 策略矩阵（aclResourceRead / aclResourceWr
     }
   })
 })
+
+describe('resourceSecurity 跨项目知识库别名 PEP 与 resourceAclView', () => {
+  afterEach(() => {
+    clearSessionDecisions(SID)
+  })
+
+  const run = (
+    action: 'read' | 'write',
+    overrides: Parameters<typeof makeResourceRequest>[1],
+    vars: Record<string, PolicyVarValue> = {}
+  ): ReturnType<typeof evaluate> => {
+    const provider: SecurityHostProvider = {
+      host: 'desktop',
+      pathSep: '/',
+      getVars: () => vars,
+      readBuiltinPolicyMd: INLINE_POLICY_MD
+    }
+    return evaluate(assembleRules(provider), makeResourceRequest(action, overrides), { vars })
+  }
+
+  it('KB-PEP-1 未启用且未拥有的跨项目知识库资源读 → ask', () => {
+    expect(
+      run(
+        'read',
+        {
+          uri: 'shuvix://knowledge/project:p-other/a.md',
+          kind: 'knowledge',
+          target: 'project:p-other',
+          relPath: 'a.md',
+          readonly: false,
+          owned: false,
+          enabled: false
+        },
+        {}
+      ).effect
+    ).toBe('ask')
+  })
+
+  it('KB-PEP-2 resourceAclView 产 aclResourceRead / aclResourceWrite：段边界授权与写授权', () => {
+    const readAclRow = {
+      kind: 'resource' as const,
+      source: 'document' as const,
+      sourceKey: '',
+      target: 'shuvix://knowledge/project:p-other',
+      access: 'read' as const
+    }
+    const readView = resourceAclView([readAclRow])
+    expect(readView.read).toEqual(['shuvix://knowledge/project:p-other'])
+    expect(readView.write).toEqual([])
+
+    const readVars = { aclResourceRead: readView.read }
+    const base = {
+      kind: 'knowledge',
+      target: 'project:p-other',
+      readonly: false,
+      owned: false,
+      enabled: false
+    }
+    expect(
+      run(
+        'read',
+        { ...base, uri: 'shuvix://knowledge/project:p-other/a.md', relPath: 'a.md' },
+        readVars
+      ).effect
+    ).toBe('allow')
+    expect(
+      run(
+        'read',
+        {
+          ...base,
+          target: 'project:p-other2',
+          uri: 'shuvix://knowledge/project:p-other2/a.md',
+          relPath: 'a.md'
+        },
+        readVars
+      ).effect
+    ).toBe('ask')
+    expect(
+      run(
+        'write',
+        { ...base, uri: 'shuvix://knowledge/project:p-other/a.md', relPath: 'a.md' },
+        { ...readVars, aclResourceWrite: readView.write }
+      ).effect
+    ).toBe('ask')
+
+    const writeAclRow = {
+      ...readAclRow,
+      access: 'write' as const
+    }
+    const writeView = resourceAclView([writeAclRow])
+    expect(
+      run(
+        'write',
+        { ...base, uri: 'shuvix://knowledge/project:p-other/a.md', relPath: 'a.md' },
+        { aclResourceWrite: writeView.write }
+      ).effect
+    ).toBe('allow')
+  })
+})

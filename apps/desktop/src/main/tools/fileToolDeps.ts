@@ -16,10 +16,7 @@ import { SepError } from '@shuvix/exec-client'
 import { posix as posixPath } from 'node:path'
 import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { createWorkspacePathMapper } from '@shuvix/chat-protocol/sessionWorkspace'
-import {
-  controlPlaneFileSystemPort,
-  isControlPlanePath
-} from '../utils/toolUtils/controlPlaneFsPort'
+import { controlPlaneFileSystemPort } from '../utils/toolUtils/controlPlaneFsPort'
 import {
   createDesktopExecFileSystemPort,
   nodeFileSystemPort
@@ -140,14 +137,10 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
     return env.client
   })
 
-  // 控制面内部路径（如知识库管理员、笔记本编辑 /config 下的 md）恒走控制面本机 fs，
-  // 避免在外部默认 shuvix-execd（双容器）模式下把控制面 /config 文件误发给执行容器
-  const portForPath = (p: string): FileToolDeps['port'] => {
-    if (isRemote() && !isMountedRemote() && isControlPlanePath(p)) {
-      return controlPlaneFileSystemPort
-    }
-    return isRemote() ? remotePort : nodeFileSystemPort
-  }
+  // 控制面内部资源一律经 shuvix:// ResourceGateway 分支读写，物理路径只属执行面或本机工作区，
+  // 不再按路径前缀特判分流（避免把控制面 /config 字符串误路由或误放行）
+  const portForPath = (_p: string): FileToolDeps['port'] =>
+    isRemote() ? remotePort : nodeFileSystemPort
   const dynamicPort: FileToolDeps['port'] = {
     stat: (p) => portForPath(p).stat(p),
     readTextLines: (p) => portForPath(p).readTextLines(p),
@@ -172,16 +165,12 @@ export function makeDesktopFileToolDeps(ctx: ToolContext, decoders?: ReadDecoder
   }
 
   // 执行面原生两阶段文本编辑（shuvix-execd fs.edit_text）：
-  // 匹配、BOM/行尾保留、capped diff 计算与落盘全部在执行面原地完成，零整文件跨网传输；
-  // 控制面本地路径（/config、/data、bots、policies、knowledge 等，且非挂载远端环境）返回 null
-  // 原地走 controlPlaneFileSystemPort 本地 applyEdit，既免 execd 跳转又能直接复用内存文本供 writtenNote / 契约审阅。
+  // 匹配、BOM/行尾保留、capped diff 计算与落盘全部在执行面原地完成，零整文件跨网传输。
+  // shuvix:// 内部资源不进入这里（走 fileToolSuite 的 resource 分支原地本地 applyEdit）。
   const editText: EditTextDriver = {
     skipPostAskMtimeCheck: () => isRemote(),
     async preview(portPath, params, signal) {
       if (signal?.aborted) throw new Error(TOOL_ABORTED)
-      if (!isMountedRemote() && isControlPlanePath(portPath)) {
-        return null
-      }
       const env = await resolveToolExecEnv(sid)
       if (env.remoteCwd) cachedRemoteCwd = env.remoteCwd
       if (env.mapGuestPath) cachedMapGuestPath = env.mapGuestPath

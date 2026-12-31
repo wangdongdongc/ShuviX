@@ -31,7 +31,7 @@ import { createReadStream } from 'fs'
 import { stat as fsStat } from 'fs/promises'
 import { Readable } from 'stream'
 import { SANDBOX_LIB_SCHEME } from '@shuvix/chat-protocol/utils/interactiveFence'
-import { readSandboxLib, resolvePreviewTarget, type PreviewFileTarget } from './fileServing'
+import { readSandboxLib, resolvePreviewTargetAsync, type PreviewFileTarget } from './fileServing'
 import { parseByteRange, previewMimeOf } from '../utils/fileResponse'
 import { createLogger } from '../logger'
 
@@ -120,7 +120,7 @@ async function handlePreviewRequest(request: GlobalRequest): Promise<GlobalRespo
       return new Response('Bad request', { status: 400 })
     }
 
-    const target = resolvePreviewTarget(sessionId, rawPath)
+    const target = await resolvePreviewTargetAsync(sessionId, rawPath)
 
     if (target.kind === 'exec') {
       return await handleExecPreviewRequest(request, target)

@@ -360,9 +360,12 @@ export interface SessionAclSectionProps {
   only?: 'paths' | 'sessions' | 'widgets'
 }
 
-/** 「文件访问」卡里的行：普通路径行 + 组件源码资源行（widgetDir，逻辑 URI） */
+/** 「文件访问」卡里的行：普通路径行 + 组件源码 / 笔记本文档资源行（逻辑 URI） */
 function isFileAccessEntry(e: AclEntry): boolean {
-  return e.kind === 'path' || (e.kind === 'resource' && e.source === 'widgetDir')
+  return (
+    e.kind === 'path' ||
+    (e.kind === 'resource' && (e.source === 'widgetDir' || e.source === 'document'))
+  )
 }
 
 /** 权限表里各种行的条数（会话详情页的行尾数字）；还没取回来 → null。跟着 `session.configChanged` 重取 */

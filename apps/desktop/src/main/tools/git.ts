@@ -34,7 +34,12 @@ import {
 } from '../services/toolContext'
 import { registerBuiltinTool } from '../services/toolRegistry'
 import { createHttpCredentialAuthResolver } from '@shuvix/app-storage'
-import { isControlPlanePath } from '../utils/toolUtils/controlPlaneFsPort'
+import { isInsideRootResolved } from '../utils/toolUtils/controlPlaneFsPort'
+import {
+  getShuvixConfigRoot,
+  getShuvixKnowledgeRootDir,
+  getUserKnowledgeRootDir
+} from '../utils/paths'
 import { createNodeGitHttpClient } from '../utils/nodeGitHttpClient'
 import { toolRuntimeEnvId } from './toolExecEnv'
 
@@ -51,14 +56,24 @@ export function controlPlaneGitUnavailableMessage(targetDir: string): string {
   )
 }
 
+/**
+ * 内置 git 工具只服务控制面显式仓库根：知识库两个根（项目/bot 库与用户库）与 artifacts 根。
+ * 用精确白名单 + realpath containment 判定，不再泛化到整个 `/config` 配置根或 `/data` 目录。
+ */
 export function isControlPlaneGitAllowed(sessionId: string, absDir: string): boolean {
-  return toolRuntimeEnvId(sessionId) === HOST_ENVIRONMENT_ID && isControlPlanePath(absDir)
+  if (toolRuntimeEnvId(sessionId) !== HOST_ENVIRONMENT_ID) return false
+  const roots = [
+    getShuvixKnowledgeRootDir(),
+    getUserKnowledgeRootDir(),
+    join(getShuvixConfigRoot(), 'artifacts')
+  ]
+  return roots.some((root) => isInsideRootResolved(absDir, root))
 }
 
 /**
  * 校验本次 git 调用是否严格落在控制面仓库内：
  * - 非宿主运行环境（如 Unkernel / 远程挂载环境）一律不可用；
- * - 目标绝对路径必须属于控制面存储根（`isControlPlanePath`，含符号链接解析）。
+ * - 目标绝对路径必须属于上述显式控制面仓库根（含符号链接解析）。
  */
 export function assertControlPlaneGitAllowed(sessionId: string, absDir: string): void {
   if (!isControlPlaneGitAllowed(sessionId, absDir)) {

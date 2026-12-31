@@ -96,6 +96,7 @@ import {
 import { botService } from '../services/botService'
 import { providerDao } from '../dao/providerDao'
 import { sessionRecords } from '../services/sessionRecords'
+import { notebookDocumentResourceUri } from '@shuvix/chat-protocol/notebookResources'
 import {
   expectedRemoteWorkspaceCwd,
   isSessionRemoteExecEnv,
@@ -799,13 +800,23 @@ export async function desktopPromptBlocks(ctx: PromptBlocksCtx): Promise<PromptB
     ctx.kind === 'root'
       ? (sessionRecords.pickSettings(ctx.sessionId, ['notebookPath'])?.notebookPath ?? '')
       : ''
+  let notebookResourceUri: string | null = null
+  if (notebookPath) {
+    try {
+      const projectId = sessionRecords.pick(ctx.sessionId, ['projectId'])?.projectId
+      notebookResourceUri = notebookDocumentResourceUri(projectId, notebookPath)
+    } catch {
+      notebookResourceUri = null
+    }
+  }
   return {
     // 环境清单：给了才有那一行。没有命令工具就不说 Shell / Git / OS，没有文件工具就不说工作目录与
     // 临时目录（Chrome 标签页会话）
     environment: renderEnvironment(language, {
       ...(hasFiles
         ? {
-            workingDirectory,
+            // 逻辑资源型笔记本不展示物理工作目录（那是控制面目录）；文档与邻近文件用 shuvix:// 资源地址
+            ...(notebookResourceUri ? {} : { workingDirectory }),
             ...(isRemoteEnv
               ? {}
               : {
@@ -858,7 +869,7 @@ export async function desktopPromptBlocks(ctx: PromptBlocksCtx): Promise<PromptB
     // 打开的文档；它是 ShuviX 自己的文件（按承载项目判，知识库那边隐式启用说明书用的是同一个判定）时
     // 再说这是什么文件、规范在哪一条。不是笔记本会话 → 整块不出
     document: renderDocumentBlock(language, {
-      path: notebookPath,
+      path: notebookResourceUri ?? notebookPath,
       kindGuide: notebookPath
         ? renderDocumentKind(language, {
             kind: shuvixFileKindOfProject(

@@ -28,7 +28,8 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../fileServing', () => ({
   readSandboxLib: fx.readSandboxLib,
-  resolvePreviewTarget: fx.resolvePreviewTarget
+  resolvePreviewTarget: fx.resolvePreviewTarget,
+  resolvePreviewTargetAsync: fx.resolvePreviewTarget
 }))
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info() {}, warn: fx.warn, error() {}, debug() {} })

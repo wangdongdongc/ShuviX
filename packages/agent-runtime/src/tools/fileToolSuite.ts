@@ -544,6 +544,8 @@ abstract class FileToolBase<
     // 其他 shuvix:// 内部资源：在 resolvePath 与 URL 解析前拦截，走 object.type: 'resource' 守卫
     if (isShuvixUri(params.path)) {
       const parsed = resolveResourceUriOrThrow(this.deps.resources, params.path)
+      const refused = this.mode === 'write' ? this.deps.refuseWrite?.(parsed.uri) : null
+      if (refused) throw new Error(refused)
       if (this.deferAskToApply) {
         const facts = await this.deps.resources!.describe(parsed, call)
         if (!facts) {

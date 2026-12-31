@@ -95,7 +95,7 @@ import { installWidgetTokens } from './services/widget/widgetToken'
 import {
   readSandboxLib,
   resolvePreviewFilePath,
-  resolvePreviewTarget,
+  resolvePreviewTargetAsync,
   resolveAbsoluteStreamTarget
 } from './services/fileServing'
 import { shownImageFilePath } from './services/shownImages'
@@ -1366,7 +1366,7 @@ app.whenReady().then(async () => {
     networkService.init({
       fileRoutes: {
         resolvePreviewPath: resolvePreviewFilePath,
-        resolvePreviewTarget,
+        resolvePreviewTarget: resolvePreviewTargetAsync,
         resolveStreamTarget: resolveAbsoluteStreamTarget,
         resolveShownImage: shownImageFilePath,
         resolveLibraryFile: (id) => libraryFileOf(id)?.path,

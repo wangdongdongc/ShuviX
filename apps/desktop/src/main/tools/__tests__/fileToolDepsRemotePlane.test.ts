@@ -96,52 +96,28 @@ beforeEach(() => {
 })
 
 describe('fileToolDeps 控制面 vs 执行面路由分离（D-02 / D-03）', () => {
-  it('D-02 外部默认 execd：控制面路径路由到 controlPlaneFileSystemPort，工作区路径路由到 remotePort，跨平面 rename 抛 EXDEV', async () => {
+  it('D-02 外部默认 execd：物理路径统一路由到 remotePort（不做 /config 前缀特判），同端口 rename 正常转发', async () => {
     const deps = makeDesktopFileToolDeps({ sessionId: 'sess-remote-default' } as ToolContext)
 
-    // 1. 控制面路径（/config/...）-> controlPlaneFileSystemPort
     await deps.port.readFile('/config/knowledge/guide.md')
-    await deps.port.writeFile('/config/agents/custom.md', '# agent')
+    await deps.port.writeFile('/workspace/proj-1/out.txt', 'ok')
     await deps.port.stat('/config/agents/custom.md')
-    await deps.port.readdir('/config/agents')
+    await deps.port.readdir('/workspace/proj-1')
     await deps.port.remove!('/config/agents/old.md')
 
-    expect(state.controlPlanePort.readFile).toHaveBeenCalledWith('/config/knowledge/guide.md')
-    expect(state.controlPlanePort.writeFile).toHaveBeenCalledWith(
-      '/config/agents/custom.md',
-      '# agent'
-    )
-    expect(state.controlPlanePort.stat).toHaveBeenCalledWith('/config/agents/custom.md')
-    expect(state.controlPlanePort.readdir).toHaveBeenCalledWith('/config/agents')
-    expect(state.controlPlanePort.remove).toHaveBeenCalledWith('/config/agents/old.md')
-    expect(state.remotePort.readFile).not.toHaveBeenCalled()
-    expect(state.remotePort.writeFile).not.toHaveBeenCalled()
+    expect(state.remotePort.readFile).toHaveBeenCalledWith('/config/knowledge/guide.md')
+    expect(state.remotePort.writeFile).toHaveBeenCalledWith('/workspace/proj-1/out.txt', 'ok')
+    expect(state.remotePort.stat).toHaveBeenCalledWith('/config/agents/custom.md')
+    expect(state.remotePort.readdir).toHaveBeenCalledWith('/workspace/proj-1')
+    expect(state.remotePort.remove).toHaveBeenCalledWith('/config/agents/old.md')
+    expect(state.controlPlanePort.readFile).not.toHaveBeenCalled()
+    expect(state.controlPlanePort.writeFile).not.toHaveBeenCalled()
     expect(state.nodePort.readFile).not.toHaveBeenCalled()
 
-    // 2. 工作区路径（/workspace/...）-> remotePort
-    await deps.port.readFile('/workspace/proj-1/README.md')
-    await deps.port.writeFile('/workspace/proj-1/out.txt', 'ok')
-    expect(state.remotePort.readFile).toHaveBeenCalledWith('/workspace/proj-1/README.md')
-    expect(state.remotePort.writeFile).toHaveBeenCalledWith('/workspace/proj-1/out.txt', 'ok')
-
-    // 3. 同平面 rename 各自正常转发
-    await deps.port.rename!('/config/a.md', '/config/b.md')
-    expect(state.controlPlanePort.rename).toHaveBeenCalledWith('/config/a.md', '/config/b.md')
-
-    await deps.port.rename!('/workspace/proj-1/a.ts', '/workspace/proj-1/b.ts')
-    expect(state.remotePort.rename).toHaveBeenCalledWith(
-      '/workspace/proj-1/a.ts',
-      '/workspace/proj-1/b.ts'
-    )
-
-    // 4. 跨平面 rename 抛 EXDEV（双向均拦）
-    await expect(
-      deps.port.rename!('/config/secret.md', '/workspace/proj-1/leak.md')
-    ).rejects.toMatchObject({ code: 'EXDEV' })
-
-    await expect(
-      deps.port.rename!('/workspace/proj-1/a.md', '/config/hijack.md')
-    ).rejects.toMatchObject({ code: 'EXDEV' })
+    // 非 URI 的物理路径 rename 在同一个执行端口上转发（控制面资源由 shuvix:// Gateway 分支负责，不经物理 port）
+    await deps.port.rename!('/config/a.md', '/workspace/proj-1/b.md')
+    expect(state.remotePort.rename).toHaveBeenCalledWith('/config/a.md', '/workspace/proj-1/b.md')
+    expect(state.controlPlanePort.rename).not.toHaveBeenCalled()
 
     // 相对路径在外部默认 execd 下按 POSIX 路径解析到 workingDirectory
     expect(deps.resolvePath('src/app.ts', 'read')).toBe('/workspace/proj-1/src/app.ts')

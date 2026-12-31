@@ -9,6 +9,8 @@ import { homedir } from 'os'
 import { projectContextIdOf } from '@shuvix/chat-protocol/botSession'
 import { projectDao } from '../dao/projectDao'
 import { sessionRecords } from './sessionRecords'
+import { isShuvixUri, parseResourceUri } from '@shuvix/chat-protocol/resourceUri'
+import { notebookDocumentResourceUri } from '@shuvix/chat-protocol/notebookResources'
 import { sessionAcl } from './acl'
 import { sessionService } from './sessionService'
 export { sessionRuntimeEnvId, expectedRemoteWorkspaceCwd } from './sessionExecEnv'
@@ -842,12 +844,20 @@ export function resolveProjectConfig(sessionId: string): ProjectConfig {
 }
 
 /**
- * 笔记本会话自己那份文档的绝对路径（notebookPath 按会话工作目录解析）；不是笔记本会话 → null。
- * doc_* 的磁盘回落读写它；write / edit 不许碰它（只经 doc_* 改，见 fileToolDeps 的 refuseWrite）。
+ * 笔记本会话自己那份文档的逻辑 URI（控制面资源型笔记本）或绝对路径（普通/执行面笔记本）；
+ * 不是笔记本会话 → null。doc_* 的磁盘回落读写它；write / edit 不许碰它（只经 doc_* 改）。
  */
 export function resolveSessionDocument(sessionId: string): string | null {
   const notebookPath = sessionRecords.pickSettings(sessionId, ['notebookPath'])?.notebookPath
   if (!notebookPath) return null
+  let resourceUri: string | null = null
+  try {
+    const projectId = sessionRecords.pick(sessionId, ['projectId'])?.projectId
+    resourceUri = notebookDocumentResourceUri(projectId, notebookPath)
+  } catch {
+    resourceUri = null
+  }
+  if (resourceUri) return resourceUri
   return resolveToCwd(notebookPath, resolveProjectConfig(sessionId).workingDirectory)
 }
 
@@ -859,9 +869,13 @@ export function sessionDocumentKind(sessionId: string): ShuvixFileKind | null {
   return shuvixFileKindOfProject(sessionRecords.pick(sessionId, ['projectId'])?.projectId)
 }
 
-/** 这个路径是不是这条会话自己那份文档（跟过链接、按文件系统的大小写规则比） */
+/** 这个路径 / 逻辑 URI 是不是这条会话自己那份文档 */
 export function isSessionDocument(sessionId: string, path: string): boolean {
   const doc = resolveSessionDocument(sessionId)
   if (!doc) return false
+  if (isShuvixUri(doc)) {
+    return isShuvixUri(path) && parseResourceUri(path)?.uri === parseResourceUri(doc)?.uri
+  }
+  if (isShuvixUri(path)) return false
   return resolve(doc) === resolve(path) || resolveRealPath(doc) === resolveRealPath(path)
 }

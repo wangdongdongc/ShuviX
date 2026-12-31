@@ -10,17 +10,6 @@ import { createReadStream, realpathSync, type Stats } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { DirEntry, FileStat, FileSystemPort } from '@shuvix/agent-runtime'
-import {
-  getBuiltinAgentsDir,
-  getBuiltinHooksDir,
-  getBuiltinKnowledgeDir,
-  getBuiltinPoliciesDir,
-  getBuiltinSkillsDir,
-  getDataDir,
-  getDefaultSkillsDir,
-  getShuvixConfigRoot
-} from '../paths'
-import { isExternalDefaultExecd } from '../execd/defaultExecClient'
 
 /**
  * 将路径沿真实符号链接解析到底（目标尚不存在时沿最近存在的祖先目录做 realpath，再拼回尾部）。
@@ -53,51 +42,6 @@ export function isInsideRootResolved(target: string, root: string): boolean {
   if (!root) return false
   if (!isInsideRoot(target, root)) return false
   return isInsideRoot(resolveRealPathOrAncestor(target), resolveRealPathOrAncestor(root))
-}
-
-/**
- * 判断绝对路径是否落在控制面自身存储根内（`/config`、`/data` 或内置只读资源目录）。
- * 这些文件恒存在于控制面本机文件系统（如知识库管理员、笔记本编辑 Agent/Skill/Policy/Bot），
- * 不应路由给外部 `shuvix-execd` 执行容器。
- */
-export function isControlPlanePath(absPath: string): boolean {
-  if (!absPath) return false
-  // 外部默认执行环境模式下，用户技能目录（~/.shuvix/skills）归属执行面而非控制面：
-  // 即使控制面与执行面恰好共用相同 $HOME 路径，也不应把执行面技能 SKILL.md 误路由到控制面本地 fs。
-  // 组件源码目录（<config>/widgets）同理：agent 经 shuvix://widget/<id> 访问，物理路径不再享受控制面特殊路由。
-  if (isExternalDefaultExecd()) {
-    try {
-      const skillsDir = getDefaultSkillsDir()
-      if (skillsDir && isInsideRootResolved(absPath, skillsDir)) {
-        return false
-      }
-      // 不调用会创建目录的 getWidgetsDir()：纯路径判定不建目录
-      const widgetsRoot = join(getShuvixConfigRoot(), 'widgets')
-      if (isInsideRootResolved(absPath, widgetsRoot)) {
-        return false
-      }
-    } catch {
-      // ignore in unit tests with partial path mocks
-    }
-  }
-  const roots: string[] = []
-  for (const fn of [
-    getShuvixConfigRoot,
-    getDataDir,
-    getBuiltinKnowledgeDir,
-    getBuiltinAgentsDir,
-    getBuiltinSkillsDir,
-    getBuiltinPoliciesDir,
-    getBuiltinHooksDir
-  ]) {
-    try {
-      const r = fn()
-      if (r) roots.push(r)
-    } catch {
-      // ignore in unit tests with partial path mocks
-    }
-  }
-  return roots.some((root) => isInsideRootResolved(absPath, root))
 }
 
 async function safeLstat(p: string): Promise<Stats | null> {

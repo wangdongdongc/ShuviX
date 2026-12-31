@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
-import type { AclEntry } from '@shuvix/chat-protocol/sessionAcl'
+import { canChangeAclAccess, type AclEntry } from '@shuvix/chat-protocol/sessionAcl'
 import {
   AsyncSessionAclService,
   InMemorySessionAclDao,
@@ -456,5 +456,73 @@ describe('planDerivedAclReconcile widgetDir 旧路径行清理与 resource 派�
     } finally {
       await db.close()
     }
+  })
+})
+
+describe('planDerivedAclReconcile document 资源行对账', () => {
+  const SID = 's1'
+  const derivedDoc: DerivedPathEntry = {
+    kind: 'resource',
+    source: 'document',
+    sourceKey: '',
+    target: 'shuvix://agent/a1',
+    access: 'write'
+  }
+  const makeDocRow = (over: Partial<AclEntry> & Pick<AclEntry, 'id'>): AclEntry => ({
+    sessionId: SID,
+    kind: 'resource',
+    source: 'document',
+    sourceKey: '',
+    target: 'shuvix://agent/a1',
+    access: 'write',
+    createdAt: 100,
+    updatedAt: 100,
+    ...over
+  })
+
+  it('RDC-D1 旧物理路径 document 行替换为 resource document 行', () => {
+    const legacy = makeDocRow({
+      id: 'old-path-doc',
+      kind: 'path',
+      target: '/phys/agents/a1.md',
+      access: 'read'
+    })
+    const plan = planDerivedAclReconcile([legacy], SID, [derivedDoc], 5000, () => 'new-doc-id')
+    expect(plan.toDelete).toEqual([legacy.id])
+    expect(plan.toDelete).toHaveLength(1)
+    expect(plan.toInsert).toHaveLength(1)
+    expect(plan.toInsert[0]).toMatchObject({
+      id: 'new-doc-id',
+      sessionId: SID,
+      kind: 'resource',
+      source: 'document',
+      sourceKey: '',
+      target: 'shuvix://agent/a1',
+      access: 'write'
+    })
+    expect(plan.toUpdate).toEqual([])
+  })
+
+  it('RDC-D2 用户把 resource document 行改成 read 后对账保持不变', () => {
+    const narrowed = makeDocRow({ id: 'doc-read', access: 'read' })
+    expect(canChangeAclAccess(narrowed)).toBe(true)
+    const plan = planDerivedAclReconcile([narrowed], SID, [derivedDoc], 5000, () => 'unused')
+    expect(plan.toUpdate).toEqual([])
+    expect(plan.toDelete).toEqual([])
+    expect(plan.toInsert).toEqual([])
+  })
+
+  it('RDC-D3 并存的 user path 行不会被对账删除', () => {
+    const userRow = makeDocRow({
+      id: 'user-path',
+      kind: 'path',
+      source: 'user',
+      target: '/data/a.md',
+      access: 'read'
+    })
+    const plan = planDerivedAclReconcile([userRow], SID, [derivedDoc], 5000, () => 'doc-1')
+    expect(plan.toDelete).toEqual([])
+    expect(plan.toUpdate).toEqual([])
+    expect(plan.toInsert).toHaveLength(1)
   })
 })

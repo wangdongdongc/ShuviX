@@ -117,6 +117,36 @@ describe('serveFileRoute 执行面分流', () => {
     expect(deps.resolvePreviewPath).not.toHaveBeenCalled()
   })
 
+  it('PFR-5 resolvePreviewTarget 返回 Promise<PreviewRouteTarget> 时正确 await 并分发流式读取', async () => {
+    const target: PreviewRouteTarget = {
+      kind: 'local',
+      absolutePath: '/resolved/logical-resource.md'
+    }
+    const judgePath = vi.fn((_path: string, _route: FileRoute): GateVerdict => verdict(true))
+    const deps = {
+      ...baseDeps(),
+      resolvePreviewTarget: vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 5))
+        return target
+      }),
+      judgePath
+    }
+    const res = makeRes()
+    await serveFileRoute(
+      'preview',
+      req,
+      res as unknown as ServerResponse,
+      new URL('http://x/files/preview?session=s1&path=custom.md'),
+      deps
+    )
+    expect(deps.resolvePreviewTarget).toHaveBeenCalledWith('s1', 'custom.md')
+    expect(judgePath).toHaveBeenCalledWith('/resolved/logical-resource.md', 'preview')
+    expect(h.sendFile).toHaveBeenCalledTimes(1)
+    expect(h.sendFile.mock.calls[0]?.[2]).toBe('/resolved/logical-resource.md')
+    expect(h.sendExec).not.toHaveBeenCalled()
+    expect(deps.resolvePreviewPath).not.toHaveBeenCalled()
+  })
+
   it('FRX-02 preview exec target 被 judgePath 拒绝 → 403 且 getClient / 两个 send 均 0 次', async () => {
     const target = execTarget('/mnt/exec/a.pdf', '/host-map/a.pdf')
     const judgePath = vi.fn(

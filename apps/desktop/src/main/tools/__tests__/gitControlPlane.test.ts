@@ -104,6 +104,7 @@ import {
   controlPlaneGitUnavailableMessage,
   isControlPlaneGitAllowed
 } from '../git'
+import { getShuvixConfigRoot, getShuvixKnowledgeRootDir } from '../../utils/paths'
 
 const tempDirs: string[] = []
 let prevConfigDir: string | undefined
@@ -435,6 +436,41 @@ describe('桌面内置 git 工具控制面限制（Group B）', () => {
       expect(state.writeGuards).toEqual([])
       expect(state.gitOps).toEqual([])
       expect(state.getDefaultExecClient).not.toHaveBeenCalled()
+    }
+  )
+})
+
+describe('isControlPlaneGitAllowed 白名单边界', () => {
+  it('GIT-WL-1 host 环境下 shuvix 知识库根内的目录允许使用内置 git', () => {
+    const kbDir = join(getShuvixKnowledgeRootDir(), 'bundle-1')
+    nodeFs.mkdirSync(kbDir, { recursive: true })
+    expect(state.runtimeEnvId).toBe(HOST_ENVIRONMENT_ID)
+    expect(isControlPlaneGitAllowed('sess-cp-git', kbDir)).toBe(true)
+  })
+
+  it('GIT-WL-2 agents 与 policies 不在 git 白名单，artifacts 在白名单', () => {
+    const agentsDir = join(getShuvixConfigRoot(), 'agents')
+    const policiesDir = join(getShuvixConfigRoot(), 'policies')
+    const artifactsDir = join(getShuvixConfigRoot(), 'artifacts', 'sess-cp-git')
+    for (const d of [agentsDir, policiesDir, artifactsDir]) nodeFs.mkdirSync(d, { recursive: true })
+
+    expect(isControlPlaneGitAllowed('sess-cp-git', agentsDir)).toBe(false)
+    expect(isControlPlaneGitAllowed('sess-cp-git', policiesDir)).toBe(false)
+    expect(isControlPlaneGitAllowed('sess-cp-git', artifactsDir)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'GIT-WL-3 知识库目录内指向 agents 的逃逸 symlink 不被白名单放行',
+    () => {
+      const agentsDir = join(getShuvixConfigRoot(), 'agents')
+      const kbDir = join(getShuvixKnowledgeRootDir(), 'bundle-1')
+      nodeFs.mkdirSync(agentsDir, { recursive: true })
+      nodeFs.mkdirSync(kbDir, { recursive: true })
+      const escapeLink = join(kbDir, 'escape-agents')
+      nodeFs.symlinkSync(agentsDir, escapeLink)
+
+      expect(isControlPlaneGitAllowed('sess-cp-git', escapeLink)).toBe(false)
+      expect(isControlPlaneGitAllowed('sess-cp-git', join(escapeLink, 'nested'))).toBe(false)
     }
   )
 })

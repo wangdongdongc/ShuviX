@@ -21,6 +21,7 @@ import {
   type ParsedResourceUri
 } from '@shuvix/chat-protocol/resourceUri'
 import { WIDGET_ID_REGEX } from '@shuvix/chat-protocol/widgetServers'
+import { KNOWLEDGE_BOT_BASE, KNOWLEDGE_PROJECT_BASE } from '@shuvix/chat-protocol/knowledge'
 import { SepError, type ExecClient } from '@shuvix/exec-client'
 import {
   builtinMdFileNames,
@@ -161,6 +162,13 @@ function localToday(): string {
 
 // ─── Knowledge Provider ──────────────────────────────────────────
 
+/**
+ * 解析 knowledge 资源的 `<base>` 段：
+ * 1. 优先会话已启用的库别名（`project` / `bot` / `shuvix` / 已勾选用户库）；
+ * 2. 再支持显式的全局库标识（跨项目 `project:<projectId>`、跨 bot `bot:<key>`、未勾选的用户库名）——
+ *    供绑定了特定知识条目的笔记本会话或跨会话引用定位精确 bundle。非已启用库的免询问读/写不由此开启，
+ *    仍由 `describe` 的 `enabled=false` 经 `ask-on-resource-access` 或 ACL 资源行决定。
+ */
 async function resolveKnowledgeTarget(
   sessionId: string,
   base: string
@@ -168,7 +176,37 @@ async function resolveKnowledgeTarget(
   if (!base) return null
   const kb = await loadKnowledge()
   const res = await kb.resolveBase(sessionId, base)
-  return 'error' in res ? null : res
+  if (!('error' in res)) return res
+
+  const name = base.trim()
+  const validSeg = (s: string): boolean =>
+    !!s && !/[/\\]/.test(s) && s !== '.' && s !== '..' && !s.includes('\0')
+
+  if (name.startsWith('project:')) {
+    const projectId = name.slice('project:'.length)
+    if (!validSeg(projectId)) return null
+    const bundle = kb.projectBundleId(projectId)
+    const dir = kb.bundleDir(bundle)
+    return existsSync(dir) ? { bundle, dir, label: `project knowledge base (${projectId})` } : null
+  }
+  if (name.startsWith('bot:')) {
+    const key = name.slice('bot:'.length)
+    if (!validSeg(key)) return null
+    const bundle = kb.botBundleId(key)
+    const dir = kb.bundleDir(bundle)
+    return existsSync(dir) ? { bundle, dir, label: 'bot knowledge base' } : null
+  }
+  if (
+    name !== KNOWLEDGE_PROJECT_BASE &&
+    name !== KNOWLEDGE_BOT_BASE &&
+    kb.isValidLibraryName(name) &&
+    !name.startsWith('.')
+  ) {
+    const bundle = kb.userBundleId(name)
+    const dir = kb.bundleDir(bundle)
+    return existsSync(dir) ? { bundle, dir, label: `knowledge base "${name}"` } : null
+  }
+  return null
 }
 
 function createKnowledgeProvider(): ResourceProvider {
@@ -204,6 +242,11 @@ function createKnowledgeProvider(): ResourceProvider {
           displayLabel: uri.uri
         }
       }
+      const kb = await loadKnowledge()
+      const bases = await kb.listBases(ctx.sessionId)
+      const enabled = bases.some(
+        (b) => b.base === uri.target || b.base.normalize('NFC') === uri.target.normalize('NFC')
+      )
       return {
         kind: 'knowledge',
         uri: uri.uri,
@@ -211,7 +254,7 @@ function createKnowledgeProvider(): ResourceProvider {
         ...(uri.relPath ? { relPath: uri.relPath } : {}),
         readonly: !!target.readonly,
         owned: false,
-        enabled: true,
+        enabled,
         displayLabel: uri.relPath ? `${target.label} / ${uri.relPath}` : target.label
       }
     },
@@ -864,6 +907,9 @@ function createBotProvider(): ResourceProvider {
       return await localReadBytes(abs)
     },
 
+    resolveLocalPath: async (uri) =>
+      uri.target ? await resolveBotPath(uri.target, uri.uri) : null,
+
     list: async (uri) => {
       if (uri.target) {
         throw new ResourceError('NOT_DIRECTORY', uri.uri, `Not a directory: ${uri.uri}`)
@@ -969,6 +1015,9 @@ function createFlatMdFolderProvider(
       const abs = safeSubPath(getDir(), uri.target, uri.uri)
       return await localReadBytes(abs)
     },
+
+    resolveLocalPath: async (uri) =>
+      uri.target ? safeSubPath(getDir(), uri.target, uri.uri) : null,
 
     list: async (uri) => {
       if (uri.target) {
@@ -1115,6 +1164,11 @@ function createRegistryProvider(
         throw new ResourceError('NOT_FOUND', uri.uri, `Resource not found: ${uri.uri}`)
       }
       return await localReadBytes(resolved.abs)
+    },
+
+    resolveLocalPath: async (uri) => {
+      if (!uri.target) return null
+      return resolveRegistryFile(uri.target, uri.uri, getUserDir, getBuiltinDir)?.abs ?? null
     },
 
     list: async (uri) => {
@@ -1526,6 +1580,15 @@ function createBuiltinSkillProvider(): ResourceProvider {
     readBytes: async (uri) => {
       await skillDirExists(uri.target, uri.uri)
       return await localReadBytes(skillRootAbs(uri.target, uri.relPath, uri.uri))
+    },
+
+    resolveLocalPath: async (uri) => {
+      if (!uri.target) return null
+      try {
+        return skillRootAbs(uri.target, uri.relPath, uri.uri)
+      } catch {
+        return null
+      }
     },
 
     list: async (uri): Promise<ResourceDirEntry[]> => {

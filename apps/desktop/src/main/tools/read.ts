@@ -13,7 +13,6 @@
 import { mkdir, readFile, writeFile } from 'fs/promises'
 import { basename, dirname, join, posix as posixPath } from 'path'
 import { nativeImage } from 'electron'
-import { HOST_ENVIRONMENT_ID } from '@shuvix/chat-protocol/runtimeEnvironment'
 import { parseLibraryLink } from '@shuvix/chat-protocol/fileLibrary'
 import { SepError } from '@shuvix/exec-client'
 import {
@@ -44,12 +43,9 @@ import {
   IMAGE_MIME_BY_EXT,
   detectTextFile
 } from '../utils/toolUtils/binaryDetect'
-import {
-  controlPlaneFileSystemPort,
-  isControlPlanePath
-} from '../utils/toolUtils/controlPlaneFsPort'
+import { controlPlaneFileSystemPort } from '../utils/toolUtils/controlPlaneFsPort'
 import { TOOL_ABORTED, type ToolContext } from '../services/toolContext'
-import { isToolRemoteExecEnv, resolveToolExecEnv, toolRuntimeEnvId } from './toolExecEnv'
+import { isToolRemoteExecEnv, resolveToolExecEnv } from './toolExecEnv'
 import { makeDesktopFileToolDeps, READ_DESCRIPTION } from './fileToolDeps'
 import { registerBuiltinTool } from '../services/toolRegistry'
 import { ReadParamsSchema } from '@shuvix/agent-runtime'
@@ -67,15 +63,12 @@ function isUrl(path: string): boolean {
 }
 
 /**
- * 远端 / Unkernel 执行环境下，判断目标是否位于控制面本地文件系统：
- * - 文件库链接（`shuvix://file/<id>`）恒在控制面本地（即使会话运行在 Unkernel VM 中）；
- * - 双容器外部默认 `shuvix-execd`（`envId === 'host'`）下，控制面 `/config`、`/data` 与内置目录路径原地读写；
- * - 桌面本机模式下控制面与执行面同机，统一走 `shuvix-execd`；非默认运行环境的普通路径恒走对应 `execd`。
+ * 远端 / 外部执行环境下是否走控制面本地读取：只有带显式文件库标识（`shuvix://file/<id>`）的读取
+ * 恒在控制面本地。普通物理路径一律按执行面处理（其余内部资源已走 `shuvix://` ResourceGateway 分支）。
  */
-function isControlPlaneLocal(sessionId: string, portPath: string, displayPath?: string): boolean {
+function isControlPlaneLocal(sessionId: string, _portPath: string, displayPath?: string): boolean {
   if (!isToolRemoteExecEnv(sessionId)) return false
-  if (displayPath && parseLibraryLink(displayPath) !== null) return true
-  return toolRuntimeEnvId(sessionId) === HOST_ENVIRONMENT_ID && isControlPlanePath(portPath)
+  return Boolean(displayPath && parseLibraryLink(displayPath) !== null)
 }
 
 function isExecCancelError(err: unknown, signal?: AbortSignal): boolean {
