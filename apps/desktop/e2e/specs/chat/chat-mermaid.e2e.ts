@@ -482,8 +482,10 @@ describe('对话里的 mermaid 图', () => {
     try {
       const geo = await until(async () => {
         const g = await mermaid.geometry()
-        return g.contentWidth > 0 && g.contentWidth < 620 ? g : null
-      }, 'mermaid figure cell narrower than 620px under the emulated viewport')
+        // 视口变化后容器先变窄，图的宽度要等 ResizeObserver 回调后的下一次渲染。
+        if (g.contentWidth <= 0 || g.contentWidth >= 620) return null
+        return Math.abs(g.svg.width - g.contentWidth) <= 1 ? g : null
+      }, 'mermaid SVG fits the narrowed cell within 1px under the emulated viewport')
       expect(geo.viewBox.width, JSON.stringify(geo)).toBeGreaterThan(geo.viewBox.height)
       expect(geo.viewBox.width, JSON.stringify(geo)).toBeGreaterThan(geo.contentWidth + 1)
       expect(Math.abs(geo.svg.width - geo.contentWidth), JSON.stringify(geo)).toBeLessThanOrEqual(1)
