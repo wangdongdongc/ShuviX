@@ -503,6 +503,7 @@ export {
 export { BaseTool, type ToolReplay } from './tools/baseTool'
 export { toolCallScope, callOwnerOf, type ToolCallScope, type CallOwner } from './tools/toolCall'
 export {
+  PROGRAM_TEXT_BYTES,
   backstopOutputLimits,
   OUTPUT_BACKSTOP_FACTOR,
   type DurableOutputLimits,

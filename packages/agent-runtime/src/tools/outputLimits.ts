@@ -16,6 +16,13 @@
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from '../fileTools/truncate'
 import type { TruncateStrategy } from '../toolOutput/spill'
 
+/** Only tools never offered to the model may use this larger, per-call text budget. */
+export const PROGRAM_TEXT_BYTES = 1024 * 1024
+
+export function programOnly(callers?: readonly string[]): boolean {
+  return callers?.includes('tools') === true && !callers.includes('model')
+}
+
 /** durable `ToolRegistration.outputLimits` 的形状 */
 export interface DurableOutputLimits {
   readonly maxBytes: number

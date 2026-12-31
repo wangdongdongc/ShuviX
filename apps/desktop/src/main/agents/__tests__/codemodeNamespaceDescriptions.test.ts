@@ -76,10 +76,7 @@ vi.mock('../../services/skillService', () => ({
   }
 }))
 vi.mock('../../services/skillTool', () => ({
-  SkillTool: class {
-    readonly hasSkills = false
-    readonly skillNames: string[] = []
-  }
+  createSkillTool: async () => ({ hasSkills: false, skillNames: [] })
 }))
 vi.mock('../AgentTool', () => ({ createAgentTool: mocks.createAgentTool }))
 vi.mock('../../services/artifacts/pins', () => ({ pinCallingReply: vi.fn() }))

@@ -36,7 +36,12 @@ import type {
   ToolRegistration
 } from '@earendil-works/pi-durable'
 import type { Context } from '@earendil-works/chord/context'
-import { backstopOutputLimits, type DurableOutputLimits } from '../tools/outputLimits'
+import {
+  PROGRAM_TEXT_BYTES,
+  programOnly,
+  backstopOutputLimits,
+  type DurableOutputLimits
+} from '../tools/outputLimits'
 import { toolErrorResult, type AnyTool, type ToolContent } from '../tools/toolResult'
 import {
   processToolOutput,
@@ -128,11 +133,20 @@ export function wrapDurableOutput(tool: AnyTool, opts: WrapDurableOutputOptions)
   const maxLines = opts.maxLines ?? caps.outputMaxLines
   const { spill, sink } = opts
   // durable 那一道截断只当兜底：实际所用上限的两倍（一个文本块截完恰在上限之内，两个也碰不到它）
-  const outputLimits: DurableOutputLimits = backstopOutputLimits({
-    outputStrategy: strategy,
-    outputMaxBytes: maxBytes,
-    outputMaxLines: maxLines
-  })
+  // pi-durable builds schema-less nested values from the *bounded* output. Both
+  // budgets must cover the whole value; a preview is not a valid program input.
+  const program = programOnly(tool.callers) && tool.structuredOutputSchema === undefined
+  const outputLimits: DurableOutputLimits = program
+    ? {
+        maxBytes: PROGRAM_TEXT_BYTES,
+        maxLines: PROGRAM_TEXT_BYTES + 1,
+        retain: 'head'
+      }
+    : backstopOutputLimits({
+        outputStrategy: strategy,
+        outputMaxBytes: maxBytes,
+        outputMaxLines: maxLines
+      })
 
   const wrappedExecute: ToolRegistration['execute'] = async (args, api, context) => {
     // api 是普通对象（durable 明说包装器可以展开它）：只换掉 output，记下工具有没有经它汇报过输出
@@ -160,6 +174,26 @@ export function wrapDurableOutput(tool: AnyTool, opts: WrapDurableOutputOptions)
     if (result.output === undefined && reportedOutput) return result
 
     const callSink = spillSinkFor(sink, spill, api, context)
+    if (program && result.output) {
+      const texts = result.output.filter((block) => block.type === 'text')
+      const encoder = new TextEncoder()
+      // pi-codemode joins text blocks with newlines. Avoid encoding an
+      // arbitrarily large block just to find out it exceeds the budget.
+      let remaining = PROGRAM_TEXT_BYTES - Math.max(0, texts.length - 1)
+      for (const { text } of texts) {
+        remaining -= text.length > remaining ? text.length : encoder.encode(text).length
+        if (remaining < 0) {
+          const saved = await callSink
+            ?.write(api.callId, texts.map((t) => t.text).join('\n'))
+            .catch(() => null)
+          return toolErrorResult(
+            `Text output exceeds the ${PROGRAM_TEXT_BYTES} byte limit. Filter or page the result.${saved ? ` Full output: ${saved.locator}` : ''}`
+          )
+        }
+      }
+      if (texts.some((t) => t.text.length > 0) || result.output.some((b) => b.type === 'image'))
+        return result
+    }
     let truncated = false
     let persisted = false
     const diagnostics: ToolDiagnostic[] = []

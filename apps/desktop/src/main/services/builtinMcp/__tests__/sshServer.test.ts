@@ -3071,6 +3071,38 @@ describe('ssh 托管主机执行面原地 spill_uri 落盘', () => {
     return { client, clientTransport, execCalls }
   }
 
+  it('CM-L01: 托管 SSH exec 程序化调用下发 1 MiB 上限，spill 返回带 locator 的错误', async () => {
+    writeConfig('')
+    const { client, clientTransport, execCalls } = await openManaged({
+      onSshExec: async () => ({
+        stdout: 'partial output',
+        stderr: '',
+        exit_code: 0,
+        timed_out: false,
+        aborted: false,
+        spilled: true,
+        total_bytes: 1_048_577,
+        total_lines: 1
+      })
+    })
+    try {
+      const result = await callTool(
+        client,
+        'exec',
+        execArgs({ host: 'managed-prod', command: 'cat big.json' }),
+        {
+          'shuvix.dev/toolCallId': 'cm-large',
+          'shuvix.dev/programmatic': '1'
+        }
+      )
+      expect(execCalls[0].inline_max_bytes).toBe(1_048_576)
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('shuvix://tool-result/cm-large.txt')
+    } finally {
+      await clientTransport.close()
+    }
+  })
+
   it('SSHS-SP-01: 托管 SSH exec 下发 spill_uri 与 inline_max_bytes，并清洗 toolCallId（含空串兜底）', async () => {
     writeConfig('')
     const { client, clientTransport, execCalls } = await openManaged({ sessionId: 'sess-safe-01' })

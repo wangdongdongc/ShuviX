@@ -11,6 +11,8 @@
  */
 import {
   defineExtension,
+  hook,
+  ToolTask,
   section,
   type Extension,
   type ToolRegistration
@@ -22,6 +24,7 @@ import {
   type CodemodeToolOptions
 } from '@earendil-works/pi-durable/codemode'
 import type { JsonSchema } from '@earendil-works/pi-schema'
+import { withCodemodeUtf8 } from './codemodeUtf8'
 import type { CodemodeHostConfig } from './seams'
 
 export { CODEMODE_TOOL_NAME }
@@ -163,7 +166,7 @@ export function renderCompactCodemodeSection(
   )
 
   const blocks: string[] = [
-    'All tools declared in your tool list (except model-only tools) can also be called inside `codemode` via `await tools.<name>(args)`. Use `await describeTool(name)` if you need a tool’s return type or full signature.'
+    'All tools declared in your tool list (except model-only tools) can also be called inside `codemode` via `await tools.<name>(args)`. Use `await describeTool(name)` if you need a tool’s return type or full signature. UTF-8: `new TextEncoder().encode(str).toBase64()` and `new TextDecoder().decode(Uint8Array.fromBase64(b64))`. Filter or page large tool results; program-only text is limited to 1 MiB per call.'
   ]
 
   if (ungroupedHiddenTools.length > 0) {
@@ -187,9 +190,35 @@ export function renderCompactCodemodeSection(
 }
 
 export function createCompactCodemodeExtension(options: CodemodeToolOptions): Extension {
-  const base = createCodemodeExtension(options)
+  const base = createCodemodeExtension({ ...options, sandbox: withCodemodeUtf8(options.sandbox) })
   return defineExtension({
     ...base,
+    hooks: [
+      ...(base.hooks ?? []),
+      // Dual-entry tools (e.g. bash) may have already spilled upstream. Durable
+      // only passes text to schema-less scripts, not the accompanying diagnostics.
+      hook(ToolTask, {
+        afterTool(call, result) {
+          if (!call.parent || result.isError || result.structuredOutput !== undefined) return
+          const notices = result.diagnostics?.filter(
+            (d) => d.code === 'spilled' || d.code === 'truncated'
+          )
+          if (!notices?.length) return
+          return {
+            ...result,
+            isError: true,
+            output: [
+              {
+                type: 'text',
+                text:
+                  notices.map((d) => d.message).join('\n') +
+                  '\nFilter or page the output instead of parsing a preview.'
+              }
+            ]
+          }
+        }
+      })
+    ],
     sections: [
       section('codemode', (input) =>
         renderCompactCodemodeSection(

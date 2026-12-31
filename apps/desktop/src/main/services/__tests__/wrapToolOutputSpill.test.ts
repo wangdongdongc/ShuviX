@@ -1,5 +1,5 @@
 /**
- * WTS —— 包装器 + 真 processToolOutput 的整条链（不桩后处理，只桩 electron 的 userData）。
+ * WTS —— 包装器 + 真 processToolOutput 的整条链（不桩后处理，桩执行面 writeBytes，将会话资源映射到临时目录）。
  *
  * W-S* 钉的是「包装器交过去了什么」，这里钉的是「交过去之后盘上、正文里、诊断里到底是什么」：
  *  - `spill:false` 一路走到底 —— 目录都不建，正文里、诊断里都没有那句取不回来的指路；
@@ -14,15 +14,24 @@
 import { describe, it, expect, afterAll, vi } from 'vitest'
 import type { AnyTool } from '@shuvix/agent-runtime'
 import { executeTool } from '@shuvix/agent-runtime/tools/testing/invokeTool'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-/** 假 userData —— 落盘走真实的 utils/paths.ts */
+/** 假执行面资源根目录 */
 const USER_DATA_DIR = join(tmpdir(), `shuvix-wts-test-${Date.now()}`)
 
 vi.mock('electron', () => ({
   app: { getPath: () => USER_DATA_DIR, getVersion: () => '9.9.9' }
+}))
+vi.mock('../../utils/execd/defaultExecClient', () => ({
+  getDefaultExecClient: async () => ({
+    writeBytes: async (uri: string, bytes: Uint8Array) => {
+      const [, sid, name] = new URL(uri).pathname.split('/')
+      mkdirSync(resultsDir(sid), { recursive: true })
+      writeFileSync(join(resultsDir(sid), name), bytes)
+    }
+  })
 }))
 vi.mock('../toolContext', () => ({ TOOL_ABORTED: 'Aborted' }))
 vi.mock('../../logger', () => ({
@@ -111,10 +120,12 @@ describe('WTS 包装器 + 真 processToolOutput', () => {
     const b = locatorOf(spilled[1].message)
 
     expect(a).not.toBe(b)
-    expect(readFileSync(a, 'utf-8')).toBe(first)
-    expect(readFileSync(b, 'utf-8')).toBe(second)
-    expect(a.startsWith(resultsDir(sid))).toBe(true)
-    expect(b.startsWith(resultsDir(sid))).toBe(true)
+    const storedText = (uri: string): string => {
+      expect(uri).toMatch(/^shuvix:\/\/tool-result\/[^/]+$/)
+      return readFileSync(join(resultsDir(sid), new URL(uri).pathname.slice(1)), 'utf-8')
+    }
+    expect(storedText(a)).toBe(first)
+    expect(storedText(b)).toBe(second)
     // 路径只在诊断里：两段正文都只是各自的预览
     expect(textOf(result as { content: unknown[] }, 0)).not.toContain(a)
     expect(textOf(result as { content: unknown[] }, 1)).not.toContain(b)

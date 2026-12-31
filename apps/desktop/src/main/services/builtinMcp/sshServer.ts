@@ -20,6 +20,7 @@ import {
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import {
   DEFAULT_MAX_BYTES,
+  PROGRAM_TEXT_BYTES,
   builtinCallOwnerOf,
   formatSize,
   resolveSshHopChain,
@@ -607,6 +608,7 @@ export async function createSshMcpServer(
   }
 
   const handleExec = async (
+    programmatic: boolean,
     args: Record<string, unknown>,
     toolCallId: string,
     owner: CallOwner,
@@ -680,7 +682,12 @@ export async function createSshMcpServer(
             hops: toExecSshHops(hops),
             command,
             timeout_ms: timeoutSec * 1000,
-            ...(spillUri ? { spill_uri: spillUri, inline_max_bytes: DEFAULT_MAX_BYTES } : {})
+            ...(spillUri
+              ? {
+                  spill_uri: spillUri,
+                  inline_max_bytes: programmatic ? PROGRAM_TEXT_BYTES : DEFAULT_MAX_BYTES
+                }
+              : {})
           },
           signal
         )
@@ -689,6 +696,10 @@ export async function createSshMcpServer(
         if (result.aborted) return err('Aborted')
         if (result.spilled && spillUri) {
           const logicalUri = toolResultResourceUri(fileName)
+          if (programmatic)
+            return err(
+              `SSH output exceeds the inline limit. Filter or page the result. Full output: ${logicalUri}`
+            )
           const totalBytes = result.total_bytes ?? 0
           const totalLines = result.total_lines ?? 0
           const header =
@@ -1128,7 +1139,13 @@ export async function createSshMcpServer(
       case LIST_HOSTS_TOOL.name:
         return handleListHosts()
       case EXEC_TOOL.name:
-        return handleExec(args, toolCallId, owner, extra.signal)
+        return handleExec(
+          meta?.['shuvix.dev/programmatic'] === '1',
+          args,
+          toolCallId,
+          owner,
+          extra.signal
+        )
       case UPLOAD_TOOL.name:
         return handleTransfer(args, 'upload', toolCallId, owner, extra.signal)
       case DOWNLOAD_TOOL.name:

@@ -590,6 +590,127 @@ describe('Codemode Phase 1 · B. callers: ["model"] 工具隔离', () => {
   )
 })
 
+describe('Codemode · 长文本与 UTF-8', () => {
+  const json = JSON.stringify({ data: '中文🙂'.repeat(13_100) })
+
+  function jsonTool(text: string, direct = false): ToolRegistration {
+    return wrapDurableOutput(
+      defineTool({
+        name: 'large_json',
+        description: 'Return single-line JSON as text',
+        parameters: obj({}),
+        callers: direct ? ['model', 'tools'] : ['tools'],
+        execute: async () => ({ output: [{ type: 'text', text }], details: { truncated: false } })
+      }),
+      { spill: false }
+    )
+  }
+
+  async function runCode(code: string, tool = jsonTool(json)): Promise<string> {
+    const t = await makeHost({
+      ephemeral: [SID],
+      tools: [tool],
+      codemode: { sandbox: makeSandbox() }
+    })
+    const session = await t.open(SID)
+    t.kit.queue(callTool('codemode', { code }, 'cm-large'), answer('done'))
+    expect(await session.submitUser('run script')).toEqual({})
+    const [result] = await toolResultEntries(session)
+    return toolResultText(result!)
+  }
+
+  it(
+    'CM-L02 沙箱可完整解析约 128 KiB 的单行 JSON',
+    async () => {
+      const text = await runCode(`
+      const { data } = JSON.parse(await tools.large_json({}));
+      return { intact: data === '中文🙂'.repeat(13100) };
+    `)
+      expect(text).toContain('"intact":true')
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-L03 UTF-8 超过 1 MiB 时子调用明确 reject 而非返回截断文本',
+    async () => {
+      // 每个「中」占三个字节，字符数仍远低于 1 MiB。
+      const oversized = JSON.stringify({ data: '中'.repeat(349_526) })
+      const text = await runCode(
+        `
+      try {
+        await tools.large_json({});
+        return { caught: false };
+      } catch (err) {
+        return { caught: true, message: err.message };
+      }
+    `,
+        jsonTool(oversized)
+      )
+      expect(text).toContain('"caught":true')
+      expect(text).toMatch(/"message":"[^"]*limit/i)
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-L04 模型直调同样的单行 JSON 仍按普通上限截断',
+    async () => {
+      const t = await makeHost({
+        ephemeral: [SID],
+        tools: [jsonTool(json, true)],
+        codemode: { sandbox: makeSandbox() }
+      })
+      const session = await t.open(SID)
+      t.kit.queue(callTool('large_json', {}, 'direct'), answer('done'))
+      expect(await session.submitUser('read JSON')).toEqual({})
+      const [result] = await toolResultEntries(session)
+      expect(toolResultDetails(result!)).toMatchObject({ truncated: true })
+      expect(Buffer.byteLength(toolResultText(result!))).toBeLessThan(Buffer.byteLength(json))
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-L04 双入口工具的沙箱子调用仍按普通上限截断，明确 reject 而非返回预览',
+    async () => {
+      const text = await runCode(
+        `
+          try {
+            await tools.large_json({});
+            return { caught: false };
+          } catch (err) {
+            return { caught: true, message: err.message };
+          }
+        `,
+        jsonTool(json, true)
+      )
+      expect(text).toContain('"caught":true')
+      expect(text).toMatch(/"message":"[^"]*truncated/i)
+    },
+    TIMEOUT
+  )
+
+  it(
+    'CM-L06 沙箱启动即提供 UTF-8 编解码与 Base64 方法，支持子视图往返',
+    async () => {
+      const text = await runCode(`
+        const bytes = new TextEncoder().encode('[中文🙂]');
+        const view = bytes.subarray(1, bytes.length - 1);
+        const decoder = new TextDecoder();
+        const base64 = view.toBase64();
+        const restored = Uint8Array.fromBase64(base64);
+        return { size: view.byteLength, decoded: decoder.decode(view), base64, roundTrip: decoder.decode(restored) };
+      `)
+      expect(text).toContain('"size":10')
+      expect(text).toContain('"decoded":"中文🙂"')
+      expect(text).toContain(`"base64":"${Buffer.from('中文🙂').toString('base64')}"`)
+      expect(text).toContain('"roundTrip":"中文🙂"')
+    },
+    TIMEOUT
+  )
+})
+
 describe('Codemode · 结构化输出（SO-08..09）', () => {
   it(
     'SO-08 带 structuredOutputSchema 的工具在沙箱内直接 resolve 为 JS 对象，普通 echo 仍为字符串，describeTool 仍返回对象返回类型签名',

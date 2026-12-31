@@ -33,7 +33,7 @@ import { unsafe, type Schema } from '@earendil-works/pi-schema'
 import type { ConversationId, ToolRegistration } from '@earendil-works/pi-durable'
 import { catchToolErrors, toExecutionResult, toolErrorResult } from './tools/toolResult'
 import type { ToolContent, ToolResult } from './tools/toolResult'
-import { backstopOutputLimits } from './tools/outputLimits'
+import { backstopOutputLimits, programOnly, PROGRAM_TEXT_BYTES } from './tools/outputLimits'
 import { DEFAULT_MAX_BYTES, formatSize } from './fileTools/truncate'
 import { toolResultResourceUri } from '@shuvix/chat-protocol/resourceUri'
 import {
@@ -193,6 +193,7 @@ interface McpConnection {
 
 /** 一次工具调用随 `_meta` 带给 server 的东西（见 callTool） */
 export interface McpCallMeta {
+  programmatic?: boolean
   /** 本次调用在 pi 那边的 toolCallId —— 经 `_meta` 带给 server（内置服务器用它给询问卡片定位） */
   toolCallId?: string
   /**
@@ -1085,12 +1086,27 @@ export class McpManager {
             tool_name: toolName,
             arguments: args,
             timeout_ms: 5 * 60 * 1000,
-            ...(spillUri ? { spill_uri: spillUri, inline_max_bytes: DEFAULT_MAX_BYTES } : {})
+            ...(spillUri
+              ? {
+                  spill_uri: spillUri,
+                  inline_max_bytes: meta?.programmatic ? PROGRAM_TEXT_BYTES : DEFAULT_MAX_BYTES
+                }
+              : {})
           },
           signal
         )
         if (res.spilled && spillUri) {
           const logicalUri = toolResultResourceUri(fileName)
+          if (meta?.programmatic)
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `Output exceeds the inline limit. Filter or page the result. Full output: ${logicalUri}`
+                }
+              ]
+            }
           const banner =
             `[Output truncated: ${res.total_lines ?? 0} lines / ${formatSize(res.total_bytes ?? 0)}]\n` +
             `[Full output saved to: ${logicalUri}]\n` +
@@ -1222,6 +1238,7 @@ export class McpManager {
   ): Promise<{ content: unknown[]; isError?: boolean }> {
     const _meta: Record<string, string | number> = {}
     if (meta?.toolCallId) _meta['shuvix.dev/toolCallId'] = meta.toolCallId
+    if (meta?.programmatic && conn.trusted) _meta['shuvix.dev/programmatic'] = '1'
     if (meta?.callerId && conn.trusted) _meta['shuvix.dev/agentId'] = meta.callerId
     if (meta?.taskId !== undefined && conn.trusted) _meta['shuvix.dev/taskId'] = meta.taskId
     if (meta?.conversationId !== undefined && conn.trusted) {
@@ -1364,6 +1381,7 @@ export class McpManager {
               args as Record<string, unknown>,
               signal,
               {
+                ...(programOnly(opts?.callers) ? { programmatic: true } : {}),
                 toolCallId: api.callId,
                 callerId: opts?.callerIdOf?.(api.conversationId),
                 taskId: api.taskId,
